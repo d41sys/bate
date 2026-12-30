@@ -348,7 +348,6 @@ pub fn run_it(app: &mut App, act: &mut Act, run: Do) {
                 crate::addons::show(app, tab);
             }
         }
-        Do::Activity => app.activity(),
         Do::Today => app.go(Screen::Today),
         Do::AppSettings => app.go(Screen::Settings),
         Do::Section(id) => {
@@ -468,7 +467,7 @@ pub fn view(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
             .shrink(1.0)
             .min_h(0.0)
             .pad_edges(weft::Edges {
-                top: SPACE_1,
+                top: SPACE_2,
                 right: SPACE_2,
                 bottom: SPACE_2,
                 left: SPACE_2,
@@ -480,7 +479,7 @@ pub fn view(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
                 .role(Role::Group)
                 .label(name)
                 .shrink(0.0)
-                .child(group_name(name, lead, k));
+                .child(group_name(name, k));
             for i in at_lines {
                 group = group.child(option(&lines[i], i, Some(i) == at, lead, k));
             }
@@ -518,8 +517,11 @@ pub fn view(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
     vec![scrim]
 }
 
-/// `.palette input`: the words, in the title's size with `--space-4` over and under and
-/// `--space-5` at the sides, no fill, and one line under it.
+/// Where everything in the palette starts: what is typed, a group's name and a line's face. It is
+/// the list's own room and the kit's room in a row.
+const EDGE: f32 = SPACE_2 + SPACE_2 + SPACE_0;
+
+/// `.palette input`: the words, in the title's size, with no fill and no line of its own.
 fn search_box(app: &App, k: &Tokens, shown: usize) -> V {
     let field = text_field(INPUT)
         .role(Role::ComboBox)
@@ -544,24 +546,17 @@ fn search_box(app: &App, k: &Tokens, shown: usize) -> V {
         })
         .h(INPUT_H)
         .w_full()
-        .pad_xy(SPACE_5, SPACE_4)
+        .pad_xy(EDGE, SPACE_4)
         .font_size(SIZE_TITLE)
         .line_height(LEADING)
         .color(k.fg)
         .focus_ring(weft::Color::TRANSPARENT);
-    // One thin line under it parts it from what it finds.
-    col()
-        .key("palette-box")
-        .shrink(0.0)
-        .child(field)
-        .child(el().h(1.0).shrink(0.0).fill(k.border))
+    col().key("palette-box").shrink(0.0).child(field)
 }
 
-/// A group's name, as the kit's lists write one: where the words of its lines start.
-fn group_name(name: &str, lead: bool, k: &Tokens) -> V {
-    controls::kit_cx(k.scheme, |cx| {
-        OptionHeading::new(name).lead_slot(lead).build(cx)
-    })
+/// A group's name, as the kit's lists write one: where its lines start.
+fn group_name(name: &str, k: &Tokens) -> V {
+    controls::kit_cx(k.scheme, |cx| OptionHeading::new(name).build(cx))
 }
 
 /// A line, as the kit's lists draw one: the bot's face, the name (and what is under it) and the
@@ -579,7 +574,6 @@ fn option(c: &Choice, i: usize, chosen: bool, lead: bool, k: &Tokens) -> V {
         })
         .on_press(move |app: &mut App, act| pick(app, act, i));
     if let Some(bot) = &c.bot {
-        // As wide as the kit's column before the words, so a heading stands over them.
         line = line.lead(avatar(bot, SPACE_4, k));
     }
     if let Some(hint) = &c.hint {
@@ -588,7 +582,15 @@ fn option(c: &Choice, i: usize, chosen: bool, lead: bool, k: &Tokens) -> V {
     if let Some(keys) = c.keys {
         line = line.shortcut([keys]);
     }
-    controls::kit_cx(k.scheme, |cx| line.build(cx))
+    // Its corner is the panel's, less the room between them.
+    let line = controls::kit_cx(k.scheme, |cx| line.build(cx))
+        .min_h(ROW_H)
+        .radius(RADIUS_BUBBLE - SPACE_2);
+    if chosen {
+        line.fill(k.bg_current).hover_fill(k.bg_current)
+    } else {
+        line
+    }
 }
 
 /// `.empty`: nothing matches, and a button that empties the box.

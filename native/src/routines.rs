@@ -485,7 +485,7 @@ impl Run {
                     _ => None,
                 };
                 let why = why
-                    .map(|why| format!(" {}", crate::missed::because(why)))
+                    .map(|why| format!(" {}", why.says()))
                     .unwrap_or_default();
                 Some(match self.missed_count {
                     Some(n) if n > 1 => format!("{n} slots were missed{since}.{why}"),
@@ -711,7 +711,7 @@ pub fn from_message(app: &mut App, message: &str) {
     }
 }
 
-/// The dialog, where it was opened from the conversation.
+/// The dialog, where it was opened from the conversation or from the page beside it.
 pub fn over_chat(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> Option<[V; 2]> {
     let d = app.routines.ask.as_ref()?;
     Some(dialog(app, cx, k, bot, d))
@@ -1204,12 +1204,6 @@ const SET_EXACTLY: &str = "routines:dialog:exact";
 
 // ---- Parts the pages of notes, mail and channels share ----
 
-/// The page under a header: a column that scrolls, `--space-5` in from the sheet's edges, its
-/// content no wider than a thread.
-pub fn page(key: &str, content: V) -> V {
-    addons::page_body(key, THREAD_W, content)
-}
-
 /// A button of a form that sends it (`form button`: the ink's fill); grey and without a press
 /// until `enabled`.
 pub fn go_button(
@@ -1325,6 +1319,7 @@ fn by_suffix(by: Option<&str>) -> &'static str {
         Some("user") => " (started by you)",
         Some("after") => " (after another bot)",
         Some("watch") => " (a change)",
+        Some("chat") => " (from a chat)",
         _ => "",
     }
 }
@@ -1622,11 +1617,11 @@ fn row_of(app: &App, k: &Tokens, cx: &Cx, bot: &Bot, r: &Routine) -> V {
             .collect(),
     )
     .align(Align::Start);
-    let body = [alerts, lines]
+    // What is wrong is said and answered one thing after another; the facts are one block of words.
+    let body = [(alerts, SPACE_2), (lines, SPACE_0)]
         .into_iter()
-        .filter(|group| !group.is_empty())
-        .map(|group| col().gap(SPACE_0).children(group));
-    let more = (!more.is_empty()).then(|| col().gap(SPACE_1).children(more));
+        .filter(|(group, _)| !group.is_empty())
+        .map(|(group, gap)| col().gap(gap).children(group));
     addons::tile(k, format!("routine-{id}"), top, body.chain(more).collect())
 }
 
@@ -1647,7 +1642,7 @@ fn dry_run_preview(app: &App, k: &Tokens, bot: &str, id: &str) -> V {
     });
     let mut body = col()
         .key(format!("routine-{id}-dry-run-panel"))
-        .pad_xy(SPACE_3, SPACE_2)
+        .pad(SPACE_3)
         .gap(SPACE_2)
         .radius(RADIUS_M)
         .fill(k.bg_soft_2);
@@ -1709,23 +1704,28 @@ fn dry_run_preview(app: &App, k: &Tokens, bot: &str, id: &str) -> V {
         ));
     }
     if let Some(watch) = res.watch_output.as_deref().filter(|s| !s.is_empty()) {
-        body = body
-            .child(addons::small(k, "Watch output:"))
-            .child(addons::small_code(k, watch));
+        body = body.child(forms::named(
+            addons::small(k, "Watch output:"),
+            vec![addons::small_code(k, watch)],
+        ));
     }
     if let Some(pre) = res.precheck_output.as_deref().filter(|s| !s.is_empty()) {
-        body = body
-            .child(addons::small(k, "Precheck output:"))
-            .child(addons::small_code(k, pre));
+        body = body.child(forms::named(
+            addons::small(k, "Precheck output:"),
+            vec![addons::small_code(k, pre)],
+        ));
     }
     if let Some(prompt) = res.rendered_prompt.as_deref().filter(|s| !s.is_empty()) {
-        body = body.child(addons::small(k, "Rendered prompt:")).child(
-            col()
-                .pad_xy(SPACE_2, SPACE_2)
-                .radius(RADIUS_S)
-                .fill(k.bg_field)
-                .child(words(prompt, SIZE_SMALL, LEADING_SMALL, k.fg)),
-        );
+        body = body.child(forms::named(
+            addons::small(k, "Rendered prompt:"),
+            vec![
+                col()
+                    .pad(SPACE_2)
+                    .radius(RADIUS_S)
+                    .fill(k.bg_field)
+                    .child(words(prompt, SIZE_SMALL, LEADING_SMALL, k.fg)),
+            ],
+        ));
     }
     body
 }
@@ -1835,18 +1835,16 @@ fn notepad(cx: &Cx, app: &App, k: &Tokens, bot: &str, id: &str) -> V {
                                 });
                                 let when = times::day_time(&app.zone, entry.updated_at, app.now);
                                 addons::inner_line(vec![
-                                    col()
-                                        .w(0.0)
-                                        .grow(1.0)
-                                        .gap(SPACE_0)
-                                        .child(
-                                            row()
-                                                .gap(SPACE_2)
-                                                .align(Align::Center)
-                                                .child(addons::small_code(k, &entry.key))
-                                                .child(addons::small(k, &when)),
-                                        )
-                                        .child(words(&entry.value, SIZE_SMALL, LEADING_SMALL, k.fg)),
+                                    forms::named(
+                                        row()
+                                            .gap(SPACE_2)
+                                            .align(Align::Center)
+                                            .child(addons::small_code(k, &entry.key))
+                                            .child(addons::small(k, &when)),
+                                        vec![words(&entry.value, SIZE_SMALL, LEADING_SMALL, k.fg)],
+                                    )
+                                    .w(0.0)
+                                    .grow(1.0),
                                     edit_btn,
                                     clear_btn,
                                 ])
@@ -1970,6 +1968,9 @@ fn past_runs(app: &App, k: &Tokens, bot: &str, id: &str) -> V {
                                     Some("after") => {
                                         parts.push(addons::small(k, "Started after another bot"))
                                     }
+                                    Some("chat") => {
+                                        parts.push(addons::small(k, "Started from a chat"))
+                                    }
                                     _ => {}
                                 }
                                 parts.push(
@@ -1988,7 +1989,8 @@ fn past_runs(app: &App, k: &Tokens, bot: &str, id: &str) -> V {
                     ));
                     let (f_bot, f_id) = (bot.to_owned(), id.to_owned());
                     out.push(
-                        row().pad_xy(0.0, SPACE_1).child(
+                        // Its words start where the lines of the runs do.
+                        row().pad_xy(0.0, SPACE_1).margin_start(-SPACE_2).child(
                             controls::ghost(
                                 k,
                                 format!("routine-filmstrip-{id}"),
@@ -2185,15 +2187,19 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
         addons::head(&mut flow, k, "Later turns", Vec::new());
         flow.p(addons::note(
             k,
-            "Turns the bot set for itself. Each runs once, when it is due, or when the bot is free after that.",
+            "Turns that start by themselves. Each runs once, when it is due, or when the bot is free after that.",
         ));
         flow.push(SPACE_2, SPACE_2, later_rows(app, k, &bot.id, &later));
     }
-    let mut out = col().child(flow.col());
-    if let Some(d) = &app.routines.ask {
-        out = out.children(dialog(app, cx, k, bot, d));
-    }
-    page("routines-page", out)
+    col()
+        .grow(1.0)
+        .h(0.0)
+        .child(crate::panel::tools(
+            k,
+            "What it does by itself",
+            head_actions(app, k, bot),
+        ))
+        .child(crate::panel::page("routines-page", flow.flush().col()))
 }
 
 // ---- The dialog (`Sheet.tsx` with fields as its children) ----
@@ -2208,7 +2214,7 @@ fn check(
     flip: impl Fn(&mut App) + 'static,
 ) -> V {
     let flip = std::rc::Rc::new(flip);
-    controls::kit_cx(k.scheme, |cx| {
+    controls::kit_cx_check(k, |cx| {
         weft_kit::Checkbox::new(key.to_owned(), label)
             .state(weft_kit::Check::from(on))
             .disabled(!enabled)

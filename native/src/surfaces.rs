@@ -653,8 +653,7 @@ pub fn body(app: &App, _cx: &Cx, k: &Tokens, project: &Project) -> V {
                 .key("surfaces")
                 .role(Role::List)
                 .label("Surfaces of the project")
-                .gap(SPACE_0)
-                .pad_xy(0.0, SPACE_2)
+                .gap(SPACE_2)
                 .children(surfaces.iter().map(|s| {
                     let uri = s["uri"].as_str().unwrap_or_default().to_owned();
                     let name = s["name"].as_str().unwrap_or_default().to_owned();
@@ -667,15 +666,11 @@ pub fn body(app: &App, _cx: &Cx, k: &Tokens, project: &Project) -> V {
                     let (project, shown_uri, shown_name) = (id.clone(), uri.clone(), name.clone());
                     controls::button(k, format!("surface-{uri}"), &name, false)
                         .w_full()
-                        .pad_xy(SPACE_2, SPACE_2)
+                        .pad_xy(SPACE_4, SPACE_3)
+                        .radius(RADIUS_L)
                         .justify(weft::Justify::Start)
-                        .fill(weft::Color::TRANSPARENT)
-                        .hover_fill(if on {
-                            weft::Color::TRANSPARENT
-                        } else {
-                            k.bg_hover
-                        })
-                        .children(on.then(|| controls::chosen(k, "surfaces", &uri)))
+                        .fill(if on { k.bg_current } else { k.bg_card })
+                        .hover_fill(if on { k.bg_current } else { k.bg_soft_2 })
                         .child(
                             col()
                                 .w(0.0)
@@ -691,7 +686,7 @@ pub fn body(app: &App, _cx: &Cx, k: &Tokens, project: &Project) -> V {
     } else {
         note(k, "Loading…").key("surfaces-loading")
     };
-    forms::page("surfaces-page", THREAD_W, inner)
+    crate::panel::page("surfaces-page", inner)
 }
 
 // ---- The surface in the pane ----
@@ -717,6 +712,7 @@ fn tools(cx: &Cx, app: &App, k: &Tokens, p: &Part) -> V {
             let submit2 = submit.clone();
             r = r.child(
                 row()
+                    .grow(1.0)
                     .gap(SPACE_2)
                     .align(Align::Center)
                     .child(
@@ -725,7 +721,9 @@ fn tools(cx: &Cx, app: &App, k: &Tokens, p: &Part) -> V {
                             .max_len(2000)
                             .on_submit(move |app: &mut App, _| submit2(app))
                             .build(cx)
-                            .min_w(CONTROL_W),
+                            .w(0.0)
+                            .grow(1.0)
+                            .min_w(CONTROL_W_SHORT),
                     )
                     .child(
                         forms::action(
@@ -893,7 +891,8 @@ fn table(app: &App, k: &Tokens, columns: &[String], rows: &[(String, Vec<String>
             });
         }
     }
-    grid.key("surface-table")
+    // Its columns may be wider than the pane: then they are moved sideways under the head.
+    grid.key("surface-table").scroll_x()
 }
 
 fn tree(app: &App, k: &Tokens, nodes: &[Node], p: &Part) -> V {
@@ -1093,7 +1092,7 @@ fn notice_card(
         .child(card)
 }
 
-fn inline_code_spans(line: &str) -> Vec<Span> {
+pub(crate) fn inline_code_spans(line: &str) -> Vec<Span> {
     let mut spans = Vec::new();
     let mut in_code = false;
     for part in line.split('`') {

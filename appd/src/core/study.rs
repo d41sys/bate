@@ -430,7 +430,7 @@ impl Core {
         let vault = crate::vault::protected();
         match &vault {
             None => {
-                blockers.push("No notes vault is set. Choose one in Settings › Notes vault.".into())
+                blockers.push("No notes vault is set. Choose one in Settings › Other apps.".into())
             }
             Some(vault) => blockers.extend(vault.there().err()),
         }
@@ -467,7 +467,7 @@ impl Core {
                 .any(|b| b == study)
             {
                 blockers.push(
-                    "Study is not given the notes vault. Tick Study in Settings › Notes vault."
+                    "Study is not given the notes vault. Switch it on in Settings › Other apps."
                         .into(),
                 );
             } else if let Err((_, why)) = self.vault_keeps_out(study) {
@@ -478,7 +478,7 @@ impl Core {
             if self.store.level(study, kind).map_err(internal)? == Level::Never {
                 blockers.push(format!(
                     "Study's permission to {what} files is Never, so it cannot propose a note. \
-                     Change it in Study's Settings › Permissions."
+                     Change it in Study's Settings › What the bot may do."
                 ));
             }
         }
@@ -599,7 +599,7 @@ impl Core {
         ];
         if let Some(study) = &study {
             let role = roles::shipped("study").map_err(|e| ("internal", e))?;
-            if self.instructions_of(study).map_err(internal)? != role.instructions {
+            if self.own_instructions_of(study).map_err(internal)? != role.instructions {
                 notes.push("You changed Study's instructions: they are used as they are.".into());
             }
         }

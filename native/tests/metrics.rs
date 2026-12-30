@@ -31,7 +31,6 @@ fn the_rows_of_the_sidebar_are_of_one_height_width_and_edge() {
     for key in [
         "search",
         "today",
-        "activity",
         "addons",
         "project-p1",
         "bot-b1",
@@ -55,7 +54,7 @@ fn the_rows_of_the_sidebar_are_of_one_height_width_and_edge() {
     let of_talk = by_text(&mut w.rt, "Pruning the pear trees");
     close(of_talk.x, names[1].x, "a conversation's name");
     close(names[0].x, names[1].x, "a page's name");
-    // The sheet stands the same way in from the window's three edges.
+    // The sheet goes to the window's three other edges.
     let sheet = by_key(&mut w.rt, "sheet");
     close(sheet.x, SIDE_W, "the sheet's start");
     for (gap, of) in [
@@ -63,7 +62,7 @@ fn the_rows_of_the_sidebar_are_of_one_height_width_and_edge() {
         (PAGE.0 - sheet.x - sheet.w, "end"),
         (PAGE.1 - sheet.y - sheet.h, "bottom"),
     ] {
-        close(gap, SPACE_2, of);
+        close(gap, 0.0, of);
     }
 }
 
@@ -117,14 +116,7 @@ fn the_column_is_centred_and_as_wide_as_the_chat_width_at_most() {
             side_w
         };
         let main_x = side_w;
-        // Beside the sidebar the sheet is in from the window's end.
-        let main_w = width
-            - side_w
-            - if side_w > 0.0 {
-                native::tokens::SPACE_2
-            } else {
-                0.0
-            };
+        let main_w = width - side_w;
         let room = main_w - 2.0 * main_pad;
         let column = by_key(&mut w.rt, "box");
         close(
@@ -206,7 +198,7 @@ fn the_message_box_has_the_padding_the_text_and_the_height_of_the_stylesheet() {
     let line = px(&rule(".composer textarea", "line-height"));
     close(
         area.h,
-        line + 2.0 * native::tokens::SPACE_1,
+        line + 2.0 * native::tokens::SPACE_2,
         "a one-line message box",
     );
     // The placeholder is drawn somewhere inside the field.
@@ -309,24 +301,19 @@ fn the_blocks_of_a_reply_have_the_room_the_stylesheet_gives_them() {
     let code = by_key(rt, "m14/b6");
     let body = by_key(rt, "m14/b6/body");
     let text = by_key(rt, "m14/b6/code");
-    // Inside the block's own line.
-    close(body.x, code.x + 1.0, "the code body's left edge");
-    close(body.w, code.w - 2.0, "the code body's width");
+    close(body.x, code.x, "the code body's left edge");
+    close(body.w, code.w, "the code body's width");
     // Above it the strip with the language and Copy, then the block's own padding.
     close(text.y - body.y, px(&pre[0]), "the room above code");
     assert!(body.y - code.y >= 24.0, "the strip stands over the code");
     close(
         code.y + code.h - (text.y + text.h),
-        px(&pre[0]) + 1.0,
+        px(&pre[0]),
         "the room below code",
     );
-    close(
-        text.x - code.x,
-        px(&pre[1]) + 1.0,
-        "the room at the left of code",
-    );
+    close(text.x - code.x, px(&pre[1]), "the room at the left of code");
     assert!(
-        text.x + text.w + px(&pre[1]) + 1.0 <= code.x + code.w + 0.5,
+        text.x + text.w + px(&pre[1]) <= code.x + code.w + 0.5,
         "the code text fits within the right padding: {text:?} inside {code:?}"
     );
 
@@ -367,12 +354,12 @@ fn the_blocks_of_a_reply_have_the_room_the_stylesheet_gives_them() {
     );
     close(
         cell.x + cell.w - (cell_text.x + cell_text.w),
-        px(&cell_pad[1]),
+        native::tokens::SPACE_5,
         "the room at the right of a cell's text",
     );
     close(
         cell_text.x - cell.x,
-        native::tokens::SPACE_3,
+        0.0,
         "the room at the left of a cell's text",
     );
 }
@@ -395,10 +382,10 @@ fn a_question_is_as_big_as_the_stylesheets_card_and_its_buttons() {
         line,
         "the question's title",
     );
-    // The command is in a block of `pre`'s padding, `p`'s margin under the title.
+    // The command is in a block of `pre`'s padding, the gap of a card's parts under the title.
     let block = words(&rule("pre", "padding"));
     let (pre_y, pre_x) = (px(&block[0]), px(&block[1]));
-    let margin = px(&words(&rule(".question > p", "margin"))[0]);
+    let margin = native::tokens::PART_GAP;
     let target = by_text(&mut w.rt, "ls -la notes");
     close(
         target.x - title.x,

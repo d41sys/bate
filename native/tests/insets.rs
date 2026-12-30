@@ -1,5 +1,5 @@
 //! What the stylesheet draws with `box-shadow: inset …` is drawn with an inset shadow of the
-//! engine, not with a border or a bar laid in: the checked icon, a chosen starter, a turn that
+//! engine, not with a border or a bar laid in: the checked icon, a turn that
 //! failed, the palette's box in focus. Each is read from the picture's commands and compared with
 //! the rule of `window/ui/src/style.css`.
 
@@ -45,6 +45,18 @@ fn assert_inset(w: &mut World, at: Bounds, declaration: &str, color: Color, what
     );
 }
 
+/// Whether a box as big as `at` is drawn there in this colour.
+fn filled(w: &mut World, at: Bounds, color: Color) -> bool {
+    w.rt.frame().cmds.iter().any(|c| {
+        matches!(c, weft_gfx::Cmd::Rect { rect, paint: weft_gfx::Paint::Solid(p), .. }
+            if near(*p, color)
+                && (rect.x - at.x).abs() < 0.01
+                && (rect.y - at.y).abs() < 0.01
+                && (rect.w - at.w).abs() < 0.01
+                && (rect.h - at.h).abs() < 0.01)
+    })
+}
+
 fn light() -> Tokens {
     Tokens::of(Scheme::Light)
 }
@@ -74,18 +86,24 @@ fn the_checked_icon_of_a_bots_settings_is_ringed_by_an_inset_shadow_not_a_border
 }
 
 #[test]
-fn the_icon_and_the_card_chosen_for_a_new_bot_are_ringed_the_same_way() {
+fn the_icon_chosen_for_a_new_bot_is_ringed_and_the_chosen_card_is_filled() {
     let mut w = world();
     assert!(w.rt.key_down(&KeyEvent::new("n").cmd()));
     w.rt.finish_rows();
     press(&mut w, "newbot-card-researcher");
     let card = by_key(&mut w.rt, "newbot-card-researcher");
-    assert_inset(
-        &mut w,
-        card,
-        &rule(".starters button[aria-pressed=true]", "box-shadow"),
-        light().ink,
-        "the chosen starter",
+    // A card has words to read, so its fill says it is chosen; an icon has only its ring.
+    assert!(
+        insets_in(&mut w.rt, card)
+            .iter()
+            .all(|i| !near(i.color, light().ink)),
+        "the chosen starter has no ring"
+    );
+    let other = by_key(&mut w.rt, "newbot-card-writer");
+    assert!(filled(&mut w, card, light().bg_current), "the chosen one");
+    assert!(
+        !filled(&mut w, other, light().bg_current),
+        "one that is not chosen"
     );
     let icon = by_key(&mut w.rt, "newbot-icon-search");
     press(&mut w, "newbot-icon-search");

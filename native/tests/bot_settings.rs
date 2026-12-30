@@ -31,13 +31,13 @@ fn the_groups_come_in_the_pages_order_with_its_words() {
     let order = [
         "pause",
         "bot",
-        "check",
-        "fallback",
-        "tokens",
         "may",
         "always",
         "in-conversation",
         "blocked",
+        "check",
+        "fallback",
+        "tokens",
         "secrets",
         "files",
         "engine",
@@ -83,7 +83,8 @@ fn the_groups_come_in_the_pages_order_with_its_words() {
         "Used this month",
         "Limit per day",
         "Limit per month",
-        "The limit stops",
+        "Spend limit per day",
+        "The limits stop",
         "Read files",
         "Change files",
         "Run commands",
@@ -100,15 +101,14 @@ fn the_groups_come_in_the_pages_order_with_its_words() {
     ] {
         assert!(shows(&mut w.rt, words), "the screen says `{words}`");
     }
-    // The header names the bot and the page; the title is the menu that goes back to the chat.
-    let header = find(&tree, &|n| n["key"] == "header").expect("the header");
-    for words in ["Maple", "Settings"] {
+    // The chat's header names the bot, and the panel's the page.
+    for (at, words) in [("header", "Maple"), ("panel-head", "Settings")] {
+        let head = find(&tree, &|n| n["key"] == at).expect("a header");
         assert!(
-            find(header, &|n| n["text"] == words || n["label"] == words).is_some(),
-            "the header says `{words}`"
+            find(head, &|n| n["text"] == words || n["label"] == words).is_some(),
+            "{at} says `{words}`"
         );
     }
-    assert!(find(header, &|n| n["key"] == "page-menu").is_some());
 }
 
 #[test]
@@ -504,10 +504,11 @@ fn what_another_window_changes_shows_instead_of_what_was_typed() {
 }
 
 #[test]
-fn what_was_typed_is_forgotten_when_the_screen_is_left() {
+fn what_was_typed_is_forgotten_when_the_chat_beside_it_is_left() {
     let mut w = settings("b1");
     replace(&mut w, &k("b1", "name"), "Typed here");
-    go_page(&mut w, CHAT_PAGE);
+    press(&mut w, "today");
+    press(&mut w, "bot-b1");
     go_page(&mut w, SETTINGS_PAGE);
     settle(&mut w.rt, |a| a.state.idle());
     native::window::rest(&mut w.rt);
@@ -643,6 +644,9 @@ fn the_tokens_say_what_was_used_and_the_limits_are_saved_with_what_they_stop() {
     assert_eq!(node(&mut w, &k("b1", "limit-month"))["value"], "6000000");
     replace(&mut w, &k("b1", "limit-day"), "250000");
     replace(&mut w, &k("b1", "limit-month"), "");
+    assert!(shows(&mut w.rt, "≈ $1.12"));
+    assert_eq!(node(&mut w, &k("b1", "limit-spend"))["value"], "2.00");
+    replace(&mut w, &k("b1", "limit-spend"), "3,5");
     assert_eq!(
         chosen(&mut w.rt, &k("b1", "limit-stops")),
         "Unattended work"
@@ -657,7 +661,7 @@ fn the_tokens_say_what_was_used_and_the_limits_are_saved_with_what_they_stop() {
     assert_eq!(
         the_request(&w, "set_token_limit"),
         json!({"bot": "b1", "day": 250000, "month": null, "stops": "everything",
-            "handover": null})
+            "handover": null, "dailySpendCents": 350})
     );
     saved(&mut w, &k("b1", "limits"));
     // The limits are read again after they were saved, and the boxes hold what the service has.
@@ -1178,8 +1182,14 @@ fn a_list_opens_on_the_side_that_has_the_room() {
     let key = k("b1", "check");
     let list_key = format!("{key}:list");
     let (_, window_h) = w.rt.size();
+    let to = |w: &mut World, y: f32| {
+        let at = by_key(&mut w.rt, &key).y;
+        assert!(w.rt.scroll_by("bot-settings", 0.0, at - y));
+        native::window::rest(&mut w.rt);
+        by_key(&mut w.rt, &key)
+    };
     // The check is low in the window: there is no room under it, so its list is above it.
-    let check = by_key(&mut w.rt, &key);
+    let check = to(&mut w, window_h - 60.0);
     press(&mut w, &key);
     let list = by_key(&mut w.rt, &list_key);
     assert!(list.y + list.h <= check.y + 0.01, "above the select");
@@ -1187,9 +1197,7 @@ fn a_list_opens_on_the_side_that_has_the_room() {
     assert!(w.rt.key_down(&KeyEvent::new("Escape")));
     native::window::rest(&mut w.rt);
     // Scrolled up the window, it has the room: the list is under it.
-    assert!(w.rt.wheel(700.0, 300.0, 0.0, -400.0));
-    native::window::rest(&mut w.rt);
-    let check = by_key(&mut w.rt, &key);
+    let check = to(&mut w, 200.0);
     assert!(
         check.y + check.h + 208.0 < window_h,
         "room under it: {check:?}"

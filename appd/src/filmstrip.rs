@@ -113,22 +113,27 @@ const SHRINK_EDGES: [u32; 4] = [1600, 1280, 960, 640];
 /// by the system's `sips` into a JPEG with a shorter longest edge until it fits. `None` when it
 /// cannot be made to fit. Waits for a process: call it on a thread of its own.
 pub fn fit(bytes: Vec<u8>) -> Option<Vec<u8>> {
-    if bytes.len() <= MAX_FRAME_BYTES {
+    fit_in(bytes, MAX_FRAME_BYTES, &SHRINK_EDGES)
+}
+
+/// As [`fit`], for a picture of at most `most` bytes, with the longest `edges` to try.
+pub fn fit_in(bytes: Vec<u8>, most: usize, edges: &[u32]) -> Option<Vec<u8>> {
+    if bytes.len() <= most {
         return Some(bytes);
     }
     let (_, ext) = detect_image_mime(&bytes)?;
     let work = std::env::temp_dir().join(format!("appd-shrink-{}", sys::random_hex(8)));
     sys::create_private_dir(&work).ok()?;
-    let shrunk = shrink(&work, ext, &bytes);
+    let shrunk = shrink(&work, ext, &bytes, most, edges);
     let _ = fs::remove_dir_all(&work);
     shrunk
 }
 
-/// Runs `sips` in `work` on `bytes` for each of [`SHRINK_EDGES`] until the JPEG fits.
-fn shrink(work: &Path, ext: &str, bytes: &[u8]) -> Option<Vec<u8>> {
+/// Runs `sips` in `work` on `bytes` for each of `edges` until the JPEG has at most `most` bytes.
+fn shrink(work: &Path, ext: &str, bytes: &[u8], most: usize, edges: &[u32]) -> Option<Vec<u8>> {
     let (from, to) = (work.join(format!("in.{ext}")), work.join("out.jpg"));
     fs::write(&from, bytes).ok()?;
-    SHRINK_EDGES.iter().find_map(|edge| {
+    edges.iter().find_map(|edge| {
         let status = {
             let _spawning = sys::SPAWN.lock().unwrap_or_else(|e| e.into_inner());
             std::process::Command::new("/usr/bin/sips")
@@ -144,7 +149,7 @@ fn shrink(work: &Path, ext: &str, bytes: &[u8]) -> Option<Vec<u8>> {
                 .ok()?
         };
         let out = fs::read(&to).ok().filter(|_| status.success())?;
-        (out.len() <= MAX_FRAME_BYTES && detect_image_mime(&out).is_some()).then_some(out)
+        (out.len() <= most && detect_image_mime(&out).is_some()).then_some(out)
     })
 }
 
@@ -352,6 +357,67 @@ mod tests {
         let mut out = b"RIFF\x00\x00\x00\x00WEBP".to_vec();
         out.resize(total_len.max(out.len()), 0x11);
         out
+    }
+
+    /// A real PNG of `side` by `side` points of noise, which no format makes much smaller, its
+    /// lines stored as they are.
+    fn noise(side: u32) -> Vec<u8> {
+        let mut seed = 0x2545_f491_u32;
+        let mut lines = Vec::new();
+        for _ in 0..side {
+            lines.push(0);
+            lines.extend((0..side * 3).map(|_| {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                seed as u8
+            }));
+        }
+        let mut data = vec![0x78, 0x01];
+        let mut blocks = lines.chunks(65_535).peekable();
+        while let Some(block) = blocks.next() {
+            let size = block.len() as u16;
+            data.push(u8::from(blocks.peek().is_none()));
+            data.extend(size.to_le_bytes());
+            data.extend((!size).to_le_bytes());
+            data.extend(block);
+        }
+        let (mut a, mut b) = (1_u32, 0_u32);
+        for byte in &lines {
+            a = (a + u32::from(*byte)) % 65_521;
+            b = (b + a) % 65_521;
+        }
+        data.extend((b << 16 | a).to_be_bytes());
+        let mut head = [side.to_be_bytes(), side.to_be_bytes()].concat();
+        head.extend([8, 2, 0, 0, 0]);
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        for (name, body) in [(b"IHDR", head), (b"IDAT", data), (b"IEND", Vec::new())] {
+            let named = [name.as_slice(), &body].concat();
+            let mut sum = u32::MAX;
+            for byte in &named {
+                sum ^= u32::from(*byte);
+                for _ in 0..8 {
+                    sum = (sum >> 1) ^ (0xedb8_8320 & (sum & 1).wrapping_neg());
+                }
+            }
+            png.extend((body.len() as u32).to_be_bytes());
+            png.extend(named);
+            png.extend((!sum).to_be_bytes());
+        }
+        png
+    }
+
+    #[test]
+    fn a_picture_that_is_too_big_becomes_a_jpeg_that_fits() {
+        let big = noise(400);
+        let most = 60 * 1024;
+        assert!(big.len() > 7 * most);
+        // The first size asked for is still too big: the next one is tried.
+        let small = fit_in(big.clone(), most, &[400, 100]).expect("made smaller");
+        assert_eq!(detect_image_mime(&small), Some(("image/jpeg", "jpg")));
+        assert!(small.len() <= most, "{} bytes", small.len());
+        assert_eq!(fit_in(big.clone(), big.len(), &[100]), Some(big.clone()));
+        assert_eq!(fit_in(big, 100, &[400]), None, "no size of it fits");
     }
 
     #[test]

@@ -14,6 +14,7 @@ use crate::app::App;
 use crate::chat::{self, Call};
 use crate::controls::{self, Tip, mono, words};
 use crate::forms;
+use crate::panel;
 use crate::resource::Resource;
 use crate::tokens::*;
 use diff::{Comment, Kind, Row};
@@ -22,8 +23,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use weft::{
-    Act, Align, Cursor, Cx, DragPhase, Edges, El, Placement, Rect, Role, Shadow, Side, col, el,
-    list, row, text_area, wrap_row,
+    Act, Align, Cursor, Cx, DragPhase, Edges, El, Role, Shadow, col, el, list, row, text_area,
+    wrap_row,
 };
 
 type V = El<App>;
@@ -32,14 +33,12 @@ type V = El<App>;
 pub const PANE_W: f32 = 480.0;
 /// The least the pane is, and the least the conversation keeps beside it; below the two and the
 /// sidebar together the pane floats over the conversation (`pane.ts`).
-pub const MIN_PANE: f32 = 240.0;
-pub const MIN_CHAT: f32 = 340.0;
-/// What the sidebar takes, with the ground at the sheet's other side.
-pub const SIDEBAR: f32 = SIDE_W + SPACE_2;
+pub const MIN_PANE: f32 = 300.0;
+pub const MIN_CHAT: f32 = 420.0;
+/// What the sidebar takes.
+pub const SIDEBAR: f32 = SIDE_W;
 /// A floating pane is at most this share of the window.
 pub const OVERLAY_SHARE: f32 = 0.9;
-/// How far the arrow keys move the pane's edge, in px.
-const GRIP_STEP: f32 = 24.0;
 /// A list this short has its files open at first.
 pub const OPEN_AT_FIRST: usize = 5;
 /// What a monospace character is, as a share of its size: `1ch` of the system's monospace font
@@ -339,6 +338,8 @@ pub fn close(app: &mut App) {
         made: page.made,
         ..Page::default()
     };
+    // The chat that was under it is in sight again.
+    app.maybe_mark_seen();
 }
 
 /// What is left of a conversation when another is shown: the pane, and the outcome of its Undos.
@@ -558,16 +559,21 @@ fn files_of(app: &App) -> &[Value] {
 
 /// How wide the pane is and whether it floats over the conversation, for a window `viewport` wide.
 pub fn placed(want: f32, viewport: f32) -> (f32, bool) {
-    let room = viewport - SIDEBAR - MIN_CHAT;
-    let wanted = want.max(MIN_PANE);
-    if room < MIN_PANE {
+    placed_from(MIN_PANE, want, viewport)
+}
+
+/// [`placed`] for what is never less than `least` beside the conversation.
+pub(crate) fn placed_from(least: f32, want: f32, viewport: f32) -> (f32, bool) {
+    let room = viewport - SIDEBAR - MIN_CHAT - SPACE_2;
+    let wanted = want.max(least);
+    if room < least {
         (wanted.min(viewport * OVERLAY_SHARE), true)
     } else {
         (wanted.min(room), false)
     }
 }
 
-/// What the pane beside the sheet takes of the row: its width and the gap before it; nothing when
+/// What the pane beside the sheet takes of the row: its width and the grip before it; nothing when
 /// it floats or is shut. The conversation's column has that much less.
 pub fn taken(app: &App, cx: &Cx) -> f32 {
     if !app.changes.is_open() {
@@ -591,61 +597,32 @@ const TITLE_END: usize = 14;
 /// The pane beside the sheet, when it is open and the window is wide enough for it.
 pub fn pane(app: &App, cx: &Cx, k: &Tokens) -> Option<V> {
     let (width, overlay) = frame(app, cx)?;
-    if overlay {
-        return None;
-    }
-    Some(
-        row()
-            .key("pane-place")
-            .enter(crate::controls::slide())
-            .exit(crate::controls::arrive())
-            .shrink(0.0)
-            .child(grip(app, k, width))
-            .child(aside(app, cx, k, width, false)),
-    )
+    let k = &k.on_ground();
+    (!overlay).then(|| panel::beside(k, "pane-place", grip(k, width), aside(app, cx, k, width)))
 }
 
-/// The pane over the conversation, in a window too narrow to have it beside: an overlay against
-/// the window's right edge, from the top to the bottom, over the scrim that dims the rest. A press
-/// outside it closes it; Escape ends a comment that is being written, else closes it. Both are
-/// last in the window.
+/// The pane over the conversation, in a window too narrow to have it beside. Escape ends a
+/// comment that is being written, else closes it.
 pub fn overlay(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
     let Some((width, true)) = frame(app, cx) else {
         return Vec::new();
     };
-    let (window_w, window_h) = cx.size();
-    // The overlay takes the press, so the scrim's own is for a key or a reader.
-    let scrim = el()
-        .key(SCRIM)
-        .role(Role::Button)
-        .label("Close the pane")
-        .absolute()
-        .left(0.0)
-        .top(0.0)
-        .right(0.0)
-        .bottom(0.0)
-        .fill(k.scrim)
-        .enter(crate::controls::arrive())
-        .exit(crate::controls::arrive())
-        .on_press(|app: &mut App| close(app));
-    let sheet = weft::overlay()
-        .key("pane-place")
-        .modal()
-        .enter(crate::controls::slide())
-        .exit(crate::controls::arrive())
-        .anchor_rect(Rect::new(window_w, 0.0, 0.0, window_h))
-        .placement(Placement::default().side(Side::Left).gap(0.0).margin(0.0))
-        .initial_focus(CLOSE)
-        .on_dismiss(|app: &mut App| close(app))
-        .on_key(|app: &mut App, ev| ev.key == "Escape" && escape(app))
-        .h(window_h)
-        .child(
-            row()
-                .h_full()
-                .child(grip(app, k, width))
-                .child(aside(app, cx, k, width, true)),
-        );
-    vec![scrim, sheet]
+    let over = panel::Over {
+        place: "pane-place",
+        scrim: SCRIM,
+        says: "Close the pane",
+        close: CLOSE,
+        shut: close,
+        escape,
+    };
+    let ground = &k.on_ground();
+    panel::float(
+        cx,
+        k,
+        over,
+        grip(ground, width),
+        aside(app, cx, ground, width),
+    )
 }
 
 fn frame(app: &App, cx: &Cx) -> Option<(f32, bool)> {
@@ -654,53 +631,19 @@ fn frame(app: &App, cx: &Cx) -> Option<(f32, bool)> {
     Some(placed(app.changes.want.unwrap_or(PANE_W), cx.size().0))
 }
 
-/// `.pane .grip`: the strip before the pane, which resizes the pane when dragged (and by the
-/// arrow keys).
-fn grip(app: &App, k: &Tokens, width: f32) -> V {
-    let _ = app;
-    let handle = el()
-        .key(GRIP)
-        .role(Role::Generic)
-        .label("Resize the pane")
-        .w_full()
-        .h_full()
-        .radius(RADIUS_S)
-        .hover_fill(k.bg_current)
-        .cursor(Cursor::ResizeX)
-        .focusable()
-        .focus_ring(k.accent)
-        .on_drag(move |app: &mut App, ev| {
-            let page = &mut app.changes;
-            match ev.phase {
-                DragPhase::Start => page.grip = Some(width),
-                DragPhase::Move => {
-                    if let Some(start) = page.grip {
-                        page.want = Some(start - ev.dx);
-                    }
-                }
-                DragPhase::End => page.grip = None,
-            }
-        })
-        .on_key(move |app: &mut App, ev| match ev.key.as_str() {
-            "ArrowLeft" => {
-                app.changes.want = Some(width + GRIP_STEP);
-                true
-            }
-            "ArrowRight" => {
-                app.changes.want = Some(width - GRIP_STEP);
-                true
-            }
-            _ => false,
-        });
-    col()
-        .w(SPACE_2)
-        .shrink(0.0)
-        .pad_xy(0.0, SPACE_4)
-        .child(handle)
+fn grip(k: &Tokens, width: f32) -> V {
+    panel::grip(
+        k,
+        GRIP,
+        "Resize the pane",
+        width,
+        |app| &mut app.changes.want,
+        |app| &mut app.changes.grip,
+    )
 }
 
-/// `aside.pane`: a sheet with its head, and the changes under it.
-fn aside(app: &App, cx: &Cx, k: &Tokens, width: f32, overlay: bool) -> V {
+/// `aside.pane`: its head, on the line of the chat's header, and the changes under it.
+fn aside(app: &App, cx: &Cx, k: &Tokens, width: f32) -> V {
     let name = app
         .changes
         .open
@@ -725,8 +668,9 @@ fn aside(app: &App, cx: &Cx, k: &Tokens, width: f32, overlay: bool) -> V {
     );
     let head = row()
         .key("pane-head")
+        .titlebar()
+        .h(WINDOW_BAR_H)
         .shrink(0.0)
-        .pad_xy(0.0, SPACE_2)
         .gap(SPACE_2)
         .align(Align::Center)
         .child(title.role(Role::Heading).tip(format!("Changes: {name}")))
@@ -741,16 +685,16 @@ fn aside(app: &App, cx: &Cx, k: &Tokens, width: f32, overlay: bool) -> V {
         .label("Changes")
         .w(width)
         .shrink(0.0)
-        // The page's own tone, which the fills in it are made for.
+        .h_full()
         .fill(k.bg)
         .pad_edges(Edges {
             top: 0.0,
             right: SPACE_3,
             bottom: SPACE_3,
-            left: SPACE_3,
+            // With the grip before it, the same way in as at its other side.
+            left: SPACE_3 - SPACE_2,
         })
-        .children((!overlay).then(|| crate::pane::edge(k)))
-        .children(crate::pane::under_buttons(cx, width))
+        .children(panel::under_buttons(cx, width))
         .child(head)
         .child(changes(app, k))
 }
@@ -1051,10 +995,10 @@ fn row_key(plan: &[Span], i: usize) -> String {
     format!("x:{i}")
 }
 
-/// What follows the body of an open file: the margin under it, which the next file's own top
-/// margin takes part of (`margin: var(--space-2) 0` against `li + li`, which collapse).
+/// What follows the body of an open file: with the next file's own margin over it, `--space-3`, so
+/// that a file's name is read with its own lines and not with those above.
 fn room_after(last: bool) -> f32 {
-    if last { SPACE_2 } else { SPACE_2 - SPACE_1 }
+    if last { SPACE_2 } else { SPACE_3 - SPACE_1 }
 }
 
 /// What a row of the list is.
@@ -1110,7 +1054,7 @@ fn slot_at(app: &App, i: usize) -> Option<(String, Slot)> {
 
 /// Row `i` of the list.
 fn slot(app: &App, cx: &Cx, i: usize) -> V {
-    let k = Tokens::of(cx.scheme());
+    let k = Tokens::of(cx.scheme()).on_ground();
     let Some((path, slot)) = slot_at(app, i) else {
         return el().h(0.0);
     };
@@ -1130,7 +1074,8 @@ fn slot(app: &App, cx: &Cx, i: usize) -> V {
         Slot::Line(rows, n) => line(app, &k, &path, &rows, n),
         // A list keeps its own key on the root of a row, so the box sits inside one.
         Slot::Compose(rows, range) => col().w_full().child(compose(app, &k, &path, &rows, range)),
-        Slot::End(last) => el().h(room_after(last)),
+        // As the box above: the height of the root itself is the list's to say.
+        Slot::End(last) => col().w_full().child(el().h(room_after(last)).shrink(0.0)),
     }
 }
 
@@ -1637,18 +1582,21 @@ fn comment_row(k: &Tokens, c: &Comment) -> V {
         .key(format!("comment-{}", c.id))
         .min_h(ROW_H_L)
         .shrink(0.0)
-        .pad_xy(SPACE_4, SPACE_2)
+        .pad(SPACE_4)
         .gap(SPACE_3)
-        .align(Align::Center)
+        .align(Align::Start)
         .radius(RADIUS_M)
         .fill(k.bg_soft)
         .child(
-            col()
-                .w(0.0)
-                .grow(1.0)
-                .child(words(&c.path, SIZE_UI, LEADING, k.fg).weight(WEIGHT_STRONG))
-                .child(words(c.place(), SIZE_SMALL, LEADING_SMALL, k.fg_muted))
-                .child(words(&c.text, SIZE_SMALL, LEADING_SMALL, k.fg_muted)),
+            forms::named(
+                words(&c.path, SIZE_UI, LEADING, k.fg).weight(WEIGHT_STRONG),
+                vec![
+                    words(c.place(), SIZE_SMALL, LEADING_SMALL, k.fg_muted),
+                    words(&c.text, SIZE_SMALL, LEADING_SMALL, k.fg_muted),
+                ],
+            )
+            .w(0.0)
+            .grow(1.0),
         )
         .child(
             forms::action(
@@ -1703,6 +1651,7 @@ pub fn changed(
     turn_id: Option<&str>,
     parts: &[chat::Part],
     chips: bool,
+    under: bool,
     k: &Tokens,
 ) -> Option<V> {
     if app.working() {
@@ -1725,7 +1674,12 @@ pub fn changed(
         .is_some_and(|c| c.tool == "write" || c.tool == "edit")
         && calls.next().is_none()
         && files == 1;
-    if !named && !chips {
+    if named || chips {
+        // On a line of its own the first button's words start where the answer's do.
+        if under {
+            r = r.margin_start(-SPACE_2);
+        }
+    } else {
         r = r.child(controls::words(
             format!(
                 "Changed {files} {}",
@@ -1812,7 +1766,7 @@ pub fn turn_undo_panel(app: &App, k: &Tokens) -> Option<V> {
             .role(Role::Group)
             .label("Undo turn changes")
             .gap(SPACE_2)
-            .pad_xy(SPACE_4, SPACE_3)
+            .pad(SPACE_4)
             .radius(RADIUS_L)
             .fill(k.bg_soft)
             .child(words("Undo turn changes", SIZE_UI, LEADING, k.fg).weight(WEIGHT_STRONG));
@@ -1919,7 +1873,12 @@ pub fn turn_undo_panel(app: &App, k: &Tokens) -> Option<V> {
                 .role(Role::Status)
                 .gap(SPACE_2)
                 .align(Align::Center)
-                .pad_xy(SPACE_4, SPACE_2)
+                .pad_edges(Edges {
+                    left: SPACE_4,
+                    top: SPACE_2,
+                    right: SPACE_2,
+                    bottom: SPACE_2,
+                })
                 .radius(RADIUS_M)
                 .fill(k.bg_soft)
                 .child(
@@ -2022,17 +1981,17 @@ mod tests {
 
     #[test]
     fn the_pane_sits_beside_the_conversation_until_it_would_leave_it_too_little() {
-        // 1180 - 272 - 340 = 568 of room: the wanted width fits.
+        // 1180 - 272 - 420 = 488 of room: the wanted width fits.
         assert_eq!(placed(480.0, 1180.0), (480.0, false));
         // Wanted wider than the room leaves the conversation its least.
-        assert_eq!(placed(900.0, 1180.0), (568.0, false));
+        assert_eq!(placed(900.0, 1180.0), (488.0, false));
         // Wanted narrower than the least is the least.
         assert_eq!(placed(10.0, 1180.0), (MIN_PANE, false));
-        // 851 leaves 239 of room: a sheet over the conversation, at most 90% of the window.
-        assert_eq!(placed(480.0, 851.0), (480.0, true));
+        // 991 leaves 299 of room: a sheet over the conversation, at most 90% of the window.
+        assert_eq!(placed(480.0, 991.0), (480.0, true));
         assert_eq!(placed(2000.0, 700.0), (630.0, true));
-        // 852 is the first width with room for it.
-        assert_eq!(placed(480.0, 852.0), (240.0, false));
+        // 992 is the first width with room for it.
+        assert_eq!(placed(480.0, 992.0), (300.0, false));
     }
 
     #[test]

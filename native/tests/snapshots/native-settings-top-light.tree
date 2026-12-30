@@ -1,189 +1,258 @@
 generic @0,0,1000,700
  generic @0,0,264,700
   generic #side-bar @0,0,264,56
-   generic @192,12,32,32
-    button #new @192,12,32,32 lb="New bot, project or room" tab tip="New bot, project or room"
-     image @201,21,14,14 deco
-   button #new-conversation @224,12,32,32 lb="New conversation" tab tip="New conversation"
-    image @233,21,14,14 deco
-  generic @0,56,264,604
-   generic #sidebar @0,56,264,604 sc=0,0,0,0 end
-    generic @8,56,248,580
-     generic @8,56,248,128
-      button #search @8,56,248,32 lb="Search and commands" tab
-       generic @16,64,20,16
-        image @18,64,16,16 deco
-       text @44,63,177.07,18 t="Search"
-       text @229.07,63,18.93,18 t="⌘K"
-      button #today @8,88,248,32 lb="Today" tab
-       generic @16,96,20,16
-        image @18,96,16,16 deco
-       text @44,95,204,18 t="Today"
-      button #activity @8,120,248,32 lb="Activity, 1 needs you" tab
-       generic @16,128,20,16
-        image @18,128,16,16 deco
-       text @44,127,178,18 t="Activity"
-       generic #needs-badge @230,127,18,18
-        text @236.03,128,5.93,16 t="1"
-      button #addons @8,152,248,32 lb="Add-ons" tab
-       generic @16,160,20,16
-        image @18,160,16,16 deco
-       text @44,159,204,18 t="Add-ons"
-     generic @8,196,248,256
-      button #project-p1 @8,196,248,32 lb="Orchard" tab tip="Open the project"
-       text @16,203,232,18 t="Orchard"
-      generic #li-b1 @8,228,248,160
-       generic @8,228,248,32
-        button #bot-b1 @8,228,248,32 lb="Maple" tab
-         generic @16,234,20,20
-          text @20.63,236.5,10.74,15 t="M"
-         text @44,235,204,18 t="Maple"
-        generic @226,228,26,32
-         button #bot-more-b1 @226,231,26,26 lb="More actions: Maple" tab tip="More actions"
-          image @232,237,14,14 deco
-       generic @8,260,248,128
-        button #talk-c-b1-pears @8,260,248,32 lb="Pruning the pear trees" tab tip="Pruning the pear trees"
-         text @44,267,204,18 t="Pruning the pear trees"
-        button #talk-c-b1-frost @8,292,248,32 lb="Frost on the apple blossoms, working" tab tip="Frost on the apple blossoms"
-         text @44,299,139.86,18 t="Frost on the apple blossoms"
-         text @191.86,299,56.14,18 t="Working…"
-        button #talk-c-b1 @8,324,248,32 lb="Notes about the orchard" tab tip="Notes about the orchard"
-         text @44,331,204,18 t="Notes about the orchard"
-        button #talk-c-b1-plums @8,356,248,32 lb="Plum jam, three ways" tab tip="Plum jam, three ways"
-         text @44,363,204,18 t="Plum jam, three ways"
-      generic #li-b2 @8,388,248,32
-       generic @8,388,248,32
-        button #bot-b2 @8,388,248,32 lb="Quill, working" tab
-         generic @16,394,20,20
-          text @21.31,396.5,9.37,15 t="Q"
-         text @44,395,123.86,18 t="Quill"
-         text @175.86,395,56.14,18 t="Working…"
-         generic #pulse-b2 @240,400,8,8
-        generic @226,388,26,32
-         button #bot-more-b2 @226,391,26,26 lb="More actions: Quill" tab tip="More actions"
-          image @232,397,14,14 deco
-      generic #li-b3 @8,420,248,32
-       generic @8,420,248,32
-        button #bot-b3 @8,420,248,32 lb="Bram, needs you" tab
-         generic @16,426,20,20
-          text @21.92,428.5,8.16,15 t="B"
-         text @44,427,133.96,18 t="Bram"
-         text @185.96,427,62.04,18 t="Needs you"
-        generic @226,420,26,32
-         button #bot-more-b3 @226,423,26,26 lb="More actions: Bram" tab tip="More actions"
-          image @232,429,14,14 deco
-     generic @8,464,248,64
-      button #project-p2 @8,464,248,32 lb="Harbor" tab tip="Open the project"
-       text @16,471,232,18 t="Harbor"
-      generic #li-b4 @8,496,248,32
-       generic @8,496,248,32
-        button #bot-b4 @8,496,248,32 lb="Moss, paused" tab
-         generic @16,502,20,20
-          text @20.63,504.5,10.74,15 t="M"
-         text @44,503,154.48,18 t="Moss"
-         text @206.48,503,41.52,18 t="Paused"
-        generic @226,496,26,32
-         button #bot-more-b4 @226,499,26,26 lb="More actions: Moss" tab tip="More actions"
-          image @232,505,14,14 deco
-     generic @8,540,248,96
-      generic @8,540,248,32
-       heading @16,547,26.21,18 t="Bots"
-      generic #li-b5 @8,572,248,32
-       generic @8,572,248,32
-        button #bot-b5 @8,572,248,32 lb="Wren" tab
-         generic @16,578,20,20
-          text @20.04,580.5,11.93,15 t="W"
-         text @44,579,204,18 t="Wren"
-        generic @226,572,26,32
-         button #bot-more-b5 @226,575,26,26 lb="More actions: Wren" tab tip="More actions"
-          image @232,581,14,14 deco
-      generic #li-b6 @8,604,248,32
-       generic @8,604,248,32
-        button #bot-b6 @8,604,248,32 lb="Sedge" tab
-         generic @16,610,20,20
-          text @22.03,612.5,7.93,15 t="S"
-         text @44,611,204,18 t="Sedge"
-        generic @226,604,26,32
-         button #bot-more-b6 @226,607,26,26 lb="More actions: Sedge" tab tip="More actions"
-          image @232,613,14,14 deco
-   generic @0,636,264,24
-  generic #side-foot @0,660,264,40
-   generic @8,660,248,32
-    button #settings @8,660,101.82,32 lb="Settings" tab
-     generic @16,668,20,16
-      image @18,668,16,16 deco
-     text @44,667,57.82,18 t="Settings"
-    button #resume-all @109.82,660,78.68,32 lb="Resume all" tab
-     text @117.82,668.5,62.68,15 t="Resume all"
-    button #pause-all @188.51,660,67.49,32 lb="Pause all" tab
-     text @196.51,668.5,51.49,15 t="Pause all"
- generic @264,0,728,700
-  generic @264,0,728,8
-  generic @264,8,728,684
-   generic #sheet @264,8,728,684
-    generic #header @264,8,728,78
-     generic @288,24,680,50
-      generic @288,24,680,50
-       generic @288,24,680,50
-        generic @288,24,680,50
-         generic #page-menu @288,24,680,32
-          heading @288,24,88.97,32 t="Settings"
-         text @288,58,680,16 t="How Bate works on this Mac."
-    generic @264,86,728,606
-     generic #settings @264,86,728,606
-      group #settings-nav @280,86,176,606 lb="Settings sections" sc=0,0,0,0 end
-       button #settings-nav-appearance @280,86,176,30 lb="Appearance" ck tab
-        generic #settings-nav:appearance:chosen @280,86,176,30
-        text @288,92,76.03,18 t="Appearance"
-       button #settings-nav-general @280,118,176,30 lb="General" ck=false tab
-        text @288,124,47.02,18 t="General"
-       button #settings-nav-notifications @280,150,176,30 lb="Notifications" ck=false tab
-        text @288,156,76.64,18 t="Notifications"
-       button #settings-nav-shortcuts @280,182,176,30 lb="Shortcuts" ck=false tab
-        text @288,188,58.89,18 t="Shortcuts"
-       button #settings-nav-quick @280,214,176,30 lb="Quick Ask" ck=false tab
-        text @288,220,60.63,18 t="Quick Ask"
-       button #settings-nav-voice @280,246,176,30 lb="Voice" ck=false tab
-        text @288,252,33.34,18 t="Voice"
-       heading @280,278,176,32 t="Models"
-       button #settings-nav-chatgpt @280,312,176,30 lb="ChatGPT" ck=false tab
-        text @288,318,54.52,18 t="ChatGPT"
-       button #settings-nav-claude @280,344,176,30 lb="Claude API key" ck=false tab
-        text @288,350,90.61,18 t="Claude API key"
-       button #settings-nav-claude-plan @280,376,176,30 lb="Claude plan" ck=false tab
-        text @288,382,71.56,18 t="Claude plan"
-       button #settings-nav-model @280,408,176,30 lb="Model server" ck=false tab
-        text @288,414,78.9,18 t="Model server"
-       heading @280,440,176,32 t="Data and devices"
-       button #settings-nav-vault @280,474,176,30 lb="Notes vault" ck=false tab
-        text @288,480,68.57,18 t="Notes vault"
-       button #settings-nav-devices @280,506,176,30 lb="Other devices" ck=false tab
-        text @288,512,84.49,18 t="Other devices"
-       button #settings-nav-helper @280,538,176,30 lb="Bate Helper" ck=false tab
-        text @288,544,71.27,18 t="Bate Helper"
-       heading @280,570,176,32 t="Help"
-       button #settings-nav-updates @280,604,176,30 lb="Updates" ck=false tab
-        text @288,610,51,18 t="Updates"
-       button #settings-nav-report @280,636,176,30 lb="Bug report" ck=false tab
-        text @288,642,64.55,18 t="Bug report"
-      generic #settings-page @480,86,496,606 sc=0,0,0,0 end
-       generic @480,92,488,100
-        generic #settings-top @480,92,488,0
-        generic @480,92,488,100
-         generic #group-appearance @480,92,488,100
-          heading @480,92,488,18 t="Appearance"
-          generic @480,118,488,74
-           generic @496,126,456,58
-            generic @496,130,220,50
-             text @496,130,220,18 t="Colours"
-             text @496,148,220,32 t="Light or dark, or the same as macOS. Every Bate window changes at once."
-            generic @732,139,220,32
-             generic @732,139,220,32
-              generic @732,139,220,32
-               combobox #settings-look @732,139,220,32 lb="Same as macOS" tab
-                generic #settings-look:body @744,139,173,32
-                 text @744,147,173,16 t="Same as macOS"
-                generic #settings-look:chevron @921,141,28,28
-                 image @928,148,14,14 deco
-  generic @264,692,728,8
- generic @992,0,8,700
+  generic #sidebar @0,56,264,644 sc=0,0,0,0 end
+   button #settings-back @8,56,248,32 lb="Back" tab
+    generic @16,64,20,16
+     image @18,64,16,16 deco
+    text @44,63,204,18 t="Back"
+   group #settings-nav @8,100,248,256 lb="Settings pages"
+    generic @8,100,248,32
+     heading @16,107,48.25,18 t="Settings"
+    button #settings-nav-general @8,132,248,32 lb="General" ck tab
+     generic @16,140,20,16
+      image @18,140,16,16 deco
+     text @44,139,204,18 t="General"
+    button #settings-nav-models @8,164,248,32 lb="Models" ck=false tab
+     generic @16,172,20,16
+      image @18,172,16,16 deco
+     text @44,171,204,18 t="Models"
+    button #settings-nav-notifications @8,196,248,32 lb="Notifications" ck=false tab
+     generic @16,204,20,16
+      image @18,204,16,16 deco
+     text @44,203,204,18 t="Notifications"
+    button #settings-nav-quick @8,228,248,32 lb="Quick Ask and voice" ck=false tab
+     generic @16,236,20,16
+      image @18,236,16,16 deco
+     text @44,235,204,18 t="Quick Ask and voice"
+    button #settings-nav-apps @8,260,248,32 lb="Other apps" ck=false tab
+     generic @16,268,20,16
+      image @18,268,16,16 deco
+     text @44,267,204,18 t="Other apps"
+    button #settings-nav-devices @8,292,248,32 lb="Devices" ck=false tab
+     generic @16,300,20,16
+      image @18,300,16,16 deco
+     text @44,299,204,18 t="Devices"
+    button #settings-nav-help @8,324,248,32 lb="Updates and help" ck=false tab
+     generic @16,332,20,16
+      image @18,332,16,16 deco
+     text @44,331,204,18 t="Updates and help"
+ generic #sheet @264,0,736,700
+  generic #header @264,0,736,88
+   generic @288,24,688,52
+    generic @288,24,688,52
+     generic @288,24,688,52
+      generic @288,24,688,52
+       generic #page-menu @288,24,688,32
+        heading @288,24,83.12,32 t="General"
+       text @288,58,688,18 t="How Bate looks, what bots know about you, and when this Mac stays awake."
+  generic #settings-general @264,88,736,612
+   generic #settings-page @264,88,736,612 sc=0,0,0,502
+    generic @288,96,688,1098
+     generic @288,96,688,1098
+      generic #group-appearance @288,96,688,492
+       heading @288,96,688,18 t="Appearance"
+       generic @288,122,688,466
+        generic @304,130,656,56
+         generic @304,138,264,40
+          generic @304,138,264,40
+           text @304,138,264,18 t="Light or dark"
+           generic @304,160,264,18
+            text @304,160,264,18 t="Every Bate window changes at once."
+         generic @584,138,376,40
+          generic @584,138,376,32
+           generic @584,138,376,32
+            generic @584,138,376,32
+             radiogroup #settings-look @584,138,376,32 lb="Light or dark"
+              radio #settings-look:0 @588,142,122,24 lb="Same as macOS" ck tab
+               generic #settings-look:pill:0 @588,142,122,24
+               text @602.23,146.5,93.55,15 t="Same as macOS"
+              radio #settings-look:1 @711,142,122,24 lb="Light" ck=false tab
+               text @757.31,146.5,29.37,15 t="Light"
+              radio #settings-look:2 @834,142,122,24 lb="Dark" ck=false tab
+               text @881.42,146.5,27.16,15 t="Dark"
+        generic @304,186,656,394
+         generic @304,186,656,56
+          generic @304,194,640,40
+           generic @304,194,640,40
+            text @304,194,640,18 t="Colours"
+            generic @304,216,640,18
+             text @304,216,640,18 t="The window, your messages and the main button."
+          generic @960,194,0,40
+           generic @960,194,0,0
+            generic @960,194,0,0
+             generic @960,194,0,0
+         radiogroup #settings-set @304,242,656,338 lb="Colours"
+          radio #settings-set:0 @304,250,131.2,102 lb="Zinc" ck tab
+           generic @312,258,115.2,86
+            generic @312,258,115.2,64
+             generic @312,258,36,64
+              generic @320,266,16,4
+              generic @320,274,20,4
+              generic @320,282,12,4
+             generic @348,258,79.2,64
+              generic @356,266,63.2,12
+               generic @379.2,266,40,12
+              generic @356,282,40,4
+              generic @356,290,63.2,8
+              generic @356,302,24,12
+            text @312,326,115.2,18 t="Zinc"
+          radio #settings-set:1 @443.2,250,131.2,102 lb="Zinc black" ck=false tab
+           generic @451.2,258,115.2,86
+            generic @451.2,258,115.2,64
+             generic @451.2,258,36,64
+              generic @459.2,266,16,4
+              generic @459.2,274,20,4
+              generic @459.2,282,12,4
+             generic @487.2,258,79.2,64
+              generic @495.2,266,63.2,12
+               generic @518.4,266,40,12
+              generic @495.2,282,40,4
+              generic @495.2,290,63.2,8
+              generic @495.2,302,24,12
+            text @451.2,326,115.2,18 t="Zinc black"
+          radio #settings-set:2 @582.4,250,131.2,102 lb="Zinc blue" ck=false tab
+           generic @590.4,258,115.2,86
+            generic @590.4,258,115.2,64
+             generic @590.4,258,36,64
+              generic @598.4,266,16,4
+              generic @598.4,274,20,4
+              generic @598.4,282,12,4
+             generic @626.4,258,79.2,64
+              generic @634.4,266,63.2,12
+               generic @657.6,266,40,12
+              generic @634.4,282,40,4
+              generic @634.4,290,63.2,8
+              generic @634.4,302,24,12
+            text @590.4,326,115.2,18 t="Zinc blue"
+          radio #settings-set:3 @721.6,250,131.2,102 lb="Stone" ck=false tab
+           generic @729.6,258,115.2,86
+            generic @729.6,258,115.2,64
+             generic @729.6,258,36,64
+              generic @737.6,266,16,4
+              generic @737.6,274,20,4
+              generic @737.6,282,12,4
+             generic @765.6,258,79.2,64
+              generic @773.6,266,63.2,12
+               generic @796.8,266,40,12
+              generic @773.6,282,40,4
+              generic @773.6,290,63.2,8
+              generic @773.6,302,24,12
+            text @729.6,326,115.2,18 t="Stone"
+          radio #settings-set:4 @304,360,131.2,102 lb="Paper" ck=false tab
+           generic @312,368,115.2,86
+            generic @312,368,115.2,64
+             generic @312,368,36,64
+              generic @320,376,16,4
+              generic @320,384,20,4
+              generic @320,392,12,4
+             generic @348,368,79.2,64
+              generic @356,376,63.2,12
+               generic @379.2,376,40,12
+              generic @356,392,40,4
+              generic @356,400,63.2,8
+              generic @356,412,24,12
+            text @312,436,115.2,18 t="Paper"
+          radio #settings-set:5 @443.2,360,131.2,102 lb="Pine" ck=false tab
+           generic @451.2,368,115.2,86
+            generic @451.2,368,115.2,64
+             generic @451.2,368,36,64
+              generic @459.2,376,16,4
+              generic @459.2,384,20,4
+              generic @459.2,392,12,4
+             generic @487.2,368,79.2,64
+              generic @495.2,376,63.2,12
+               generic @518.4,376,40,12
+              generic @495.2,392,40,4
+              generic @495.2,400,63.2,8
+              generic @495.2,412,24,12
+            text @451.2,436,115.2,18 t="Pine"
+          radio #settings-set:6 @582.4,360,131.2,102 lb="Midnight" ck=false tab
+           generic @590.4,368,115.2,86
+            generic @590.4,368,115.2,64
+             generic @590.4,368,36,64
+              generic @598.4,376,16,4
+              generic @598.4,384,20,4
+              generic @598.4,392,12,4
+             generic @626.4,368,79.2,64
+              generic @634.4,376,63.2,12
+               generic @657.6,376,40,12
+              generic @634.4,392,40,4
+              generic @634.4,400,63.2,8
+              generic @634.4,412,24,12
+            text @590.4,436,115.2,18 t="Midnight"
+          radio #settings-set:7 @721.6,360,131.2,102 lb="Rosewood" ck=false tab
+           generic @729.6,368,115.2,86
+            generic @729.6,368,115.2,64
+             generic @729.6,368,36,64
+              generic @737.6,376,16,4
+              generic @737.6,384,20,4
+              generic @737.6,392,12,4
+             generic @765.6,368,79.2,64
+              generic @773.6,376,63.2,12
+               generic @796.8,376,40,12
+              generic @773.6,392,40,4
+              generic @773.6,400,63.2,8
+              generic @773.6,412,24,12
+            text @729.6,436,115.2,18 t="Rosewood"
+          radio #settings-set:8 @304,470,131.2,102 lb="Slate" ck=false tab
+           generic @312,478,115.2,86
+            generic @312,478,115.2,64
+             generic @312,478,36,64
+              generic @320,486,16,4
+              generic @320,494,20,4
+              generic @320,502,12,4
+             generic @348,478,79.2,64
+              generic @356,486,63.2,12
+               generic @379.2,486,40,12
+              generic @356,502,40,4
+              generic @356,510,63.2,8
+              generic @356,522,24,12
+            text @312,546,115.2,18 t="Slate"
+      generic #group-about @288,612,688,334
+       heading @288,612,688,18 t="About you"
+       generic @288,638,688,308
+        text @304,646,656,52 t="What every bot should know about you: what to call you, what you do, how you like answers. Bots read it and cannot change it."
+        generic @304,698,656,240
+         generic #settings:about:text:box @304,706,656,124
+          textbox #settings:about:text @314,714,636,108 lb="About you" v="Call me Sam. I look after an orchard in the valley." ph="Call me Sam. I run a small orchard. Short answers, metric units." sel=[51,51] caret=51 multi tab sc=0,0,0,0 end
+         text @304,838,656,52 t="It goes to whatever model a bot answers with, and a bot that answers others in a channel knows it too: leave out what only you should know. An installed agent, such as Claude Code, has it from its next conversation."
+         generic @304,898,656,32
+          generic @906.21,898,53.79,32
+           generic @906.21,898,53.79,32
+            button #settings-about-save @906.21,898,53.79,32 lb="Save" dis
+             text @918.21,906,29.79,16 t="Save" dis
+      generic #group-general @288,970,688,224
+       heading @288,970,688,18 t="Sleep"
+       generic @288,996,688,198
+        generic @304,1004,656,74
+         generic @304,1012,612,58
+          generic @304,1012,612,58
+           text @304,1012,612,18 t="Keep this Mac awake"
+           generic @304,1034,612,36
+            text @304,1034,612,36 t="While a bot works, or a routine is due within 30 minutes. A routine or a watch that runs every 30 minutes or less keeps it awake only while a bot works, not in between. The display still sleeps as you have set it."
+         generic @932,1012,28,58
+          generic @932,1012,28,16
+           generic @932,1012,28,16
+            generic @932,1012,28,16
+             switch #settings-awake @932,1012,28,16 lb="Keep this Mac awake" ck=false tab
+              generic @932,1012,28,16
+               generic #settings-awake:pre @935,1020,0,0
+               generic #settings-awake:knob @935,1015,10,10
+               generic #settings-awake:post @945,1020,12,0
+        generic @304,1078,656,56
+         generic @304,1086,612,40
+          generic @304,1086,612,40
+           text @304,1086,612,18 t="Also on battery"
+           generic @304,1108,612,18
+            text @304,1108,612,18 t="Off: on battery the Mac sleeps as it is set to."
+         generic @932,1086,28,40
+          generic @932,1086,28,16
+           generic @932,1086,28,16
+            generic @932,1086,28,16
+             switch #settings-awake-battery @932,1086,28,16 lb="Also on battery" ck=false dis
+              generic @932,1086,28,16 dis
+               generic #settings-awake-battery:pre @935,1094,0,0 dis
+               generic #settings-awake-battery:knob @935,1089,10,10 dis
+               generic #settings-awake-battery:post @945,1094,12,0 dis
+        text @304,1134,656,52 t="A closed lid, or choosing Sleep, still puts the Mac to sleep, and Bate cannot wake a Mac that sleeps. Your energy settings are not changed."

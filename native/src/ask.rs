@@ -127,9 +127,7 @@ fn choice_button(
     .min_w(0.0);
     // What allows more than once is a button too, quieter than the one that leads.
     if !matches!(choice, "Approve" | "Deny") {
-        b = b
-            .fill(k.fg.with_alpha(0.08))
-            .hover_fill(k.fg.with_alpha(0.14));
+        b = b.fill(k.tile_fill()).hover_fill(k.tile_fill_hover());
     }
     b = b
         // The press that turns it off leaves the focus on it, for when the answer is refused.
@@ -149,12 +147,21 @@ fn risk_ink(category: RiskCategory, k: &Tokens) -> Color {
 }
 
 /// The fill of a card that asks: red where money or data can be lost, else a tile's, where its lit
-/// button is the one thing of colour. The chat, Today
-/// and Activity all take it from here.
+/// button is the one thing of colour. The chat and
+/// Today take it from here.
 pub(crate) fn wash(risk: Option<RiskCategory>, k: &Tokens) -> Color {
     match risk {
         Some(RiskCategory::Payment | RiskCategory::Delete) => k.diff_del,
         _ => k.bg_card,
+    }
+}
+
+/// The fill of a command and of a name in such a card: a tile's, and on the red a veil of the ink,
+/// which keeps it red.
+fn well(risk: Option<RiskCategory>, k: &Tokens) -> Color {
+    match risk {
+        Some(RiskCategory::Payment | RiskCategory::Delete) => k.fg.with_alpha(0.08),
+        _ => k.tile_fill(),
     }
 }
 
@@ -264,7 +271,7 @@ fn risk_summary(q: &Question, risk: &RiskSummary, k: &Tokens) -> V {
 
 /// The card of a bot's question: what it asks, all of what will run, where, who asked for it, and
 /// the choices the service offered. `place` is the bot and conversation it is of when that is not
-/// the open one, as on a card of Activity; `framed` is false there too, where the card of the
+/// the open one, as on a card of Today; `framed` is false there too, where the card of the
 /// conversation is the box. A secret is typed into the card, hidden, and goes in `answer_secret`.
 /// `main`: Allow once, or Save for a secret, is the main button of the page.
 pub fn card(
@@ -276,11 +283,15 @@ pub fn card(
     main: bool,
     k: &Tokens,
 ) -> V {
-    let fill = k.fg.with_alpha(0.08);
+    let risk = q.risk.as_ref().map(|r| r.category);
+    let fill = well(risk, k);
     let answer = app.state.answered(&q.question);
     let given = answer.is_some();
-    // Esc and ⌘Enter answer the first card of the chat.
+    // Esc and ⌘Enter answer the first card of the chat, while nothing is open beside it that they
+    // would go to first.
     let keys = place.is_none()
+        && !crate::panel::is_open(app)
+        && !crate::panel::covered(app)
         && app
             .state
             .questions
@@ -291,10 +302,9 @@ pub fn card(
         .role(Role::Group)
         .label(&q.title)
         .shrink(0.0)
-        .gap(SPACE_2);
+        .gap(PART_GAP);
     if framed {
         // Its button is the one lit thing on the page.
-        let risk = q.risk.as_ref().map(|r| r.category);
         c = c.pad(SPACE_4).radius(RADIUS_L).fill(wash(risk, k));
     } else {
         c = c.pad_edges(Edges {
@@ -304,28 +314,35 @@ pub fn card(
             left: SPACE_2,
         });
     }
-    if let Some(risk) = &q.risk {
-        c = c.child(risk_badge(q, risk, k));
-    }
     let title: Vec<Span> = revealed(&q.title, k)
         .into_iter()
         .map(|s| s.weight(WEIGHT_STRONG))
         .collect();
-    c = c.child(scrolled(
+    let title = scrolled(
         rich(title)
             .font_size(SIZE_UI)
             .line_height(LEADING)
             .color(k.fg),
         5.0,
-    ));
+    );
+    c = c.child(
+        col()
+            .shrink(0.0)
+            .gap(SPACE_2)
+            .children(q.risk.as_ref().map(|risk| risk_badge(q, risk, k)))
+            .child(title),
+    );
     if let Some(risk) = &q.risk {
         c = c.child(risk_summary(q, risk, k));
     }
     let target = q.target.as_deref().filter(|t| !t.is_empty());
     let target = target.map(|t| t.strip_prefix("site:").unwrap_or(t));
     let detail = q.detail.as_deref().filter(|t| !t.is_empty());
+    // What is asked for in full, and under it the small lines that say more of it.
+    let mut about: Vec<V> = Vec::new();
+    let mut lines: Vec<V> = Vec::new();
     for shown in target.into_iter().chain(detail) {
-        c = c.child(
+        about.push(
             col()
                 .shrink(0.0)
                 .pad_xy(SPACE_4, SPACE_3)
@@ -352,7 +369,7 @@ pub fn card(
         .chain(q.risk.as_ref().map(|r| r.action.as_str()))
         .chain(q.risk.as_ref().map(|r| r.target.as_str()));
     if reveal::has_hidden(hidden_texts) {
-        c = c.child(
+        lines.push(
             text(
                 "Some characters here cannot be seen or change the order of the text. They are marked, like U+200B. Check what you allow.",
             )
@@ -362,7 +379,7 @@ pub fn card(
         );
     }
     if let Some(folder) = q.folder.as_deref().filter(|f| !f.is_empty()) {
-        c = c.child(
+        lines.push(
             rich([span("In "), span(folder.to_owned()).mono().background(fill)])
                 .font_size(SIZE_SMALL)
                 .line_height(LEADING)
@@ -375,7 +392,7 @@ pub fn card(
     };
     if let Some(helper) = (q.agent.as_deref()).and_then(|agent| of?.helper(agent)) {
         let task = helper.task.lines().next().unwrap_or_default();
-        c = c.child(
+        lines.push(
             text(format!("Asked by the helper: {}", call_words::shut(task)))
                 .max_lines(1)
                 .font_size(SIZE_SMALL)
@@ -384,7 +401,7 @@ pub fn card(
         );
     }
     if let Some(by) = q.asked_by.as_deref().filter(|b| !b.is_empty()) {
-        c = c.child(
+        lines.push(
             text(format!("Asked for by {}", by.join(", who was asked by ")))
                 .font_size(SIZE_SMALL)
                 .line_height(LEADING)
@@ -392,7 +409,7 @@ pub fn card(
         );
     }
     if let Some(secret) = &q.secret {
-        c = c.child(
+        lines.push(
             rich([
                 span("For "),
                 span(secret.site.clone()).weight(WEIGHT_STRONG),
@@ -404,7 +421,15 @@ pub fn card(
             .line_height(LEADING)
             .color(k.fg_muted),
         );
-        c = c.child(secret_field(cx, app, q, place.clone(), k));
+    }
+    if !lines.is_empty() {
+        about.push(col().shrink(0.0).children(lines));
+    }
+    if q.secret.is_some() {
+        about.push(secret_field(cx, app, q, place.clone(), k));
+    }
+    if !about.is_empty() {
+        c = c.child(col().shrink(0.0).gap(SPACE_2).children(about));
     }
     // The ones that allow, in the order offered; Deny apart, at the end. A secret is given, not
     // allowed: its card offers Save and Deny. High-risk cards offer only Allow once and Deny.

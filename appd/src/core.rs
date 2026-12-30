@@ -51,6 +51,7 @@ use crate::mcp_bridge::{
     APPROVE_FILE_ANSWER_MAX, BridgeCall, BridgeEvent, BridgeHandle, BridgeSecretRequest, CallState,
     McpMode, SecretError, resolve_bot_secret, tool_schemas_for,
 };
+use crate::prices::Billing;
 use crate::proxy::{self, Upstream};
 use crate::store::{
     AnsweredBy, ApprovalScope, BriefClaim, CheckWith, Conversation, CopyState, Decision,
@@ -74,6 +75,7 @@ use missed::often;
 mod notes;
 mod routine_cards;
 mod study;
+mod told;
 
 use missed::LATE_MS;
 use notes::{Listed, VaultAsker, VaultFound, vault_forbids};
@@ -587,6 +589,17 @@ impl Msg {
     }
 }
 
+/// The windows the helper listed, one to a line: its id, its app and its title.
+fn windows_of(lines: &str) -> Vec<Value> {
+    (lines.lines())
+        .filter_map(|line| {
+            let mut p = line.splitn(3, '\t');
+            let id = p.next()?.parse::<u32>().ok()?;
+            Some(json!({"id": id, "app": p.next()?, "title": p.next()?}))
+        })
+        .collect()
+}
+
 /// A part of Quick Ask's context that may not have been asked for (`None`) or may have failed:
 /// what it gave, and why it did not.
 fn split<T>(part: Option<Result<T, String>>) -> (Option<T>, Option<String>) {
@@ -633,6 +646,12 @@ const LATER_MAX_MS: u64 = 90 * 24 * 3600 * 1000;
 const LATER_PER_CONVERSATION: usize = 10;
 const LATER_PER_BOT: usize = 50;
 const LATER_CHAIN: u32 = 3;
+/// A turn that a plan's limit stopped goes on by itself at most this often in a row, without the
+/// person writing in between; this long after the limit starts over, since clocks differ.
+const RESUME_CHAIN: u32 = 6;
+const RESUME_AFTER_MS: u64 = 60_000;
+/// What the windows show of the turn that goes on.
+const RESUME_NOTE: &str = "Goes on by itself after the plan's limit.";
 /// A routine started by another bot's turn can start no further such routine beyond this
 /// depth, and starts at most this often in an hour.
 const AFTER_DEPTH: u32 = 3;
@@ -1081,6 +1100,9 @@ pub fn check_instructions(text: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// The most characters of the note about the person: every bot is sent it with every turn.
+const ABOUT_YOU: usize = 4000;
+
 // shortcut: an avatar is a few characters (an emoji or initials), not a picture; add images when asked.
 pub fn check_avatar(avatar: &str) -> Result<(), &'static str> {
     if avatar.chars().count() > 8 || avatar.chars().any(char::is_control) {
@@ -1344,6 +1366,8 @@ struct Client {
     hello: bool,
     /// A page on a paired device (its `hello` came through the network page, which marks it).
     device: bool,
+    /// The command line or a plugin (its `hello` says so): it shows the person no notice.
+    tool: bool,
     /// The project whose surfaces this window shows, and the one it has open (`watch_surfaces`).
     watching: Option<(String, Option<String>)>,
     /// Files this window is sending, by upload id; they go with the window.
@@ -1644,6 +1668,13 @@ struct RunRef {
     run: String,
 }
 
+/// What the end of a turn says of the limit of the person's plan that stopped it.
+struct PlanStop {
+    /// Unix seconds, if the provider said when the limit starts over.
+    resets_at: Option<u64>,
+    mode: TurnMode,
+}
+
 struct Running {
     generation: u64,
     child: Child,
@@ -1695,6 +1726,9 @@ struct Running {
     /// Set when the engine's model request was refused for the bot's token limit, with the
     /// reason: the turn then ends as `limit`, not as an error.
     limited: Option<String>,
+    /// The engine said that the limit of the person's own plan refused the running turn, and
+    /// when that limit starts over (Unix seconds) if it is known.
+    plan_stopped: Option<Option<u64>>,
     /// Set when the bot explicitly exited a proactive run via `nothing_to_report`.
     silent: Option<String>,
     /// Secret-scrubbed structured output emitted via `final_output` during the running turn.
@@ -1775,6 +1809,8 @@ struct Running {
     bridge_rows: Vec<(String, serde_json::Map<String, Value>)>,
     /// Model id last resolved for an answered `token` request or fallback in this turn.
     last_model: Option<String>,
+    /// What the server last named to the engine charges.
+    billing: Billing,
     /// Attribution source for the in-flight `token` request (`chat`, `routine:<id>`,
     /// `channel:<kind>`, `compact`, or `check`).
     last_token_source: Option<String>,
@@ -2285,6 +2321,10 @@ pub struct Core {
     next_ephemeral_due: u64,
     /// Earliest `next_retry_ms` of any non-inflight `delivery_outbox` row; 0 forces a recheck.
     outbox_due: u64,
+    /// When the notices that wait for quiet hours to end are looked at again.
+    held_due: u64,
+    /// Until then notices wait for a window to open, after the service's start.
+    alone_until: u64,
     /// What the last look through the notes vault found that keeps it from being held.
     vault_scan: Option<String>,
 }
@@ -2435,6 +2475,8 @@ impl Core {
             later_due: 0,
             next_ephemeral_due: 0,
             outbox_due: 0,
+            held_due: 0,
+            alone_until: now_ms() + TICK.as_millis() as u64,
             vault_scan: None,
         };
         core.protect_vault();
@@ -2496,6 +2538,7 @@ impl Core {
         // A server from the environment may have changed since the last run.
         self.follow_provider(false);
         self.look_at_sleep_settings();
+        self.tell_of_lost_runs();
         // Sweep expired off-the-record conversations once on startup before draining queues.
         let _ = self.sweep_expired_ephemeral();
         let mut bots = self.store.queued_bots().unwrap_or_default();
@@ -2514,6 +2557,7 @@ impl Core {
             }
             let routines = self.run_due_routines();
             self.run_waiting();
+            self.tell_held();
             let wait = routines
                 .min(self.keep_awake())
                 .min(self.run_due_later())
@@ -2547,6 +2591,7 @@ impl Core {
                         handle,
                         hello: false,
                         device: false,
+                        tool: false,
                         watching: None,
                         uploads: HashMap::new(),
                     },
@@ -3790,7 +3835,9 @@ impl Core {
                 if let Some(c) = self.clients.get_mut(&client) {
                     c.hello = true;
                     c.device = f.get("device") == Some(&Value::Bool(true));
+                    c.tool = f.get("tool") == Some(&Value::Bool(true));
                 }
+                self.held_due = 0;
                 // What no window has shown, or nobody has put away, is told to this one.
                 if let Some(frame) = self.models_reset_frame().map_err(internal)? {
                     self.send_frame(client, &frame);
@@ -4396,8 +4443,7 @@ impl Core {
                     .store
                     .usage(&bot, &today, &today, None)
                     .map_err(internal)?;
-                let today_cents = tokens::spend_cents(today_tokens);
-                let exceeded = tokens::spend_reached(&limit, today_tokens).is_some();
+                let spent = self.spent_today(&bot).map_err(internal)?;
                 let mut data = json!({
                     "today": tally(&today, &today, None)?,
                     "month": tally(&first, &today, None)?,
@@ -4407,10 +4453,11 @@ impl Core {
                         "stops": if limit.everything { "everything" } else { "unattended" },
                     },
                     "spend": {
-                        "todayCents": today_cents,
+                        "todayCents": tokens::cents(spent.micros),
+                        "unpriced": spent.unpriced,
                         "dailyCapCents": limit.daily_spend_cents,
                         "defaultCapCents": tokens::DEFAULT_DAILY_SPEND_CENTS,
-                        "exceeded": exceeded,
+                        "exceeded": tokens::spend_reached(&limit, spent.micros).is_some(),
                     },
                 });
                 if let Some(handover) = limit.handover {
@@ -4608,6 +4655,25 @@ impl Core {
                 let conversation = f.get("conversation").and_then(Value::as_str);
                 let later = self.store.later(&bot, conversation).map_err(internal)?;
                 Ok(Some(json!({"later": later})))
+            }
+            "continue_later" => {
+                let bot = self.bot_of(f)?;
+                str_field(f, "conversation")?;
+                let conversation = self.conversation_of(f, &bot)?;
+                let mode = match f.get("mode") {
+                    None | Some(Value::Null) => TurnMode::Act,
+                    Some(mode) => (mode.as_str().and_then(TurnMode::parse))
+                        .ok_or_else(|| bad("`mode` must be `act` or `plan`"))?,
+                };
+                self.refuse_plan(&bot, mode)?;
+                let now = now_ms();
+                let due = (f.get("atMs").and_then(Value::as_u64))
+                    .ok_or_else(|| bad("`atMs` must be a time in milliseconds"))?;
+                if due < now + LATER_MIN_MS || due > now + LATER_MAX_MS {
+                    return Err(bad("`atMs` must be from 1 minute to 90 days from now"));
+                }
+                self.resume_at(&bot, &conversation, due, mode, 1)?;
+                Ok(Some(json!({})))
             }
             "cancel_later" => {
                 let bot = self.bot_of(f)?;
@@ -5960,6 +6026,30 @@ impl Core {
                 self.broadcast(&json!({"type": "shortcuts_folder_changed"}));
                 Ok(Some(json!({"shortcutsFolder": folder})))
             }
+            "get_about_you" => {
+                let text = self.store.about_you().map_err(internal)?;
+                Ok(Some(json!({"text": text})))
+            }
+            "set_about_you" => {
+                let text = f["text"].as_str().ok_or_else(|| bad("`text` is missing"))?;
+                let text = text.trim();
+                if text.chars().count() > ABOUT_YOU {
+                    return Err(bad(format!("`text` may be at most {ABOUT_YOU} characters")));
+                }
+                self.store.set_about_you(text).map_err(internal)?;
+                // Every running bot follows it from its next turn, as it does its own instructions.
+                let running: Vec<String> = self.engines.keys().cloned().collect();
+                for bot in running {
+                    let text = self.instructions_of(&bot).map_err(internal)?;
+                    if let Err((_, e)) =
+                        self.send_op(&bot, Op::Instructions { text }, Waiter::Quiet)
+                    {
+                        log!("bot {bot}: the note about the person not sent: {e}");
+                    }
+                }
+                self.broadcast(&json!({"type": "about_you_changed"}));
+                Ok(Some(json!({"text": text})))
+            }
             "get_quick_ask" => Ok(Some(json!(self.store.quick_ask().map_err(internal)?))),
             "set_quick_ask" => {
                 let mut quick = self.store.quick_ask().map_err(internal)?;
@@ -6012,18 +6102,7 @@ impl Core {
                     let part = |on: bool, call| on.then(|| helper.text(call));
                     let quote = part(quick.selection, proto::desktop::Call::Selection);
                     let windows = part(quick.screenshot, proto::desktop::Call::Windows);
-                    let windows = windows.map(|r| {
-                        r.map(|lines| {
-                            lines
-                                .lines()
-                                .filter_map(|line| {
-                                    let mut p = line.splitn(3, '\t');
-                                    let id = p.next()?.parse::<u32>().ok()?;
-                                    Some(json!({"id": id, "app": p.next()?, "title": p.next()?}))
-                                })
-                                .collect::<Vec<_>>()
-                        })
-                    });
+                    let windows = windows.map(|r| r.map(|lines| windows_of(&lines)));
                     let (quote, quote_error) = split(quote.map(|r| r.map(|q| q.trim().to_owned())));
                     let (windows, windows_error) = split(windows);
                     Ok(json!({
@@ -6035,9 +6114,22 @@ impl Core {
                 });
                 Ok(None)
             }
-            "quick_shot" => {
+            // The person asks for the list and for one picture from the message box: the press is
+            // the permission, so Quick Ask's switch is not looked at.
+            "list_windows" => {
+                let helper = self.desktop.clone();
+                self.reply_later(client, id, "list_windows", move || {
+                    let lines = helper
+                        .text(proto::desktop::Call::Windows)
+                        .map_err(|e| ("helper_failed", e))?;
+                    Ok(json!({"windows": windows_of(&lines)}))
+                });
+                Ok(None)
+            }
+            "quick_shot" | "take_picture" => {
                 let bot = self.bot_of(f)?;
-                if !self.store.quick_ask().map_err(internal)?.screenshot {
+                let quick = command == "quick_shot";
+                if quick && !self.store.quick_ask().map_err(internal)?.screenshot {
                     return Err(bad("Attach a screenshot is off in Settings"));
                 }
                 let window = match f.get("window") {
@@ -6049,7 +6141,8 @@ impl Core {
                     ),
                 };
                 let (helper, full_path) = (self.desktop.clone(), self.full_attachment_paths(&bot));
-                self.reply_later(client, id, "quick_shot", move || {
+                let command = if quick { "quick_shot" } else { "take_picture" };
+                self.reply_later(client, id, command, move || {
                     helper
                         .picture(&bot, proto::desktop::Call::Screen { window }, full_path)
                         .map(|path| json!({"path": path}))
@@ -7920,6 +8013,7 @@ impl Core {
                 self.store
                     .set_notification_policy(&policy)
                     .map_err(internal)?;
+                self.held_due = 0;
                 self.broadcast(&json!({"type": "notifications_changed"}));
                 Ok(Some(json!(policy)))
             }
@@ -9307,6 +9401,7 @@ impl Core {
                 routine_webhook: false,
                 cut_read: Arc::default(),
                 limited: None,
+                plan_stopped: None,
                 silent: None,
                 structured_output: None,
                 checking: None,
@@ -9338,6 +9433,7 @@ impl Core {
                 pending_untrusted_turn: false,
                 bridge_rows: Vec::new(),
                 last_model: None,
+                billing: Billing::default(),
                 last_token_source: None,
                 risk_approvals: VecDeque::new(),
             },
@@ -10065,8 +10161,20 @@ impl Core {
         self.start_server(id, spec, home, folder, failures);
     }
 
-    /// What the engine of `bot` is told to follow: its own instructions, then its project's.
+    /// What the engine of `bot` is told: its instructions, then what the person says of themselves.
     fn instructions_of(&self, bot: &str) -> rusqlite::Result<String> {
+        let told = self.own_instructions_of(bot)?;
+        let about = self.store.about_you()?;
+        Ok(match (told.trim(), about.as_str()) {
+            (_, "") => told,
+            (told, about) => format!(
+                "{told}\n\nAbout the user, in their own words, for all their bots. Use it where it helps, and do not repeat it back or tell it to anyone else:\n{about}"
+            ),
+        })
+    }
+
+    /// What `bot` is to follow: its own instructions, then its project's.
+    fn own_instructions_of(&self, bot: &str) -> rusqlite::Result<String> {
         let own = self.store.profile(bot)?.instructions;
         Ok(match self.project_of(bot)? {
             Some(p) if !p.instructions.trim().is_empty() => format!(
@@ -11038,9 +11146,10 @@ impl Core {
             .collect();
         let spend: Vec<Value> = (self.store.spend_since(day_start_ms).map_err(internal)?)
             .into_iter()
-            .map(|(bot, used)| {
+            .map(|(bot, used, spent)| {
                 json!({"bot": bot, "input": used.input, "cached": used.cached,
-                    "output": used.output, "cents": tokens::spend_cents(used)})
+                    "output": used.output, "cents": tokens::cents(spent.micros),
+                    "unpriced": spent.unpriced})
             })
             .collect();
         let mut missed = self.store.misses().map_err(internal)?;
@@ -12587,16 +12696,29 @@ impl Core {
         if marked.chars().count() > channels::MAX_STATUS_SUMMARY_CHARS {
             out.push('…');
         }
-        let mut out = self.scrub_bot_secrets(bot, &out);
+        self.queue_for_chat(bot, routine_id, (kind, &chat), &out, reads_only);
+    }
+
+    /// Puts `text` in the durable `delivery_outbox` for a routine's chat, without the bot's
+    /// secrets and, with `plain`, without addresses.
+    fn queue_for_chat(
+        &mut self,
+        bot: &str,
+        routine_id: &str,
+        (kind, chat): (&'static str, &str),
+        text: &str,
+        plain: bool,
+    ) {
+        let mut out = self.scrub_bot_secrets(bot, text);
         if let Ok(Some(token)) = self.store.channel(bot, kind) {
             out = channels::scrub_token(out, &token);
         }
-        if reads_only {
+        if plain {
             out = channels::without_addresses(&out);
         }
         if let Err(e) = self
             .store
-            .enqueue_outbox(bot, routine_id, kind, &chat, &out, now_ms())
+            .enqueue_outbox(bot, routine_id, kind, chat, &out, now_ms())
         {
             log!("bot {bot}: delivery outbox not stored: {e}");
             return;
@@ -13925,11 +14047,14 @@ impl Core {
             return self.end_check(bot, "not_run", &why, "");
         }
         if let Some(hold) = self.holds.get_mut(bot) {
-            hold.stage = Stage::Asking { question };
+            hold.stage = Stage::Asking {
+                question: question.clone(),
+            };
         }
         self.put_check_state(mail, "asking");
         self.record(bot, &conversation, entry);
         self.broadcast(&json!({"type": "bots_changed"}));
+        self.push_question(bot, &conversation, &question, &title, false);
     }
 
     /// The person's answer to the card of a hand-off's command.
@@ -15297,9 +15422,7 @@ impl Core {
                 }
                 self.record(&bot, &conversation, entry);
                 self.broadcast(&json!({"type": "bots_changed"}));
-                self.maybe_notify_push(crate::notify::EventKind::Approval, || {
-                    crate::push::payload_for_question(&self.name_of(&bot), &title, false)
-                });
+                self.push_question(&bot, &conversation, &qid, &title, false);
                 if reply.turn().is_some() {
                     self.tell_chat_of_card(&bot, &title, false);
                 }
@@ -16125,9 +16248,7 @@ impl Core {
         }
         self.record(&bot, &conversation, entry);
         self.broadcast(&json!({"type": "bots_changed"}));
-        self.maybe_notify_push(crate::notify::EventKind::Approval, || {
-            crate::push::payload_for_question(&self.name_of(&bot), &why, true)
-        });
+        self.push_question(&bot, &conversation, &qid, &why, true);
         if reply.turn().is_some() {
             self.tell_chat_of_card(&bot, &why, true);
         }
@@ -18122,6 +18243,7 @@ impl Core {
             && let Some(r) = self.engines.get_mut(bot)
         {
             r.last_model = model.clone();
+            r.billing = Billing::Free;
         }
         let context = (self.plan_models.iter().flatten())
             .find(|(listed, _)| Some(listed) == model.as_ref())
@@ -18520,9 +18642,14 @@ impl Core {
             }
             return;
         }
-        if let Event::Usage { reported, tokens } = &ev {
+        if let Event::Usage {
+            reported,
+            model,
+            tokens,
+        } = &ev
+        {
             // Not for the transcript.
-            return self.count_usage(bot, *reported, *tokens);
+            return self.count_usage(bot, *reported, model.as_deref(), *tokens);
         }
         if let Event::AgentConfig {
             models,
@@ -18560,6 +18687,12 @@ impl Core {
         } = &ev
         {
             return self.on_plan_limit(bot, window, *percent, *resets_at);
+        }
+        if let Event::PlanStopped { resets_at } = &ev {
+            if let Some(r) = self.engines.get_mut(bot) {
+                r.plan_stopped = Some(*resets_at);
+            }
+            return;
         }
         if let Event::Token { request, .. } = &ev
             && let Some(why) = self
@@ -18650,9 +18783,10 @@ impl Core {
                         });
                         (Some(profile.url), key, model, None)
                     };
-                    if error.is_none()
+                    if let Some(url) = &url
                         && let Some(r) = self.engines.get_mut(bot)
                     {
+                        r.billing = Billing::of(url);
                         r.last_model = resolved_model;
                     }
                     let op = Op::Token {
@@ -18749,6 +18883,7 @@ impl Core {
                 && let Some(r) = self.engines.get_mut(bot)
             {
                 r.last_model = active_model.clone();
+                r.billing = url.as_deref().map(Billing::of).unwrap_or_default();
             }
             let context = (self.server_models.iter().flatten())
                 .find(|(listed, _)| Some(listed) == active_model.as_ref())
@@ -19029,6 +19164,16 @@ impl Core {
         {
             *reason = proto::TurnEnd::Limit;
         }
+        // Read before the turn's end forgets them.
+        let (stop, own) = match (&ev, self.engines.get_mut(bot)) {
+            (Event::TurnEnd { reason, .. }, Some(r)) => {
+                let mode = r.mode;
+                let stop = r.plan_stopped.take();
+                let stop = stop.filter(|_| *reason == proto::TurnEnd::Error);
+                (stop.map(|resets_at| PlanStop { resets_at, mode }), r.later)
+            }
+            _ => (None, None),
+        };
         // Before anything else of the turn's end: nothing it left open acts after it.
         if matches!(ev, Event::TurnEnd { .. }) {
             self.revoke_turn(bot, "the turn ended");
@@ -19197,6 +19342,7 @@ impl Core {
                 if r.busy {
                     r.untrusted_turn = std::mem::take(&mut r.pending_untrusted_turn);
                     r.limited = None;
+                    r.plan_stopped = None;
                     r.silent = None;
                     r.structured_output = None;
                     r.used = None;
@@ -19334,7 +19480,7 @@ impl Core {
                             ),
                         };
                         let output = structured.clone().filter(|_| outcome == RunOutcome::Done);
-                        self.end_run(bot, run, |ended| {
+                        self.end_run(bot, run, routine_webhook, |ended| {
                             ended.outcome = outcome;
                             ended.reason = why.map(str::to_owned);
                             ended.error = error;
@@ -19386,12 +19532,7 @@ impl Core {
                             };
                             let pre_scrubbed = if done {
                                 let scrubbed = self.scrub_outbound_for_bot(bot, &detail);
-                                self.maybe_notify_push(crate::notify::EventKind::Brief, || {
-                                    crate::push::payload_for_done(
-                                        &self.name_of(bot),
-                                        scrubbed.as_str(),
-                                    )
-                                });
+                                self.push_done(bot, scrubbed.as_str());
                                 Some(scrubbed)
                             } else {
                                 None
@@ -19408,9 +19549,7 @@ impl Core {
                     } else if done && silent.is_none() {
                         let summary = ended.as_ref().map(|(s, ..)| s.as_str()).unwrap_or("");
                         let scrubbed = self.scrub_outbound_for_bot(bot, summary);
-                        self.maybe_notify_push(crate::notify::EventKind::Brief, || {
-                            crate::push::payload_for_done(&self.name_of(bot), scrubbed.as_str())
-                        });
+                        self.push_done(bot, scrubbed.as_str());
                         self.deliver_routine_reply(
                             bot,
                             id,
@@ -19711,12 +19850,24 @@ impl Core {
         let Some(conversation) = self.engines.get(bot).map(|r| r.conversation.clone()) else {
             return;
         };
-        self.record(bot, &conversation, with_context(&ev));
-        if let Event::Question { title, secret, .. } = &ev {
+        let mut entry = with_context(&ev);
+        // A routine's run, and work for another bot, are not gone on with from the chat.
+        if let Some(stop) = stop.as_ref().filter(|_| own.is_some()) {
+            entry["planLimit"] = json!({"mode": stop.mode});
+            if let Some(at) = stop.resets_at {
+                entry["planLimit"]["resetsAt"] = json!(at);
+            }
+        }
+        self.record(bot, &conversation, entry);
+        if let Event::Question {
+            question,
+            title,
+            secret,
+            ..
+        } = &ev
+        {
             self.broadcast(&json!({"type": "bots_changed"}));
-            self.maybe_notify_push(crate::notify::EventKind::Approval, || {
-                crate::push::payload_for_question(&self.name_of(bot), title, secret.is_some())
-            });
+            self.push_question(bot, &conversation, question, title, secret.is_some());
         }
         // The bot has replied: the conversation is titled, if it has no title yet.
         if let Event::TurnEnd {
@@ -19754,6 +19905,9 @@ impl Core {
                 let steered = std::mem::take(&mut r.steered);
                 self.requeue(bot, &conversation, steered);
             }
+            if let Some(chain) = own {
+                self.settle_resume(bot, &conversation, *reason, stop, chain);
+            }
             if matches!(reason, proto::TurnEnd::Aborted)
                 && !cancel
                 && self.store.queue(bot).is_ok_and(|q| !q.is_empty())
@@ -19765,22 +19919,6 @@ impl Core {
             } else {
                 self.drain_queue(bot);
             }
-        }
-    }
-
-    /// Sends a Web Push notification only when the stored notification policy allows `kind` right now
-    /// (obeying `silent`, quiet hours, and temporary snooze).
-    fn maybe_notify_push(&self, kind: crate::notify::EventKind, payload: impl FnOnce() -> Value) {
-        let now = now_ms();
-        let policy = self.store.notification_policy().unwrap_or_default();
-        if crate::notify::should_notify(
-            &policy,
-            kind,
-            false,
-            crate::notify::local_minutes_now(now),
-            now,
-        ) {
-            self.lan.notify_push(payload());
         }
     }
 
@@ -21127,7 +21265,8 @@ impl Core {
                     )),
                 ),
                 Waiter::Routine { routine, .. } => {
-                    self.routine_failed(bot, &routine, "the engine stopped".into())
+                    let why = "the engine stopped".into();
+                    self.routine_failed(bot, &routine, why)
                 }
                 Waiter::Peer { caller, .. } => {
                     self.chat_routine_failed(bot, &caller, "the engine stopped");
@@ -21987,7 +22126,7 @@ impl Core {
         };
         let r = allowed.swap_remove(at);
         if self.is_paused(bot) {
-            self.skip_run(bot, r, "paused", None, None, None);
+            self.skip_run(bot, r, "paused", None, Some("chat"), None);
             return self.say_in_thread(
                 bot,
                 kind,
@@ -22010,7 +22149,15 @@ impl Core {
             chat: chat.to_owned(),
             reply_to,
         };
-        let start = Start::new(r, None, "chat", "chat message", data, Some(caller), reply);
+        let start = Start::new(
+            r,
+            Some("chat"),
+            "chat",
+            "chat message",
+            data,
+            Some(caller),
+            reply,
+        );
         self.start_routine(bot, start);
     }
 
@@ -22179,15 +22326,22 @@ impl Core {
     /// The run `at` ended with no turn: its prompt was refused, or its engine stopped.
     fn routine_failed(&mut self, bot: &str, at: &RunRef, error: String) {
         let paused = self.is_paused(bot);
-        self.end_run(bot, at, |run| {
+        self.end_run(bot, at, false, |run| {
             run.outcome = RunOutcome::Failed;
             run.reason = paused.then(|| ENDED_PAUSED.to_owned());
             run.error = Some(error);
         });
     }
 
-    /// Records the end of the run `at`, and only its first end: a run has one.
-    fn end_run(&mut self, bot: &str, at: &RunRef, end: impl FnOnce(&mut RoutineRun)) {
+    /// Records the end of the run `at`, and only its first end: a run has one. `chat_told`: as
+    /// for `tell_of_run`.
+    fn end_run(
+        &mut self,
+        bot: &str,
+        at: &RunRef,
+        chat_told: bool,
+        end: impl FnOnce(&mut RoutineRun),
+    ) {
         let mut run = match self.store.run(bot, &at.routine, &at.run) {
             Ok(Some(run)) if run.in_flight() => run,
             Ok(_) => return,
@@ -22200,6 +22354,7 @@ impl Core {
             log!("bot {bot}: routine {} not stored: {e}", at.routine);
         }
         self.broadcast(&json!({"type": "routines_changed", "bot": bot}));
+        self.tell_of_run(bot, &at.routine, &run, chat_told);
     }
 
     fn scrub_run(&self, bot: &str, run: &mut RoutineRun) {
@@ -22352,8 +22507,14 @@ impl Core {
     /// Counts one answered model request of `bot` into today, in the conversation its engine
     /// has open, into `token_events` attribution, and into the turn's total. Also emits the
     /// once-per-day 80% daily `Token limit` soft warning notice if crossed.
-    fn count_usage(&mut self, bot: &str, reported: bool, used: proto::Tokens) {
-        let (conversation, source, recorded_model) = {
+    fn count_usage(
+        &mut self,
+        bot: &str,
+        reported: bool,
+        answered: Option<&str>,
+        used: proto::Tokens,
+    ) {
+        let (conversation, source, recorded_model, billing) = {
             let Some(r) = self.engines.get_mut(bot) else {
                 return;
             };
@@ -22364,7 +22525,12 @@ impl Core {
                 .last_token_source
                 .take()
                 .unwrap_or_else(|| token_source_for(r, false));
-            (r.conversation.clone(), source, r.last_model.clone())
+            (
+                r.conversation.clone(),
+                source,
+                r.last_model.clone(),
+                r.billing,
+            )
         };
         let now = now_ms();
         let (day, _) = tokens::days(now, &TimeZone::system());
@@ -22382,12 +22548,19 @@ impl Core {
             }
             self.broadcast(&json!({"type": "mail_changed"}));
         }
-        if reported && (used.input > 0 || used.cached > 0 || used.output > 0) {
-            let model = recorded_model
+        // One the server said nothing of cost something all the same, unless nothing does there;
+        // with no model named, another server answered it.
+        let cost = match reported {
+            true => billing.cost(answered, used),
+            false => (matches!(billing, Billing::Free) && answered.is_some()).then_some(0),
+        };
+        if used.input > 0 || used.cached > 0 || used.output > 0 || cost.is_none() {
+            let model = (answered.map(str::to_owned))
+                .or(recorded_model)
                 .or_else(|| self.agent_model(bot))
                 .or_else(|| self.model_of(bot))
                 .unwrap_or_else(|| "unknown".to_owned());
-            if let Err(e) = self.store.add_token_event(bot, &source, &model, used, now) {
+            if let Err(e) = (self.store).add_token_event(bot, &source, &model, used, cost, now) {
                 log!("bot {bot}: token event not recorded: {e}");
             }
         }
@@ -22443,8 +22616,12 @@ impl Core {
         })
     }
 
-    /// Why `bot` may not make a model request now, if it used up its token limit or daily USD
-    /// spend cap. Daily spend cap hard-stops all turns once exceeded.
+    /// Whether `r` has a precheck that the bot's level for commands keeps from running.
+    fn precheck_refused(&self, bot: &str, r: &Routine) -> bool {
+        r.precheck.is_some()
+            && (self.store.level(bot, Kind::Run)).is_ok_and(|level| level == Level::Never)
+    }
+
     /// Whether a run of `r` at `at` would be held back, by any check made before a run starts
     /// but the precheck's own answer.
     fn routine_held(&self, bot: &str, r: &Routine, at: u64) -> bool {
@@ -22466,8 +22643,7 @@ impl Core {
                 !schedule::now_in_active_hours(r.schedule.as_ref(), hours, at)
             })
             || self.cooldown_remaining_ms(bot, r, at).is_some()
-            || r.precheck.is_some()
-                && (self.store.level(bot, Kind::Run)).is_ok_and(|level| level == Level::Never)
+            || self.precheck_refused(bot, r)
             || self.signed_out_seen.contains(bot);
         let seen = awake::Held {
             made_at: now,
@@ -22478,18 +22654,22 @@ impl Core {
         held
     }
 
-    /// Whether it is the daily spend limit that stops the bot.
+    /// What `bot`'s requests cost since midnight.
+    fn spent_today(&self, bot: &str) -> rusqlite::Result<store::Spent> {
+        let midnight = tokens::midnight(now_ms(), &TimeZone::system());
+        self.store.spent(bot, midnight)
+    }
+
+    /// Whether it is the spend limit that stops the bot.
     fn spend_stop(&self, bot: &str) -> bool {
-        let (today, _) = tokens::days(now_ms(), &TimeZone::system());
-        match (
-            self.store.token_limit(bot),
-            self.store.usage(bot, &today, &today, None),
-        ) {
-            (Ok(limit), Ok((used, _))) => tokens::spend_reached(&limit, used).is_some(),
+        match (self.store.token_limit(bot), self.spent_today(bot)) {
+            (Ok(limit), Ok(spent)) => tokens::spend_reached(&limit, spent.micros).is_some(),
             _ => false,
         }
     }
 
+    /// Why `bot` may not make a model request now, if it reached its spend limit or used up its
+    /// token limit, and that stops this work.
     fn token_stop(&self, bot: &str, unattended: bool) -> Option<String> {
         let limit = match self.store.token_limit(bot) {
             Ok(limit) => limit,
@@ -22498,28 +22678,31 @@ impl Core {
                 return None;
             }
         };
-        let (today, first) = tokens::days(now_ms(), &TimeZone::system());
-        let today_usage = match self.store.usage(bot, &today, &today, None) {
-            Ok((used, _)) => used,
-            Err(e) => {
-                log!("bot {bot}: tokens used not read: {e}");
-                return None;
-            }
-        };
-        if let Some(why) = tokens::spend_reached(&limit, today_usage) {
-            return Some(why);
-        }
-        if (limit.day.is_none() && limit.month.is_none()) || !(unattended || limit.everything) {
+        if !(unattended || limit.everything) {
             return None;
         }
-        let month_total = match self.store.usage(bot, &first, &today, None) {
+        if limit.daily_spend_cents.is_some() {
+            match self.spent_today(bot) {
+                Ok(spent) => {
+                    if let Some(why) = tokens::spend_reached(&limit, spent.micros) {
+                        return Some(why);
+                    }
+                }
+                Err(e) => log!("bot {bot}: what it cost not read: {e}"),
+            }
+        }
+        if limit.day.is_none() && limit.month.is_none() {
+            return None;
+        }
+        let (today, first) = tokens::days(now_ms(), &TimeZone::system());
+        let used = |from: &str| match self.store.usage(bot, from, &today, None) {
             Ok((used, _)) => used.total(),
             Err(e) => {
                 log!("bot {bot}: tokens used not read: {e}");
                 0
             }
         };
-        tokens::reached(&limit, today_usage.total(), month_total)
+        tokens::reached(&limit, used(&today), used(&first))
     }
 
     /// Stores a routine whose `last_run` was just set, adds that run to its history (a skip that
@@ -22535,6 +22718,10 @@ impl Core {
             log!("bot {bot}: routine {id} not stored: {e}");
         }
         self.broadcast(&json!({"type": "routines_changed", "bot": bot}));
+        // One that failed before it was sent.
+        if let (Some(id), Some(run)) = (&scrubbed.id, &scrubbed.last_run) {
+            self.tell_of_run(bot, id, run, false);
+        }
     }
 
     /// The model's name of the tool a watch calls, if the bot may call it with nobody to ask: it has
@@ -23283,6 +23470,59 @@ impl Core {
         Ok(true)
     }
 
+    /// A turn in the bot's own chat ended, `chain` turns after the person wrote. One that a
+    /// plan's limit stopped goes on by itself once that limit starts over, if it is known when;
+    /// one that came through leaves nothing to go on with.
+    fn settle_resume(
+        &mut self,
+        bot: &str,
+        conversation: &str,
+        reason: proto::TurnEnd,
+        stop: Option<PlanStop>,
+        chain: u32,
+    ) {
+        if matches!(reason, proto::TurnEnd::Done | proto::TurnEnd::Aborted) {
+            match self.store.drop_resume(conversation) {
+                Ok(true) => self.broadcast(
+                    &json!({"type": "later_changed", "bot": bot, "conversation": conversation}),
+                ),
+                Ok(false) => {}
+                Err(e) => log!("bot {bot}: the turn that would go on not removed: {e}"),
+            }
+        }
+        let Some((PlanStop { resets_at, mode }, true)) = stop.map(|s| (s, chain < RESUME_CHAIN))
+        else {
+            return;
+        };
+        let Some(resets_at) = resets_at else { return };
+        let now = now_ms();
+        let due = (resets_at.saturating_mul(1000).max(now)).saturating_add(RESUME_AFTER_MS);
+        if due > now + LATER_MAX_MS {
+            return;
+        }
+        if let Err((_, e)) = self.resume_at(bot, conversation, due, mode, chain + 1) {
+            log!("bot {bot}: the stopped turn does not go on by itself: {e}");
+        }
+    }
+
+    /// What a plan's limit stopped in `conversation` goes on at `due`, and no earlier or later
+    /// than that: it takes the place of the turn that waited there for the same.
+    fn resume_at(
+        &mut self,
+        bot: &str,
+        conversation: &str,
+        due: u64,
+        mode: TurnMode,
+        chain: u32,
+    ) -> Result<(), Refusal> {
+        self.store
+            .set_resume(bot, conversation, due, RESUME_NOTE, chain, mode.as_str())
+            .map_err(internal)?;
+        self.later_due = self.later_due.min(due);
+        self.broadcast(&json!({"type": "later_changed", "bot": bot, "conversation": conversation}));
+        Ok(())
+    }
+
     /// The engine called `check_back`: answers it, with the later turn stored or why not.
     fn on_check_back(&mut self, bot: &str, request: String, args: &serde_json::Map<String, Value>) {
         let later = match self.read_only_turn(bot).filter(|_| self.reads_only(bot)) {
@@ -23527,8 +23767,13 @@ impl Core {
         let (id, chain) = (row.id, row.chain);
         let prompt = Outgoing {
             nonce,
-            text: later_text(&row.note),
-            mode: TurnMode::Act,
+            text: match row.resume {
+                Some(_) => RESUME_TEXT.to_owned(),
+                None => later_text(&row.note),
+            },
+            mode: (row.resume.as_deref())
+                .and_then(TurnMode::parse)
+                .unwrap_or_default(),
         };
         let sent = self.send_prompt_to(bot, Some(&row.conversation), prompt, |prompt| {
             Waiter::Later { id, chain, prompt }
@@ -24226,6 +24471,10 @@ fn retry_text(sender: &str, command: &str, how: &str, output: &str) -> String {
         output.trim()
     )
 }
+
+/// The prompt of a turn that goes on after a plan's limit. What came before it is in the
+/// conversation, the messages the limit kept from being answered too.
+const RESUME_TEXT: &str = "[Bate: the limit of the person's plan stopped your last turn in this conversation before it was over, and it has started over since. The person did not write this message.]\nLook first at what you have already done here, and do not do it a second time. Then finish what the person asked for and did not get.";
 
 /// A later turn's prompt: the note, marked as the bot's own.
 fn later_text(note: &str) -> String {

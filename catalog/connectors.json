@@ -1,6 +1,97 @@
 {
   "connectors": [
     {
+      "name": "github",
+      "description": "GitHub's own server, for your repositories, issues and pull requests. The bot can do what the token you paste may do.",
+      "author": "GitHub",
+      "home": "https://github.com/github/github-mcp-server/blob/main/docs/remote-server.md",
+      "transport": {
+        "type": "http",
+        "url": "https://api.githubcopilot.com/mcp/"
+      },
+      "token": {
+        "name": "GitHub personal access token",
+        "url": "https://github.com/settings/personal-access-tokens/new"
+      }
+    },
+    {
+      "name": "todoist",
+      "description": "Todoist's own server, for the tasks and projects of your Todoist account. You sign in with Todoist.",
+      "author": "Doist",
+      "home": "https://developer.todoist.com/api/v1/todoist-mcp.md",
+      "transport": {
+        "type": "http",
+        "url": "https://ai.todoist.net/mcp"
+      },
+      "oauth": true
+    },
+    {
+      "name": "atlassian",
+      "description": "Atlassian's own server, for Jira and Confluence. You sign in with Atlassian.",
+      "author": "Atlassian",
+      "home": "https://github.com/atlassian/atlassian-mcp-server",
+      "transport": {
+        "type": "http",
+        "url": "https://mcp.atlassian.com/v2/mcp"
+      },
+      "oauth": true
+    },
+    {
+      "name": "zapier",
+      "description": "Zapier's own server, for the apps you connected in Zapier. You choose there which actions it has, and sign in with Zapier.",
+      "author": "Zapier",
+      "home": "https://docs.zapier.com/mcp/overview/how-connections-work",
+      "transport": {
+        "type": "http",
+        "url": "https://mcp.zapier.com/api/v1/connect"
+      },
+      "oauth": true
+    },
+    {
+      "name": "linear",
+      "description": "Linear's own server, for the issues and projects of your Linear workspace. You sign in with Linear.",
+      "author": "Linear",
+      "home": "https://linear.app/docs/mcp",
+      "transport": {
+        "type": "http",
+        "url": "https://mcp.linear.app/mcp"
+      },
+      "oauth": true
+    },
+    {
+      "name": "notion",
+      "description": "Notion's own server, for the pages of your Notion workspace. You sign in with Notion.",
+      "author": "Notion",
+      "home": "https://developers.notion.com/guides/mcp/get-started-with-mcp",
+      "transport": {
+        "type": "http",
+        "url": "https://mcp.notion.com/mcp"
+      },
+      "oauth": true
+    },
+    {
+      "name": "sentry",
+      "description": "Sentry's own server, for the errors and performance problems of your Sentry account. You sign in with Sentry.",
+      "author": "Sentry",
+      "home": "https://docs.sentry.io/product/sentry-mcp/",
+      "transport": {
+        "type": "http",
+        "url": "https://mcp.sentry.dev/mcp"
+      },
+      "oauth": true
+    },
+    {
+      "name": "stripe",
+      "description": "Stripe's own server, for the objects of your Stripe account. You sign in with Stripe.",
+      "author": "Stripe",
+      "home": "https://docs.stripe.com/mcp",
+      "transport": {
+        "type": "http",
+        "url": "https://mcp.stripe.com"
+      },
+      "oauth": true
+    },
+    {
       "name": "fetch",
       "description": "Reads a web page and gives the bot its text.",
       "author": "Model Context Protocol",
@@ -73,50 +164,6 @@
       "fill": [
         "The repository's folder, as the last argument"
       ]
-    },
-    {
-      "name": "linear",
-      "description": "Linear's own server, for the issues and projects of your Linear workspace. You sign in with Linear.",
-      "author": "Linear",
-      "home": "https://linear.app/docs/mcp",
-      "transport": {
-        "type": "http",
-        "url": "https://mcp.linear.app/mcp"
-      },
-      "oauth": true
-    },
-    {
-      "name": "notion",
-      "description": "Notion's own server, for the pages of your Notion workspace. You sign in with Notion.",
-      "author": "Notion",
-      "home": "https://developers.notion.com/guides/mcp/get-started-with-mcp",
-      "transport": {
-        "type": "http",
-        "url": "https://mcp.notion.com/mcp"
-      },
-      "oauth": true
-    },
-    {
-      "name": "sentry",
-      "description": "Sentry's own server, for the errors and performance problems of your Sentry account. You sign in with Sentry.",
-      "author": "Sentry",
-      "home": "https://docs.sentry.io/product/sentry-mcp/",
-      "transport": {
-        "type": "http",
-        "url": "https://mcp.sentry.dev/mcp"
-      },
-      "oauth": true
-    },
-    {
-      "name": "stripe",
-      "description": "Stripe's own server, for the objects of your Stripe account. You sign in with Stripe.",
-      "author": "Stripe",
-      "home": "https://docs.stripe.com/mcp",
-      "transport": {
-        "type": "http",
-        "url": "https://mcp.stripe.com"
-      },
-      "oauth": true
     }
   ]
 }

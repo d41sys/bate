@@ -45,6 +45,14 @@ pub enum Glyph {
     PenLine,
     Mic,
     External,
+    ChevronLeft,
+    Cpu,
+    Bell,
+    Bolt,
+    Command,
+    Devices,
+    Info,
+    Panel,
 }
 
 const ALL: &[Glyph] = &[
@@ -84,6 +92,14 @@ const ALL: &[Glyph] = &[
     Glyph::PenLine,
     Glyph::Mic,
     Glyph::External,
+    Glyph::ChevronLeft,
+    Glyph::Cpu,
+    Glyph::Bell,
+    Glyph::Bolt,
+    Glyph::Command,
+    Glyph::Devices,
+    Glyph::Info,
+    Glyph::Panel,
 ];
 
 impl Glyph {
@@ -125,6 +141,14 @@ impl Glyph {
             Glyph::PenLine => "pen-line",
             Glyph::Mic => "mic",
             Glyph::External => "external-link",
+            Glyph::ChevronLeft => "chevron-left",
+            Glyph::Cpu => "cpu",
+            Glyph::Bell => "bell",
+            Glyph::Bolt => "bolt",
+            Glyph::Command => "command",
+            Glyph::Devices => "devices",
+            Glyph::Info => "info",
+            Glyph::Panel => "panel",
         }
     }
 
@@ -132,6 +156,10 @@ impl Glyph {
         // A stop is a filled square: the set's outline reads as a box to tick.
         if self == Glyph::Stop {
             return "<rect x=\"5.5\" y=\"5.5\" width=\"13\" height=\"13\" rx=\"2.5\" fill=\"#000\"/>";
+        }
+        // The set has no window with a panel at its right: drawn in the set's own line.
+        if self == Glyph::Panel {
+            return "<rect x=\"2.5\" y=\"3.5\" width=\"19\" height=\"17\" rx=\"4\"/><path d=\"M15 3.5v17\"/>";
         }
         let name = self.name();
         SOLAR_GLYPHS
@@ -229,7 +257,7 @@ mod tests {
     #[test]
     fn every_solar_linear_glyph_parses_at_stroke_1_8() {
         assert!((SOLAR_STROKE - 1.8).abs() < f32::EPSILON);
-        assert_eq!(ALL.len(), SOLAR_GLYPHS.len());
+        assert_eq!(ALL.len(), SOLAR_GLYPHS.len() + 1, "and the panel's own");
         for &g in ALL {
             let _ = g.drawn();
         }

@@ -383,6 +383,7 @@ mod tests {
                 id: 3,
                 reason: "aborted".to_owned(),
                 error: None,
+                plan_limit: None,
             },
         ];
         assert_eq!(extract(true, &ended_turn), None);
@@ -395,6 +396,7 @@ mod tests {
                 id: 3,
                 reason: "aborted".to_owned(),
                 error: None,
+                plan_limit: None,
             },
             user(4),
             call(5, "run", r#"{"command":"cargo test"}"#, false),

@@ -6,7 +6,6 @@
 //! window that nothing is sent to draws no frame.
 
 use crate::attach::MAX;
-use crate::attention;
 use crate::bridge::Bridge;
 use crate::chat::{self, Item, Shown};
 use crate::conversations::Conversation;
@@ -21,6 +20,7 @@ use crate::zone::Zone;
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
 use weft::{Act, DropEvent, DropPhase, FileChoice, KeyEvent, OpenOptions, Proxy, WindowId};
 use weft_md::Markdown;
 
@@ -54,8 +54,6 @@ pub const SHOWN_CHARS: usize = 20_000;
 pub enum Screen {
     /// The open bot's conversation.
     Chat,
-    /// The conversations that are not idle, in groups.
-    Activity,
     /// The app's Settings.
     Settings,
     /// The open bot's Settings.
@@ -93,7 +91,6 @@ impl Screen {
         match self {
             Screen::Chat => None,
             Screen::Today => Some("today:"),
-            Screen::Activity => Some("activity:"),
             Screen::Settings => Some("settings:"),
             Screen::BotSettings => Some("bot:"),
             Screen::Addons => Some("addons:"),
@@ -109,7 +106,7 @@ impl Screen {
         }
     }
 
-    /// A page of the open bot: its title's menu lists them.
+    /// The open bot's chat, alone or with one of the bot's pages in the panel beside it.
     pub fn of_bot(self) -> bool {
         matches!(
             self,
@@ -121,7 +118,24 @@ impl Screen {
         )
     }
 
-    /// A page of the open project: its title's menu lists them.
+    /// A page of a bot or a project that is shown in the panel beside the conversation.
+    pub fn in_panel(self) -> bool {
+        self != self.conversation()
+    }
+
+    /// What the sheet shows on this screen: the chat of a page of a bot, the Room of one of a
+    /// project, and any other screen itself.
+    pub fn conversation(self) -> Screen {
+        if self.of_bot() {
+            Screen::Chat
+        } else if self.of_project() {
+            Screen::Room
+        } else {
+            self
+        }
+    }
+
+    /// The open project's Room, alone or with one of the project's pages in the panel beside it.
     pub fn of_project(self) -> bool {
         matches!(
             self,
@@ -251,7 +265,6 @@ pub struct App {
     pub reading: Option<i64>,
     /// What is typed into the fields of the screens of settings and add-ons, and what is opened.
     pub forms: Forms,
-    pub activity: crate::activity::Page,
     pub settings: crate::settings::Page,
     pub bot_settings: crate::bot_settings::Page,
     pub addons: crate::addons::Page,
@@ -264,6 +277,8 @@ pub struct App {
     pub filmstrip: crate::filmstrip::Page,
     pub call_pictures: crate::call_pictures::Pictures,
     pub projects: crate::projects::Page,
+    /// The panel of a bot's or a project's pages.
+    pub side: crate::panel::Panel,
     /// The rooms of chosen bots, and the dialog that makes one.
     pub rooms: crate::rooms::Page,
     pub talk: crate::talk::Page,
@@ -295,19 +310,21 @@ pub struct App {
     /// When the talk key went down, on the clock of its events, while it is held.
     talk_down: Option<u64>,
     proxy: OnceCell<Proxy<App>>,
+    /// The way in to every window like this one, itself too.
+    windows: Arc<Mutex<Vec<Proxy<App>>>>,
 }
 
 /// The rule of `App::maybe_mark_seen`: `mark_seen` goes once per `(bot, conversation, revision)`,
 /// only while Bate is in front and the conversation is on screen. `open` is the open
 /// conversation with the state's revision; `last_sent` is what was last sent.
 pub fn should_mark_seen(
-    screen: Screen,
+    in_sight: bool,
     loaded: bool,
     frontmost: bool,
     open: Option<(&str, &str, u64)>,
     last_sent: Option<&(String, String, u64)>,
 ) -> bool {
-    if screen != Screen::Chat || !loaded || !frontmost {
+    if !in_sight || !loaded || !frontmost {
         return false;
     }
     let Some((bot, conversation, revision)) = open else {
@@ -389,7 +406,6 @@ impl App {
             acting: None,
             reading: None,
             forms: Forms::default(),
-            activity: Default::default(),
             settings: Default::default(),
             bot_settings: Default::default(),
             addons: Default::default(),
@@ -402,6 +418,7 @@ impl App {
             filmstrip: Default::default(),
             call_pictures: Default::default(),
             projects: Default::default(),
+            side: Default::default(),
             rooms: Default::default(),
             talk: Default::default(),
             later: Default::default(),
@@ -421,6 +438,7 @@ impl App {
             voice_ptt: crate::voice::VoiceController::default(),
             talk_down: None,
             proxy: OnceCell::new(),
+            windows: Arc::default(),
         };
         if let Some(bot) = want {
             app.open(bot);
@@ -444,6 +462,8 @@ impl App {
         } else if let Some(backend) = self.voice_ptt.backend() {
             app.voice_ptt.set_backend(backend);
         }
+        app.settings.look = self.settings.look;
+        app.windows = self.windows.clone();
         app
     }
 
@@ -476,6 +496,22 @@ impl App {
     /// through it. Set once, when the window is made ready.
     pub fn set_proxy(&self, proxy: Proxy<App>) {
         let _ = self.proxy.set(proxy);
+    }
+
+    /// This window hears from now on what [`App::tell_windows`] says.
+    pub fn join_windows(&self, proxy: Proxy<App>) {
+        self.windows
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(proxy);
+    }
+
+    /// Does `what` in every window that joined, each on its own turn.
+    pub fn tell_windows(&self, what: impl Fn(&mut App, &mut Act) + Clone + Send + 'static) {
+        let windows = self.windows.lock().unwrap_or_else(PoisonError::into_inner);
+        for window in windows.iter() {
+            window.send(what.clone());
+        }
     }
 
     /// The way in for other threads, once the window is made ready.
@@ -531,10 +567,9 @@ impl App {
         }
         crate::shell::follow_service(self);
         crate::shell::after_lines(self, act);
-        crate::activity::after_lines(self);
         crate::brief::after_lines(self);
         crate::study::after_lines(self);
-        crate::today::follow(self);
+        crate::today::after_lines(self);
         self.land();
         crate::settings::after_lines(self);
         crate::addons::after_lines(self);
@@ -550,6 +585,9 @@ impl App {
         crate::turn_files::follow(self);
         if self.screen == Screen::BotSettings {
             crate::bot_settings::sync(self);
+        }
+        if self.screen == Screen::ProjectSettings {
+            crate::project_settings::sync(self);
         }
         crate::changes::after(self);
         crate::filmstrip::after_lines(self);
@@ -580,7 +618,7 @@ impl App {
             self.save_soon();
         }
         // Mark the open conversation seen on focus/load and whenever new entries arrive while open.
-        if self.screen == Screen::Chat && self.state.loaded && !self.state.running {
+        if self.screen.of_bot() && self.state.loaded && !self.state.running {
             self.maybe_mark_seen();
         }
         // A conversation just read starts at its end, unless a hit of it waits to be shown.
@@ -763,10 +801,16 @@ impl App {
 
     /// The person opens `bot`.
     pub fn open(&mut self, bot: &str) {
-        let shown = self.leave_screen();
-        if shown == Screen::Chat && self.state.open.as_ref().is_some_and(|o| o.bot == bot) {
+        if self.screen.of_bot() && self.state.open.as_ref().is_some_and(|o| o.bot == bot) {
+            self.drawer = false;
+            self.routines.ask = None;
+            crate::panel::close(self);
+            if crate::panel::over_chat(self) {
+                crate::panel::uncover(self);
+            }
             return;
         }
+        self.leave_screen();
         if self.state.open.as_ref().is_some_and(|o| o.bot == bot) {
             // Back from another screen to the conversation that was open: it is still read.
             self.to_end = true;
@@ -785,8 +829,8 @@ impl App {
         self.was_loaded = false;
     }
 
-    /// The person opens `bot` from its row or by a key: the page of a bot that is in front
-    /// (Routines, Memory, Channels, Settings) stays in front, as `goBot` of the page does.
+    /// The person opens `bot` from its row or by a key: the page of a bot that is in the panel
+    /// (Routines, Memory, Channels, Settings) stays open, as the new bot's.
     pub fn open_keeping_page(&mut self, bot: &str) {
         self.drawer = false;
         let page = if self.screen.of_bot() {
@@ -806,7 +850,8 @@ impl App {
     /// The open bot is gone (deleted): no bot is open, and the sheet says so.
     pub fn close_bot(&mut self) {
         self.leave_box();
-        self.go(Screen::Chat);
+        self.leave_screen();
+        crate::pane::sync(self);
         self.state.close();
         self.forget_view();
         self.refold();
@@ -814,16 +859,22 @@ impl App {
     }
 
     /// The person opens `conversation` of `bot`: one of the open bot's in the sidebar, or one a
-    /// card of Activity names.
+    /// card of Today names. The panel beside the bot's chat stays open: its pages are the
+    /// bot's, not the conversation's.
     pub fn open_conversation(&mut self, bot: &str, conversation: &str) {
-        let shown = self.leave_screen();
+        let shown = self.screen;
+        if self.state.open.as_ref().is_some_and(|o| o.bot == bot) {
+            self.leave_for_chat();
+        } else {
+            self.leave_screen();
+        }
         let same = self
             .state
             .open
             .as_ref()
             .is_some_and(|o| o.bot == bot && o.conversation.as_deref() == Some(conversation));
         if same {
-            if shown != Screen::Chat {
+            if !shown.of_bot() {
                 self.to_end = true;
                 self.maybe_mark_seen();
             }
@@ -847,11 +898,6 @@ impl App {
         self.was_loaded = false;
     }
 
-    /// The person shows what needs them.
-    pub fn activity(&mut self) {
-        self.go(Screen::Activity);
-    }
-
     /// The person opens `project`: the page of a project that is shown, else its Room.
     pub fn open_project(&mut self, project: &str) {
         self.drawer = false;
@@ -873,24 +919,45 @@ impl App {
         (self.state.projects.iter().chain(&self.rooms.list)).find(|p| p.id == id)
     }
 
-    /// The person goes to another screen of the sheet. Leaving Settings, a bot's Settings or
-    /// Add-ons forgets what they asked for and what was typed in them; coming to one asks for what
-    /// it shows. Back to the chat, its scroller goes to its end.
+    /// The person goes to another screen of the sheet, or to another page of the panel beside the
+    /// chat. Leaving a screen forgets what it asked for and what was typed in it, and coming to one
+    /// asks for what it shows; what was typed in a page beside the chat is kept while the chat is
+    /// (`leave_page`). Back to the chat from another screen,
+    /// its scroller goes to its end.
     pub fn go(&mut self, to: Screen) {
         self.drawer = false;
         let needs_bot = matches!(
             to,
             Screen::BotSettings | Screen::Routines | Screen::Memory | Screen::Channels
         ) && self.state.open.is_none();
+        // A page that is asked for comes out from under the changes or a shown file.
+        if to.in_panel() && !needs_bot {
+            crate::panel::uncover(self);
+        }
         if self.screen == to || needs_bot || (to.of_project() && self.project.is_none()) {
             return;
         }
-        if self.screen == Screen::Chat {
-            self.flush_draft();
-        }
+        // Beside the chat or the Room it is a page that changes: what is there stays.
+        let beside =
+            (self.screen.of_bot() && to.of_bot()) || (self.screen.of_project() && to.of_project());
         self.close_popover();
-        self.leave_screen();
+        if to == Screen::Settings {
+            crate::settings::opened_from(self, self.screen);
+        }
+        if beside {
+            self.leave_page();
+        } else {
+            if self.screen.of_bot() {
+                self.flush_draft();
+            }
+            self.leave_screen();
+            if to.of_project() {
+                let requests = crate::room::enter(self);
+                self.send_all(requests);
+            }
+        }
         self.screen = to;
+        crate::panel::remember(self, to);
         let requests = match to {
             Screen::Settings => crate::settings::enter(self),
             Screen::BotSettings => crate::bot_settings::enter(self),
@@ -900,17 +967,16 @@ impl App {
             Screen::Routines => crate::routines::enter(self),
             Screen::Memory => crate::memory::enter(self),
             Screen::Channels => crate::channels::enter(self),
-            Screen::Room => crate::room::enter(self),
+            Screen::Room => Vec::new(),
             Screen::ProjectBots => crate::project_bots::enter(self),
             Screen::Surfaces => crate::surfaces::enter(self),
             Screen::ProjectMemory => crate::memory::enter(self),
             Screen::ProjectSettings => crate::project_settings::enter(self),
             Screen::Chat => {
-                self.to_end = true;
+                self.to_end |= !beside;
                 self.maybe_mark_seen();
                 Vec::new()
             }
-            Screen::Activity => crate::activity::enter(self),
             Screen::Today => crate::today::enter(self),
         };
         self.send_all(requests);
@@ -921,7 +987,31 @@ impl App {
     /// Returns the screen that was shown.
     fn leave_screen(&mut self) -> Screen {
         self.drawer = false;
-        let shown = std::mem::replace(&mut self.screen, Screen::Chat);
+        let shown = self.leave_page();
+        // What the panel kept is of the conversation that is left.
+        for page in [Screen::BotSettings, Screen::ProjectSettings] {
+            self.forget_asked(page);
+        }
+        if shown.of_project() {
+            self.forget_asked(Screen::Room);
+        }
+        self.screen = Screen::Chat;
+        shown
+    }
+
+    /// What the keys of `screen` asked for and what was typed under them is forgotten.
+    fn forget_asked(&mut self, screen: Screen) {
+        if let Some(prefix) = screen.prefix() {
+            self.state.unwatch(prefix);
+            self.forms.forget_prefix(prefix);
+        }
+    }
+
+    /// The page shown is left: in the panel, the conversation beside it is not, so what the Room
+    /// has is kept, and what was typed in a Settings page and not saved, but no secret. Returns the
+    /// screen that is shown.
+    fn leave_page(&mut self) -> Screen {
+        let shown = self.screen;
         // A routine's dialog over the conversation belongs to the bot that was open.
         self.routines.ask = None;
         if shown == Screen::Settings {
@@ -930,19 +1020,16 @@ impl App {
         } else if shown == Screen::BotSettings {
             crate::forms::wipe_string(&mut self.bot_settings.secret_value);
         }
-        if let Some(prefix) = shown.prefix() {
-            self.state.unwatch(prefix);
-            self.forms.forget_prefix(prefix);
+        match shown {
+            Screen::Room => {}
+            Screen::BotSettings => {
+                self.state.unwatch("bot:");
+                crate::bot_settings::shut(self);
+            }
+            Screen::ProjectSettings => self.state.unwatch("psettings:"),
+            _ => self.forget_asked(shown),
         }
         shown
-    }
-
-    /// How many conversations wait for the person: the sidebar's count.
-    pub fn needs(&self) -> usize {
-        self.state
-            .attention
-            .as_deref()
-            .map_or(0, attention::needs_count)
     }
 
     /// What the open conversation drew is no longer wanted: another is about to be shown.
@@ -974,16 +1061,27 @@ impl App {
 
     /// The person starts a new conversation with the open bot.
     pub fn new_conversation(&mut self) {
-        self.leave_screen();
+        self.leave_for_chat();
         let requests = self.state.new_conversation();
         self.start_anew(requests);
     }
 
     /// Starts a new temporary (ephemeral) off-the-record conversation with the open bot.
     pub fn new_ephemeral_conversation(&mut self) {
-        self.leave_screen();
+        self.leave_for_chat();
         let requests = self.state.new_ephemeral_conversation();
         self.start_anew(requests);
+    }
+
+    /// The chat of the open bot is to be in sight: any other screen is left, and the panel
+    /// beside the chat stays.
+    pub fn leave_for_chat(&mut self) {
+        if self.screen.of_bot() {
+            self.drawer = false;
+            crate::panel::make_way(self);
+        } else {
+            self.leave_screen();
+        }
     }
 
     /// `requests` ask for a new conversation. With none there is no connection: the open one stays.
@@ -1062,7 +1160,7 @@ impl App {
                 .map(|c| (o.bot.as_str(), c, self.state.revision))
         });
         if !should_mark_seen(
-            self.screen,
+            self.chat_in_sight(),
             self.state.loaded,
             self.shell.notifier.frontmost(),
             open,
@@ -1687,7 +1785,7 @@ impl App {
         };
         match ptt_decide(event, at_ms, &state) {
             Action::Start => {
-                if self.screen == Screen::Chat
+                if self.screen.of_bot()
                     && self.state.open.is_some()
                     && !crate::palette::covered(self)
                 {
@@ -1775,7 +1873,7 @@ impl App {
     }
 
     /// The secret of `question` is given: it goes in `answer_secret`, to the conversation it is of
-    /// (`place`: a card of Activity names its own), and is not kept here after that.
+    /// (`place`: a card of Today names its own), and is not kept here after that.
     pub fn save_secret(&mut self, question: &str, place: Option<(&str, &str)>) {
         let Some(typed) = self
             .secrets
@@ -1883,7 +1981,7 @@ impl App {
         self.send_all(requests);
     }
 
-    /// The person answers a question on a card of Activity, which may be of any conversation.
+    /// The person answers a question on a card of Today, which may be of any conversation.
     pub fn answer_in(&mut self, bot: &str, conversation: &str, question: &str, choice: &str) {
         let requests = self.state.answer_in(bot, conversation, question, choice);
         self.send_all(requests);
@@ -1896,8 +1994,9 @@ impl App {
     }
 
     /// Escape denies the question that waits (the first one, when it has a Deny), else stops a
-    /// bot that works. True when it did one of them. A list, the sheet and a pane over the
-    /// conversation are overlays: weft gives them the key first.
+    /// bot that works. True when it did one of them. A pane or the panel beside the conversation is
+    /// shut first. A list, the sheet and a pane over the conversation are overlays: weft gives them
+    /// the key first.
     pub fn escape(&mut self) -> bool {
         if crate::changes::escape(self) || crate::pane::escape(self) {
             return true;
@@ -1906,12 +2005,15 @@ impl App {
             crate::filmstrip::close(self);
             return true;
         }
-        if self.screen != Screen::Chat {
-            return false;
-        }
-        if self.voice_ptt.is_active() {
+        if self.screen.of_bot() && self.voice_ptt.is_active() {
             self.cancel_voice_ptt();
             return true;
+        }
+        if crate::panel::close(self) {
+            return true;
+        }
+        if self.screen != Screen::Chat {
+            return false;
         }
         if let Some(question) = self.state.questions.first()
             && question.options.iter().any(|o| o == "Deny")
@@ -1925,10 +2027,16 @@ impl App {
         working
     }
 
+    /// The open bot's chat is where the person can read it: on the sheet, with nothing over it.
+    pub fn chat_in_sight(&self) -> bool {
+        self.screen.of_bot() && !crate::panel::over_chat(self)
+    }
+
     /// ⌘Enter allows the question that waits once: a chord, so that a stray Enter cannot approve.
-    /// True when there was one to allow.
+    /// It allows only what is in sight. True when there was one to allow.
     pub fn approve(&mut self) -> bool {
-        if self.screen != Screen::Chat {
+        let asked = self.routines.ask.is_some() || self.rooms.dialog.is_some();
+        if !self.chat_in_sight() || asked || crate::palette::covered(self) {
             return false;
         }
         let Some(question) = self.state.questions.first() else {
@@ -2097,7 +2205,7 @@ pub fn picture_now() -> i64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{Screen, should_mark_seen};
+    use super::should_mark_seen;
 
     fn sent(bot: &str, conversation: &str, revision: u64) -> Option<(String, String, u64)> {
         Some((bot.to_owned(), conversation.to_owned(), revision))
@@ -2107,35 +2215,23 @@ mod tests {
     fn marks_seen_only_in_front_on_the_chat_once_per_revision() {
         let open = |revision| Some(("b1", "c1", revision));
         // In the background: nothing, whatever else holds.
-        assert!(!should_mark_seen(Screen::Chat, true, false, open(1), None));
+        assert!(!should_mark_seen(true, true, false, open(1), None));
         // Coming to the front: one send.
-        assert!(should_mark_seen(Screen::Chat, true, true, open(1), None));
+        assert!(should_mark_seen(true, true, true, open(1), None));
         // The same revision is not sent again, even after leaving and coming back.
         let last = sent("b1", "c1", 1);
-        assert!(!should_mark_seen(
-            Screen::Chat,
-            true,
-            true,
-            open(1),
-            last.as_ref()
-        ));
+        assert!(!should_mark_seen(true, true, true, open(1), last.as_ref()));
         // A new revision, or another conversation, is sent.
+        assert!(should_mark_seen(true, true, true, open(2), last.as_ref()));
         assert!(should_mark_seen(
-            Screen::Chat,
             true,
-            true,
-            open(2),
-            last.as_ref()
-        ));
-        assert!(should_mark_seen(
-            Screen::Chat,
             true,
             true,
             Some(("b1", "c2", 1)),
             last.as_ref()
         ));
         assert!(should_mark_seen(
-            Screen::Chat,
+            true,
             true,
             true,
             Some(("b2", "c1", 1)),
@@ -2146,8 +2242,8 @@ mod tests {
     #[test]
     fn marks_nothing_when_the_conversation_is_not_on_screen() {
         let open = Some(("b1", "c1", 1));
-        assert!(!should_mark_seen(Screen::Settings, true, true, open, None));
-        assert!(!should_mark_seen(Screen::Chat, false, true, open, None));
-        assert!(!should_mark_seen(Screen::Chat, true, true, None, None));
+        assert!(!should_mark_seen(false, true, true, open, None));
+        assert!(!should_mark_seen(true, false, true, open, None));
+        assert!(!should_mark_seen(true, true, true, None, None));
     }
 }

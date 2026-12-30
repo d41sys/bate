@@ -91,5 +91,5 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens, project: &Project) -> V {
                 .on_press(move |app: &mut App| projects::open_dialog(app, Some(&owned), "pbots:")),
         ),
     );
-    addons::page_body("pbots-page", THREAD_W, flow.col()).children(projects::dialog(app, cx, k))
+    crate::panel::page("pbots-page", flow.flush().col()).children(projects::dialog(app, cx, k))
 }

@@ -121,7 +121,7 @@ pub fn probe_socket(socket: &Path) -> Result<LiveStatus, String> {
         &mut reader,
         &mut buf,
         "1",
-        &json!({"id": "1", "type": "hello", "protocol": WINDOW_PROTOCOL}),
+        &json!({"id": "1", "type": "hello", "protocol": WINDOW_PROTOCOL, "tool": true}),
     )?;
 
     let bots_data = rpc(
@@ -487,7 +487,7 @@ fn ask_health(socket: &Path) -> Health {
         Ok(None) => return silent("socket closed before greeting".to_owned()),
         Err(e) => return silent(format!("no greeting: {e}")),
     }
-    let hello = json!({"id": "1", "type": "hello", "protocol": WINDOW_PROTOCOL});
+    let hello = json!({"id": "1", "type": "hello", "protocol": WINDOW_PROTOCOL, "tool": true});
     let health = json!({"id": "2", "type": "service_health"});
     let answer = rpc(&mut writer, &mut reader, &mut buf, "1", &hello)
         .and_then(|_| rpc(&mut writer, &mut reader, &mut buf, "2", &health));

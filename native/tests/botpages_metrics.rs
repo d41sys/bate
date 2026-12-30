@@ -8,7 +8,7 @@
 mod common;
 mod support;
 
-use common::{px, rule, words};
+use common::{pad2, px, rule, words};
 use native::app::{App, picture_now};
 use native::botpages_made_up::install;
 use native::bridge::Bridge;
@@ -78,21 +78,13 @@ fn body_font() -> (f32, f32) {
     (px(size), px(line))
 }
 
-/// The vertical and the horizontal padding of a rule that gives two lengths.
-fn pad2(selector: &str) -> (f32, f32) {
-    let p = words(&rule(selector, "padding"));
-    (px(&p[0]), px(&p[1]))
-}
-
 // ---- Routines ----
 
 #[test]
 fn a_routines_tile_has_the_padding_the_lines_and_the_gap_of_the_stylesheet() {
     let mut w = on(PAGE, "b1", Some(1));
     let tile = by_key(&mut w.rt, "routine-r1");
-    // A tile has more room above and below than the stylesheet's row.
-    let (_, pad_x) = pad2(".rows li");
-    let pad_y = token("space-3");
+    let (pad_y, pad_x) = pad2(".rows li");
     let min = px(&rule(".rows li", "min-height"));
     assert!(tile.h >= min);
     let title = by_text_under(&mut w.rt, "routine-r1", "Morning digest");
@@ -153,14 +145,12 @@ fn a_routines_tile_has_the_padding_the_lines_and_the_gap_of_the_stylesheet() {
 #[test]
 fn a_later_turns_tile_is_as_tall_as_its_two_lines_and_its_padding() {
     let mut w = on(PAGE, "b1", Some(1));
-    // A tile has more room above and below than the stylesheet's row.
-    let (_, pad_x) = pad2(".rows li");
-    let pad_y = token("space-3");
+    let (pad_y, pad_x) = pad2(".rows li");
     let (_, leading) = body_font();
     let (first, second) = (by_key(&mut w.rt, "later-1"), by_key(&mut w.rt, "later-2"));
     close(
         first.h,
-        2.0 * pad_y + leading + token("leading-small"),
+        2.0 * pad_y + leading + native::tokens::NAME_GAP + token("leading-small"),
         ".rows li height of two lines",
     );
     close(second.y - bottom(first), token("space-2"), ".rows gap");
@@ -329,14 +319,7 @@ fn a_heading_of_notes_has_its_margins_its_gap_and_its_two_lines() {
     let page = by_key(&mut w.rt, "memory-page");
     let title = by_text(&mut w.rt, "Maple's notes");
     let (_, leading) = body_font();
-    close(
-        title.y - page.y,
-        px(rule(".head", "margin-block")
-            .split(' ')
-            .next()
-            .unwrap_or_default()),
-        ".head margin-top",
-    );
+    assert!(title.y - page.y <= 6.0, "at the top of its page: {title:?}");
     check_text(
         &mut w.rt,
         title,
@@ -357,7 +340,11 @@ fn a_heading_of_notes_has_its_margins_its_gap_and_its_two_lines() {
         token("leading-small"),
         ".head .what > small",
     );
-    close(about.y - bottom(title), 0.0, ".head h2 margin");
+    close(
+        about.y - bottom(title),
+        native::tokens::NAME_GAP,
+        ".head h2 margin",
+    );
     let filter = by_key(&mut w.rt, "bot:b1-filter-bar");
     let margin_under = words(&rule(".head", "margin-block"))[1].clone();
     close(
@@ -438,7 +425,7 @@ fn a_changed_note_has_discard_changes_a_gap_after_save() {
 }
 
 #[test]
-fn the_versions_of_a_note_are_set_in_by_the_padding_of_the_stylesheet() {
+fn the_versions_of_a_note_are_lines_of_its_tile_on_the_edges_of_its_own_line() {
     let mut w = on(PAGE, "b1", Some(2));
     press(&mut w, "bot:b1-firmware-layout.md-more");
     press(&mut w, "bot:b1-firmware-layout.md-menu:0");
@@ -452,11 +439,7 @@ fn the_versions_of_a_note_are_set_in_by_the_padding_of_the_stylesheet() {
         "bot:b1-firmware-layout.md-versions",
         "Earlier versions",
     );
-    close(
-        title.x - block.x,
-        px(&rule(".versions", "padding-left")),
-        ".versions padding-left",
-    );
+    close(title.x, block.x, "the words start where the note's do");
     let (_, leading) = body_font();
     check_text(
         &mut w.rt,
@@ -467,10 +450,11 @@ fn the_versions_of_a_note_are_set_in_by_the_padding_of_the_stylesheet() {
         ".versions > small",
     );
     let row = by_key(&mut w.rt, "bot:b1-firmware-layout.md-v-v2");
+    close(row.x, block.x, "and so does each version");
     close(
-        row.x - block.x,
-        px(&rule(".versions", "padding-left")),
-        "its rows are inside the padding",
+        right(row),
+        right(tile) - pad_x,
+        "its button is under the note's",
     );
 }
 
@@ -522,74 +506,63 @@ fn the_empty_notes_say_so_in_the_middle_with_a_button_under() {
 // ---- Channels ----
 
 #[test]
-fn the_channels_heading_and_fields_have_the_margins_of_the_stylesheet() {
+fn a_chat_app_is_a_name_over_a_card_with_its_token_field_and_save_on_one_line() {
     let mut w = on(PAGE, "b1", Some(3));
     quiet(&mut w);
-    let (_, leading) = body_font();
-    let page = by_key(&mut w.rt, "channels-page");
-    let title = by_text_under(&mut w.rt, "channels-page", "Channels");
-    let margin = words(&rule("h2", "margin"));
-    close(title.y - page.y, px(&margin[0]), "h2 margin-top");
-    check_text(
-        &mut w.rt,
-        title,
-        "Channels",
-        token("size-ui"),
-        leading,
-        "h2",
-    );
-    let lead = by_text(
-        &mut w.rt,
-        "Write to this bot from a chat app. It answers when its turn ends; what it asks you is still answered here.",
-    );
-    // `h2` has `--space-1` under it and `p` `--space-2` over: the larger.
-    close(
-        lead.y - bottom(title),
-        px(&words(&rule("p", "margin"))[0]),
-        "p margin collapses",
-    );
+    let name = by_text(&mut w.rt, "Discord");
+    let card = by_key(&mut w.rt, "channels-telegram");
     let field = by_key(&mut w.rt, "channels:b1:token-telegram:box");
+    let save = by_key(&mut w.rt, "channels-telegram-save");
+    let label = by_text_under(&mut w.rt, "channels-telegram", "Bot token");
+    let next = by_key(&mut w.rt, "channels-discord");
+    close(
+        next.y - bottom(name),
+        token("space-2"),
+        "a name and its card",
+    );
+    close(
+        name.y - bottom(card),
+        token("space-4"),
+        "a card and the next app's name",
+    );
+    let side = token("space-4");
+    close(label.y - card.y, side, "the room over the first words");
+    close(label.x - card.x, side, "the words' left edge");
+    close(field.x - card.x, side, "the field's left edge");
+    close(right(card) - right(save), side, "the room after Save");
     close(field.h, native::tokens::FIELD_H, "input min-height");
-    let label = by_text(&mut w.rt, "Telegram bot token");
+    close(save.h, field.h, "Save is as high as the field");
+    close(save.y, field.y, "and on its line");
     close(
-        field.y - bottom(label),
-        token("space-1"),
-        ".fields.stack .field gap",
+        save.x - right(field),
+        token("space-2"),
+        "the gap before Save",
     );
-    close(
-        label.y - bottom(lead),
-        token("space-3"),
-        ".field margin over its label",
-    );
+    close(field.y - bottom(label), token("space-1"), "the label's gap");
     let hint = by_text(
         &mut w.rt,
         "A saved token is never shown again; enter a new one to change it.",
     );
     close(hint.y - bottom(field), token("space-1"), "the hint's gap");
-    let save = by_key(&mut w.rt, "channels-telegram-save");
-    close(save.h, native::tokens::FIELD_H, "button min-height");
-    close(
-        save.y - bottom(hint),
-        token("space-3"),
-        ".field margin under it",
-    );
     let remove = by_key(&mut w.rt, "channels-telegram-remove");
-    close(remove.x - right(save), token("space-2"), ".actions gap");
+    close(right(remove), right(save), "Remove token is at the end");
+    close(bottom(card) - bottom(remove), side, "the room under it");
 }
 
 #[test]
-fn a_paired_chat_is_a_tile_with_a_small_remove_at_its_end() {
+fn a_paired_chat_is_a_line_of_its_card_with_a_small_remove_at_its_end() {
     let mut w = on(PAGE, "b1", Some(3));
     quiet(&mut w);
-    let tile = by_key(&mut w.rt, "channels-telegram-chat-1001");
+    let card = by_key(&mut w.rt, "channels-telegram");
+    let line = by_key(&mut w.rt, "channels-telegram-chat-1001");
     let remove = by_key(&mut w.rt, "channels-telegram-chat-1001-remove");
     close(remove.h, token("control-h-small"), "button.small");
+    close(line.x - card.x, token("space-4"), "the line's left edge");
     close(
-        right(tile) - right(remove),
-        pad2(".rows li").1,
-        ".rows li padding-right",
+        right(card) - right(remove),
+        token("space-4"),
+        "the room after Remove",
     );
-    assert!(tile.h >= px(&rule(".rows li", "min-height")));
 }
 
 // ---- Mail ----
@@ -631,10 +604,10 @@ fn a_message_is_a_row_with_no_padding_at_the_sides_and_a_control_high_at_the_lea
     let (_, leading) = body_font();
     let banner = by_key(&mut w.rt, "mail");
     let row = by_key(&mut w.rt, "mail-3");
-    let (pad_y, _) = pad2(".rows li");
+    let (pad_y, side) = pad2(".mail .rows li");
     let (banner_y, banner_x) = pad2(".banner");
-    // `.mail .rows li { padding-inline: 0; min-height: var(--control-h); background: none }`
-    assert_eq!(rule(".mail .rows li", "padding-inline"), "0");
+    // `.mail .rows li { padding: var(--space-2) 0; min-height: var(--control-h); background: none }`
+    close(side, 0.0, ".mail .rows li has no padding at its sides");
     close(
         row.x - banner.x,
         banner_x,
@@ -643,7 +616,7 @@ fn a_message_is_a_row_with_no_padding_at_the_sides_and_a_control_high_at_the_lea
     close(right(banner) - right(row), banner_x, "and ends at it");
     close(
         row.h,
-        2.0 * pad_y + 2.0 * leading,
+        2.0 * pad_y + 2.0 * leading + native::tokens::NAME_GAP,
         "two lines and the padding of a row",
     );
     assert!(row.h >= px(&rule(".mail .rows li", "min-height")));

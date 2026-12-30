@@ -125,7 +125,7 @@ button.title:focus-visible, button.crumb:focus-visible { outline-offset: -2px; }
 /* ---- Lines that tell: a note, an error, nothing here yet ---- */
 .note { color: var(--fg-muted); }
 .error { color: var(--danger); }
-.banner { background: var(--bg-soft); border-radius: var(--radius-m); padding: var(--space-3) var(--space-4); }
+.banner { background: var(--bg-soft); border-radius: var(--radius-m); padding: var(--space-3); }
 .banner.error { background: var(--warn-soft); color: var(--warn); --fill: color-mix(in oklab, var(--fg) 8%, transparent); --fill-hover: color-mix(in oklab, var(--fg) 14%, transparent); }
 /* Messages with other bots: closed, with the count of the open ones; the rows are the list-row component. */
 .carried { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-1); max-width: 100%; padding: var(--space-2) var(--space-3); border-radius: var(--radius-m); background: var(--bg-soft); overflow-wrap: anywhere; }
@@ -135,7 +135,7 @@ button.title:focus-visible, button.crumb:focus-visible { outline-offset: -2px; }
 .mail { margin-bottom: var(--space-2); }
 .mail > summary { font-weight: var(--weight-strong); }
 .mail .rows { margin-bottom: 0; }
-.mail .rows li { min-height: var(--control-h); padding-inline: 0; background: none; }
+.mail .rows li { min-height: var(--control-h); padding: var(--space-2) 0; background: none; }
 /* On the banner's own fill a quiet badge has no pill to pad: its word ends where a button's edge would. */
 .mail .badge.quiet { padding-inline: 0; }
 /* The acceptance command of a hand-off: one line closed, the command and its output opened. */
@@ -151,7 +151,7 @@ button.title:focus-visible, button.crumb:focus-visible { outline-offset: -2px; }
 /* ---- Rows of a list, actions side by side, a card ---- */
 .rows { list-style: none; padding: 0; margin: var(--space-2) 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-1); }
 /* A row is a tile of its own: the gap between two says where one ends, so no line does. */
-.rows li { display: flex; gap: var(--space-3); align-items: center; flex-wrap: wrap; min-height: var(--row-h-l); padding: var(--space-2) var(--space-4); border-radius: var(--radius-m); background: var(--bg-soft); }
+.rows li { display: flex; gap: var(--space-3); align-items: center; flex-wrap: wrap; min-height: var(--row-h-l); padding: var(--space-4); border-radius: var(--radius-m); background: var(--bg-soft); }
 /* A label over a box and the buttons beside it (a path and its Choose button). */
 .field { margin: var(--space-3) 0; }
 .field > label { margin: 0 0 var(--space-1); }
@@ -168,14 +168,15 @@ button.title:focus-visible, button.crumb:focus-visible { outline-offset: -2px; }
 /* ---- Settings: a group is a quiet heading over plain rows on the page, with no well. A row has its title and one small line on the left and its control at the end ---- */
 .group { margin-block: var(--space-5) 0; }
 .group > h2 { margin: 0 0 var(--space-1); }
-.group-rows .rows li { padding-inline: 0; background: none; }
+.group-rows .rows li { padding: var(--space-2) 0; background: none; }
 .group-rows > p { margin: 0; padding: var(--space-2) 0; }
 .group-rows > .note { font-size: var(--size-small); line-height: var(--leading-small); }
 .group-rows .actions { padding: var(--space-2) 0; }
 .group + .actions { margin-top: var(--space-4); }
 /* A name and the small lines under it, in a row of settings or of a list. */
 .what > small { display: block; line-height: var(--leading-small); }
-.setting { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0 var(--space-4); min-height: var(--row-h); padding: var(--space-1) 0; }
+.what > :not(small) + small { margin-top: var(--space-1); }
+.setting { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0 var(--space-4); min-height: var(--row-h); padding: var(--space-2) 0; }
 .setting .what { min-width: 0; overflow-wrap: anywhere; }
 .setting > .error { grid-column: 1 / -1; margin: 0; padding-bottom: var(--space-1); }
 .control { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-2); min-width: 0; }
@@ -226,7 +227,7 @@ main > header:has(+ .settings) { max-width: calc(var(--thread-w) + var(--nav-w) 
 .rows li > .what { flex: 1 1 calc(var(--popover-w) / 2); min-width: 0; overflow-wrap: anywhere; }
 .rows li > .what > small { display: block; }
 .rows li > details > summary { font-size: var(--size-small); color: var(--fg-muted); }
-.rows li > .actions { margin-left: auto; }
+.rows li > .actions { margin-left: auto; align-self: flex-start; }
 /* The word beside a switch ("On", "Off") has one width, so the buttons before it stay in line from row to row. */
 .rows li .actions label:has(> input[role=switch]) { min-width: calc(var(--switch-w) + var(--space-2) + 3ch); }
 .rows li > .rows { flex: 1 0 100%; margin: 0; }
@@ -272,7 +273,7 @@ main > .first-run { margin: auto; max-width: calc(var(--thread-w) / 2); padding:
 /* A character nobody can see, drawn as its code point so that it can be seen. */
 .hidden-char { font-family: var(--font-mono); font-size: var(--size-small); font-weight: var(--weight-strong); background: var(--warn-soft); color: var(--warn); border-radius: var(--radius-s); padding: 0 var(--space-1); white-space: nowrap; }
 /* Deny sits apart from the two that allow. */
-.question .actions { margin-top: var(--space-2); }
+.question > pre, .question .actions { margin-top: var(--space-3); }
 .question .actions .danger { margin-left: auto; }
 .question .actions button { max-width: 100%; }
 .question button code { background: none; padding: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; }

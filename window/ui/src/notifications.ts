@@ -32,5 +32,5 @@ export function isSnoozed(snoozeUntilMs: number, now: number): boolean {
 export function snoozeSummary(snoozeUntilMs: number, now: number): string {
   return isSnoozed(snoozeUntilMs, now)
     ? `Snoozed until ${dayTime(snoozeUntilMs, now)}.`
-    : "Pause all notifications for a while.";
+    : "Hold all notifications for a while. What still waits is told after.";
 }

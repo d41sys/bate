@@ -1,6 +1,6 @@
 //! The helpers a turn has at work (sub-agents: `agent`, and the workers of `fan_out`), a line
 //! each: what it was given, what it is doing now, and the button that stops it alone. The strip
-//! over the message box and the cards of Activity draw the same lines.
+//! over the message box and the cards of Today draw the same lines.
 
 use crate::app::App;
 use crate::attention::{AttentionItem, Helper};

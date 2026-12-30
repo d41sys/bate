@@ -1,6 +1,7 @@
 //! What the sidebar lists and where the keyboard goes in it (`nav.ts`).
 
 use crate::state::{Bot, Project};
+use proto::fold::fold;
 use serde_json::Value;
 
 /// The sidebar's two lists, both in the bots' order: each project with its bots (by index into
@@ -246,7 +247,6 @@ pub enum Do {
     },
     /// A page of Add-ons, by its name.
     Addons(&'static str),
-    Activity,
     AppSettings,
     /// A section of the app's Settings, by its id.
     Section(&'static str),
@@ -419,7 +419,6 @@ pub fn choices(bots: &[Bot], projects: &[Project], front: Front<'_>) -> Vec<Choi
         ));
     }
     all.push(Choice::new("Pages", "Today", Do::Today));
-    all.push(Choice::new("Pages", "Activity", Do::Activity));
     all.push(Choice::new("Pages", "App settings", Do::AppSettings).keys("⌘,"));
     all.push(Choice::new(
         "Pages",
@@ -431,6 +430,7 @@ pub fn choices(bots: &[Bot], projects: &[Project], front: Front<'_>) -> Vec<Choi
         "Claude API key",
         Do::Section("claude"),
     ));
+    all.push(Choice::new("Pages", "About you", Do::Section("about")));
     all.push(Choice::new("Pages", "Devices", Do::Section("devices")));
     all.push(Choice::new("Pages", "Updates", Do::Section("updates")));
     all
@@ -491,11 +491,11 @@ pub fn hit_choice(hit: &Hit, bots: &[Bot], when: &str) -> Choice {
 /// The lines the palette lists. Until something is typed: the lines picked before (or, with none,
 /// the commands). Then everything whose label has the words in it, and the `hits`.
 pub fn shown(choices: &[Choice], recent: &[String], query: &str, hits: Vec<Choice>) -> Vec<Choice> {
-    let words = query.trim().to_lowercase();
+    let words = fold(query.trim());
     if !words.is_empty() {
         return choices
             .iter()
-            .filter(|c| c.label.to_lowercase().contains(&words))
+            .filter(|c| fold(&c.label).contains(&words))
             .cloned()
             .chain(hits)
             .collect();
@@ -867,6 +867,21 @@ mod tests {
         assert!(parse_recent("{}").is_empty());
         assert!(parse_recent("not json").is_empty());
         assert!(parse_recent("").is_empty());
+    }
+
+    #[test]
+    fn a_name_is_found_without_its_marks() {
+        let all = [bot("Đà Nẵng", None), bot("Ca\u{300} phe\u{302}", None)];
+        let lines = choices(&all, &[], Front::default());
+        let found = |query: &str| -> Vec<String> {
+            let shown = shown(&lines, &[], query, Vec::new());
+            shown.into_iter().map(|c| c.label).collect()
+        };
+        for query in ["da nang", "Đà Nẵng", "DA NANG", "đà na\u{306}\u{303}ng"] {
+            assert_eq!(found(query), ["Đà Nẵng"], "{query}");
+        }
+        assert_eq!(found("ca phe"), ["Ca\u{300} phe\u{302}"]);
+        assert_eq!(found("cà phê"), ["Ca\u{300} phe\u{302}"]);
     }
 
     #[test]

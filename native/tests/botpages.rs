@@ -202,7 +202,7 @@ fn a_bot_with_no_routine_says_what_a_routine_is_and_offers_the_first() {
 #[test]
 fn before_the_list_is_in_the_page_says_it_is_loading() {
     let mut w = open("b1");
-    assert!(w.rt.press_key("page-menu-list:1"));
+    assert!(w.rt.press_key(native::panel::TOGGLE));
     native::window::rest(&mut w.rt);
     assert!(
         said(&mut w, "Loading routines…") || said_part(&mut w, "Morning digest"),
@@ -419,7 +419,7 @@ fn the_later_turns_of_the_bot_are_under_the_list_and_cancel_takes_one_back() {
     assert!(said(&mut w, "Later turns"));
     assert!(said(
         &mut w,
-        "Turns the bot set for itself. Each runs once, when it is due, or when the bot is free after that."
+        "Turns that start by themselves. Each runs once, when it is due, or when the bot is free after that."
     ));
     assert!(said(&mut w, "Ask whether the jam has set."));
     assert!(said(&mut w, "Look at the pear trees again."));
@@ -1570,8 +1570,9 @@ fn each_kind_has_its_token_its_chats_and_the_words_of_the_page() {
     for words in [
         "Channels",
         "Write to this bot from a chat app. It answers when its turn ends; what it asks you is still answered here.",
-        "Telegram bot token",
-        "Discord bot token",
+        "Telegram",
+        "Discord",
+        "Bot token",
         "A saved token is never shown again; enter a new one to change it.",
         "Sam's phone",
     ] {
@@ -1582,6 +1583,11 @@ fn each_kind_has_its_token_its_chats_and_the_words_of_the_page() {
         "saved"
     );
     assert_eq!(node(&mut w, "channels:b1:token-discord")["placeholder"], "");
+    assert_eq!(
+        node(&mut w, "channels:b1:token-telegram")["label"],
+        "Telegram bot token",
+        "the words over both fields are the same, their spoken names are not"
+    );
     assert_eq!(
         node(&mut w, "channels:b1:token-telegram")["role"],
         "password",
@@ -1827,7 +1833,7 @@ fn the_rows_say_to_whom_or_from_whom_what_and_how_it_stands() {
     for words in [
         "To Quill",
         "From Quill",
-        "Read `updater` and list the functions that touch the manifest.",
+        "Read updater and list the functions that touch the manifest.",
         "Which key signs the manifest, if any?",
         "Trace the updater's network calls.",
         "Answer: Fourteen, in four groups; the list is in notes/functions.md.",
@@ -1837,7 +1843,7 @@ fn the_rows_say_to_whom_or_from_whom_what_and_how_it_stands() {
     ] {
         assert!(said(&mut w, words), "the page says `{words}`");
     }
-    assert!(said_part(&mut w, ", Today, "), "when it was sent");
+    assert!(said_part(&mut w, "Today, "), "when it was sent");
     assert!(
         has_key(&mut w.rt, "mail-3-cancel") && has_key(&mut w.rt, "mail-2-cancel"),
         "what is waiting or under way can be cancelled"

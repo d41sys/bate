@@ -38,6 +38,21 @@ pub fn kit_cx_lit<R>(k: &Tokens, size: f32, line: f32, f: impl FnOnce(&Cx) -> R)
     kit_cx_of(t, size, line, f)
 }
 
+/// [`kit_cx`] for a checkbox: its edge is the one of the ticks in a list (`sheet::checkbox`), to be
+/// seen while nothing is in it.
+pub fn kit_cx_check<R>(k: &Tokens, f: impl FnOnce(&Cx) -> R) -> R {
+    let mut t = theme(k.scheme);
+    t.colors.line_strong = k.border_field;
+    kit_cx_of(t, SIZE_UI, LEADING, f)
+}
+
+/// [`kit_cx`] for a kit part that stands on `ground` and fills itself with it.
+pub fn kit_cx_on<R>(scheme: Scheme, ground: Color, f: impl FnOnce(&Cx) -> R) -> R {
+    let mut t = theme(scheme);
+    t.colors.raised = ground;
+    kit_cx_of(t, SIZE_UI, LEADING, f)
+}
+
 fn kit_cx_of<R>(mut t: weft::Theme, size: f32, line: f32, f: impl FnOnce(&Cx) -> R) -> R {
     let ui_text = TextSize { size, line };
     t.text.sm = ui_text;
@@ -415,14 +430,25 @@ pub fn tool(k: &Tokens, key: String, label: &str, glyph: Glyph, disabled: bool) 
     icon(k, key, label, glyph, true, disabled)
 }
 
-/// Two or three views of one thing, one of them shown: [`weft_kit::Segmented`] on a fill, with no
-/// line round it.
+/// A few views of one thing, one of them shown: [`weft_kit::Segmented`] on a fill that is seen on
+/// a sheet and on the window's ground, with no line round it or round the chosen one.
 pub fn segments(k: &Tokens, of: weft_kit::Segmented<App>) -> V {
-    kit_cx_small(k.scheme, |cx| {
-        of.size(ButtonSize::Small)
-            .build(cx)
-            .border(1.0, Color::TRANSPARENT)
+    let mut t = theme(k.scheme);
+    // Not `k`, whose fills are other ones on the ground.
+    let of_sheet = Tokens::of(k.scheme);
+    if k.scheme.is_dark() {
+        t.colors.sunken = of_sheet.bg_soft;
+        t.colors.overlay = of_sheet.bg_soft_3;
+    } else {
+        t.colors.sunken = of_sheet.bg_soft_2;
+    }
+    t.colors.line = Color::TRANSPARENT;
+    t.colors.line_strong = Color::TRANSPARENT;
+    kit_cx_of(t, SIZE_SMALL, LEADING_SMALL, |cx| {
+        of.size(ButtonSize::Small).build(cx)
     })
+    // The kit leaves out a line that is not seen, and with it the px that makes this 32 px high.
+    .border(1.0, Color::TRANSPARENT)
 }
 
 /// A state said in a word or two on its own tint: [`weft_kit::Tag`].
@@ -459,7 +485,7 @@ pub fn banner(k: &Tokens, words_of: &str, warns: bool) -> V {
     row()
         .gap(SPACE_2)
         .align(Align::Center)
-        .pad_xy(SPACE_4, SPACE_3)
+        .pad(SPACE_3)
         .radius(RADIUS_M)
         .fill(fill)
         .child(words(words_of, SIZE_UI, LEADING, ink).w(0.0).grow(1.0))

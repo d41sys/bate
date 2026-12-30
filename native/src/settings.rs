@@ -1,6 +1,5 @@
-//! The app's Settings: Appearance, ChatGPT, Model server, Other devices, Bate Helper, Quick Ask,
-//! Updates and Bug report (`AppSettings.tsx`), every section in one scroll beside a list of them
-//! that jumps to each. The window is the shell, so the sections that only the shell has are here.
+//! The app's Settings: a few pages, each with the sections that belong together on it. While it is
+//! shown the window's sidebar has the list of the pages and the way back (`view`).
 //!
 //! Each read is a [`Resource`] under a key that starts `settings:`, asked when the screen is shown
 //! and again when the service says it changed; each change is a `run` under `settings:run:<what>`
@@ -12,8 +11,10 @@ use crate::claude_key;
 use crate::controls::{self, words};
 use crate::first_run;
 use crate::forms::{self, Kind};
+use crate::icons::Glyph;
 use crate::notify::{self, Policy as NotificationPolicy};
-use crate::resource::Resource;
+use crate::palettes;
+use crate::resource::{Failure, Resource};
 use crate::settings_devices as devices;
 use crate::settings_helper as helper;
 use crate::settings_quick as quick;
@@ -26,9 +27,10 @@ use crate::tokens::*;
 use crate::zone::Zone;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use weft::{
-    Act, Align, Cx, Edges, El, Justify, Role, SchemeChoice, col, rich, row, span, wrap_row,
+    Act, Align, Color, Cx, Edges, El, KeyEvent, Role, SchemeChoice, col, el, rich, row, span,
 };
 
 type V = El<App>;
@@ -40,6 +42,8 @@ pub const POLL: Duration = Duration::from_secs(2);
 pub const PAGE: &str = "settings-page";
 
 pub const CHATGPT: &str = "settings:chatgpt";
+/// The fold of the steps to Claude Code.
+pub const CLAUDE_STEPS: &str = "settings:claude-steps";
 pub const KEYCHAIN: &str = "settings:keychain";
 pub const PROVIDER: &str = "settings:provider";
 pub const PROVIDERS: &str = "settings:providers";
@@ -72,16 +76,18 @@ const REMOVE_CLAUDE: &str = "settings:run:claude-remove";
 /// Open while a saved Claude key is being replaced.
 pub(crate) const REPLACE_KEY: &str = "settings:claude:replace";
 const LOOK: &str = "settings:run:look";
+const SETS: &str = "settings:run:colours";
 const SIGN: &str = "settings:run:chatgpt";
 const NOTIFY_LEVEL: &str = "settings:run:notify-level";
 const NOTIFY_QUIET: &str = "settings:run:notify-quiet";
 const NOTIFY_SNOOZE: &str = "settings:run:notify-snooze";
 const REPORT: &str = "settings:run:report";
 
-/// A section of Settings, in the order they are shown.
+/// A section of a page of Settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Section {
     Appearance,
+    About,
     ChatGpt,
     Claude,
     ClaudePlan,
@@ -98,19 +104,118 @@ pub enum Section {
     Report,
 }
 
+/// A page of Settings: a row of the sidebar while Settings is shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Topic {
+    General,
+    Models,
+    Notifications,
+    Quick,
+    Apps,
+    Devices,
+    Help,
+}
+
+impl Topic {
+    pub const ALL: [Topic; 7] = [
+        Topic::General,
+        Topic::Models,
+        Topic::Notifications,
+        Topic::Quick,
+        Topic::Apps,
+        Topic::Devices,
+        Topic::Help,
+    ];
+
+    /// What its row is keyed by (`settings-nav-<id>`).
+    pub fn id(self) -> &'static str {
+        match self {
+            Topic::General => "general",
+            Topic::Models => "models",
+            Topic::Notifications => "notifications",
+            Topic::Quick => "quick",
+            Topic::Apps => "apps",
+            Topic::Devices => "devices",
+            Topic::Help => "help",
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Topic::General => "General",
+            Topic::Models => "Models",
+            Topic::Notifications => "Notifications",
+            Topic::Quick => "Quick Ask and voice",
+            Topic::Apps => "Other apps",
+            Topic::Devices => "Devices",
+            Topic::Help => "Updates and help",
+        }
+    }
+
+    /// The line under the title.
+    pub fn line(self) -> &'static str {
+        match self {
+            Topic::General => {
+                "How Bate looks, what bots know about you, and when this Mac stays awake."
+            }
+            Topic::Models => "What your bots think with. One of these is enough.",
+            Topic::Notifications => "When Bate may interrupt you.",
+            Topic::Quick => "Ask a bot from any app, and speak instead of typing.",
+            Topic::Apps => "What bots may use of the apps on this Mac.",
+            Topic::Devices => "Bate from a phone or a tablet, and on this Mac.",
+            Topic::Help => "The version you have, and what to send when something breaks.",
+        }
+    }
+
+    pub fn glyph(self) -> Glyph {
+        match self {
+            Topic::General => Glyph::Gear,
+            Topic::Models => Glyph::Cpu,
+            Topic::Notifications => Glyph::Bell,
+            Topic::Quick => Glyph::Bolt,
+            Topic::Apps => Glyph::Command,
+            Topic::Devices => Glyph::Devices,
+            Topic::Help => Glyph::Info,
+        }
+    }
+
+    /// Its sections, in the order they are shown.
+    pub fn sections(self) -> &'static [Section] {
+        match self {
+            Topic::General => &[Section::Appearance, Section::About, Section::General],
+            Topic::Models => &[
+                Section::ChatGpt,
+                Section::ClaudePlan,
+                Section::Claude,
+                Section::Model,
+            ],
+            Topic::Notifications => &[Section::Notifications],
+            Topic::Quick => &[Section::Quick, Section::Voice],
+            Topic::Apps => &[Section::Shortcuts, Section::Vault],
+            Topic::Devices => &[Section::Devices, Section::Helper],
+            Topic::Help => &[Section::Updates, Section::Report],
+        }
+    }
+
+    pub fn first(self) -> Section {
+        self.sections()[0]
+    }
+}
+
 impl Section {
-    /// Every category, those of one [`Section::part`] together.
-    pub const ALL: [Section; 15] = [
+    /// Every section, as the pages list them.
+    pub const ALL: [Section; 16] = [
         Section::Appearance,
+        Section::About,
         Section::General,
+        Section::ChatGpt,
+        Section::ClaudePlan,
+        Section::Claude,
+        Section::Model,
         Section::Notifications,
-        Section::Shortcuts,
         Section::Quick,
         Section::Voice,
-        Section::ChatGpt,
-        Section::Claude,
-        Section::ClaudePlan,
-        Section::Model,
+        Section::Shortcuts,
         Section::Vault,
         Section::Devices,
         Section::Helper,
@@ -118,18 +223,18 @@ impl Section {
         Section::Report,
     ];
 
-    /// The part of the list the category stands under.
-    pub fn part(self) -> &'static str {
+    /// The page the section is on.
+    pub fn topic(self) -> Topic {
         match self {
-            Section::Appearance
-            | Section::General
-            | Section::Notifications
-            | Section::Shortcuts
-            | Section::Quick
-            | Section::Voice => "App",
-            Section::ChatGpt | Section::Claude | Section::ClaudePlan | Section::Model => "Models",
-            Section::Vault | Section::Devices | Section::Helper => "Data and devices",
-            Section::Updates | Section::Report => "Help",
+            Section::Appearance | Section::About | Section::General => Topic::General,
+            Section::ChatGpt | Section::ClaudePlan | Section::Claude | Section::Model => {
+                Topic::Models
+            }
+            Section::Notifications => Topic::Notifications,
+            Section::Quick | Section::Voice => Topic::Quick,
+            Section::Shortcuts | Section::Vault => Topic::Apps,
+            Section::Devices | Section::Helper => Topic::Devices,
+            Section::Updates | Section::Report => Topic::Help,
         }
     }
 
@@ -137,6 +242,7 @@ impl Section {
     pub fn id(self) -> &'static str {
         match self {
             Section::Appearance => "appearance",
+            Section::About => "about",
             Section::General => "general",
             Section::ChatGpt => "chatgpt",
             Section::Claude => "claude",
@@ -157,7 +263,8 @@ impl Section {
     pub fn title(self) -> &'static str {
         match self {
             Section::Appearance => "Appearance",
-            Section::General => "General",
+            Section::About => "About you",
+            Section::General => "Sleep",
             Section::ChatGpt => "ChatGPT",
             Section::Claude => "Claude API key",
             Section::ClaudePlan => "Claude plan",
@@ -166,7 +273,7 @@ impl Section {
             Section::Helper => "Bate Helper",
             Section::Quick => "Quick Ask",
             Section::Voice => "Voice",
-            Section::Shortcuts => "Shortcuts",
+            Section::Shortcuts => "Shortcuts app",
             Section::Vault => "Notes vault",
             Section::Updates => "Updates",
             Section::Notifications => "Notifications",
@@ -229,11 +336,16 @@ pub struct ProfileForm {
 /// What this screen holds besides what `App::forms` and `State::pages` keep.
 #[derive(Debug)]
 pub struct Page {
-    /// The section the list marks.
+    /// The section that was opened: its page is shown.
     pub current: Section,
-    /// The colours the person chose. The window keeps no settings of its own yet, so the choice
-    /// lasts until the window is closed.
+    /// The screen Settings was opened from: Back goes there.
+    from: Screen,
+    /// The colours the person chose.
     pub look: Look,
+    /// Where the set of colours is kept, beside `store`.
+    set_store: Option<PathBuf>,
+    /// Where `look` is kept for the next time; none for a window that is not a person's.
+    store: Option<PathBuf>,
     /// The Shortcut button waits for the next chord.
     pub recording: bool,
     /// The Hold to talk Shortcut button waits for the next chord.
@@ -253,7 +365,10 @@ impl Default for Page {
     fn default() -> Page {
         Page {
             current: Section::Appearance,
+            from: Screen::Today,
             look: Look::System,
+            store: None,
+            set_store: None,
             recording: false,
             recording_talk: false,
             pairing: 0,
@@ -274,6 +389,50 @@ impl Page {
     /// The other devices are looked for again every `every` while Settings is shown.
     pub fn poll_every(&mut self, every: Duration) {
         self.every = Some(every);
+    }
+
+    /// The colours chosen before are read from `file`, and those chosen from now on are kept there.
+    pub fn keep_in(&mut self, file: PathBuf) {
+        self.look = (std::fs::read_to_string(&file).ok())
+            .and_then(|name| Look::of(name.trim()))
+            .unwrap_or_default();
+        let set = file.with_file_name("colours");
+        // A file that is not there or says nothing known leaves the set the program has.
+        if let Ok(id) = std::fs::read_to_string(&set) {
+            palettes::choose(id.trim());
+        }
+        self.set_store = Some(set);
+        self.store = Some(file);
+    }
+
+    fn choose(&mut self, look: Look) -> std::io::Result<()> {
+        self.look = look;
+        keep(self.store.as_deref(), look.name())
+    }
+}
+
+/// Writes what was chosen for the next time; a window with no `file` keeps nothing.
+fn keep(file: Option<&Path>, says: &str) -> std::io::Result<()> {
+    let Some(file) = file else {
+        return Ok(());
+    };
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(file, says)
+}
+
+/// Says by the row of `key` that the choice is kept, or why it holds for now only.
+fn say_kept(app: &mut App, key: &'static str, kept: std::io::Result<()>) {
+    match kept {
+        Ok(()) => app.state.pages.saves.done(key, json!({})),
+        Err(e) => app.state.pages.saves.failed(
+            key,
+            Failure {
+                message: format!("It could not be kept for the next time: {e}"),
+                ..Failure::default()
+            },
+        ),
     }
 }
 
@@ -308,6 +467,12 @@ pub fn enter(app: &mut App) -> Vec<String> {
     watch(app, QUICK, "get_quick_ask", &["quick_ask_changed"]);
     watch(
         app,
+        crate::settings_about::ABOUT,
+        "get_about_you",
+        &["about_you_changed"],
+    );
+    watch(
+        app,
         crate::settings_general::AWAKE,
         "get_awake",
         &["awake_changed"],
@@ -320,9 +485,6 @@ pub fn enter(app: &mut App) -> Vec<String> {
     );
     watch(app, vault::VAULT, "get_vault", &["vault_changed"]);
     watch(app, UPDATE, "get_update", &["update_changed"]);
-    if app.settings.current == Section::ClaudePlan {
-        crate::claude_plan::look(app);
-    }
     watch(
         app,
         NOTIFICATIONS,
@@ -332,22 +494,44 @@ pub fn enter(app: &mut App) -> Vec<String> {
     Vec::new()
 }
 
-/// Settings is opened at `section`, from the palette or a link: that category is the one shown.
+/// Settings is opened from `shown`, which is still the screen.
+pub fn opened_from(app: &mut App, shown: Screen) {
+    app.settings.from = shown;
+}
+
+/// The key of the row that leads back.
+pub const BACK: &str = "settings-back";
+
+/// The person is done with Settings: the screen it was opened from is shown again.
+pub fn back(app: &mut App) {
+    let to = app.settings.from;
+    // A bot that is gone since leaves the chat with nothing in it.
+    app.go(if to.of_bot() && app.state.open.is_none() {
+        Screen::Today
+    } else {
+        to
+    });
+}
+
+/// Settings is opened at `section`, from the palette or a link: its page is shown, from there.
 pub fn open_at(app: &mut App, act: &mut Act, section: Section) {
     app.go(Screen::Settings);
     show(app, act, section);
 }
 
-/// Where the top of the page is, for `show`.
-const TOP: &str = "settings-top";
-
-/// Shows the category `section`, from its top.
-fn show(app: &mut App, act: &mut Act, section: Section) {
-    app.settings.current = section;
-    if section == Section::ClaudePlan {
+/// Shows the page that has `section`, with the section at its top.
+pub(crate) fn show(app: &mut App, act: &mut Act, section: Section) {
+    let topic = section.topic();
+    if topic == Topic::Models && app.settings.current.topic() != topic {
         crate::claude_plan::look(app);
     }
-    act.scroll_into_view(TOP);
+    app.settings.current = section;
+    app.drawer = false;
+    if section != topic.first() {
+        // From the end, so that the section comes to the top and not to the bottom.
+        act.scroll_to_end(PAGE);
+    }
+    act.scroll_into_view(format!("group-{}", section.id()));
 }
 
 /// The other devices are asked for again (they pair from their side). It does nothing unless
@@ -365,6 +549,7 @@ pub fn after_lines(app: &mut App) {
         return;
     }
     shortcuts::forget_when_saved(app);
+    crate::settings_about::forget_when_saved(app);
     vault::forget_when_saved(app);
     let saves = &app.state.pages.saves;
     if saves.saved(SAVE) || saves.saved(REMOVE) {
@@ -459,25 +644,10 @@ pub fn spans(k: &Tokens, parts: &[(bool, &str)], size: f32, line: f32, ink: weft
 
 /// `.setting` whose hint has `<code>` in it: the name, the small lines under it, the controls.
 pub fn rich_setting(k: &Tokens, what: &str, hint: V, control: V) -> V {
-    row()
-        .min_h(ROW_H)
-        .pad_xy(0.0, SPACE_1)
-        .gap(SPACE_4)
-        .align(Align::Center)
-        .child(
-            col()
-                .w(0.0)
-                .grow(1.0)
-                .child(words(what, SIZE_UI, LEADING, k.fg))
-                .child(hint),
-        )
-        .child(
-            row()
-                .gap(SPACE_2)
-                .align(Align::Center)
-                .shrink(0.0)
-                .child(control),
-        )
+    let name = forms::named(words(what, SIZE_UI, LEADING, k.fg), vec![hint])
+        .w(0.0)
+        .grow(1.0);
+    forms::beside(name, forms::name_min_w(0), control)
 }
 
 /// A setting's small line with `<code>` in it.
@@ -492,24 +662,31 @@ pub fn small(k: &Tokens, key: &str, label: &str, kind: Kind, enabled: bool) -> V
 
 // ---- The screen ----
 
-/// What is under the header ("Settings", drawn by the sheet): the list of categories, which stays
-/// in sight, and the one that is shown.
+/// What is under the header (drawn by the sheet): the sections of the page that is shown. Each
+/// page has a scroller of its own, which starts at its top.
 pub fn screen(app: &App, cx: &Cx, k: &Tokens) -> V {
-    let section = match app.settings.current {
-        Section::Appearance => appearance(app, cx, k),
+    let topic = app.settings.current.topic();
+    let sections = topic.sections().iter().map(|s| section(app, cx, k, *s));
+    let page = forms::page(PAGE, THREAD_W, forms::stack(sections.collect()));
+    let shown = col()
+        .key(format!("settings-{}", topic.id()))
+        .grow(1.0)
+        .h(0.0)
+        .child(page);
+    match app.settings.every {
+        Some(every) => shown.on_interval(every.as_secs_f32(), poll),
+        None => shown,
+    }
+}
+
+fn section(app: &App, cx: &Cx, k: &Tokens, section: Section) -> V {
+    match section {
+        Section::Appearance => appearance(app, k),
+        Section::About => crate::settings_about::group(cx, app, k),
         Section::General => crate::settings_general::group(app, k),
         Section::ChatGpt => chatgpt(app, k),
         Section::Claude => claude(cx, app, k),
-        Section::ClaudePlan => forms::group(
-            k,
-            Section::ClaudePlan.id(),
-            Section::ClaudePlan.title(),
-            vec![
-                crate::controls::words(crate::claude_plan::CHOICE, SIZE_UI, LEADING, k.fg)
-                    .pad_xy(0.0, SPACE_2),
-                crate::claude_plan::steps(app, k, None).pad_xy(0.0, SPACE_2),
-            ],
-        ),
+        Section::ClaudePlan => claude_plan(app, k),
         Section::Model => model(cx, app, k),
         // The paired devices follow their group, `--space-5` below it, as any group does.
         Section::Devices => col().gap(SPACE_5).children(devices::groups(app, k)),
@@ -521,158 +698,187 @@ pub fn screen(app: &App, cx: &Cx, k: &Tokens) -> V {
         Section::Updates => updates::group(app, k),
         Section::Notifications => notifications(app, cx, k),
         Section::Report => report(app, k),
-    };
-    // The list starts `--space-2` left of the content, so that the words of its rows start at its
-    // edge; the content starts `--space-2` lower, which is the page's own offset.
-    // Too narrow for the list beside the settings, its buttons go in lines above them.
-    let narrow = cx.size().0 < NARROW_W;
-    let mut shell = if narrow { col() } else { row() }.key("settings");
-    if let Some(every) = app.settings.every {
-        shell = shell.on_interval(every.as_secs_f32(), poll);
     }
-    // The list and the category are together the column every page has, so that the list's words
-    // start at the title's edge.
-    let shell = shell
-        .enter(crate::controls::arrive())
-        .grow(1.0)
-        .h(0.0)
-        .w_full()
-        .max_w(THREAD_W + 2.0 * SPACE_5)
-        .pad_xy(SPACE_5 - SPACE_2, 0.0)
-        .gap(SPACE_5)
-        .child(nav(app, k, narrow))
-        .child(
-            // In a column it takes the height left, beside the list the width left.
-            if narrow {
-                col().h(0.0).w_full()
-            } else {
-                col().w(0.0).h_full()
-            }
-            .key(PAGE)
-            .grow(1.0)
-            .scroll_y()
-            .pad_edges(Edges {
-                // The heading's words are on the line of the list's first row.
-                top: (CONTROL_H - LEADING) / 2.0,
-                right: SPACE_2,
-                bottom: SPACE_5,
-                left: 0.0,
-            })
-            .child(
-                col()
-                    .w_full()
-                    .max_w(THREAD_W)
-                    .child(weft::el().key(TOP).h(0.0).shrink(0.0))
-                    .child(forms::stack(vec![section])),
-            ),
-        );
-    col().grow(1.0).h(0.0).align(Align::Center).child(shell)
 }
 
-/// `.settings nav`: a button for each section, the one shown marked.
-fn nav(app: &App, k: &Tokens, narrow: bool) -> V {
-    let list = if narrow {
-        wrap_row().line_gap(SPACE_0)
+/// The steps to Claude Code: folded for a person whose bots run on ChatGPT already, as they are
+/// the longest thing on the page.
+fn claude_plan(app: &App, k: &Tokens) -> V {
+    let title = || words(crate::claude_plan::CHOICE, SIZE_UI, LEADING, k.fg);
+    let steps = || crate::claude_plan::steps(app, k, None).pad_xy(0.0, SPACE_2);
+    let signed_in =
+        (app.state.pages.value::<first_run::ChatGpt>(CHATGPT)).is_some_and(|c| c.signed_in);
+    let rows = if signed_in {
+        let open = app.forms.is_open(CLAUDE_STEPS);
+        let head = row()
+            .gap(SPACE_2)
+            .align(Align::Center)
+            .min_h(FIELD_H)
+            .radius(RADIUS_S)
+            .child(controls::chevron(open, k.fg_muted))
+            .child(title());
+        vec![controls::fold(
+            CLAUDE_STEPS,
+            head,
+            open,
+            |app: &mut App, to| app.forms.set_open(CLAUDE_STEPS, to),
+            steps,
+        )]
     } else {
-        // A short window scrolls the list, so that its end stays reachable by the pointer.
-        col().w(NAV_W + SPACE_2).h_full().scroll_y()
+        vec![title().pad_xy(0.0, SPACE_2), steps()]
     };
-    let mut list = list
-        .key("settings-nav")
-        .role(Role::Group)
-        .label("Settings sections")
-        .shrink(0.0)
-        .gap(SPACE_0);
-    let mut part = "";
-    for section in Section::ALL {
-        // The first part needs no name: it is what Settings opens on, level with its heading. A
-        // narrow window wraps the list into lines, where a heading would read as a category.
-        if section.part() != part {
-            if !narrow && !part.is_empty() {
-                list = list.child(
-                    words(section.part(), SIZE_SMALL, LEADING_SMALL, k.fg_muted)
-                        .weight(WEIGHT_STRONG)
-                        .role(Role::Heading)
-                        .pad_edges(Edges {
-                            top: SPACE_3,
-                            right: SPACE_2,
-                            bottom: SPACE_1,
-                            left: SPACE_2,
-                        }),
-                );
-            }
-            part = section.part();
-        }
-        let current = section == app.settings.current;
-        let button = controls::button(
-            k,
-            format!("settings-nav-{}", section.id()),
-            section.title(),
-            false,
-        )
-        .checked(current)
-        .min_h(CONTROL_H)
-        .pad_xy(SPACE_2, 0.0)
-        .gap(SPACE_2)
-        .justify(Justify::Start)
-        .fill(weft::Color::TRANSPARENT)
-        .hover_fill(if current {
-            weft::Color::TRANSPARENT
-        } else {
-            k.bg_hover
-        })
-        .on_press_with(move |app: &mut App, act| show(app, act, section))
-        .children(current.then(|| controls::chosen(k, "settings-nav", section.id())))
-        .child(
-            words(section.title(), SIZE_UI, LEADING, k.fg).weight(if current {
-                WEIGHT_STRONG
-            } else {
-                400
-            }),
-        );
-        list = list.child(if narrow { button } else { button.w_full() });
-    }
-    list
+    forms::group(
+        k,
+        Section::ClaudePlan.id(),
+        Section::ClaudePlan.title(),
+        rows,
+    )
 }
 
 // ---- Appearance ----
 
-fn appearance(app: &App, cx: &Cx, k: &Tokens) -> V {
-    let choose = forms::row_select(
-        app,
-        cx,
-        "settings-look",
-        "Colours",
-        &Look::ALL,
-        app.settings.look.name(),
-        |app, name| {
-            let Some(look) = Look::of(name) else {
+fn appearance(app: &App, k: &Tokens) -> V {
+    let choose = controls::segments(
+        k,
+        weft_kit::Segmented::new(
+            "settings-look",
+            "Light or dark",
+            Look::ALL.map(|(_, says)| says),
+        )
+        .selected((Look::ALL.iter()).position(|&(name, _)| name == app.settings.look.name()))
+        .on_select(|app: &mut App, act, at| {
+            let Some(look) = Look::of(Look::ALL[at].0) else {
                 return;
             };
             if app.settings.look == look {
                 return;
             }
-            app.settings.look = look;
-            // The colours are the window's, set at its next turn (the select's choice has no
-            // `Act` of its own).
-            app.later(move |_, act| act.set_scheme(look.choice()));
             // Nothing is asked of the service: the colours are the window's own.
-            app.state.pages.saves.done(LOOK, json!({}));
-        },
-    )
-    .min_w(CONTROL_W);
+            let kept = app.settings.choose(look);
+            crate::window::repaint(app, act);
+            say_kept(app, LOOK, kept);
+        }),
+    );
     let row = forms::setting(
         k,
-        "Colours",
-        Some("Light or dark, or the same as macOS. Every Bate window changes at once."),
+        "Light or dark",
+        Some("Every Bate window changes at once."),
         controls_of(app, k, LOOK, vec![choose]),
     );
     forms::group(
         k,
         Section::Appearance.id(),
         Section::Appearance.title(),
-        vec![with_error(app, k, row, LOOK)],
+        vec![with_error(app, k, row, LOOK), sets(app, k)],
     )
+}
+
+/// How wide a set of colours stands: five on the page's card.
+const SET_W: f32 = (THREAD_W - 2.0 * SPACE_4 - 4.0 * SPACE_2) / 5.0;
+
+fn choose_set(app: &mut App, act: &mut Act, at: usize) {
+    if at == palettes::chosen() {
+        return;
+    }
+    let id = palettes::ALL[at].id;
+    palettes::choose(id);
+    crate::window::repaint(app, act);
+    let kept = keep(app.settings.set_store.as_deref(), id);
+    say_kept(app, SETS, kept);
+}
+
+/// The sets of colours, one of them chosen; the arrows choose too, as in any such row.
+fn sets(app: &App, k: &Tokens) -> V {
+    let chosen = palettes::chosen();
+    let count = palettes::ALL.len();
+    let cells = palettes::ALL.iter().enumerate().map(|(at, set)| {
+        let on = at == chosen;
+        controls::button(k, format!("settings-set:{at}"), set.name, false)
+            .role(Role::Radio)
+            .checked(on)
+            .a11y_position(at, count)
+            .w(SET_W)
+            .pad(SPACE_2)
+            .radius(RADIUS_M)
+            .fill(if on { k.bg_current } else { Color::TRANSPARENT })
+            .hover_fill(if on { k.bg_current } else { k.bg_hover })
+            .on_press_with(move |app: &mut App, act: &mut Act| choose_set(app, act, at))
+            .child(
+                col()
+                    .w_full()
+                    .gap(SPACE_1)
+                    .child(sample(&Tokens::painted(k.scheme, set)))
+                    .child(words(set.name, SIZE_SMALL, LEADING_SMALL, k.fg)),
+            )
+    });
+    let group = weft::wrap_row()
+        .key("settings-set")
+        .role(Role::RadioGroup)
+        .label("Colours")
+        .gap(SPACE_2)
+        .line_gap(SPACE_2)
+        .children(cells)
+        .on_key_with(move |app: &mut App, act: &mut Act, ev: &KeyEvent| {
+            if ev.mods.cmd || ev.mods.ctrl || ev.mods.alt {
+                return false;
+            }
+            let to = match ev.key.as_str() {
+                "ArrowLeft" | "ArrowUp" => (chosen + count - 1) % count,
+                "ArrowRight" | "ArrowDown" => (chosen + 1) % count,
+                "Home" => 0,
+                "End" => count - 1,
+                _ => return false,
+            };
+            choose_set(app, act, to);
+            act.focus(format!("settings-set:{to}"));
+            true
+        });
+    let name = forms::setting(
+        k,
+        "Colours",
+        Some("The window, your messages and the main button."),
+        controls_of(app, k, SETS, Vec::new()),
+    );
+    with_error(
+        app,
+        k,
+        col().child(name).child(group.pad_xy(0.0, SPACE_2)),
+        SETS,
+    )
+}
+
+/// A window drawn small in the colours `of`: the sidebar and the page, a message of the person's
+/// and the main button.
+fn sample(of: &Tokens) -> V {
+    let bar = |w: f32, ink| el().size(w, SPACE_1).radius(SPACE_0).fill(ink);
+    let side = col()
+        .w(ROW_H)
+        .pad(SPACE_2)
+        .gap(SPACE_1)
+        .fill(of.bg_side)
+        .child(bar(SPACE_4, of.fg_muted))
+        .child(bar(SPACE_5 - SPACE_1, of.fg))
+        .child(bar(SPACE_3, of.fg_muted));
+    let message = el()
+        .size(SPACE_6, SPACE_3)
+        .radius(RADIUS_S)
+        .fill(of.bubble_user);
+    let button = el().size(SPACE_5, SPACE_3).radius(RADIUS_S).fill(of.lit);
+    let page = col()
+        .grow(1.0)
+        .pad(SPACE_2)
+        .gap(SPACE_1)
+        .child(row().justify(weft::Justify::End).child(message))
+        .child(bar(SPACE_6, of.fg))
+        .child(el().grow(1.0))
+        .child(button);
+    row()
+        .h(ROW_H_L + SPACE_5)
+        .radius(RADIUS_S)
+        .clip()
+        .fill(of.bg)
+        .child(side)
+        .child(page)
 }
 
 // ---- ChatGPT ----
@@ -780,9 +986,8 @@ fn chatgpt(app: &App, k: &Tokens) -> V {
     }
     if let Some(url) = waiting {
         let reusing = sign.as_ref().is_some_and(|c| c.reusing);
-        rows.push(first_run::chatgpt_waiting(
-            k, None, "settings", SIGN, url, reusing,
-        ));
+        let tile = first_run::chatgpt_waiting(k, None, "settings", SIGN, url, reusing);
+        rows.push(col().pad_xy(0.0, SPACE_2).child(tile));
     }
     rows.extend(run_problem(app, k, &run_key("keychain")));
     rows.extend(run_problem(app, k, SIGN));
@@ -854,20 +1059,23 @@ fn claude(cx: &Cx, app: &App, k: &Tokens) -> V {
             rows.extend(hint.map(|hint| forms::note(k, hint).pad_xy(0.0, SPACE_1)));
             rows.push(claude_key::form(cx, app, k).pad_xy(0.0, SPACE_2));
             if saved {
-                rows.push(forms::actions(vec![
-                    forms::action(
-                        k,
-                        "settings-claude-cancel",
-                        "Cancel",
-                        Kind::Fill,
-                        false,
-                        true,
-                    )
-                    .on_press(|app: &mut App| {
-                        claude_key::end(app);
-                        app.forms.set_open(REPLACE_KEY, false);
-                    }),
-                ]));
+                rows.push(
+                    forms::actions(vec![
+                        forms::action(
+                            k,
+                            "settings-claude-cancel",
+                            "Cancel",
+                            Kind::Fill,
+                            false,
+                            true,
+                        )
+                        .on_press(|app: &mut App| {
+                            claude_key::end(app);
+                            app.forms.set_open(REPLACE_KEY, false);
+                        }),
+                    ])
+                    .pad_xy(0.0, SPACE_2),
+                );
             }
         }
     }
@@ -1109,8 +1317,6 @@ fn provider_profiles_panel(cx: &Cx, app: &App, k: &Tokens, profiles: &[ProviderP
         let mut title_row = row()
             .gap(SPACE_2)
             .align(Align::Center)
-            .w(0.0)
-            .grow(1.0)
             .child(words(&profile.name, SIZE_UI, LEADING, k.fg).weight(WEIGHT_STRONG));
         if profile.has_key {
             title_row = title_row.child(controls::tag(k, "Key saved", weft_kit::Tone::Neutral));
@@ -1158,27 +1364,28 @@ fn provider_profiles_panel(cx: &Cx, app: &App, k: &Tokens, profiles: &[ProviderP
                     );
                 }),
             );
-        let top = row()
-            .gap(SPACE_2)
-            .align(Align::Center)
-            .child(title_row)
-            .child(actions);
         let subtitle = match (&profile.default_model, profile.url.is_empty()) {
             (Some(model), false) => format!("{} · {model}", profile.url),
             (Some(model), true) => model.clone(),
             (None, _) => profile.url.clone(),
         };
-        let mut card = col()
-            .key(format!("settings-provider-profile-{}", profile.id))
-            .pad_xy(SPACE_3, SPACE_2)
-            .gap(SPACE_0)
-            .radius(RADIUS_M)
-            .fill(k.bg_soft)
-            .child(top);
-        if !subtitle.is_empty() {
-            card = card.child(words(subtitle, SIZE_SMALL, LEADING_SMALL, k.fg_muted));
-        }
-        section = section.child(card);
+        let subtitle =
+            (!subtitle.is_empty()).then(|| words(subtitle, SIZE_SMALL, LEADING_SMALL, k.fg_muted));
+        section = section.child(
+            row()
+                .key(format!("settings-provider-profile-{}", profile.id))
+                .pad(SPACE_3)
+                .gap(SPACE_3)
+                .align(Align::Start)
+                .radius(RADIUS_M)
+                .fill(k.bg_soft)
+                .child(
+                    forms::named(title_row, subtitle.into_iter().collect())
+                        .w(0.0)
+                        .grow(1.0),
+                )
+                .child(actions),
+        );
     }
     if let Some(form) = &app.settings.profile_form {
         let is_edit = form.editing.is_some();
@@ -1189,8 +1396,8 @@ fn provider_profiles_panel(cx: &Cx, app: &App, k: &Tokens, profiles: &[ProviderP
         };
         let mut card = col()
             .key("settings-provider-form")
-            .pad_xy(SPACE_3, SPACE_3)
-            .gap(SPACE_2)
+            .pad(SPACE_3)
+            .gap(PART_GAP)
             .radius(RADIUS_M)
             .fill(k.bg_soft)
             .child(words(heading, SIZE_UI, LEADING, k.fg).weight(WEIGHT_STRONG));
@@ -1198,7 +1405,7 @@ fn provider_profiles_panel(cx: &Cx, app: &App, k: &Tokens, profiles: &[ProviderP
             card = card.child(
                 col()
                     .gap(SPACE_1)
-                    .child(words("Profile ID", SIZE_SMALL, LEADING_SMALL, k.fg_muted))
+                    .child(words("Profile ID", SIZE_UI, LEADING, k.fg))
                     .child(
                         forms::field(app, k, PROFILE_ID, "Profile ID", "")
                             .placeholder("local-server")
@@ -1213,7 +1420,7 @@ fn provider_profiles_panel(cx: &Cx, app: &App, k: &Tokens, profiles: &[ProviderP
             .child(
                 col()
                     .gap(SPACE_1)
-                    .child(words("Name", SIZE_SMALL, LEADING_SMALL, k.fg_muted))
+                    .child(words("Name", SIZE_UI, LEADING, k.fg))
                     .child(
                         forms::field(app, k, PROFILE_NAME, "Profile name", "")
                             .placeholder("Local server")
@@ -1226,7 +1433,7 @@ fn provider_profiles_panel(cx: &Cx, app: &App, k: &Tokens, profiles: &[ProviderP
             .child(
                 col()
                     .gap(SPACE_1)
-                    .child(words("URL", SIZE_SMALL, LEADING_SMALL, k.fg_muted))
+                    .child(words("URL", SIZE_UI, LEADING, k.fg))
                     .child(
                         forms::field(app, k, PROFILE_URL, "Profile URL", "")
                             .placeholder("http://127.0.0.1:1234/v1")
@@ -1238,12 +1445,7 @@ fn provider_profiles_panel(cx: &Cx, app: &App, k: &Tokens, profiles: &[ProviderP
             .child(
                 col()
                     .gap(SPACE_1)
-                    .child(words(
-                        "Default model (optional)",
-                        SIZE_SMALL,
-                        LEADING_SMALL,
-                        k.fg_muted,
-                    ))
+                    .child(words("Default model (optional)", SIZE_UI, LEADING, k.fg))
                     .child(
                         forms::field(app, k, PROFILE_MODEL, "Default model", "")
                             .placeholder("optional")
@@ -1256,12 +1458,7 @@ fn provider_profiles_panel(cx: &Cx, app: &App, k: &Tokens, profiles: &[ProviderP
             .child(
                 col()
                     .gap(SPACE_1)
-                    .child(words(
-                        "API key (optional)",
-                        SIZE_SMALL,
-                        LEADING_SMALL,
-                        k.fg_muted,
-                    ))
+                    .child(words("API key (optional)", SIZE_UI, LEADING, k.fg))
                     .child(
                         forms::secret_field(
                             k,
@@ -1338,17 +1535,13 @@ pub fn provider_profiles_section(k: &Tokens, profiles: &[ProviderProfile]) -> Op
                 (Some(model), true) => model.clone(),
                 (None, _) => profile.url.clone(),
             };
-            let mut card = col()
+            let subtitle = (!subtitle.is_empty())
+                .then(|| words(subtitle, SIZE_SMALL, LEADING_SMALL, k.fg_muted));
+            forms::named(header, subtitle.into_iter().collect())
                 .key(format!("settings-provider-profile-{}", profile.id))
-                .pad_xy(SPACE_3, SPACE_2)
-                .gap(SPACE_0)
+                .pad(SPACE_3)
                 .radius(RADIUS_M)
                 .fill(k.bg_soft)
-                .child(header);
-            if !subtitle.is_empty() {
-                card = card.child(words(subtitle, SIZE_SMALL, LEADING_SMALL, k.fg_muted));
-            }
-            card
         })
         .collect();
     Some(
@@ -1495,8 +1688,8 @@ fn model(cx: &Cx, app: &App, k: &Tokens) -> V {
 // ---- Notifications ----
 
 const NOTIFICATION_LEVELS: [(&str, &str); 3] = [
-    ("approvals_only", "Approvals only"),
-    ("briefs_and_approvals", "Briefs and approvals"),
+    ("approvals_only", "Approvals and problems"),
+    ("briefs_and_approvals", "Everything"),
     ("silent", "Silent"),
 ];
 
@@ -1562,7 +1755,9 @@ fn notifications(app: &App, cx: &Cx, k: &Tokens) -> V {
             forms::setting(
                 k,
                 "Level",
-                Some("When Bate alerts you while the window is not in front."),
+                Some(
+                    "When Bate alerts you while the window is not in front. A problem is a routine that failed or did not run. Everything adds finished work.",
+                ),
                 controls_of(app, k, NOTIFY_LEVEL, vec![level_select]),
             ),
             NOTIFY_LEVEL,
@@ -1594,7 +1789,9 @@ fn notifications(app: &App, cx: &Cx, k: &Tokens) -> V {
             forms::setting(
                 k,
                 "Quiet hours start",
-                Some("Local 24-hour HH:MM (empty turns quiet hours off)."),
+                Some(
+                    "Local 24-hour HH:MM (empty turns quiet hours off). What still waits is told when they end.",
+                ),
                 start_field,
             ),
             NOTIFY_QUIET,
@@ -1613,7 +1810,8 @@ fn notifications(app: &App, cx: &Cx, k: &Tokens) -> V {
                 "Save",
                 Kind::Primary,
                 false,
-                true,
+                app.forms.value(QUIET_START, &policy.quiet_start).trim() != policy.quiet_start
+                    || app.forms.value(QUIET_END, &policy.quiet_end).trim() != policy.quiet_end,
             )
             .on_press(|app: &mut App| save_quiet(app)),
         ];
@@ -1653,7 +1851,7 @@ fn notifications(app: &App, cx: &Cx, k: &Tokens) -> V {
                 times::day_time(&app.zone, policy.snooze_until_ms as i64, now)
             )
         } else {
-            "Pause all notifications for a while.".to_owned()
+            "Hold all notifications for a while. What still waits is told after.".to_owned()
         };
         let one_hour = small(k, "settings-notify-snooze-1h", "1 hour", Kind::Fill, true).on_press(
             |app: &mut App| {
@@ -1716,12 +1914,8 @@ fn notifications(app: &App, cx: &Cx, k: &Tokens) -> V {
             NOTIFY_SNOOZE,
         ));
     }
-    forms::group(
-        k,
-        Section::Notifications.id(),
-        Section::Notifications.title(),
-        rows,
-    )
+    // The page's title is the name of its one section.
+    forms::card(k, Section::Notifications.id(), rows)
 }
 
 // ---- Bug report ----

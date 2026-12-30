@@ -1,6 +1,8 @@
 # The question before a bot is deleted. Light, then dark. Run it with `--scale 1 --bot-settings`.
 size 900 760
-press page-menu-list:4
+press panel-toggle
+settle
+press page-menu-list:3
 wait
 settle
 scroll bot-settings 3000

@@ -55,11 +55,6 @@ fn messages_that_are_held_say_so_and_offer_to_go() {
 }
 
 #[test]
-fn the_activity_screen_looks_as_it_did() {
-    run("activity", &[]);
-}
-
-#[test]
 fn the_today_screen_looks_as_it_did() {
     run("today", &["--today"]);
 }
@@ -111,7 +106,6 @@ fn every_script_in_the_folder_is_run_by_a_test() {
     assert_eq!(
         names,
         [
-            "activity",
             "approval",
             "conversations",
             "dark",

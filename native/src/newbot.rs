@@ -165,7 +165,7 @@ fn columns(cx: &Cx) -> usize {
 }
 
 /// `.starters button`: a bot's face, its name and what it is for. The card that is the form's
-/// start is on the current fill, ringed in the main colour.
+/// start is on the current fill.
 fn card(app: &App, k: &Tokens, name: &str, purpose: &str, icon: &str) -> V {
     let on = typed(app, NAME) == name && typed(app, PURPOSE) == purpose;
     let face = Bot {
@@ -174,7 +174,7 @@ fn card(app: &App, k: &Tokens, name: &str, purpose: &str, icon: &str) -> V {
         ..Bot::default()
     };
     let (name_, purpose_, icon_) = (name.to_owned(), purpose.to_owned(), icon.to_owned());
-    let mut b = controls::button(k, key_of("card", name), name, false)
+    controls::button(k, key_of("card", name), name, false)
         .checked(on)
         .w_full()
         .h_full()
@@ -199,11 +199,7 @@ fn card(app: &App, k: &Tokens, name: &str, purpose: &str, icon: &str) -> V {
                 .grow(1.0)
                 .child(words(name, SIZE_UI, LEADING, k.fg))
                 .child(words(purpose, SIZE_SMALL, LEADING, k.fg_muted)),
-        );
-    if on {
-        b = b.shadow(Shadow::inset(0.0, 0.0, 0.0, SPACE_0, k.ink));
-    }
-    b
+        )
 }
 
 /// `.starters`: the cards in a grid of the columns that fit.

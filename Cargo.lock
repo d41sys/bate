@@ -169,7 +169,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3019c0b8d883a8a17df3129e417ef463c087807d245e8881a31d583dee1c0519"
 dependencies = [
  "cfg-if",
- "getrandom 0.3.4",
  "getrandom 0.4.3",
  "once_cell",
  "serde",
@@ -256,7 +255,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "parking_lot",
  "percent-encoding",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
  "wl-clipboard-rs",
  "x11rb",
 ]
@@ -934,7 +933,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1182,18 +1181,6 @@ dependencies = [
 
 [[package]]
 name = "getrandom"
-version = "0.3.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "899def5c37c4fd7b2664648c28120ecec138e4d395b459e5ca34f9cce2dd77fd"
-dependencies = [
- "cfg-if",
- "libc",
- "r-efi 5.3.0",
- "wasip2",
-]
-
-[[package]]
-name = "getrandom"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "300e883d756b2e4ec94e02791f39b04b522276138852cfc41d9fb7e904106099"
@@ -1201,7 +1188,7 @@ dependencies = [
  "cfg-if",
  "js-sys",
  "libc",
- "r-efi 6.0.0",
+ "r-efi",
  "rand_core",
  "wasm-bindgen",
 ]
@@ -2676,6 +2663,7 @@ dependencies = [
  "security-framework",
  "serde",
  "serde_json",
+ "unicode-normalization",
 ]
 
 [[package]]
@@ -2718,12 +2706,6 @@ checksum = "1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001"
 dependencies = [
  "proc-macro2",
 ]
-
-[[package]]
-name = "r-efi"
-version = "5.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "69cdb34c158ceb288df11e18b4bd39de994f6657d83847bdffdbd7f346754b0f"
 
 [[package]]
 name = "r-efi"
@@ -2949,7 +2931,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3348,10 +3330,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.6",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3792,15 +3774,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ccf3ec651a847eb01de73ccad15eb7d99f80485de043efb2f370cd654f4ea44b"
 
 [[package]]
-name = "wasip2"
-version = "1.0.4+wasi-0.2.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b67efb37e106e55ce722a510d6b5f9c17f083e5fc79afc2badeb12cc313d9487"
-dependencies = [
- "wit-bindgen",
-]
-
-[[package]]
 name = "wasm-bindgen"
 version = "0.2.130"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4011,7 +3984,7 @@ checksum = "a28ac98ddc8b9274cb41bb4d9d4d5c425b6020c50c46f25559911905610b4a88"
 [[package]]
 name = "weft"
 version = "0.1.0"
-source = "git+https://github.com/d41sys/weft?rev=8b1d960307541fd4eca6d969dacccbd8ac753f41#8b1d960307541fd4eca6d969dacccbd8ac753f41"
+source = "git+https://github.com/d41sys/weft?rev=cc69ad58d2b924d94821fc9f3d664cc1945f0c19#cc69ad58d2b924d94821fc9f3d664cc1945f0c19"
 dependencies = [
  "weft-core",
 ]
@@ -4019,7 +3992,7 @@ dependencies = [
 [[package]]
 name = "weft-anim"
 version = "0.1.0"
-source = "git+https://github.com/d41sys/weft?rev=8b1d960307541fd4eca6d969dacccbd8ac753f41#8b1d960307541fd4eca6d969dacccbd8ac753f41"
+source = "git+https://github.com/d41sys/weft?rev=cc69ad58d2b924d94821fc9f3d664cc1945f0c19#cc69ad58d2b924d94821fc9f3d664cc1945f0c19"
 dependencies = [
  "weft-base",
 ]
@@ -4027,12 +4000,12 @@ dependencies = [
 [[package]]
 name = "weft-base"
 version = "0.1.0"
-source = "git+https://github.com/d41sys/weft?rev=8b1d960307541fd4eca6d969dacccbd8ac753f41#8b1d960307541fd4eca6d969dacccbd8ac753f41"
+source = "git+https://github.com/d41sys/weft?rev=cc69ad58d2b924d94821fc9f3d664cc1945f0c19#cc69ad58d2b924d94821fc9f3d664cc1945f0c19"
 
 [[package]]
 name = "weft-catalog"
 version = "0.1.0"
-source = "git+https://github.com/d41sys/weft?rev=8b1d960307541fd4eca6d969dacccbd8ac753f41#8b1d960307541fd4eca6d969dacccbd8ac753f41"
+source = "git+https://github.com/d41sys/weft?rev=cc69ad58d2b924d94821fc9f3d664cc1945f0c19#cc69ad58d2b924d94821fc9f3d664cc1945f0c19"
 dependencies = [
  "serde_json",
 ]
@@ -4040,7 +4013,7 @@ dependencies = [
 [[package]]
 name = "weft-core"
 version = "0.1.0"
-source = "git+https://github.com/d41sys/weft?rev=8b1d960307541fd4eca6d969dacccbd8ac753f41#8b1d960307541fd4eca6d969dacccbd8ac753f41"
+source = "git+https://github.com/d41sys/weft?rev=cc69ad58d2b924d94821fc9f3d664cc1945f0c19#cc69ad58d2b924d94821fc9f3d664cc1945f0c19"
 dependencies = [
  "accesskit",
  "gif",
@@ -4066,7 +4039,7 @@ dependencies = [
 [[package]]
 name = "weft-edit"
 version = "0.1.0"
-source = "git+https://github.com/d41sys/weft?rev=8b1d960307541fd4eca6d969dacccbd8ac753f41#8b1d960307541fd4eca6d969dacccbd8ac753f41"
+source = "git+https://github.com/d41sys/weft?rev=cc69ad58d2b924d94821fc9f3d664cc1945f0c19#cc69ad58d2b924d94821fc9f3d664cc1945f0c19"
 dependencies = [
  "unicode-segmentation",
  "zeroize",
@@ -4075,7 +4048,7 @@ dependencies = [
 [[package]]
 name = "weft-gfx"
 version = "0.1.0"
-source = "git+https://github.com/d41sys/weft?rev=8b1d960307541fd4eca6d969dacccbd8ac753f41#8b1d960307541fd4eca6d969dacccbd8ac753f41"
+source = "git+https://github.com/d41sys/weft?rev=cc69ad58d2b924d94821fc9f3d664cc1945f0c19#cc69ad58d2b924d94821fc9f3d664cc1945f0c19"
 dependencies = [
  "bytemuck",
  "png",
@@ -4088,7 +4061,7 @@ dependencies = [
 [[package]]
 name = "weft-kit"
 version = "0.1.0"
-source = "git+https://github.com/d41sys/weft?rev=8b1d960307541fd4eca6d969dacccbd8ac753f41#8b1d960307541fd4eca6d969dacccbd8ac753f41"
+source = "git+https://github.com/d41sys/weft?rev=cc69ad58d2b924d94821fc9f3d664cc1945f0c19#cc69ad58d2b924d94821fc9f3d664cc1945f0c19"
 dependencies = [
  "web-time",
  "weft-core",
@@ -4098,7 +4071,7 @@ dependencies = [
 [[package]]
 name = "weft-md"
 version = "0.1.0"
-source = "git+https://github.com/d41sys/weft?rev=8b1d960307541fd4eca6d969dacccbd8ac753f41#8b1d960307541fd4eca6d969dacccbd8ac753f41"
+source = "git+https://github.com/d41sys/weft?rev=cc69ad58d2b924d94821fc9f3d664cc1945f0c19#cc69ad58d2b924d94821fc9f3d664cc1945f0c19"
 dependencies = [
  "pulldown-cmark",
  "weft-core",
@@ -4107,7 +4080,7 @@ dependencies = [
 [[package]]
 name = "weft-platform"
 version = "0.1.0"
-source = "git+https://github.com/d41sys/weft?rev=8b1d960307541fd4eca6d969dacccbd8ac753f41#8b1d960307541fd4eca6d969dacccbd8ac753f41"
+source = "git+https://github.com/d41sys/weft?rev=cc69ad58d2b924d94821fc9f3d664cc1945f0c19#cc69ad58d2b924d94821fc9f3d664cc1945f0c19"
 dependencies = [
  "accesskit",
  "accesskit_winit",
@@ -4154,7 +4127,7 @@ dependencies = [
 [[package]]
 name = "weft-text"
 version = "0.1.0"
-source = "git+https://github.com/d41sys/weft?rev=8b1d960307541fd4eca6d969dacccbd8ac753f41#8b1d960307541fd4eca6d969dacccbd8ac753f41"
+source = "git+https://github.com/d41sys/weft?rev=cc69ad58d2b924d94821fc9f3d664cc1945f0c19#cc69ad58d2b924d94821fc9f3d664cc1945f0c19"
 dependencies = [
  "foldhash 0.2.0",
  "fontdb",
@@ -4360,7 +4333,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4692,12 +4665,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "wit-bindgen"
-version = "0.57.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
-
-[[package]]
 name = "wl-clipboard-rs"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4786,9 +4753,9 @@ checksum = "ac366ea532fa8ee6a992cec9dea525b1dc284e69702f36c2ab5fbebadc81ec86"
 
 [[package]]
 name = "zbus"
-version = "5.19.0"
+version = "5.19.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5db4be7c075cb421e4b7ee645541604239bd243ba7c357511f4ff3a74b555907"
+checksum = "ab2f4ff70bd33dde7eeb4f4cc8d227d919fdbb45227c26ea72e4e343fb9ffd7b"
 dependencies = [
  "async-broadcast",
  "async-executor",
@@ -4845,9 +4812,9 @@ dependencies = [
 
 [[package]]
 name = "zbus_macros"
-version = "5.19.0"
+version = "5.19.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2990635d09ade6df1868f72f8cac69a876a90981e8bd3c40b1be413f8dc88f40"
+checksum = "c7c03dd632319a517712c52b4839b3ea69b4fe702dc4d695886db808dc5307bd"
 dependencies = [
  "proc-macro-crate 3.5.0",
  "proc-macro2",
@@ -4984,9 +4951,9 @@ dependencies = [
 
 [[package]]
 name = "zvariant"
-version = "5.15.1"
+version = "5.15.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "80bf6d6cd6a4b601acb64cfb8284cdc643fcfa75ef26ae3c46ec8aa4e8a1fbb7"
+checksum = "e00fd8728c81d48b67a05acc60dae50faeefd3e22affd54593d1012f6d766346"
 dependencies = [
  "endi",
  "enumflags2",
@@ -5012,9 +4979,9 @@ dependencies = [
 
 [[package]]
 name = "zvariant_utils"
-version = "4.2.0"
+version = "4.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bad0294361a320b694a328460dc73add56c306150f5cb6bfafc44446120008a3"
+checksum = "4ffb822eb6f6c1e6270fb5b36ed350e44ac6ae864ac333f9e055d72007b507da"
 dependencies = [
  "proc-macro2",
  "quote",

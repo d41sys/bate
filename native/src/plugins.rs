@@ -631,12 +631,7 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
         .child(
             col()
                 .gap(SPACE_1)
-                .child(words(
-                    "Bundle path (.mcpb)",
-                    SIZE_SMALL,
-                    LEADING_SMALL,
-                    k.fg_muted,
-                ))
+                .child(words("Bundle path (.mcpb)", SIZE_UI, LEADING, k.fg))
                 .child(
                     forms::field(app, k, PATH_FIELD, "Bundle path", "")
                         .placeholder("/path/to/bundle.mcpb")
@@ -648,12 +643,7 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
         .child(
             col()
                 .gap(SPACE_1)
-                .child(words(
-                    "Expected SHA-256 (optional)",
-                    SIZE_SMALL,
-                    LEADING_SMALL,
-                    k.fg_muted,
-                ))
+                .child(words("Expected SHA-256 (optional)", SIZE_UI, LEADING, k.fg))
                 .child(
                     forms::field(app, k, SHA256_FIELD, "Expected SHA-256", "")
                         .placeholder("64-character lowercase hex digest")
@@ -706,25 +696,23 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
         let mut preview_card = col()
             .key("addons-plugins-preview-card")
             .pad(SPACE_4)
-            .gap(SPACE_2)
+            .gap(PART_GAP)
             .radius(RADIUS_L)
-            .fill(k.bg_card)
-            .child(
-                words(
-                    format!("{title} v{}", diff.manifest.version),
-                    SIZE_UI,
-                    LEADING,
-                    k.fg,
-                )
-                .weight(WEIGHT_STRONG)
-                .role(Role::Heading),
-            )
-            .child(addons::small(
-                k,
-                &format!("ID: {} · SHA-256: {}", diff.manifest.id, diff.sha256),
-            ));
+            .fill(k.bg_card);
+        let name = words(
+            format!("{title} v{}", diff.manifest.version),
+            SIZE_UI,
+            LEADING,
+            k.fg,
+        )
+        .weight(WEIGHT_STRONG)
+        .role(Role::Heading);
+        let mut about = vec![addons::small(
+            k,
+            &format!("ID: {} · SHA-256: {}", diff.manifest.id, diff.sha256),
+        )];
         if !diff.manifest.description.trim().is_empty() {
-            preview_card = preview_card.child(words(
+            about.push(words(
                 &diff.manifest.description,
                 SIZE_SMALL,
                 LEADING_SMALL,
@@ -732,8 +720,9 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
             ));
         }
         if let Some(author) = diff.manifest.author.as_deref().filter(|s| !s.is_empty()) {
-            preview_card = preview_card.child(addons::small(k, &addons::by_line(author)));
+            about.push(addons::small(k, &addons::by_line(author)));
         }
+        preview_card = preview_card.child(forms::named(name, about));
         let mut added = Vec::new();
         if !diff.added_hosts.is_empty() {
             added.push(format!("Hosts: {}", diff.added_hosts.join(", ")));
@@ -859,15 +848,17 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
                     }
                     let field = format!("addons:recipe:answer:{}", r.id);
                     let answered = !app.forms.value(&field, "").trim().is_empty();
-                    if let Some((label, example)) = r.question() {
-                        lines.push(addons::small(k, label));
-                        lines.push(
-                            forms::field(app, k, &field, label, "")
-                                .placeholder(example)
-                                .max_len(2000)
-                                .build(cx),
-                        );
-                    }
+                    let question = r.question().map(|(label, example)| {
+                        col()
+                            .gap(NAME_GAP)
+                            .child(words(label, SIZE_UI, LEADING, k.fg))
+                            .child(
+                                forms::field(app, k, &field, label, "")
+                                    .placeholder(example)
+                                    .max_len(2000)
+                                    .build(cx),
+                            )
+                    });
                     let asked = r.question().map(|_| field);
                     let allows = r.allows();
                     if let Some(said) = &allows {
@@ -902,7 +893,7 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
                         k,
                         format!("addons-recipe-{}", r.id),
                         addons::tile_line(addons::what(k, &r.name, lines), vec![btn]),
-                        Vec::new(),
+                        question.into_iter().collect(),
                     )
                 })
                 .collect();

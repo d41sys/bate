@@ -498,7 +498,9 @@ echo '{"method":"turn/completed","params":{"threadId":"thread-77","turn":{"statu
                 assert!(!is_error);
                 tool_ok = true;
             }
-            Event::Usage { reported, tokens } => {
+            Event::Usage {
+                reported, tokens, ..
+            } => {
                 used = Some((reported, tokens.input, tokens.cached, tokens.output));
             }
             Event::TurnEnd { reason, error } => {
@@ -646,7 +648,9 @@ echo '{"type":"agent_settled"}'"#,
                 assert!(!is_error);
                 got_tool_end = true;
             }
-            Event::Usage { reported, tokens } => {
+            Event::Usage {
+                reported, tokens, ..
+            } => {
                 assert!(reported);
                 assert_eq!(tokens.input, 240);
                 assert_eq!(tokens.cached, 50);
@@ -768,7 +772,9 @@ printf '%s\n' '{{"type":"message_end","message":{{"role":"assistant","usage":{{"
                 assert!(!is_error);
                 got_tool = true;
             }
-            Event::Usage { reported, tokens } => {
+            Event::Usage {
+                reported, tokens, ..
+            } => {
                 assert!(reported);
                 assert_eq!(tokens.input, 80);
                 assert_eq!(tokens.cached, 10);
@@ -910,7 +916,9 @@ printf '%s\n' '{{"type":"step_finish","sessionID":"oc-sess-99","part":{{"tokens"
                 assert!(!is_error);
                 got_tool_end = true;
             }
-            Event::Usage { reported, tokens } => {
+            Event::Usage {
+                reported, tokens, ..
+            } => {
                 assert!(reported);
                 assert_eq!(tokens.input, 250);
                 assert_eq!(tokens.cached, 75);

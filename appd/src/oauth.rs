@@ -177,8 +177,13 @@ fn get(url: &str) -> Result<Value, String> {
 }
 
 /// Extracts `resource_metadata` from a Bearer challenge (RFC 9728 §5.1).
-/// Handles case-insensitive scheme and parameter names, quoted strings, and unquoted tokens.
 pub fn parse_www_authenticate_resource_metadata(header: &str) -> Option<String> {
+    bearer_parameter(header, "resource_metadata")
+}
+
+/// The parameter `wanted` of the Bearer challenge in a `WWW-Authenticate` header.
+/// Handles case-insensitive scheme and parameter names, quoted strings, and unquoted tokens.
+fn bearer_parameter(header: &str, wanted: &str) -> Option<String> {
     let bytes = header.as_bytes();
     let mut i = 0;
     let mut challenge_start = true;
@@ -260,7 +265,7 @@ pub fn parse_www_authenticate_resource_metadata(header: &str) -> Option<String> 
             }
             header[vstart..i].to_owned()
         };
-        if bearer && name.eq_ignore_ascii_case("resource_metadata") && !value.is_empty() {
+        if bearer && name.eq_ignore_ascii_case(wanted) && !value.is_empty() {
             return Some(value);
         }
     }
@@ -288,25 +293,43 @@ fn is_token_byte(b: u8) -> bool {
         )
 }
 
-/// Probes `url` for a `401` response carrying RFC 9728 `WWW-Authenticate` `resource_metadata`.
-fn probe_resource_metadata_url(url: &str) -> Option<String> {
-    let response = agent()
+/// What the `401` answer of `url` says of signing in: where its RFC 9728 metadata is, and the
+/// `scope` it asks for.
+fn probe(url: &str) -> (Option<String>, Option<String>) {
+    let Ok(response) = agent()
         .get(url)
         .header("Accept", "application/json, text/event-stream")
         .call()
-        .ok()?;
+    else {
+        return (None, None);
+    };
     if response.status() != 401 {
-        return None;
+        return (None, None);
     }
-    for value in response.headers().get_all("www-authenticate") {
-        if let Ok(header) = value.to_str()
-            && let Some(meta_url) = parse_www_authenticate_resource_metadata(header)
-            && fit(&meta_url, url)
-        {
-            return Some(meta_url);
-        }
-    }
-    None
+    let headers: Vec<&str> = (response.headers().get_all("www-authenticate").iter())
+        .filter_map(|value| value.to_str().ok())
+        .collect();
+    (
+        (headers.iter())
+            .filter_map(|h| parse_www_authenticate_resource_metadata(h))
+            .find(|meta_url| fit(meta_url, url)),
+        headers.iter().find_map(|h| bearer_parameter(h, "scope")),
+    )
+}
+
+/// The scopes to ask for: those the server's `401` names, else all that its metadata lists (the
+/// Model Context Protocol's order). None when it names none, or not as scopes are written.
+fn scope(asked: Option<String>, meta: Option<&Value>) -> Option<String> {
+    let scope = asked.or_else(|| {
+        let listed: Option<Vec<&str>> = meta?["scopes_supported"]
+            .as_array()?
+            .iter()
+            .map(Value::as_str)
+            .collect();
+        Some(listed?.join(" "))
+    })?;
+    let written = |c: char| c.is_ascii_graphic() && c != '"' && c != '\\' || c == ' ';
+    (!scope.trim().is_empty() && scope.len() <= 4000 && scope.chars().all(written)).then_some(scope)
 }
 
 /// A field that must be an address fit for secrets.
@@ -333,7 +356,8 @@ pub fn begin(
     }
     let (origin, path) = split(url).ok_or("not a URL")?;
     // RFC 9728: check `401 WWW-Authenticate` for `resource_metadata` first, then well-known paths.
-    let resource_meta = probe_resource_metadata_url(url)
+    let (meta_url, asked) = probe(url);
+    let resource_meta = meta_url
         .and_then(|meta_url| get(&meta_url).ok())
         .or_else(|| {
             get(&format!(
@@ -342,6 +366,7 @@ pub fn begin(
             .ok()
         })
         .or_else(|| get(&format!("{origin}/.well-known/oauth-protected-resource")).ok());
+    let scope = scope(asked, resource_meta.as_ref());
     let issuer = resource_meta
         .and_then(|meta| meta["authorization_servers"][0].as_str().map(str::to_owned))
         .unwrap_or_else(|| origin.to_owned());
@@ -373,13 +398,16 @@ pub fn begin(
                 "this server does not register apps by itself: give the connector a `clientId`"
                     .to_owned()
             })?;
-            let body = serde_json::json!({
+            let mut body = serde_json::json!({
                 "client_name": "Bate",
                 "redirect_uris": [redirect],
                 "grant_types": ["authorization_code", "refresh_token"],
                 "response_types": ["code"],
                 "token_endpoint_auth_method": "none",
             });
+            if let Some(scope) = &scope {
+                body["scope"] = scope.as_str().into();
+            }
             let response = agent()
                 .post(&register)
                 .header("Content-Type", "application/json")
@@ -395,7 +423,7 @@ pub fn begin(
     let challenge = base64url(&sha256(verifier.as_bytes()));
     let mut address = authorize;
     address.push(if address.contains('?') { '&' } else { '?' });
-    address.push_str(&form(&[
+    let mut fields = vec![
         ("response_type", "code"),
         ("client_id", &client_id),
         ("redirect_uri", redirect),
@@ -403,7 +431,11 @@ pub fn begin(
         ("code_challenge", &challenge),
         ("code_challenge_method", "S256"),
         ("resource", url),
-    ]));
+    ];
+    if let Some(scope) = &scope {
+        fields.push(("scope", scope));
+    }
+    address.push_str(&form(&fields));
     let pending = Pending {
         bot: bot.to_owned(),
         name: name.to_owned(),
@@ -771,6 +803,29 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn the_scopes_asked_for_are_those_of_the_401_else_those_of_the_metadata() {
+        let meta = serde_json::json!({"scopes_supported": ["data:read_write", "offline_access"]});
+        let said = bearer_parameter(
+            r#"Bearer resource_metadata="https://mcp.example.com/prm", scope="data:read""#,
+            "scope",
+        );
+        assert_eq!(scope(said, Some(&meta)).as_deref(), Some("data:read"));
+        assert_eq!(
+            scope(None, Some(&meta)).as_deref(),
+            Some("data:read_write offline_access")
+        );
+        for none in [
+            serde_json::json!({}),
+            serde_json::json!({"scopes_supported": []}),
+            serde_json::json!({"scopes_supported": ["read", 5]}),
+            serde_json::json!({"scopes_supported": ["read\nwrite"]}),
+        ] {
+            assert_eq!(scope(None, Some(&none)), None, "{none}");
+        }
+        assert_eq!(scope(None, None), None);
+    }
+
     fn begin_with_resource_metadata(
         issuer_suffix: Option<&'static str>,
     ) -> (String, Result<(String, String, Pending), String>) {
@@ -807,7 +862,8 @@ mod tests {
                         200,
                         String::new(),
                         serde_json::json!({
-                            "authorization_servers": [format!("{server_base}/auth")]
+                            "authorization_servers": [format!("{server_base}/auth")],
+                            "scopes_supported": ["notes:read", "notes:write"]
                         })
                         .to_string(),
                     ),
@@ -850,6 +906,7 @@ mod tests {
         let (address, _state, pending) = result.unwrap();
 
         assert!(address.starts_with(&format!("{base}/auth/authorize?")));
+        assert!(address.contains("&scope=notes"), "{address}");
         assert!(verify_callback_iss(&pending, Some(&format!("{base}/auth"))).is_ok());
         assert!(pending.require_iss);
         assert_eq!(

@@ -16,7 +16,11 @@ _Avoid_: disabled, muted, stopped
 
 **Token limit**:
 What a bot may use per day and per month, in tokens. It stops unattended work (routines, other bots' messages, channels) or everything. A bot may also have a limit per **Handover**.
-_Avoid_: budget, quota, spend cap
+_Avoid_: budget, quota
+
+**Spend limit**:
+What a bot's model requests may cost per day, in US dollars, by the published prices of the models that answer. $2 unless changed. It stops what the **Token limit** stops, and does not count a request whose price is not known.
+_Avoid_: spend cap, budget, quota
 
 **Check**:
 A second model request, with no tools, that reads a bot's answer to the person before the turn ends and says `OK` or `FIX`. On `FIX` the bot gets the notes and works once more. The person chooses who reads it: the bot's own model, another model, or another bot of its project (its model and instructions only). Off unless chosen.
@@ -107,6 +111,10 @@ _Avoid_: template, workflow
 A turn a bot sets for itself with `check_back`, in the conversation it is in, to run once at a time it names, from one minute to 90 days away. It starts with the bot's own note, under the bot's usual permissions.
 _Avoid_: reminder, timer, scheduled message
 
+**Continuation**:
+A later turn that finishes what the limit of the person's plan stopped, once that limit starts over. Bate sets it when the provider says when that is; otherwise the person picks the time.
+_Avoid_: resume, auto-retry
+
 **Precheck**:
 A command a routine runs before the bot, with no model, under the bot's own limits. If it ends well, the bot runs with its output; if not, the run is skipped. Saving the routine is the person's approval of that exact command.
 _Avoid_: hook, guard
@@ -122,6 +130,10 @@ A messaging service outside Bate, such as Telegram or Discord, through which peo
 
 **Device**:
 Another computer or phone, paired with this Mac, that uses Bate through its page.
+
+**About you**:
+The one note a person writes about themselves in Settings, which every bot is told and none can change.
+_Avoid_: profile, memory
 
 **Quick Ask**:
 A small floating window that a global shortcut, or the menu bar item, opens over any app, to ask one bot one question; the answer shows there, and it can go on in the bot's own window.

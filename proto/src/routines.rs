@@ -148,7 +148,7 @@ pub struct RoutineRun {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
     /// `user` for a run the person started with `run_routine`, `after` for one that another
-    /// bot's turn started; missing for the others.
+    /// bot's turn started, `chat` for one that a chat's `/run` started; missing for the others.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<String>,
     /// What the run's model requests used, when the model server reported it.
@@ -355,6 +355,24 @@ pub enum MissWhy {
     Ended,
 }
 
+impl MissWhy {
+    /// As a sentence, for the person.
+    pub fn says(self) -> &'static str {
+        match self {
+            MissWhy::Asleep => "This Mac was asleep, or its clock was set forward.",
+            MissWhy::NotRunning => "Bate was not running.",
+            MissWhy::Paused => "The bot was paused.",
+            MissWhy::Limit => "The bot had reached its token limit.",
+            MissWhy::SpendCap => "The bot had reached its spend limit for the day.",
+            MissWhy::Busy => "The bot was busy.",
+            MissWhy::SignedOut => "A connector needed a sign-in.",
+            MissWhy::Backoff => "It was held back after failed runs.",
+            MissWhy::Precheck => "Its check could not run.",
+            MissWhy::Ended => "The routine reached its end first.",
+        }
+    }
+}
+
 /// The times a routine did not run that the person has not answered: one for a routine, however
 /// many times were missed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -369,6 +387,9 @@ pub struct Miss {
     /// The routine is set to run once: it does so when the bot can take it.
     #[serde(default)]
     pub waiting: bool,
+    /// The person was told of it, and the routine has not run well since.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub told: bool,
 }
 
 /// A routine. `hook_token`, `hook_url` and the fields after them are output only: the service

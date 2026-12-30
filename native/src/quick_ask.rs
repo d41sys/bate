@@ -22,11 +22,13 @@ use crate::ask;
 use crate::chat::Item;
 use crate::controls::{self, Tip, words};
 use crate::forms::{self, Kind};
+use crate::icons::Glyph;
 use crate::resource::{Failure, Resource};
 use crate::settings::{Section, run_key};
 use crate::settings_quick::display;
 use crate::state::{Bot, Open};
 use crate::tokens::*;
+use crate::view::{BOX_WORDS, message_box};
 use proto::quick::Shortcut;
 use serde::Deserialize;
 use serde_json::json;
@@ -445,6 +447,7 @@ pub fn open(app: &mut App, act: &mut Act) {
 /// through its `Proxy`, and Esc.
 fn prepare(rt: &mut Runtime<App>) {
     rt.set_themes(theme(weft::Scheme::Light), theme(weft::Scheme::Dark));
+    crate::window::chosen_look(rt);
     let proxy = rt.proxy();
     rt.state().set_proxy(proxy.clone());
     rt.state().bridge().on_lines(move || {
@@ -1214,14 +1217,12 @@ fn asking(app: &App, cx: &Cx, k: &Tokens, panel: &Panel, root: V) -> V {
         .submit_on_enter(true)
         .grow(1.0)
         .h(0.0)
-        .fill(k.bg_field)
-        .radius(RADIUS_M)
-        .pad_xy(SPACE_3, SPACE_2)
+        .pad_xy(BOX_WORDS.0, BOX_WORDS.1)
         .font_size(SIZE_CHAT)
         .line_height(LEADING_CHAT)
         .color(k.fg)
         .focus_ring(weft::Color::TRANSPARENT);
-    let mut body = root.child(head).child(writing);
+    let mut body = root.child(head);
     let found = context(app);
     let mut pills = weft::wrap_row().gap(SPACE_1).line_gap(SPACE_1).shrink(0.0);
     let mut any = false;
@@ -1276,9 +1277,6 @@ fn asking(app: &App, cx: &Cx, k: &Tokens, panel: &Panel, root: V) -> V {
             |app: &mut App| panel_mut(app).shot = None,
         ));
     }
-    if any {
-        body = body.child(pills);
-    }
     if let Some(why) = found.as_ref().and_then(|c| c.quote_error.as_deref()) {
         body = body.child(note(k, &format!("Selected text: {why}")));
     }
@@ -1289,21 +1287,30 @@ fn asking(app: &App, cx: &Cx, k: &Tokens, panel: &Panel, root: V) -> V {
         body = body.child(error_line(k, &why));
     }
     let ready = can_send(app);
-    let send_button = forms::action(k, "quick-send", "Send", Kind::Primary, false, ready)
-        .on_press(|app: &mut App| send(app));
+    let send_button = crate::controls::icon_of(
+        k,
+        "quick-send",
+        "Send",
+        Glyph::ArrowUp,
+        Kind::Primary,
+        false,
+        !ready,
+    )
+    .radius(RADIUS_PILL)
+    .on_press(|app: &mut App| send(app));
+    let hint = words(
+        "Enter sends, Esc closes",
+        SIZE_SMALL,
+        LEADING_SMALL,
+        k.fg_muted,
+    )
+    .grow(1.0)
+    .pad_xy(BOX_WORDS.0 + crate::settings::CARET_ROOM, 0.0);
+    // The box takes the room the panel has left, with what is wrong over it.
     body.child(
-        row()
-            .shrink(0.0)
-            .align(Align::Center)
-            .justify(Justify::SpaceBetween)
-            .gap(SPACE_2)
-            .child(words(
-                "Enter sends, Esc closes",
-                SIZE_SMALL,
-                LEADING_SMALL,
-                k.fg_muted,
-            ))
-            .child(send_button),
+        message_box(k, any.then_some(pills), writing, vec![hint, send_button])
+            .grow(1.0)
+            .h(0.0),
     )
 }
 
@@ -1327,7 +1334,7 @@ fn pill(k: &Tokens, key: &str, content: V, off: &str, press: impl Fn(&mut App) +
             bottom: SPACE_0,
             left: SPACE_3,
         })
-        .radius(RADIUS_M)
+        .radius(RADIUS_BOX - SPACE_2)
         .fill(k.bg_soft_2)
         .child(content)
         .child(
@@ -1415,12 +1422,9 @@ fn answering(app: &App, cx: &Cx, k: &Tokens, panel: &Panel, root: V) -> V {
         .scroll_y();
     if !reply.text.is_empty() {
         answer = answer.child(
+            // On the panel itself, as the chat has it.
             col()
-                .pad_xy(SPACE_4, SPACE_2)
-                .radius(RADIUS_BUBBLE)
-                .fill(k.bg_soft)
                 .shrink(0.0)
-                .max_w(0.75 * (WIDTH - 2.0 * SPACE_3))
                 .child(crate::view::reply(app, cx, 0, &reply.text)),
         );
     }
@@ -1585,6 +1589,7 @@ mod tests {
                 id: 3,
                 reason: "done".to_owned(),
                 error: None,
+                plan_limit: None,
             },
             user(4),
             reply(5, "new"),
@@ -1592,6 +1597,7 @@ mod tests {
                 id: 6,
                 reason: "error".to_owned(),
                 error: Some("no model".to_owned()),
+                plan_limit: None,
             },
         ];
         assert_eq!(

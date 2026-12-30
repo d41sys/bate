@@ -41,6 +41,7 @@ const SETTLE_LIMIT: Duration = Duration::from_secs(30);
 /// runtime is asked for those.
 pub fn prepare(rt: &mut Runtime<App>) {
     rt.set_themes(tokens::theme(Scheme::Light), tokens::theme(Scheme::Dark));
+    chosen_look(rt);
     // The content runs under the window's own buttons, which stand on the sidebar's first bar, in
     // the middle of its height.
     let options = rt.window_options().clone();
@@ -56,6 +57,7 @@ pub fn prepare(rt: &mut Runtime<App>) {
     rt.set_keep_running(true);
     let proxy = rt.proxy();
     rt.state().set_proxy(proxy.clone());
+    rt.state().join_windows(proxy.clone());
     rt.state().bridge().on_lines(move || {
         proxy.send(|app: &mut App, act| app.take_in(act));
     });
@@ -64,10 +66,35 @@ pub fn prepare(rt: &mut Runtime<App>) {
         if window.size.w >= crate::tokens::DRAWER_W {
             app.drawer = false;
         }
+        app.side.fit(window.size.w);
+        app.maybe_mark_seen();
     });
     rt.on_file_choice(|app: &mut App, _, choice| app.file_chosen(choice));
     rt.set_shortcuts(shortcuts());
     rt.on_key_window(key);
+}
+
+/// The colours the person chose, for a runtime that opens: macOS's own need no asking, so a
+/// picture or a test keeps the ones it was made in.
+pub(crate) fn chosen_look(rt: &mut Runtime<App>) {
+    let look = rt.state().settings.look;
+    if look != crate::settings::Look::System {
+        rt.set_scheme(look.choice());
+    }
+}
+
+/// Draws every window of the program in the colours chosen now, this one at once.
+pub(crate) fn repaint(app: &App, act: &mut Act) {
+    let paint = |app: &App, act: &mut Act| {
+        act.set_scheme(app.settings.look.choice());
+        act.set_themes(tokens::theme(Scheme::Light), tokens::theme(Scheme::Dark));
+    };
+    paint(app, act);
+    let look = app.settings.look;
+    app.tell_windows(move |app, act| {
+        app.settings.look = look;
+        paint(app, act);
+    });
 }
 
 /// The chords of the window (`nav.ts`, the page's `shortcut`): ⌘1 to ⌘9 and ⌘[ and ⌘] (or ⌃Tab
@@ -80,7 +107,7 @@ fn shortcuts() -> Shortcuts<App> {
             return;
         }
         to(app);
-        if app.screen == Screen::Chat {
+        if app.screen.of_bot() {
             act.focus(COMPOSER);
         }
     };
@@ -133,7 +160,8 @@ fn shortcuts() -> Shortcuts<App> {
 }
 
 /// Escape denies the question that waits, else stops the turn that runs; ⌘Enter allows the
-/// question once. What they do depends on what is open, so they are not in the table of
+/// question once, but not while something is open beside the chat, where the chord may be meant for
+/// what is written there: then only the message box takes it. What they do depends on what is open, so they are not in the table of
 /// `shortcuts`: keys that nothing in the window took come here, with the message box focused or
 /// not.
 fn key(app: &mut App, _: &mut Act, ev: &KeyEvent) -> bool {
@@ -145,6 +173,8 @@ fn key(app: &mut App, _: &mut Act, ev: &KeyEvent) -> bool {
         && !ev.mods.alt
         && !ev.mods.ctrl
         && !ev.mods.shift
+        && app.screen == Screen::Chat
+        && !crate::panel::covered(app)
         && app.approve()
 }
 
@@ -154,6 +184,7 @@ fn keep(app: &mut App) {
     let home = proto::paths::home().join("window");
     app.changes.keep_in(home.join("comments"));
     app.palette.keep_in(home.join("palette-recent.json"));
+    app.settings.keep_in(home.join("look"));
     app.palette.home = Some(home);
 }
 
@@ -257,8 +288,8 @@ pub fn picture_ready(app: &App) -> bool {
         return crate::quick_ask::ready(app);
     }
     (app.state.loaded || app.state.open.is_none())
-        && !app.state.bots.is_empty()
-        && !app.state.projects.is_empty()
+        // A person who has just started has no bot and no project.
+        && app.state.listed
         && app.state.idle()
         // Typed words that have not paused are not yet searched for.
         && !app.palette.waiting()
@@ -289,7 +320,7 @@ struct Asked {
     voice: bool,
     /// The same, with no way to reach a model: a chat says so.
     signed_out: bool,
-    /// The same, with no way to reach a model and nothing open: the first run.
+    /// A person's first run: no bot, no project, and no way to reach a model.
     first_run: bool,
     /// The picture is Quick Ask's panel.
     quick: bool,
@@ -337,6 +368,12 @@ fn ask(args: impl IntoIterator<Item = String>) -> Result<Asked, String> {
                         .map_err(|_| format!("--messages wants a number, got `{n}`"))?,
                 );
             }
+            "--colours" => {
+                let set = args.next().ok_or("--colours needs a name")?;
+                if !crate::palettes::choose(&set) {
+                    return Err(format!("--colours knows no `{set}`"));
+                }
+            }
             _ => asked.rest.push(arg),
         }
     }
@@ -367,7 +404,8 @@ fn default_snapshots(script: &Path) -> PathBuf {
 /// - `--changes`: in the made-up world Maple wrote files that can be undone.
 /// - `--today`: the made-up service has a Brief, runs and spend for Today, and no bot is asked for,
 ///   so the window is on its first screen.
-/// - `--projects`: a project's room, bots, settings and surfaces are answered, and change.
+/// - `--projects`: a project's room, bots, settings and surfaces are answered, and change;
+/// - `--colours zinc`: a set of colours of `palettes`, until one is read or chosen in Settings.
 pub fn main(args: impl IntoIterator<Item = String>) -> Result<(), String> {
     let asked = ask(args)?;
     let args = Args::parse(asked.rest.clone())?;
@@ -386,6 +424,9 @@ pub fn main(args: impl IntoIterator<Item = String>) -> Result<(), String> {
         } else {
             asked.messages.map_or_else(Data::sample, Data::long)
         };
+        if asked.first_run {
+            data = Data::nobody();
+        }
         if asked.queue_paused {
             data.queue_paused.insert("b2".into(), true);
         }

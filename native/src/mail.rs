@@ -19,7 +19,7 @@ use crate::routines::{badge, disclosure};
 use crate::tokens::*;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use weft::{Align, El, Justify, col, rich, row, span, wrap_row};
+use weft::{Align, El, col, rich, row, span, wrap_row};
 
 type V = El<App>;
 
@@ -299,9 +299,6 @@ pub(crate) fn refusal(app: &App, seq: i64) -> Option<&str> {
         .flatten()
 }
 
-/// The place of a message's Cancel.
-const CANCEL_W: f32 = SPACE_6 * 2.0;
-
 /// What the page shows above the conversation: the handovers that have no row in it, which were
 /// asked in another conversation. Nothing when there are none.
 pub fn banner(app: &App, k: &Tokens, bot: &str) -> Option<V> {
@@ -340,16 +337,22 @@ pub fn banner(app: &App, k: &Tokens, bot: &str) -> Option<V> {
                 } else {
                     format!("From {}", name(&m.from))
                 };
+                let head = wrap_row()
+                    .gap(SPACE_2)
+                    .align(Align::Center)
+                    .child(words(title.clone(), SIZE_UI, LEADING, k.fg).weight(WEIGHT_STRONG))
+                    .child(words(
+                        conversations::when(m.at_ms, app.now, &app.zone),
+                        SIZE_SMALL,
+                        LEADING,
+                        k.fg_muted,
+                    ))
+                    .child(badge(k, state_word(m), !failed(m) && m.needs.is_none()));
                 let mut what = vec![
-                    wrap_row()
-                        .child(words(title.clone(), SIZE_UI, LEADING, k.fg).weight(WEIGHT_STRONG))
-                        .child(words(
-                            format!(", {}", conversations::when(m.at_ms, app.now, &app.zone)),
-                            SIZE_UI,
-                            LEADING,
-                            k.fg_muted,
-                        )),
-                    words(cut(&m.text, 200), SIZE_UI, LEADING, k.fg),
+                    rich(crate::surfaces::inline_code_spans(&cut(&m.text, 200)))
+                        .font_size(SIZE_UI)
+                        .line_height(LEADING)
+                        .color(k.fg),
                 ];
                 if let Some(c) = &m.check {
                     what.push(check_of(app, k, m.seq, c));
@@ -376,8 +379,6 @@ pub fn banner(app: &App, k: &Tokens, bot: &str) -> Option<V> {
                 if let Some(why) = refusal(app, m.seq) {
                     what.push(addons::small_error(k, why).key(format!("mail-{}-error", m.seq)));
                 }
-                let mut actions = vec![badge(k, state_word(m), !failed(m) && m.needs.is_none())];
-                // Cancel's place is kept on a closed message, so that the states stand in a column.
                 let cancel_button = self::open(m).then(|| {
                     let (b, seq) = (bot_id.clone(), m.seq);
                     forms::action(
@@ -391,26 +392,14 @@ pub fn banner(app: &App, k: &Tokens, bot: &str) -> Option<V> {
                     .label(format!("Cancel: {title}"))
                     .on_press(move |app: &mut App| cancel(app, &b, seq))
                 });
-                actions.push(
-                    row()
-                        .w(CANCEL_W)
-                        .justify(Justify::End)
-                        .children(cancel_button),
-                );
                 row()
                     .key(format!("mail-{}", m.seq))
                     .min_h(CONTROL_H)
                     .pad_xy(0.0, SPACE_2)
                     .gap(SPACE_3)
                     .align(Align::Start)
-                    .child(col().w(0.0).grow(1.0).children(what))
-                    .child(
-                        row()
-                            .gap(SPACE_2)
-                            .align(Align::Center)
-                            .shrink(0.0)
-                            .children(actions),
-                    )
+                    .child(forms::named(head, what).w(0.0).grow(1.0))
+                    .children(cancel_button.map(|b| b.shrink(0.0)))
             })
             .collect();
         out.push(addons::rows(tiles).pad_edges(weft::Edges {
@@ -441,7 +430,7 @@ pub fn banner(app: &App, k: &Tokens, bot: &str) -> Option<V> {
                 lane,
                 col()
                     .key("mail")
-                    .pad_xy(SPACE_4, SPACE_3)
+                    .pad(SPACE_3)
                     .radius(RADIUS_M)
                     .fill(k.bg_soft)
                     .child(line),

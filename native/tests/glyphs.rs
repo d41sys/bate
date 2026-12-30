@@ -65,7 +65,8 @@ fn a_window_draws_the_same_words_after_another_window_as_alone() {
     let differ = alone
         .chunks_exact(4)
         .zip(after.chunks_exact(4))
-        .filter(|(a, b)| a != b)
+        // One step of 255 is the rounding of where a glyph lies in the atlas, not another shape.
+        .filter(|(a, b)| a.iter().zip(*b).any(|(a, b)| a.abs_diff(*b) > 1))
         .count();
     assert_eq!(differ, 0, "pixels that another window's text changed");
 }

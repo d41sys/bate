@@ -302,6 +302,8 @@ struct ParseState {
     ended_tools: HashSet<String>,
     usage: Option<Tokens>,
     error: Option<String>,
+    /// The limit of the person's plan refused the turn: when it starts over, if the CLI says.
+    plan_stopped: Option<Option<u64>>,
     next_call_seq: u64,
     /// The turn asks through the `bate` server, so the CLI's first `system` message must show it
     /// connected.
@@ -396,6 +398,11 @@ fn handle_claude(v: &Value, st: &mut ParseState) {
         st.session_id = Some(sid.to_owned());
     }
     match v["type"].as_str().unwrap_or("") {
+        "rate_limit_event" => {
+            let limit = &v["rate_limit_info"];
+            let rejected = limit["status"] == "rejected";
+            st.plan_stopped = rejected.then(|| limit["resetsAt"].as_u64());
+        }
         "system" if v["subtype"] == "init" && st.expect_bridge => {
             st.expect_bridge = false;
             let status = v["mcp_servers"]
@@ -998,6 +1005,7 @@ fn run_turn_thread(p: TurnParams, tx: Sender<Input>) {
     if let Some(tokens) = st.usage {
         out(&Event::Usage {
             reported: true,
+            model: None,
             tokens,
         });
     }
@@ -1014,6 +1022,9 @@ fn run_turn_thread(p: TurnParams, tx: Sender<Input>) {
         }),
         _ => st.error,
     } {
+        if let Some(resets_at) = st.plan_stopped {
+            out(&Event::PlanStopped { resets_at });
+        }
         let (redacted, _) = redact_tool_secrets(&msg);
         Event::TurnEnd {
             reason: TurnEnd::Error,
@@ -1297,6 +1308,23 @@ mod tests {
             })
         );
         assert!(st.error.is_none());
+    }
+
+    #[test]
+    fn claude_says_when_the_limit_that_refused_the_turn_starts_over() {
+        let mut st = ParseState::default();
+        let limit = |status: &str| {
+            format!(
+                r#"{{"type":"rate_limit_event","rate_limit_info":{{"status":"{status}","resetsAt":1798203600}}}}"#
+            )
+        };
+        handle_line(Kind::Claude, &limit("allowed_warning"), &mut st);
+        assert_eq!(st.plan_stopped, None);
+        handle_line(Kind::Claude, &limit("rejected"), &mut st);
+        assert_eq!(st.plan_stopped, Some(Some(1_798_203_600)));
+        // An overage that is allowed after all takes it back.
+        handle_line(Kind::Claude, &limit("allowed"), &mut st);
+        assert_eq!(st.plan_stopped, None);
     }
 
     #[test]

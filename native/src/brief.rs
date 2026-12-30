@@ -11,7 +11,7 @@ use crate::tokens::*;
 use crate::view::avatar;
 use proto::brief::{ActionStatus, BriefAction, BriefCard, Risk};
 use serde_json::{Map, Value, json};
-use weft::{Align, Cx, El, Role, col, el, row, text, wrap_row};
+use weft::{Align, Cx, El, Role, col, row, text, wrap_row};
 
 type V = El<App>;
 
@@ -191,19 +191,19 @@ pub fn card(
     let mut out = col()
         .key(format!("{place}-{}-{}", card.bot, card.id))
         .shrink(0.0)
-        .pad_xy(SPACE_4, SPACE_3)
-        .gap(SPACE_2)
+        .pad(SPACE_4)
+        .gap(PART_GAP)
         .radius(RADIUS_L)
         .fill(k.bg_card)
         .child(header)
-        .child(
+        .child(forms::named(
             text(&card.title)
                 .font_size(SIZE_UI)
                 .line_height(LEADING)
                 .weight(WEIGHT_STRONG)
                 .color(k.fg),
-        )
-        .child(small(k, &card.summary));
+            vec![small(k, &card.summary)],
+        ));
     let first = (card.actions.iter()).position(|a| a.status == ActionStatus::Pending);
     for (at, act) in card.actions.iter().enumerate() {
         let main = main && first == Some(at);
@@ -278,21 +278,22 @@ pub fn action(
         .role(Role::Group)
         .label(&act.label)
         .shrink(0.0)
-        .gap(SPACE_1)
-        .child(el().h(1.0).shrink(0.0).fill(k.border))
-        .child(head);
+        .gap(PART_GAP)
+        .pad_edges(weft::Edges {
+            top: SPACE_2,
+            ..weft::Edges::default()
+        });
     // Whole, however long: the page it is on scrolls, and nothing of it is cut off.
-    if !act.preview.trim().is_empty() {
-        out = out.child(
-            text(&act.preview)
-                .key(format!("{element}-preview"))
-                .font_size(SIZE_SMALL)
-                .line_height(LEADING_SMALL)
-                .color(k.fg)
-                .selectable()
-                .shrink(0.0),
-        );
-    }
+    let preview = (!act.preview.trim().is_empty()).then(|| {
+        text(&act.preview)
+            .key(format!("{element}-preview"))
+            .font_size(SIZE_SMALL)
+            .line_height(LEADING_SMALL)
+            .color(k.fg)
+            .selectable()
+            .shrink(0.0)
+    });
+    out = out.child(forms::named(head, preview.into_iter().collect()));
     let pending = act.status == ActionStatus::Pending;
     let idle = !busy(app, &of);
     let button = |name: &str, words: &str, kind: Kind| {
@@ -304,9 +305,12 @@ pub fn action(
             let key = of.field_key(name);
             let saved = shown(act.arguments.get(name));
             let id = format!("{element}-field-{name}");
-            out = out
-                .child(small(k, name))
-                .child(forms::area_under(app, k, &id, &key, name, &saved, 3).build(cx));
+            out = out.child(
+                col()
+                    .gap(NAME_GAP)
+                    .child(small(k, name))
+                    .child(forms::area_under(app, k, &id, &key, name, &saved, 3).build(cx)),
+            );
         }
         let (at, key) = (of.clone(), of.key());
         let buttons = if pending {

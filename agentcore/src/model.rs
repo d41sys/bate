@@ -310,6 +310,16 @@ pub struct Fail {
     once: bool,
 }
 
+/// How the reason of a call that the limit of the person's ChatGPT plan refused begins.
+const PLAN_LIMIT: &str = "the ChatGPT plan's usage limit is reached";
+
+impl Fail {
+    /// Whether the limit of the person's own plan refused the call.
+    pub fn plan_limit(&self) -> bool {
+        self.why.starts_with(PLAN_LIMIT)
+    }
+}
+
 impl From<String> for Fail {
     /// Anything else (a bad key, a refused request, bad data) will not go away by asking again.
     fn from(why: String) -> Fail {
@@ -1278,7 +1288,7 @@ impl Provider {
                     // or one ChatGPT sets for Bate, and says nothing of when it ends.
                     if e.contains("subscription_sharing_usage_limit_exceeded") {
                         fail.why = format!(
-                            "the ChatGPT plan's usage limit is reached (for the plan, or for \
+                            "{PLAN_LIMIT} (for the plan, or for \
                              Bate): see https://chatgpt.com/settings/usage ({e})"
                         );
                     } else if e
@@ -1609,7 +1619,7 @@ fn tokens(usage: &Value, input: &str, output: &str) -> Option<Tokens> {
     Some(Tokens {
         input: i.unwrap_or(0),
         cached: details["cached_tokens"].as_u64().unwrap_or(0),
-        cache_write: 0,
+        cache_write: details["cache_write_tokens"].as_u64().unwrap_or(0),
         output: o.unwrap_or(0),
     })
 }
@@ -2196,14 +2206,14 @@ mod tests {
     fn a_responses_stream_counts_the_usage_of_its_completed_event() {
         let reply = read_responses(&[
             r#"data: {"type":"response.output_text.delta","delta":"hi"}"#,
-            r#"data: {"type":"response.completed","response":{"usage":{"input_tokens":50,"output_tokens":7,"input_tokens_details":{"cached_tokens":10}}}}"#,
+            r#"data: {"type":"response.completed","response":{"usage":{"input_tokens":50,"output_tokens":7,"input_tokens_details":{"cached_tokens":10,"cache_write_tokens":30}}}}"#,
         ]);
         assert_eq!(
             reply.usage,
             Some(Tokens {
                 input: 50,
                 cached: 10,
-                cache_write: 0,
+                cache_write: 30,
                 output: 7
             })
         );

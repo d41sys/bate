@@ -375,6 +375,10 @@ enum Asked {
     Attach {
         id: u64,
     },
+    /// The picture that is taken for the file the window calls `id`.
+    Picture {
+        id: u64,
+    },
     /// A resource a screen keeps (`State::watch`, `State::read_now`).
     Fetch {
         key: String,
@@ -434,6 +438,7 @@ impl Asked {
             | Asked::Compact
             | Asked::Export { .. }
             | Asked::Attach { .. }
+            | Asked::Picture { .. }
             | Asked::Fetch { .. }
             | Asked::Run { .. }
             | Asked::Send(_)
@@ -1605,7 +1610,7 @@ impl State {
         self.answer_to(target, question, choice)
     }
 
-    /// `answer`, for a question of any conversation: a card of Activity names its own.
+    /// `answer`, for a question of any conversation: a card of Today names its own.
     pub fn answer_in(
         &mut self,
         bot: &str,
@@ -1634,7 +1639,7 @@ impl State {
         self.reply_to(target, question, "answer_secret", "value", value)
     }
 
-    /// `answer_secret`, for a card of Activity.
+    /// `answer_secret`, for a card of Today.
     pub fn answer_secret_in(
         &mut self,
         bot: &str,
@@ -1971,6 +1976,17 @@ impl State {
         }
     }
 
+    /// A picture of a window (or of the screen) is taken for the next message: it is in the list,
+    /// named `name`, while the service takes it.
+    pub fn take_picture(&mut self, window: Option<i64>, name: &str) -> Vec<String> {
+        let Some(open) = self.connected_open() else {
+            return Vec::new();
+        };
+        let id = self.add_file(name);
+        let fields = json!({"bot": open.bot, "window": window});
+        vec![self.request(Asked::Picture { id }, "take_picture", fields)]
+    }
+
     /// The next part of the file that goes, when there is one and a bot is open.
     fn send_part(&mut self) -> Option<String> {
         let bot = self.connected_open()?.bot;
@@ -2270,6 +2286,10 @@ impl State {
                     }
                     return self.send_part().into_iter().collect();
                 }
+                Asked::Picture { id } => {
+                    self.fail_file(*id, text);
+                    return Vec::new();
+                }
                 Asked::Models => {
                     self.models_error = Some(text.to_owned());
                     return Vec::new();
@@ -2495,6 +2515,20 @@ impl State {
                     self.transfers.pop_front();
                 }
                 self.send_part().into_iter().collect()
+            }
+            Asked::Picture { id } => {
+                match self
+                    .read::<Stored>("take_picture", data)
+                    .and_then(|r| r.path)
+                {
+                    Some(path) => {
+                        if let Some(file) = self.files.iter_mut().find(|f| f.id == id) {
+                            file.path = Some(path);
+                        }
+                    }
+                    None => self.fail_file(id, "the service did not say where it put the picture"),
+                }
+                Vec::new()
             }
             Asked::Queue { bot, conversation } => {
                 let here = self.open.as_ref().is_some_and(|open| {

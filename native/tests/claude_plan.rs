@@ -335,7 +335,7 @@ fn a_bot_on_claude_code_ends_the_first_run_and_today_shows_also_at_the_next_star
     done(&mut w);
     assert!(!has_key(&mut w.rt, "first-run"), "Today, not the card");
     assert!(!has_key(&mut w.rt, "first-run-sign-in"));
-    says(&mut w, &["What needs you, and what your bots did."]);
+    says(&mut w, &["What needs you, and what your bots are doing."]);
 
     let bridge = Bridge::start(w.service.socket().to_path_buf());
     let mut app = App::new(bridge, Zone::Fixed(0), Some(picture_now()), None);
@@ -351,7 +351,10 @@ fn a_bot_on_claude_code_ends_the_first_run_and_today_shows_also_at_the_next_star
         service: w.service,
     };
     assert!(!has_key(&mut next.rt, "first-run"), "nor at the next start");
-    says(&mut next, &["What needs you, and what your bots did."]);
+    says(
+        &mut next,
+        &["What needs you, and what your bots are doing."],
+    );
 }
 
 #[test]
@@ -385,6 +388,10 @@ fn settings_and_a_bots_engine_offer_the_same_choice() {
     press(&mut w, "settings");
     done(&mut w);
     category(&mut w, "claude-plan");
+    press(
+        &mut w,
+        &format!("{}/summary", native::settings::CLAUDE_STEPS),
+    );
     done(&mut w);
     says(
         &mut w,
@@ -394,6 +401,7 @@ fn settings_and_a_bots_engine_offer_the_same_choice() {
         ],
     );
 
+    press(&mut w, native::settings::BACK);
     press(&mut w, "bot-b1");
     go_page(&mut w, SETTINGS_PAGE);
     done(&mut w);

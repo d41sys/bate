@@ -189,6 +189,10 @@ impl Addons {
                     "home": "https://example.net/files",
                     "transport": {"type": "stdio", "command": "npx", "args": ["files-mcp", "--root"]},
                     "fill": ["the folder it may read"]}),
+                json!({"name": "github", "description": "Reads and writes the issues of a repository.",
+                    "author": "Orchard Society", "home": "https://example.net/issues",
+                    "transport": {"type": "http", "url": "https://issues.example.net/mcp/"},
+                    "token": {"name": "Personal access token", "url": "https://example.net/token"}}),
             ],
         );
         a.catalog.insert(

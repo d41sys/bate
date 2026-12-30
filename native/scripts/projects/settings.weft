@@ -3,7 +3,9 @@
 size 1000 1500
 press project-p1
 wait
-press page-menu-list:4
+press panel-toggle
+settle
+press page-menu-list:3
 wait
 settle
 snapshot native-project-settings-light

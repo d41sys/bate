@@ -71,7 +71,7 @@ pub fn group(cx: &Cx, app: &App, k: &Tokens) -> V {
                 "Save",
                 Kind::Primary,
                 false,
-                true,
+                typed.trim() != kept,
             )
             .on_press(move |app: &mut App| save(app, &typed)),
         ];

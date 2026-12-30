@@ -159,8 +159,9 @@ pub fn open(app: &mut App, ask: Ask) {
     });
 }
 
-/// The sheet is closed (Cancel, Esc, a press on the scrim). True when there was one.
+/// The sheet is closed (Cancel, Esc, a press on the scrim, or it is done). True when there was one.
 pub fn close(app: &mut App) -> bool {
+    crate::forms::wipe_string(&mut app.connectors.token);
     app.addons.sheet.take().is_some()
 }
 
@@ -313,7 +314,7 @@ pub fn advance(app: &mut App) {
 /// Every step was taken: the sheet is done with, or keeps the ids that failed ticked.
 fn finish(app: &mut App, failed: Vec<(String, String)>) {
     if failed.is_empty() {
-        app.addons.sheet = None;
+        close(app);
         return;
     }
     let Some(open) = &app.addons.sheet else {
@@ -396,13 +397,13 @@ pub(crate) fn checkbox(k: &Tokens, on: bool) -> V {
 /// its small line says why.
 fn who_row(k: &Tokens, item: &Item, on: bool) -> V {
     let dim = |v: V| if item.off { v.opacity(0.6) } else { v };
-    let mut name = col()
-        .w(0.0)
-        .grow(1.0)
-        .child(dim(words(&item.label, SIZE_UI, LEADING, k.fg)));
-    if let Some(note) = &item.note {
-        name = name.child(words(note, SIZE_SMALL, LEADING_SMALL, k.fg_muted));
-    }
+    let note = (item.note.as_ref()).map(|n| words(n, SIZE_SMALL, LEADING_SMALL, k.fg_muted));
+    let name = crate::forms::named(
+        dim(words(&item.label, SIZE_UI, LEADING, k.fg)),
+        note.into_iter().collect(),
+    )
+    .w(0.0)
+    .grow(1.0);
     let id = item.id.clone();
     let b = crate::controls::button(k, format!("sheet-who-{}", item.id), &item.label, item.off)
         .role(Role::Checkbox)
@@ -410,7 +411,7 @@ fn who_row(k: &Tokens, item: &Item, on: bool) -> V {
         .opacity(1.0)
         .w_full()
         .min_h(ROW_H)
-        .pad_xy(SPACE_2, 0.0)
+        .pad_xy(SPACE_2, SPACE_1)
         .gap(SPACE_2)
         .child(dim(checkbox(k, on)));
     let b = match &item.bot {

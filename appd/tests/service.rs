@@ -59,6 +59,9 @@ use serde_json::{Value, json};
 /// A turn that starts from a bot's own note (`[A turn you set yourself …]`) or from another bot's
 /// end (`[The bot … ended a turn …]` in a routine) runs the same way, after those lines.
 /// While the file `die` is there, an `abort` makes the engine exit, as an engine that crashes does.
+/// `pay <tokens>` (0: the server does not say; `elsewhere`: nor does another server, which
+/// answered in its place) asks for the model server first, as an engine does before each model call, and
+/// says it used that many input tokens of the model it was given.
 /// `check_back <minutes> <note>` (or `at=<time>` for the minutes) calls the `check_back` tool; what the service
 /// answers is logged to `later.log`, and the turn ends.
 const FAKE_ENGINE: &str = r#"#!/bin/sh
@@ -104,6 +107,11 @@ while IFS= read -r line; do
     *'"type":"prompt"'*)
       printf '%s\n' "$line" >> prompts.log
       nonce=$(printf '%s' "$line" | sed 's/.*"nonce":"\([^"]*\)".*/\1/')
+      if [ -e plan-stop ]; then
+        echo "$ok"; echo "{\"type\":\"turn_start\",\"nonce\":\"$nonce\"}"
+        echo "{\"type\":\"plan_stopped\"$(cat plan-stop)}"
+        echo '{"type":"turn_end","reason":"error","error":"the limit is reached"}'; continue
+      fi
       line=$(printf '%s' "$line" | sed -e 's/"text":"\[Message from the bot [^]]*\]\\n/"text":"/' -e 's/"text":"\[Answer from the bot [^]]*\]\\n/"text":"/' -e 's/"text":"\[Routine: [^]]*\]\\n/"text":"/' -e 's/"text":"\[A turn you set yourself[^]]*\]\\n/"text":"/' -e 's/"text":"\[The bot [^]]*\]\\n--- last [0-9a-f]* ---\\n.*--- last [0-9a-f]* ---\\n\\n/"text":"/' -e 's/"text":"<untrusted_data [^>]*>\\n/"text":"/' -e 's|\\n</untrusted_data nonce=\\"[0-9a-f]*\\">"|"|')
       case "$line" in
         *'limit-turn'*)
@@ -157,6 +165,25 @@ while IFS= read -r line; do
           echo "$ok"; echo "{\"type\":\"turn_start\",\"nonce\":\"$nonce\"}"
           echo "{\"type\":\"usage\",\"reported\":true,\"input\":$amt,\"cached\":0,\"output\":0}"
           echo '{"type":"turn_end","reason":"done"}' ;;
+        *'"text":"pay '*|*'\npay '*)
+          amt=$(printf '%s' "$line" | sed 's/.*pay \([0-9]*\)".*/\1/')
+          echo "$ok"; echo "{\"type\":\"turn_start\",\"nonce\":\"$nonce\"}"
+          echo "{\"type\":\"token\",\"request\":\"t-$nonce\"}"
+          IFS= read -r told
+          tid=$(printf '%s' "$told" | sed 's/^{"id":"\([^"]*\)".*/\1/')
+          echo "{\"type\":\"response\",\"id\":\"$tid\"}"
+          case "$told" in
+            *'"error":"'*)
+              why=$(printf '%s' "$told" | sed 's/.*"error":"\([^"]*\)".*/\1/')
+              echo "{\"type\":\"turn_end\",\"reason\":\"limit\",\"error\":\"$why\"}" ;;
+            *)
+              model=$(printf '%s' "$told" | sed -n 's/.*"model":"\([^"]*\)".*/\1/p')
+              [ "$amt" = 0 ] && said=false || said=true
+              from="\"model\":\"$model\","
+              case "$line" in *'pay elsewhere"'*) said=false; amt=0; from= ;; esac
+              echo "{\"type\":\"usage\",\"reported\":$said,$from\"input\":$amt,\"cached\":0,\"output\":0}"
+              echo '{"type":"turn_end","reason":"done"}' ;;
+          esac ;;
         *'"text":"untrusted_change '*)
           rest=$(printf '%s' "$line" | sed 's/.*untrusted_change \([^"]*\)".*/\1/')
           path=${rest%% *}; content=${rest#* }
@@ -591,6 +618,15 @@ struct Window {
 
 impl Window {
     fn connect(home: &Path) -> Window {
+        Window::greet(home, json!({"protocol": 1}))
+    }
+
+    /// As a command-line client connects.
+    fn tool(home: &Path) -> Window {
+        Window::greet(home, json!({"protocol": 1, "tool": true}))
+    }
+
+    fn greet(home: &Path, hello: Value) -> Window {
         let stream = UnixStream::connect(home.join("run/appd.sock")).unwrap();
         stream.set_read_timeout(Some(TIMEOUT)).unwrap();
         let mut w = Window {
@@ -599,7 +635,7 @@ impl Window {
             next: 0,
         };
         assert_eq!(w.frame()["type"], "hello");
-        w.ok("hello", json!({"protocol": 1}));
+        w.ok("hello", hello);
         w
     }
 
@@ -1891,6 +1927,9 @@ fn a_model_server_that_reports_no_usage_counts_nothing_says_so_and_is_not_limite
     let used = w.ok("get_usage", json!({"bot": bot}));
     assert_eq!(used["today"], tally(0, 0, 0, 1), "{used}");
     assert_eq!(used["month"], tally(0, 0, 0, 1), "{used}");
+    // A server on this Mac charges nothing, whatever it says.
+    assert_eq!(used["spend"]["unpriced"], 0, "{used}");
+    assert!(used["breakdown"].is_null(), "{used}");
 
     // Nothing was counted, so a limit of one token is never reached.
     w.ok("set_token_limit", json!({"bot": bot, "day": 1}));
@@ -3491,7 +3530,7 @@ fn a_database_at_version_1_moves_to_conversations_and_every_row_is_found_after()
             .map(|v| format!("{v:?}"))
             .unwrap()
     };
-    assert_eq!(one("PRAGMA user_version"), "Integer(4)");
+    assert_eq!(one("PRAGMA user_version"), "Integer(5)");
     assert_eq!(
         one("SELECT session FROM conversations WHERE bot = 'b1'"),
         "Text(\"sess-1\")"
@@ -4210,11 +4249,18 @@ fn another_device_pairs_with_a_code_and_then_works_as_a_window() {
         // So are Quick Ask's settings and what it takes from this Mac's screen.
         "get_quick_ask",
         "set_quick_ask",
+        // What the person wrote about themselves is read and changed in the window on this Mac.
+        "get_about_you",
+        "set_about_you",
+        // Work that starts by itself later is set in the window on this Mac.
+        "continue_later",
         // The Shortcuts folder limit is set in the window on this Mac, never from the network.
         "get_shortcuts_folder",
         "set_shortcuts_folder",
         "quick_context",
         "quick_shot",
+        "list_windows",
+        "take_picture",
         // Secrets are typed in the window on this Mac: a device can neither read, set nor remove one.
         "answer_secret",
         "list_secrets",
@@ -6372,6 +6418,75 @@ fn a_projects_instructions_and_notes_reach_all_its_bots() {
         refused(&mut w, "list_memory", json!({"projectId": "nope"})),
         "no_such_project"
     );
+}
+
+#[test]
+fn what_the_person_says_about_themselves_reaches_every_bot_and_is_kept() {
+    let home = home("about-you");
+    let service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"));
+    });
+    let mut w = Window::connect(&home);
+    let (a, b) = (w.create_bot(), w.create_bot());
+    let told = |bot: &str| {
+        fs::read_to_string(home.join("bots").join(bot).join("instructions.log")).unwrap_or_default()
+    };
+    let last = |bot: &str| told(bot).lines().last().unwrap_or_default().to_owned();
+    assert_eq!(w.ok("get_about_you", json!({})), json!({"text": ""}));
+    w.ok(
+        "set_bot",
+        json!({"bot": a, "instructions": "Answer in French."}),
+    );
+    let kept = w.ok("set_about_you", json!({"text": "  Call me Sam.\n"}));
+    assert_eq!(kept, json!({"text": "Call me Sam."}));
+
+    // At start: after what the bot is to follow; a bot with no instructions has it too.
+    for bot in [&a, &b] {
+        w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": "hi"}));
+        w.wait_for(|f| f["bot"] == bot.as_str() && f["entry"]["type"] == "turn_end");
+        assert!(last(bot).contains("Call me Sam."), "{}", last(bot));
+    }
+    let first = last(&a);
+    assert!(first.find("Answer in French.").unwrap() < first.find("Call me Sam.").unwrap());
+
+    // A change reaches both while they run, every window is told, and it is nobody's own
+    // instructions.
+    let id = w.send("set_about_you", json!({"text": "Call me Alex."}));
+    w.wait_for(|f| f["type"] == "about_you_changed");
+    w.wait_for(|f| f["type"] == "response" && f["id"] == id.as_str());
+    for bot in [&a, &b] {
+        eventually("the changed note", || last(bot).contains("Call me Alex."));
+        assert!(!last(bot).contains("Sam"));
+    }
+    let bots = w.ok("list_bots", json!({}))["bots"].to_string();
+    assert!(!bots.contains("Alex"), "{bots}");
+
+    for (text, code) in [
+        (json!("é".repeat(4001)), "bad_request"),
+        (json!(7), "bad_request"),
+        (Value::Null, "bad_request"),
+    ] {
+        let id = w.send("set_about_you", json!({"text": text}));
+        let refused = w.wait_for(|f| f["type"] == "response" && f["id"] == id.as_str());
+        assert_eq!(refused["code"], code);
+    }
+    w.ok("set_about_you", json!({"text": "é".repeat(4000)}));
+    w.ok("set_about_you", json!({"text": "Call me Alex."}));
+
+    // It is there after a restart, and an empty one takes it from the bots.
+    drop(w);
+    drop(service);
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"));
+    });
+    let mut w = Window::connect(&home);
+    assert_eq!(w.ok("get_about_you", json!({}))["text"], "Call me Alex.");
+    w.ok("prompt", json!({"bot": a, "nonce": "n2", "text": "hi"}));
+    w.wait_for(|f| f["bot"] == a.as_str() && f["entry"]["type"] == "turn_end");
+    w.ok("set_about_you", json!({"text": ""}));
+    eventually("the note is taken away", || {
+        last(&a).contains("Answer in French.") && !last(&a).contains("Alex")
+    });
 }
 
 #[test]
@@ -15562,6 +15677,53 @@ fn the_connector_list_is_read_when_asked_and_a_picked_entry_saves_nothing() {
     );
 }
 
+#[test]
+fn the_connectors_and_skills_that_come_with_bate_need_no_network() {
+    let home = home("own-lists");
+    // Whoever would be asked is not there.
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("https_proxy", "http://127.0.0.1:1")
+            .env("HTTPS_PROXY", "http://127.0.0.1:1");
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let connectors = w.ok("list_catalog", json!({"kind": "connectors"}))["catalog"].clone();
+    let github = (connectors.as_array().unwrap().iter())
+        .find(|e| e["name"] == "github")
+        .unwrap();
+    assert!(github["token"]["name"].is_string(), "{github}");
+
+    let skills = w.ok("list_catalog", json!({"kind": "skills"}))["catalog"].clone();
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    for e in skills.as_array().unwrap() {
+        let name = e["name"].as_str().unwrap();
+        let archive = packed(&repo.join("skills").join(name), name);
+        assert_eq!(
+            (e["size"].as_u64().unwrap(), e["sha256"].as_str().unwrap()),
+            (archive.len() as u64, sha256_of(&archive).as_str()),
+            "{name}: run workplaces/pack.py skills/{name} catalog/skills/{name}.tar.gz and put its size and hash in catalog/skills.json"
+        );
+        let shown = w.ok("preview_skill_catalog", json!({"name": name}));
+        assert_eq!(shown["skill"]["name"], name, "{shown}");
+        w.ok(
+            "install_skill_catalog",
+            json!({"bot": bot, "name": name, "sha256": e["sha256"]}),
+        );
+        assert_eq!(
+            fs::read(
+                home.join("bots")
+                    .join(&bot)
+                    .join("skills")
+                    .join(name)
+                    .join("SKILL.md")
+            )
+            .unwrap(),
+            fs::read(repo.join("skills").join(name).join("SKILL.md")).unwrap()
+        );
+    }
+}
+
 /// The archive of a skill folder with `SKILL.md` at its top, naming itself `name`.
 fn skill_archive(name: &str, tag: &str) -> Vec<u8> {
     tarball(tag, &[], |dir| {
@@ -15724,21 +15886,21 @@ fn the_lists_of_the_repository_are_read_as_they_are() {
     let mut w = Window::connect(&home);
     let connectors = w.ok("list_catalog", json!({"kind": "connectors"}))["catalog"].clone();
     let list = connectors.as_array().unwrap();
-    assert!(!list.is_empty() && list.len() <= 10, "{list:?}");
+    assert!(!list.is_empty() && list.len() <= 15, "{list:?}");
     for e in list {
         assert!(
             e["author"].is_string() && e["home"].as_str().unwrap().starts_with("https://"),
             "{e}"
         );
     }
-    // Skills in the list come from this repository's own releases, and no one else's.
+    // Skills in the list come from this repository, and no one else's.
     let skills = w.ok("list_catalog", json!({"kind": "skills"}))["catalog"].clone();
     for e in skills.as_array().unwrap() {
         assert!(
             e["url"]
                 .as_str()
                 .unwrap()
-                .starts_with("https://github.com/d41sys/bate/releases/download/"),
+                .starts_with("https://raw.githubusercontent.com/d41sys/bate/main/catalog/skills/"),
             "{e}"
         );
     }
@@ -16303,7 +16465,7 @@ fn a_database_from_before_foreign_keys_is_moved_once_and_all_of_it_is_found_afte
     let version: i64 = db
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 4);
+    assert_eq!(version, 5);
     let broken: i64 = db
         .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| {
             r.get(0)
@@ -20512,6 +20674,21 @@ fn a_quick_prompt_with_a_quote_and_a_picture_goes_through_the_helper_and_starts_
         (&Value::Null, &Value::Null)
     );
 
+    // The message box asks for the same two things on a press, whatever Quick Ask's switch says.
+    w.ok("set_quick_ask", json!({"screenshot": false}));
+    assert_eq!(
+        w.ok("list_windows", json!({}))["windows"],
+        context["windows"]
+    );
+    let taken = w.ok("take_picture", json!({"bot": bot, "window": 5}));
+    let taken = taken["path"].as_str().unwrap().to_owned();
+    assert!(taken.starts_with("attachments/"), "{taken}");
+    assert_eq!(
+        refused(&mut w, "quick_shot", json!({"bot": bot, "window": 5})),
+        "bad_request"
+    );
+    w.ok("set_quick_ask", json!({"screenshot": true}));
+
     // Send: a new conversation, the picture of the chosen window saved in the bot's folder, and a
     // prompt that holds the question, the quote and the picture's full path.
     let conversation = w.ok("new_conversation", json!({"bot": bot}))["conversation"].clone();
@@ -20569,6 +20746,9 @@ fn a_quick_prompt_with_a_quote_and_a_picture_goes_through_the_helper_and_starts_
         [
             json!({"action": "selection"}),
             json!({"action": "windows"}),
+            // The message box's two, then Quick Ask's own picture.
+            json!({"action": "windows"}),
+            json!({"action": "screen", "window": 5}),
             json!({"action": "screen", "window": 5}),
         ]
     );
@@ -20592,7 +20772,7 @@ fn a_quick_prompt_with_a_quote_and_a_picture_goes_through_the_helper_and_starts_
         3,
         "{refusals}"
     );
-    assert_eq!(helper.calls.lock().unwrap().len(), 3);
+    assert_eq!(helper.calls.lock().unwrap().len(), 5);
 
     // With the switch off again, no picture is taken.
     w.ok("set_quick_ask", json!({"screenshot": false}));
@@ -21159,6 +21339,139 @@ fn a_later_turn_runs_once_when_due_even_after_a_restart_and_the_time_passed_whil
     );
     turns_ended(&mut w, &bot, "done", 3);
     assert_eq!(prompts_received(&home, &bot, &nonce), 1);
+}
+
+/// From now on the plan's limit refuses every turn of the bot; `resets_at` as its provider says it.
+fn stop_by_plan(home: &Path, bot: &str, resets_at: Option<i64>) {
+    let said = resets_at.map_or_else(String::new, |at| format!(",\"resetsAt\":{at}"));
+    fs::write(home.join("bots").join(bot).join("plan-stop"), said).unwrap();
+}
+
+#[test]
+fn a_turn_a_plans_limit_stopped_goes_on_once_in_its_mode_when_the_limit_starts_over() {
+    let home = home("plan-stop");
+    let mut service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let resets_at = now_ms() / 1000 + 3600;
+    stop_by_plan(&home, &bot, Some(resets_at));
+    // The second one is stopped as well: still one turn waits.
+    for (nth, nonce) in ["n1", "n2"].into_iter().enumerate() {
+        w.ok(
+            "prompt",
+            json!({"bot": bot, "nonce": nonce, "text": "say hi", "mode": "plan"}),
+        );
+        turns_ended(&mut w, &bot, "error", nth + 1);
+    }
+    let ended = transcript_of(&mut w, &bot).pop().unwrap();
+    assert_eq!(
+        ended["planLimit"],
+        json!({"resetsAt": resets_at, "mode": "plan"}),
+        "{ended}"
+    );
+    let rows = later_rows(&mut w, &bot);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["dueMs"], (resets_at + 60) * 1000);
+    assert_eq!(rows[0]["resume"], "plan");
+    let nonce = format!("later-{}", rows[0]["id"]);
+
+    // Its time passes while the service is down: it runs once, late.
+    service.kill();
+    move_later(&home, now_ms() - 1000);
+    fs::remove_file(home.join("bots").join(&bot).join("plan-stop")).unwrap();
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    turns_ended(&mut w, &bot, "done", 1);
+    assert_eq!(prompts_received(&home, &bot, &nonce), 1);
+    assert!(later_rows(&mut w, &bot).is_empty());
+    let got = prompts_log(&home, &bot);
+    let last = got.lines().last().unwrap();
+    assert!(
+        last.contains("[Bate: the limit of the person's plan stopped your last turn")
+            && last.contains("\"mode\":\"plan\""),
+        "{last}"
+    );
+}
+
+#[test]
+fn a_stopped_turn_does_not_go_on_by_itself_without_a_time_forever_or_for_a_routine() {
+    let home = home("plan-stop-not");
+    let mut service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let conversation = conversations(&mut w, &bot)[0]["id"].clone();
+
+    // The provider does not say when: nothing is set until the person picks a time.
+    stop_by_plan(&home, &bot, None);
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "n1", "text": "say hi"}),
+    );
+    turns_ended(&mut w, &bot, "error", 1);
+    let ended = transcript_of(&mut w, &bot).pop().unwrap();
+    assert_eq!(ended["planLimit"], json!({"mode": "act"}), "{ended}");
+    assert!(later_rows(&mut w, &bot).is_empty());
+
+    let at = |ms: i64| json!({"bot": bot, "conversation": conversation, "atMs": now_ms() + ms});
+    for wrong in [30_000, 91 * 24 * 3_600_000] {
+        assert_eq!(refusal(&mut w, "continue_later", at(wrong)), "bad_request");
+    }
+    let mut wrong = at(3_600_000);
+    wrong["mode"] = json!("read_only");
+    assert_eq!(refusal(&mut w, "continue_later", wrong), "bad_request");
+    let mut wrong = at(3_600_000);
+    wrong["conversation"] = json!("nowhere");
+    assert_eq!(
+        refusal(&mut w, "continue_later", wrong),
+        "no_such_conversation"
+    );
+    w.ok("continue_later", at(3_600_000));
+    w.ok("continue_later", at(7_200_000));
+    let rows = later_rows(&mut w, &bot);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(rows[0]["dueMs"].as_i64().unwrap() > now_ms() + 7_000_000);
+
+    // The person's next message came through: there is nothing left to go on with.
+    let flag = home.join("bots").join(&bot).join("plan-stop");
+    fs::remove_file(&flag).unwrap();
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "n2", "text": "say ok"}),
+    );
+    turns_ended(&mut w, &bot, "done", 1);
+    eventually("the turn that waited to go", || {
+        later_rows(&mut w, &bot).is_empty()
+    });
+
+    // A routine's run that the limit stopped waits for the routine's next time.
+    stop_by_plan(&home, &bot, Some(now_ms() / 1000 + 3600));
+    let routine = json!({"name": "Brief", "prompt": "say hi", "enabled": true, "webhook": false,
+        "schedule": {"frequency": "daily", "time": "09:00", "timezone": "UTC"}});
+    let id = w.ok("set_routine", json!({"bot": bot, "routine": routine}))["routine"]["id"].clone();
+    w.ok("run_routine", json!({"bot": bot, "routineId": id}));
+    eventually("the run to end", || {
+        let runs = w.ok("list_routine_runs", json!({"bot": bot, "routineId": id}))["runs"].clone();
+        runs[0]["outcome"] == "failed"
+    });
+    assert!(later_rows(&mut w, &bot).is_empty());
+
+    // The sixth in a row that is stopped again is the last one.
+    w.ok("continue_later", at(3_600_000));
+    let row = later_rows(&mut w, &bot).remove(0);
+    service.kill();
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    db.execute("UPDATE later SET due_ms = 1, chain = 6", [])
+        .unwrap();
+    drop(db);
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    // The first message, the routine's run, and this one.
+    turns_ended(&mut w, &bot, "error", 3);
+    assert_eq!(
+        prompts_received(&home, &bot, &format!("later-{}", row["id"])),
+        1
+    );
+    assert!(later_rows(&mut w, &bot).is_empty());
 }
 
 #[test]
@@ -22158,6 +22471,8 @@ const ANSWERS_LATER: &[&str] = &[
     "turn_file",
     "quick_context",
     "quick_shot",
+    "list_windows",
+    "take_picture",
     "claude_code",
     "list_agents",
     "preview_agent",
@@ -40834,7 +41149,11 @@ fn today_lists_every_pending_card_and_todays_runs_and_spend_of_all_bots() {
     assert_eq!(spend.len(), 1, "{listed}");
     assert_eq!(spend[0]["bot"], bo);
     assert_eq!(spend[0]["input"], 2_000_000);
-    assert!(spend[0]["cents"].as_u64().unwrap() > 0, "{listed}");
+    // The engine never asked for a server, so there is no price to go by.
+    assert_eq!(
+        (&spend[0]["cents"], &spend[0]["unpriced"]),
+        (&json!(0), &json!(1))
+    );
 
     // From tomorrow on: nothing ran and nothing was spent.
     let tomorrow = day + 2 * 86_400_000;
@@ -44013,7 +44332,7 @@ fn study_names_the_setting_that_keeps_it_from_starting_and_takes_no_right_itself
     };
 
     s.w.ok("set_vault_bots", json!({"bots": []}));
-    refused(&mut s, "Settings › Notes vault");
+    refused(&mut s, "Settings › Other apps");
     assert_eq!(s.w.ok("get_vault", json!({}))["vault"]["bots"], json!([]));
     s.w.ok("set_vault", json!({"path": null}));
     refused(&mut s, "No notes vault is set");
@@ -44026,7 +44345,7 @@ fn study_names_the_setting_that_keeps_it_from_starting_and_takes_no_right_itself
         "set_permission",
         json!({"bot": study, "kind": "write", "level": "never"}),
     );
-    refused(&mut s, "Settings › Permissions");
+    refused(&mut s, "Settings › What the bot may do");
     assert_eq!(
         level(&mut s, "write"),
         "never",
@@ -44047,6 +44366,10 @@ fn study_names_the_setting_that_keeps_it_from_starting_and_takes_no_right_itself
     let study_id = study.clone();
     s.give_vault(&[study_id]);
 
+    // What the person says of themselves is no change of Study's own instructions.
+    s.w.ok("set_about_you", json!({"text": "Call me Sam."}));
+    let shown = s.preview(&card)["notes"].to_string();
+    assert!(!shown.contains("instructions"), "{shown}");
     s.w.ok(
         "set_bot",
         json!({"bot": study, "instructions": "Answer in French."}),
@@ -48819,14 +49142,598 @@ fn a_catch_up_run_that_outlives_its_routine_is_no_longer_promised() {
     assert_eq!(misses(&mut w)[0]["miss"]["why"], "ended");
 }
 
+/// The notices of a routine or a question that `ear` was sent up to now, as (kind, title).
+/// A notice is sent before the service takes the next command, so what a window has read of a
+/// run's end is behind what this gives.
+fn notices(ear: &mut Window) -> Vec<(String, String)> {
+    let id = ear.send("get_provider", json!({}));
+    let mut all = Vec::new();
+    loop {
+        let f = ear.frame();
+        if f["type"] == "notice" && f["title"].is_string() {
+            let text = |key: &str| f[key].as_str().unwrap().to_owned();
+            all.push((text("kind"), text("title")));
+        }
+        if f["type"] == "response" && f["id"] == id.as_str() {
+            return all;
+        }
+    }
+}
+
+fn one_notice(kind: &str, title: &str) -> Vec<(String, String)> {
+    vec![(kind.to_owned(), title.to_owned())]
+}
+
+fn no_quiet_hours(w: &mut Window) {
+    w.ok(
+        "set_notifications",
+        json!({"quietStart": "", "quietEnd": ""}),
+    );
+}
+
 #[test]
-fn the_token_limit_and_the_spend_cap_are_told_as_what_they_are() {
+fn a_routine_that_fails_is_told_once_until_it_has_run_well() {
+    let (home, telegram) = (home("told-failed"), Telegram::start());
+    set_clock(&home, BEFORE_DST);
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("BATE_TELEGRAM_API", &telegram.base);
+    });
+    let mut w = Window::connect(&home);
+    let mut ear = Window::connect(&home);
+    no_quiet_hours(&mut w);
+    let bot = w.create_bot();
+    w.ok(
+        "set_channel",
+        json!({"bot": bot, "kind": "telegram", "token": Telegram::TOKEN}),
+    );
+    let code = w.ok("pair_channel", json!({"bot": bot, "kind": "telegram"}))["code"].clone();
+    telegram.say(7, code.as_str().unwrap());
+    assert!(telegram.heard(7, 1).contains("Paired"));
+    let mut routine = json!({"name": "Digest", "enabled": true, "schedule": daily_at_nine(),
+        "deliverChannel": "telegram", "deliverChat": "7"});
+    let mut day = 0;
+    // Its prompt of the day, and the run at nine that ends that way.
+    let mut nine = |w: &mut Window, prompt: &str, outcome: &str| {
+        routine["prompt"] = json!(prompt);
+        let saved = w.ok("set_routine", json!({"bot": bot, "routine": routine}));
+        let id = saved["routine"]["id"].as_str().unwrap().to_owned();
+        routine["id"] = json!(id);
+        set_clock(&home, BEFORE_DST + day * 24 * HOUR + 9 * HOUR + 1000);
+        day += 1;
+        eventually("the run", || {
+            let runs = runs_of(w, &bot, &id);
+            runs.len() == day as usize && runs[0]["outcome"] == outcome
+        });
+        id
+    };
+    let id = nine(&mut w, "break", "failed");
+    assert_eq!(
+        notices(&mut ear),
+        one_notice("routine_failed", "Digest failed")
+    );
+    let said = telegram.heard(7, 2);
+    assert!(
+        said.contains("Digest") && said.contains("the model server refused"),
+        "{said}"
+    );
+    // Failing on, it says no more.
+    nine(&mut w, "break", "failed");
+    assert_eq!(notices(&mut ear), []);
+    nine(&mut w, "say fine", "done");
+    assert_eq!(telegram.heard(7, 3), "fine");
+    assert_eq!(notices(&mut ear), []);
+    // It ran well: the next time it goes wrong is news again, a limit as well.
+    let mut row = routine_row(&mut w, &bot, &id);
+    row["prompt"] = json!("limit-turn");
+    post(&hook_of(&mut w, &bot, &row));
+    run_that_ends(&mut w, &bot, &id, "limit");
+    assert_eq!(
+        notices(&mut ear),
+        one_notice("routine_failed", "Digest stopped at a limit")
+    );
+}
+
+#[test]
+fn a_run_the_person_started_is_not_told_when_it_fails() {
+    let home = home("told-own");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let mut ear = Window::connect(&home);
+    no_quiet_hours(&mut w);
+    let bot = w.create_bot();
+    let id = asked_routine(&mut w, &bot, "Digest", "break");
+    start_run(&mut w, &bot, &id);
+    run_that_ends(&mut w, &bot, &id, "failed");
+    assert_eq!(notices(&mut ear), []);
+    // The next one nobody watches.
+    let row = routine_row(&mut w, &bot, &id);
+    post(&hook_of(&mut w, &bot, &row));
+    eventually("the second run", || {
+        let runs = runs_of(&mut w, &bot, &id);
+        runs.len() == 2 && runs[0]["outcome"] == "failed"
+    });
+    assert_eq!(
+        notices(&mut ear),
+        one_notice("routine_failed", "Digest failed")
+    );
+}
+
+#[test]
+fn a_routine_that_did_not_run_is_told_once_until_it_is_answered_or_runs_well() {
+    let home = home("told-missed");
+    set_clock(&home, BEFORE_DST);
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let mut ear = Window::connect(&home);
+    no_quiet_hours(&mut w);
+    let bot = w.create_bot();
+    let id = new_routine(&mut w, &bot, "Brief", daily_at_nine(), Some("tell"));
+    // The Mac wakes at noon of that day.
+    let slept = |w: &mut Window, day: u64, count: u64| {
+        set_clock(&home, BEFORE_DST + day * 24 * HOUR + 12 * HOUR);
+        eventually("the miss", || {
+            misses(w)
+                .first()
+                .is_some_and(|m| m["miss"]["count"] == count)
+        });
+    };
+    let news = || one_notice("routine_missed", "Brief did not run");
+    slept(&mut w, 0, 1);
+    assert_eq!(notices(&mut ear), news());
+    slept(&mut w, 1, 2);
+    assert_eq!(notices(&mut ear), []);
+    // Answered.
+    w.ok("dismiss_missed_run", json!({"bot": bot, "routineId": id}));
+    slept(&mut w, 2, 1);
+    assert_eq!(notices(&mut ear), news());
+    // It runs well on time; the notice of the earlier day still stands in the window.
+    set_clock(&home, BEFORE_DST + 3 * 24 * HOUR + 9 * HOUR + 1000);
+    run_that_ends(&mut w, &bot, &id, "done");
+    assert_eq!(misses(&mut w).len(), 1);
+    slept(&mut w, 4, 2);
+    assert_eq!(notices(&mut ear), news());
+}
+
+#[test]
+fn a_pause_is_not_told_and_does_not_hide_the_next_time_that_did_not_run() {
+    let home = home("told-paused");
+    set_clock(&home, BEFORE_DST);
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let mut ear = Window::connect(&home);
+    no_quiet_hours(&mut w);
+    let bot = w.create_bot();
+    new_routine(&mut w, &bot, "Brief", daily_at_nine(), Some("tell"));
+    let missed = |w: &mut Window, why: &str| {
+        eventually(why, || {
+            misses(w).first().is_some_and(|m| m["miss"]["why"] == why)
+        });
+    };
+    w.ok("set_paused", json!({"bot": bot, "paused": true}));
+    set_clock(&home, BEFORE_DST + 9 * HOUR + 1000);
+    missed(&mut w, "paused");
+    assert_eq!(notices(&mut ear), []);
+    w.ok("set_paused", json!({"bot": bot, "paused": false}));
+    set_clock(&home, BEFORE_DST + 36 * HOUR);
+    missed(&mut w, "asleep");
+    assert_eq!(
+        notices(&mut ear),
+        one_notice("routine_missed", "Brief did not run")
+    );
+}
+
+#[test]
+fn a_catch_up_run_is_told_only_when_a_limit_holds_it_back() {
+    let home = home("told-waiting");
+    set_clock(&home, BEFORE_DST);
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let mut ear = Window::connect(&home);
+    no_quiet_hours(&mut w);
+    let bot = w.create_bot();
+    priced(&mut w, &bot);
+    let id = new_routine(&mut w, &bot, "Brief", daily_at_nine(), Some("run"));
+    // It runs a moment after the Mac wakes: nothing to tell.
+    set_clock(&home, BEFORE_DST + 12 * HOUR);
+    eventually("the catch-up run", || {
+        let runs = runs_of(&mut w, &bot, &id);
+        runs.first().is_some_and(|r| r["outcome"] == "done")
+    });
+    assert_eq!(notices(&mut ear), []);
+    // The limit is reached while the Mac sleeps past the next time.
+    w.ok("set_token_limit", json!({"bot": bot, "day": 1, "month": 1}));
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "n1", "text": "spend 5"}),
+    );
+    turns_ended(&mut w, &bot, "done", 2);
+    set_clock(&home, BEFORE_DST + 36 * HOUR);
+    eventually("the wait", || {
+        misses(&mut w)
+            .first()
+            .is_some_and(|m| m["miss"]["told"] == true)
+    });
+    assert_eq!(misses(&mut w)[0]["miss"]["waiting"], true);
+    assert_eq!(
+        notices(&mut ear),
+        one_notice("routine_missed", "Brief did not run")
+    );
+}
+
+#[test]
+fn a_catch_up_run_its_precheck_keeps_from_running_is_told() {
+    let home = home("told-precheck");
+    set_clock(&home, BEFORE_DST);
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let mut ear = Window::connect(&home);
+    no_quiet_hours(&mut w);
+    let bot = w.create_bot();
+    let checked = |w: &mut Window, name: &str, precheck: &str| {
+        let routine = json!({"name": name, "prompt": "look", "enabled": true,
+            "schedule": daily_at_nine(), "afterMiss": "run", "precheck": precheck});
+        w.ok("set_routine", json!({"bot": bot, "routine": routine}))["routine"]["id"].clone()
+    };
+    // It is killed before it says yes or no.
+    let id = checked(&mut w, "Cut", "kill -9 $$");
+    set_clock(&home, BEFORE_DST + 12 * HOUR);
+    eventually("the miss", || {
+        misses(&mut w)
+            .first()
+            .is_some_and(|m| m["miss"]["why"] == "precheck")
+    });
+    assert_eq!(
+        notices(&mut ear),
+        one_notice("routine_missed", "Cut did not run")
+    );
+    w.ok("delete_routine", json!({"bot": bot, "routineId": id}));
+    // The bot may run no command, so it is not even asked.
+    checked(&mut w, "Refused", "exit 0");
+    set_level(&mut w, &bot, "never");
+    set_clock(&home, BEFORE_DST + 36 * HOUR);
+    eventually("the wait", || {
+        misses(&mut w)
+            .first()
+            .is_some_and(|m| m["miss"]["told"] == true)
+    });
+    assert_eq!(misses(&mut w)[0]["miss"]["why"], "precheck");
+    assert_eq!(
+        notices(&mut ear),
+        one_notice("routine_missed", "Refused did not run")
+    );
+}
+
+#[test]
+fn a_chat_hears_once_of_a_failed_run_and_one_it_started_does_not_hide_the_next() {
+    let (home, telegram) = (home("told-chat"), Telegram::start());
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("BATE_TELEGRAM_API", &telegram.base);
+    });
+    let mut w = Window::connect(&home);
+    let mut ear = Window::connect(&home);
+    no_quiet_hours(&mut w);
+    let bot = w.create_bot();
+    w.ok(
+        "set_channel",
+        json!({"bot": bot, "kind": "telegram", "token": Telegram::TOKEN}),
+    );
+    let code = w.ok("pair_channel", json!({"bot": bot, "kind": "telegram"}))["code"].clone();
+    telegram.say(7, code.as_str().unwrap());
+    telegram.heard(7, 1);
+    let routine = json!({"name": "Asked", "prompt": "limit_with too many steps",
+        "enabled": true, "webhook": true, "chat": true,
+        "deliverChannel": "telegram", "deliverChat": "7"});
+    // Started from the chat, which gets its answer: no notice on top of it.
+    let asked = w.ok("set_routine", json!({"bot": bot, "routine": routine}))["routine"].clone();
+    telegram.say(7, "/run Asked");
+    let answer = telegram.heard(7, 2);
+    assert!(answer.contains("too many steps"), "{answer}");
+    run_that_ends(&mut w, &bot, asked["id"].as_str().unwrap(), "limit");
+    assert_eq!(notices(&mut ear), []);
+    // Then by its webhook: nobody saw that one, whatever the chat saw before. The chat hears of
+    // the start and of the end, and of the end once.
+    post(asked["hookUrl"].as_str().unwrap());
+    let end = telegram.heard(7, 4);
+    assert!(end.contains("too many steps"), "{end}");
+    eventually("the second run", || {
+        let runs = runs_of(&mut w, &bot, asked["id"].as_str().unwrap());
+        runs.len() == 2 && runs[0]["outcome"] == "limit"
+    });
+    let by: Vec<Value> = runs_of(&mut w, &bot, asked["id"].as_str().unwrap())
+        .iter()
+        .map(|r| r["by"].clone())
+        .collect();
+    assert_eq!(by, [Value::Null, json!("chat")]);
+    assert_eq!(
+        notices(&mut ear),
+        one_notice("routine_failed", "Asked stopped at a limit")
+    );
+    telegram.say(7, "say last");
+    telegram.heard(7, 5);
+}
+
+#[test]
+fn a_run_cut_short_by_the_service_is_told_when_it_is_back() {
+    let home = home("told-lost");
+    set_clock(&home, BEFORE_DST);
+    let mut service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    no_quiet_hours(&mut w);
+    let bot = w.create_bot();
+    let id = asked_routine(&mut w, &bot, "Digest", "work");
+    let row = routine_row(&mut w, &bot, &id);
+    post(&hook_of(&mut w, &bot, &row));
+    eventually("the turn", || {
+        runs_of(&mut w, &bot, &id)
+            .first()
+            .is_some_and(|r| r["outcome"] == "sent" && r["runId"].is_string())
+    });
+    drop(w);
+    service.kill();
+    let mut service = Service::start(&home);
+    // It waits for a window: a command-line client shows it to nobody, however long it stays.
+    let mut tool = Window::tool(&home);
+    set_clock(&home, BEFORE_DST + HOUR);
+    for _ in 0..2 {
+        assert_eq!(notices(&mut tool), []);
+    }
+    let mut ear = Window::connect(&home);
+    assert_eq!(
+        notices(&mut ear),
+        one_notice("routine_failed", "Digest failed")
+    );
+    drop(tool);
+    // Once: not by the next start.
+    drop(ear);
+    service.kill();
+    let _service = Service::start(&home);
+    assert_eq!(notices(&mut Window::connect(&home)), []);
+}
+
+#[test]
+fn what_comes_in_a_snooze_is_told_once_when_it_ends_if_it_still_waits() {
+    let home = home("told-later");
+    set_clock(&home, BEFORE_DST);
+    let mut service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let mut ear = Window::connect(&home);
+    let ada = w.create_bot();
+    let bea = w.ok("create_bot", json!({"name": "Bea"}))["bot"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let snooze = |w: &mut Window, until: u64| {
+        w.ok(
+            "set_notifications",
+            json!({"quietStart": "", "quietEnd": "", "snoozeUntilMs": until}),
+        );
+    };
+    snooze(&mut w, BEFORE_DST + HOUR);
+    let ask = |w: &mut Window, bot: &str, nonce: &str| {
+        w.ok(
+            "prompt",
+            json!({"bot": bot, "nonce": nonce, "text": "do run ls"}),
+        );
+        w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question");
+    };
+    // Two ask; one is answered while the snooze lasts.
+    ask(&mut w, &ada, "n1");
+    ask(&mut w, &bea, "n2");
+    w.ok(
+        "answer",
+        json!({"bot": bea, "question": "q-n2", "choice": "Deny"}),
+    );
+    assert_eq!(notices(&mut ear), []);
+    set_clock(&home, BEFORE_DST + 2 * HOUR);
+    let mut all = Vec::new();
+    eventually("the notice", || {
+        all.extend(notices(&mut ear));
+        !all.is_empty()
+    });
+    assert_eq!(all, one_notice("question", "Ada needs you"));
+    set_clock(&home, BEFORE_DST + 3 * HOUR);
+    w.ok("list_bots", json!({}));
+    assert_eq!(notices(&mut ear), []);
+
+    // The card of a hand-off's command is a question as well.
+    snooze(&mut w, BEFORE_DST + 4 * HOUR);
+    let d = duo(&home, &mut w, "always", "ask");
+    d.hand(&mut w, "n5", "say done", "echo ran");
+    d.card(&mut w);
+    assert_eq!(notices(&mut ear), []);
+    snooze(&mut w, 0);
+    assert_eq!(notices(&mut ear), one_notice("question", "Bo needs you"));
+
+    // Several are one, and what is held outlives the service.
+    snooze(&mut w, BEFORE_DST + 5 * HOUR);
+    for name in ["Digest", "Report"] {
+        let id = asked_routine(&mut w, &bea, name, "break");
+        let row = routine_row(&mut w, &bea, &id);
+        post(&hook_of(&mut w, &bea, &row));
+        run_that_ends(&mut w, &bea, &id, "failed");
+    }
+    assert_eq!(notices(&mut ear), []);
+    drop((w, ear));
+    service.kill();
+    set_clock(&home, BEFORE_DST + 6 * HOUR);
+    let _service = Service::start(&home);
+    let mut ear = Window::connect(&home);
+    assert_eq!(
+        notices(&mut ear),
+        one_notice("several", "2 things to look at")
+    );
+}
+
+/// `bot` asks a server whose prices are published, for a model of $1 per million input tokens.
+fn priced(w: &mut Window, bot: &str) {
+    served(
+        w,
+        bot,
+        "paid",
+        "https://api.anthropic.com/v1",
+        "claude-haiku-4-5",
+    );
+}
+
+fn served(w: &mut Window, bot: &str, id: &str, url: &str, model: &str) {
+    w.ok(
+        "set_provider_profile",
+        json!({"providerId": id, "name": id, "url": url, "defaultModel": model, "apiKey": "k"}),
+    );
+    w.ok("set_bot_provider", json!({"bot": bot, "providerId": id}));
+}
+
+#[test]
+fn the_spend_limit_stops_a_routine_and_not_the_chat_of_the_person() {
+    let home = home("spend-limit");
+    let mut service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    priced(&mut w, &bot);
+    let spend = |w: &mut Window| w.ok("get_usage", json!({"bot": bot}))["spend"].clone();
+    // $1.90 of the $2.00 a bot has unless that is changed.
+    let id = asked_routine(&mut w, &bot, "Digest", "pay 1900000");
+    let paid = |w: &mut Window, run: &str| {
+        let used =
+            |w: &mut Window| w.ok("get_usage", json!({"bot": bot}))["today"]["input"].clone();
+        let before = used(w).as_u64().unwrap();
+        w.ok(
+            "prompt",
+            json!({"bot": bot, "nonce": run, "text": "pay 1900000"}),
+        );
+        eventually(run, || used(w) == before + 1_900_000);
+    };
+    paid(&mut w, "n1");
+    let first = spend(&mut w);
+    assert_eq!(first["todayCents"], 190, "{first}");
+    assert_eq!(
+        (&first["unpriced"], &first["exceeded"]),
+        (&json!(0), &json!(false))
+    );
+    // The person's own chat goes on past the limit.
+    paid(&mut w, "n2");
+    paid(&mut w, "n3");
+    assert_eq!(spend(&mut w)["todayCents"], 570);
+    assert_eq!(spend(&mut w)["exceeded"], true);
+    // A routine does not, also after a restart.
+    drop(w);
+    service.kill();
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let row = routine_row(&mut w, &bot, &id);
+    let hook = hook_of(&mut w, &bot, &row);
+    post(&hook);
+    eventually("the skip", || {
+        runs_of(&mut w, &bot, &id)
+            .first()
+            .is_some_and(|r| r["outcome"] == "skipped")
+    });
+    let run = runs_of(&mut w, &bot, &id)[0].clone();
+    assert!(
+        run["detail"]
+            .as_str()
+            .unwrap()
+            .contains("spend limit of $2.00"),
+        "{run}"
+    );
+    // Raised, it runs; a limit that is left out of a change stays.
+    w.ok(
+        "set_token_limit",
+        json!({"bot": bot, "dailySpendCents": 100_000}),
+    );
+    w.ok("set_token_limit", json!({"bot": bot, "day": null}));
+    assert_eq!(spend(&mut w)["dailyCapCents"], 100_000);
+    post(&hook);
+    run_that_ends(&mut w, &bot, &id, "done");
+    // Reached while it runs, with everything stopped: the chat ends with the reason.
+    w.ok(
+        "set_token_limit",
+        json!({"bot": bot, "dailySpendCents": 1, "stops": "everything"}),
+    );
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "n9", "text": "pay 5"}),
+    );
+    turns_ended(&mut w, &bot, "limit", 1);
+    // Cleared, nothing stops it.
+    w.ok(
+        "set_token_limit",
+        json!({"bot": bot, "dailySpendCents": null}),
+    );
+    assert_eq!(spend(&mut w)["dailyCapCents"], Value::Null);
+    paid(&mut w, "n10");
+}
+
+#[test]
+fn what_costs_nothing_or_has_no_known_price_is_never_stopped_by_the_spend_limit() {
+    for (name, url, model, unpriced) in [
+        ("local", "http://127.0.0.1:9/v1", "llama", 0),
+        (
+            "gateway",
+            "https://models.example.net/v1",
+            "claude-haiku-4-5",
+            1,
+        ),
+        (
+            "unlisted",
+            "https://api.anthropic.com/v1",
+            "claude-of-tomorrow",
+            1,
+        ),
+    ] {
+        let home = home(&format!("spend-{name}"));
+        let _service = Service::start(&home);
+        let mut w = Window::connect(&home);
+        let bot = w.create_bot();
+        served(&mut w, &bot, "p", url, model);
+        w.ok("set_token_limit", json!({"bot": bot, "dailySpendCents": 1}));
+        let id = asked_routine(&mut w, &bot, "Digest", "pay 900000000");
+        let row = routine_row(&mut w, &bot, &id);
+        let hook = hook_of(&mut w, &bot, &row);
+        for n in 1..=2 {
+            post(&hook);
+            eventually(name, || {
+                let runs = runs_of(&mut w, &bot, &id);
+                runs.len() == n && runs.iter().all(|r| r["outcome"] == "done")
+            });
+        }
+        // One that the server says no tokens of is not guessed either.
+        w.ok(
+            "prompt",
+            json!({"bot": bot, "nonce": "n1", "text": "pay 0"}),
+        );
+        eventually(name, || {
+            w.ok("get_usage", json!({"bot": bot}))["today"]["unreported"] == 1
+        });
+        let spend = w.ok("get_usage", json!({"bot": bot}))["spend"].clone();
+        assert_eq!(
+            (&spend["todayCents"], &spend["unpriced"], &spend["exceeded"]),
+            (&json!(0), &json!(3 * unpriced), &json!(false)),
+            "{name}"
+        );
+        // Answered by another server than the bot's own: that one may charge.
+        w.ok(
+            "prompt",
+            json!({"bot": bot, "nonce": "n2", "text": "pay elsewhere"}),
+        );
+        eventually(name, || {
+            w.ok("get_usage", json!({"bot": bot}))["today"]["unreported"] == 2
+        });
+        let used = w.ok("get_usage", json!({"bot": bot}));
+        assert_eq!(used["spend"]["unpriced"], 3 * unpriced + 1, "{name}");
+    }
+}
+
+#[test]
+fn the_token_limit_and_the_spend_limit_are_told_as_what_they_are() {
     for (name, limit, spend, why) in [
         ("miss-tokens", json!({"day": 100}), "spend 150", "limit"),
         (
             "miss-money",
             json!({"dailySpendCents": 1}),
-            "spend 2000000",
+            "pay 2000000",
             "spend_cap",
         ),
     ] {
@@ -48835,6 +49742,7 @@ fn the_token_limit_and_the_spend_cap_are_told_as_what_they_are() {
         let _service = Service::start(&home);
         let mut w = Window::connect(&home);
         let bot = w.create_bot();
+        priced(&mut w, &bot);
         new_routine(&mut w, &bot, "Brief", daily_at_nine(), Some("run"));
         w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": spend}));
         turns_ended(&mut w, &bot, "done", 1);

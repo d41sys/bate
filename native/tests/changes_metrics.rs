@@ -8,7 +8,7 @@
 mod common;
 mod support;
 
-use common::{px, rule, words};
+use common::{pad2, px, rule, words};
 use native::app::{App, picture_now};
 use native::bridge::Bridge;
 use native::fixture::{Data, Fixture};
@@ -145,7 +145,7 @@ fn radii_of(w: &mut World, at: Bounds) -> Vec<[f32; 4]> {
 }
 
 fn light() -> Tokens {
-    Tokens::of(Scheme::Light)
+    Tokens::of(Scheme::Light).on_ground()
 }
 
 fn has_fill(w: &mut World, at: Bounds, color: weft::Color) -> bool {
@@ -173,7 +173,8 @@ fn the_pane_has_the_margin_the_padding_and_the_grip_of_the_stylesheet() {
     let pad = words(&rule(".pane", "padding"));
     let (top, side, bottom) = (px(&pad[0]), px(&pad[1]), px(&pad[2]));
     let head = by_key(&mut w.rt, "pane-head");
-    close(head.x - pane.x, side, "the pane's side padding");
+    let grip = by_key(&mut w.rt, "pane-grip");
+    close(head.x - grip.x, side, "the pane's side padding");
     close(pane.x + pane.w - (head.x + head.w), side, "on both sides");
     close(head.y - pane.y, top, "the pane's top padding");
     let changes = by_key(&mut w.rt, "changes");
@@ -186,7 +187,7 @@ fn the_pane_has_the_margin_the_padding_and_the_grip_of_the_stylesheet() {
     assert!(drawn.contains(&[0.0; 4]), "no corners: {drawn:?}");
     assert!(
         has_fill(&mut w, pane, light().bg),
-        "the pane has the tone of the page"
+        "the pane has the tone of the window's ground"
     );
     // The grip is a strip along the pane's left edge, between the room above and below it.
     let grip = by_key(&mut w.rt, "pane-grip");
@@ -242,11 +243,10 @@ fn the_head_of_the_pane_has_the_padding_the_title_and_the_close_button_of_the_st
     let mut w = pane_at((1280.0, 760.0));
     let head = by_key(&mut w.rt, "pane-head");
     let close_button = by_key(&mut w.rt, "pane-close");
-    let pad = words(&rule(".pane-head", "padding"));
     close(
         head.h,
-        2.0 * px(&pad[0]) + native::tokens::FIELD_H,
-        "the head is its padding and a button tall",
+        native::tokens::WINDOW_BAR_H,
+        "the head is on the line of the chat's",
     );
     close(
         close_button.w,
@@ -264,9 +264,9 @@ fn the_head_of_the_pane_has_the_padding_the_title_and_the_close_button_of_the_st
         "the close button is at the end of the head",
     );
     close(
-        close_button.y - head.y,
-        px(&pad[0]),
-        "the button is under the head's padding",
+        close_button.y + close_button.h / 2.0,
+        head.y + head.h / 2.0,
+        "the button is in the middle of the head",
     );
     let title = by_text(&mut w.rt, "Changes: Maple");
     close(title.x, head.x, "the title starts the head");
@@ -354,7 +354,7 @@ fn the_tools_the_notes_and_the_banners_above_the_files_have_the_margins_of_the_s
     );
     let tools = by_key(&mut w.rt, "changes-reload");
     let status = by_key(&mut w.rt, "changes-status");
-    let pad = words(&rule(".banner", "padding"));
+    let (pad_y, pad_x) = pad2(".banner");
     let boxed = banner_box(&mut w, banner);
     close(
         boxed.y
@@ -363,8 +363,8 @@ fn the_tools_the_notes_and_the_banners_above_the_files_have_the_margins_of_the_s
         margin,
         "a banner's margin under the tools",
     );
-    close(banner.x - boxed.x, px(&pad[1]), "a banner's side padding");
-    close(banner.y - boxed.y, px(&pad[0]), "a banner's top padding");
+    close(banner.x - boxed.x, pad_x, "a banner's side padding");
+    close(banner.y - boxed.y, pad_y, "a banner's top padding");
     close(boxed.x - changes.x, 0.0, "a banner has no side margin");
     let note = by_text(&mut w.rt, "Only the first files are listed.");
     let files = by_key(&mut w.rt, "changes-files");
@@ -543,7 +543,7 @@ fn the_lines_of_a_diff_have_the_font_the_height_the_padding_and_the_colours_of_t
     let row = Bounds {
         x: plums_1.x,
         y: plums_1.y,
-        w: 456.0,
+        w: 464.0,
         h: line,
     };
     assert!(
@@ -554,7 +554,7 @@ fn the_lines_of_a_diff_have_the_font_the_height_the_padding_and_the_colours_of_t
     let row = Bounds {
         x: removed.x,
         y: removed.y,
-        w: 456.0,
+        w: 464.0,
         h: line,
     };
     assert!(
@@ -565,7 +565,7 @@ fn the_lines_of_a_diff_have_the_font_the_height_the_padding_and_the_colours_of_t
     let row = Bounds {
         x: kept.x,
         y: kept.y,
-        w: 456.0,
+        w: 464.0,
         h: line,
     };
     assert!(
@@ -599,7 +599,7 @@ fn the_line_picked_is_the_colour_of_a_chosen_row_and_the_line_with_a_comment_has
     let row = Bounds {
         x: picked.x,
         y: picked.y,
-        w: 456.0,
+        w: 464.0,
         h: picked.h,
     };
     assert!(
@@ -747,30 +747,27 @@ fn the_comments_at_the_foot_have_the_padding_the_rows_and_the_least_height_of_th
     };
     assert_eq!(ids.len(), 4, "four comments are listed");
     let first = by_key(&mut w.rt, &ids[0]);
-    let pad = words(&rule(".rows li", "padding"));
+    let pad = pad2(".rows li");
     assert!(
         first.h >= px(&rule(".rows li", "min-height")),
         "a comment's row is at least a tall row"
     );
     let path = by_text_under(&mut w.rt, &ids[0], "notes/pears.md");
-    close(path.x - first.x, px(&pad[1]), "a comment's side padding");
-    assert!(
-        path.y - first.y >= px(&pad[0]) - 0.01,
-        "and its top padding"
-    );
+    close(path.x - first.x, pad.1, "a comment's side padding");
+    assert!(path.y - first.y >= pad.0 - 0.01, "and its top padding");
     let remove = by_key(
         &mut w.rt,
         &format!("comment-remove-{}", ids[0].trim_start_matches("comment-")),
     );
     close(
         first.x + first.w - (remove.x + remove.w),
-        px(&pad[1]),
+        pad.1,
         "Remove is a padding from the row's end",
     );
     close(
-        remove.y + remove.h / 2.0,
-        first.y + first.h / 2.0,
-        "Remove is centred (align-items: center)",
+        remove.y - first.y,
+        pad.0,
+        "Remove is as far from the top as from the side (align-self: flex-start)",
     );
     let second = by_key(&mut w.rt, &ids[1]);
     close(

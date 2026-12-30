@@ -5,6 +5,7 @@
 
 mod support;
 
+use native::app::Screen;
 use native::app::{App, COMPOSER, LOG, STOP, picture_now};
 use native::bridge::Bridge;
 use native::fixture::{Data, Fixture};
@@ -38,7 +39,7 @@ fn the_bots_are_listed_by_project_with_the_state_of_each() {
         assert!(all.iter().any(|t| t == words), "{words} in {all:?}");
     }
     assert!(
-        all.contains(&"What needs you, and what your bots did.".to_owned()),
+        all.contains(&"What needs you, and what your bots are doing.".to_owned()),
         "{all:?}"
     );
 }
@@ -427,7 +428,7 @@ fn the_system_switching_between_light_and_dark_keeps_bates_colours() {
         let bar = native::tokens::theme(scheme);
         let x = (at.x - bar.prose.quote_pad_x - bar.prose.quote_bar / 2.0) as usize;
         let y = (at.y + at.h / 2.0) as usize;
-        let (Some(side), Some(panel)) = (pixel(&mut w.rt, 88, 300), pixel(&mut w.rt, x, y)) else {
+        let (Some(side), Some(panel)) = (pixel(&mut w.rt, 88, 268), pixel(&mut w.rt, x, y)) else {
             return;
         };
         let close = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).all(|(x, y)| x.abs_diff(y) <= 1);
@@ -629,7 +630,7 @@ fn the_tray_under_a_reply_shows_while_the_pointer_is_over_it_and_copies_it() {
     );
 }
 
-// ---- Approvals, questions, the queue, conversations and Activity ----
+// ---- Approvals, questions, the queue, conversations and Today ----
 
 /// The requests of `command` the service has had, in order, for what is in them.
 fn answers(service: &Fixture) -> Vec<(String, String, String, String)> {
@@ -893,12 +894,11 @@ fn the_sidebar_lists_the_open_bots_conversations_and_one_is_opened_by_a_press() 
 }
 
 #[test]
-fn activity_says_how_many_need_the_person_and_opens_to_the_cards() {
+fn today_says_how_many_need_the_person_and_what_the_bots_are_doing() {
     let mut w = world();
-    assert!(shows(&mut w.rt, "Activity"));
-    let tile = node_of(&mut w.rt, "activity").expect("the row");
-    assert_eq!(tile["label"], "Activity, 1 needs you");
-    assert!(w.rt.press_key("activity"));
+    let tile = node_of(&mut w.rt, "today").expect("the row");
+    assert_eq!(tile["label"], "Today, 1 needs you");
+    assert!(w.rt.press_key("today"));
     native::window::rest(&mut w.rt);
     for words in [
         "Needs you",
@@ -911,7 +911,7 @@ fn activity_says_how_many_need_the_person_and_opens_to_the_cards() {
         "That is everything for the trip.",
         "The model could not be reached.",
     ] {
-        assert!(shows(&mut w.rt, words), "Activity says `{words}`");
+        assert!(shows(&mut w.rt, words), "Today says `{words}`");
     }
     // The question is answered where it stands, for its own bot and conversation.
     assert!(w.rt.press_key("answer-q-bram-Deny"));
@@ -925,7 +925,7 @@ fn activity_says_how_many_need_the_person_and_opens_to_the_cards() {
         ),
         (Some("b3"), Some("c-b3"), Some("q-bram"), Some("Deny"))
     );
-    settle(&mut w.rt, |a| a.needs() == 0);
+    settle(&mut w.rt, |a| native::today::waiting(a) == 0);
     native::window::rest(&mut w.rt);
     assert!(!shows(&mut w.rt, "1 needs you"));
     // A card opens its conversation: Quill's, which is working.
@@ -2349,8 +2349,9 @@ fn the_drawer_is_open_only_when_it_is_asked_for() {
 fn a_narrow_window_keeps_clear_of_its_own_buttons() {
     let mut w = opened("b1");
     resize_to(&mut w, 620.0);
+    // In the bar of a chat the button is on the line of the window's own, after them.
     let toggle = by_key(&mut w.rt, "nav-toggle");
-    assert!(toggle.y >= native::tokens::TITLEBAR_H, "{toggle:?}");
+    assert!(toggle.x >= 70.0, "{toggle:?}");
     press(&mut w, "nav-toggle");
     rest(&mut w.rt);
     let new = by_key(&mut w.rt, "new-conversation");
@@ -2376,7 +2377,7 @@ fn a_narrow_window_keeps_clear_of_its_own_buttons() {
 }
 
 #[test]
-fn a_question_that_can_lose_data_is_red_in_the_chat_on_today_and_on_activity() {
+fn a_question_that_can_lose_data_is_red_in_the_chat_and_on_today() {
     use native::tokens::Tokens;
     let mut data = Data::sample();
     // A message out waits before it: the card of both is as grave as the gravest.
@@ -2410,9 +2411,6 @@ fn a_question_that_can_lose_data_is_red_in_the_chat_on_today_and_on_activity() {
         }
     };
     is_red(&mut w, "question-q-bram");
-    press(&mut w, "activity");
-    idle(&mut w);
-    is_red(&mut w, "card-");
     press(&mut w, "today");
     idle(&mut w);
     is_red(&mut w, "today-ask-");
@@ -2445,31 +2443,16 @@ fn the_drawer_keeps_its_pages_in_sight_and_uses_a_window_800_high() {
 // ---- One left edge ----
 
 #[test]
-fn the_header_of_a_bot_is_low_and_starts_on_one_left_edge() {
-    for width in [620.0, 840.0, 1000.0] {
+fn the_bar_of_a_chat_is_one_line_at_every_width() {
+    for width in [520.0, 620.0, 840.0, 1000.0, 1440.0] {
         let mut w = opened("b1");
         resize_to(&mut w, width);
-        let name = by_text_under(&mut w.rt, "header", "Orchard").x;
-        // A tab's words are padded: where their first letter is drawn.
-        let pad = by_text_under(&mut w.rt, "header", "Chat");
-        let tab =
-            w.rt.frame()
-                .cmds
-                .iter()
-                .find_map(|c| match c {
-                    Cmd::Text { origin, .. }
-                        if (pad.x - 0.5..pad.x + 20.0).contains(&origin.x)
-                            && (pad.y - 0.5..pad.y + pad.h).contains(&origin.y) =>
-                    {
-                        Some(origin.x)
-                    }
-                    _ => None,
-                })
-                .expect("the words of the tab");
-        assert!((name - tab).abs() < 0.5, "{width}: {name} {tab}");
         let header = by_key(&mut w.rt, "header");
-        // The name with the state beside it, and the tabs: two lines.
-        assert!(header.h <= 76.0, "{width}: {}", header.h);
+        assert_eq!(header.h, native::tokens::WINDOW_BAR_H, "{width}");
+        let name = by_text_under(&mut w.rt, "header", "Maple");
+        assert!(name.w >= 38.0, "{width}: {name:?}");
+        let last = by_key(&mut w.rt, "panel-toggle");
+        assert!(last.x + last.w <= width, "{width}: {last:?}");
     }
 }
 
@@ -2603,22 +2586,199 @@ fn beside_a_pane_the_header_keeps_the_bots_name_clear_of_the_chip() {
 }
 
 #[test]
-fn a_wide_page_has_its_name_its_tabs_and_its_list_in_one_bar() {
+fn the_bar_of_a_chat_has_its_name_its_list_and_the_button_of_the_panel() {
     let mut w = opened("b1");
     let header = by_key(&mut w.rt, "header");
-    assert_eq!(header.h, native::tokens::TITLEBAR_H);
+    assert_eq!(header.h, native::tokens::WINDOW_BAR_H);
     let name = by_text_under(&mut w.rt, "header", "Maple");
-    let tab = by_text_under(&mut w.rt, "header", "Chat");
     let list = by_key(&mut w.rt, "conversation-chip");
-    assert!(name.x + name.w < tab.x && tab.x < list.x);
-    let end = by_text_under(&mut w.rt, "header", "Settings");
-    assert!(end.x + end.w < list.x, "{end:?} {list:?}");
-    // They are read as one line.
+    let toggle = by_key(&mut w.rt, "panel-toggle");
+    assert!(name.x + name.w < list.x && list.x + list.w <= toggle.x);
+    // The last button is as far from the window's end as from its top.
+    let end = header.x + header.w - (toggle.x + toggle.w);
+    assert!((end - (toggle.y - header.y)).abs() <= 0.5, "{toggle:?}");
     let middle = |b: Bounds| b.y + b.h / 2.0;
-    assert!(
-        (middle(name) - middle(tab)).abs() <= 1.5,
-        "{name:?} {tab:?}"
+    assert!((middle(name) - middle(toggle)).abs() <= 1.5, "{name:?}");
+}
+
+#[test]
+fn the_sheet_and_the_panel_go_from_the_windows_top_to_its_bottom() {
+    let mut w = opened("b1");
+    let (width, height) = (1180.0, 760.0);
+    w.rt.resize((width, height), 1.0);
+    press(&mut w, "panel-toggle");
+    idle(&mut w);
+    let sheet = by_key(&mut w.rt, "sheet");
+    let panel = by_key(&mut w.rt, "panel");
+    assert_eq!((sheet.y, sheet.h), (0.0, height));
+    assert_eq!((panel.y, panel.h, panel.x + panel.w), (0.0, height, width));
+}
+
+#[test]
+fn the_panel_opens_at_the_page_it_was_left_at_and_leaves_the_chat_as_it_is() {
+    let mut w = opened("b1");
+    assert!(w.rt.focus("composer"));
+    w.rt.type_text("half a message");
+    press(&mut w, "panel-toggle");
+    press(&mut w, "page-menu-list:1");
+    idle(&mut w);
+    assert_eq!(w.rt.state().screen, Screen::Memory);
+    assert_eq!(w.rt.state().text, "half a message", "what was typed stays");
+    press(&mut w, "panel-toggle");
+    assert_eq!(w.rt.state().screen, Screen::Chat);
+    press(&mut w, "panel-toggle");
+    assert_eq!(w.rt.state().screen, Screen::Memory);
+    // Another bot has the same page open, and Escape shuts the panel, not the turn.
+    press(&mut w, "bot-b2");
+    idle(&mut w);
+    assert_eq!(w.rt.state().screen, Screen::Memory);
+    assert!(w.rt.focus("panel-close"));
+    w.rt.key_down(&KeyEvent::new("Escape"));
+    idle(&mut w);
+    assert_eq!(w.rt.state().screen, Screen::Chat);
+    assert_eq!(focused_key(&mut w).as_deref(), Some("panel-toggle"));
+    assert!(requests_of(&w.service, "abort").is_empty());
+}
+
+#[test]
+fn what_is_typed_in_a_bots_settings_and_not_saved_is_there_when_the_panel_opens_again() {
+    let mut w = opened("b1");
+    go_page(&mut w, SETTINGS_PAGE);
+    idle(&mut w);
+    let has = |w: &mut World| {
+        let typed = w.rt.state().forms.typed("bot:b1:instructions");
+        typed.is_some_and(|t| t.contains("Water the plums first."))
+    };
+    type_into(&mut w, "bot:b1:instructions", "Water the plums first.");
+    w.rt.key_down(&KeyEvent::new("Escape"));
+    idle(&mut w);
+    assert_eq!(w.rt.state().screen, Screen::Chat);
+    press(&mut w, "panel-toggle");
+    idle(&mut w);
+    assert!(has(&mut w));
+    // Another page of the panel keeps it too; another bot does not.
+    press(&mut w, "page-menu-list:0");
+    press(&mut w, "page-menu-list:3");
+    idle(&mut w);
+    assert!(has(&mut w));
+    press(&mut w, "bot-b2");
+    idle(&mut w);
+    assert!(!has(&mut w));
+}
+
+#[test]
+fn what_was_typed_in_a_shut_panel_gives_way_to_a_change_made_elsewhere_since() {
+    let mut w = opened("b1");
+    go_page(&mut w, SETTINGS_PAGE);
+    idle(&mut w);
+    type_into(&mut w, "bot:b1:instructions", "Water the plums first.");
+    press(&mut w, "panel-toggle");
+    w.rt.update(|app, _| {
+        let bot = app.state.bots.iter_mut().find(|b| b.id == "b1");
+        bot.expect("the bot").instructions = "Prune in March.".to_owned();
+    });
+    press(&mut w, "panel-toggle");
+    idle(&mut w);
+    assert_eq!(w.rt.state().forms.typed("bot:b1:instructions"), None);
+}
+
+#[test]
+fn cmd_enter_allows_a_question_only_while_the_chat_is_in_sight_and_written_in() {
+    let mut w = opened("b1");
+    go_page(&mut w, SETTINGS_PAGE);
+    idle(&mut w);
+    w.service.say(
+        "b1",
+        json!({"type": "question", "question": "q-live", "title": "Run a command",
+            "options": ["Approve", "Deny"], "kind": "run", "target": "date"}),
     );
+    settle(&mut w.rt, |a| !a.state.questions.is_empty());
+    let chord = KeyEvent::new("Enter").cmd();
+    // Beside the chat the chord is meant for what is written in the panel.
+    assert!(w.rt.focus("bot:b1:instructions"));
+    w.rt.key_down(&chord);
+    idle(&mut w);
+    assert!(answers(&w.service).is_empty(), "from a field of the panel");
+    // Over the chat the question is not in sight.
+    resize_to(&mut w, 900.0);
+    rest(&mut w.rt);
+    w.rt.update(|app, _| assert!(!app.approve(), "under the panel"));
+    resize_to(&mut w, 1280.0);
+    rest(&mut w.rt);
+    // Nor from a comment on the changes, which has no use for the chord.
+    press(&mut w, "conversation-chip");
+    press(&mut w, "foot-changes");
+    idle(&mut w);
+    rest(&mut w.rt);
+    press(&mut w, "line-notes/pears.md-4");
+    assert!(w.rt.focus("changes:compose:notes/pears.md"));
+    w.rt.key_down(&chord);
+    idle(&mut w);
+    assert!(answers(&w.service).is_empty(), "from a comment");
+    // Nor behind the dialog of a room.
+    w.rt.update(|app, _| {
+        native::panel::uncover(app);
+        native::panel::close(app);
+        native::rooms::ask(app, None);
+        assert!(!app.approve(), "behind a dialog");
+        app.rooms.dialog = None;
+    });
+    assert!(w.rt.focus(COMPOSER));
+    assert!(w.rt.key_down(&chord));
+    w.service.wait_request(|r| r["type"] == "answer");
+}
+
+#[test]
+fn a_page_that_is_asked_for_comes_out_from_under_the_changes() {
+    let mut w = opened("b1");
+    go_page(&mut w, 1);
+    press(&mut w, "conversation-chip");
+    press(&mut w, "foot-changes");
+    idle(&mut w);
+    assert!(has_key(&mut w.rt, "pane") && !has_key(&mut w.rt, "panel"));
+    // The same page, and another one.
+    for page in [Screen::Routines, Screen::Memory] {
+        w.rt.update(move |app, _| app.go(page));
+        idle(&mut w);
+        rest(&mut w.rt);
+        assert!(has_key(&mut w.rt, "panel") && !has_key(&mut w.rt, "pane"));
+        press(&mut w, "conversation-chip");
+        press(&mut w, "foot-changes");
+        idle(&mut w);
+    }
+}
+
+#[test]
+fn in_a_window_with_no_room_beside_the_chat_the_panel_floats_over_it() {
+    let mut w = opened("b1");
+    resize_to(&mut w, 900.0);
+    let before = by_key(&mut w.rt, "sheet");
+    press(&mut w, "panel-toggle");
+    rest(&mut w.rt);
+    assert_eq!(
+        by_key(&mut w.rt, "sheet"),
+        before,
+        "the chat keeps its room"
+    );
+    let panel = by_key(&mut w.rt, "panel");
+    assert_eq!(panel.x + panel.w, 900.0);
+    // A press beside it shuts it.
+    press_at(&mut w.rt, 20.0, 400.0);
+    rest(&mut w.rt);
+    assert!(!has_key(&mut w.rt, "panel"));
+}
+
+#[test]
+fn back_from_settings_is_the_screen_it_was_opened_from() {
+    let mut w = opened("b1");
+    press(&mut w, "panel-toggle");
+    press(&mut w, "page-menu-list:1");
+    press(&mut w, "settings");
+    assert!(!has_key(&mut w.rt, "bot-b1"), "Settings has the sidebar");
+    press(&mut w, "settings-nav-devices");
+    press(&mut w, "settings-back");
+    assert_eq!(w.rt.state().screen, Screen::Memory);
+    assert!(has_key(&mut w.rt, "bot-b1") && has_key(&mut w.rt, "composer"));
 }
 
 #[test]
@@ -2659,25 +2819,26 @@ fn deny_is_never_under_allow_once() {
 }
 
 #[test]
-fn the_tabs_say_which_is_shown_and_move_with_the_arrows_home_and_end() {
+fn the_pages_of_the_panel_say_which_is_shown_and_move_with_the_arrows_home_and_end() {
     let mut w = opened("b1");
+    press(&mut w, "panel-toggle");
     let selected = |w: &mut World| {
         w.rt.set_a11y_active(true);
         w.rt.a11y_update();
         let tree = w.rt.a11y_json().expect("the tree for assistive tools");
-        (0..5)
+        (0..4)
             .filter(|i| {
                 let key = format!("page-menu-list:{i}");
                 let tab = find(&tree, &|n| n["key"] == key.as_str()).expect("a tab");
                 tab["states"]
                     .as_array()
-                    .is_some_and(|s| s.iter().any(|s| s == "selected"))
+                    .is_some_and(|s| s.iter().any(|s| s == "checked" || s == "selected"))
             })
             .collect::<Vec<_>>()
     };
     assert_eq!(selected(&mut w), [0]);
     assert!(w.rt.focus("page-menu-list:0"));
-    for (name, at) in [("ArrowRight", 1), ("End", 4), ("ArrowLeft", 3), ("Home", 0)] {
+    for (name, at) in [("ArrowRight", 1), ("End", 3), ("ArrowLeft", 2), ("Home", 0)] {
         w.rt.key_down(&KeyEvent::new(name));
         idle(&mut w);
         assert_eq!(selected(&mut w), [at], "{name}");

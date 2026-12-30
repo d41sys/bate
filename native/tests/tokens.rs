@@ -215,10 +215,10 @@ fn a_replys_markdown_is_set_as_the_pages_rules_set_it() {
         p.cell_pad,
         Edges {
             top: px(&cell[0]),
-            right: px(&cell[1]),
+            right: tokens::SPACE_5,
             bottom: px(&cell[2]),
-            // The table is ruled round every cell, so words keep off the line at their start.
-            left: tokens::SPACE_3,
+            // It has one line, under its head: its words start on the edge of the text round it.
+            left: 0.0,
         },
         "the room of a cell"
     );
@@ -228,8 +228,8 @@ fn a_replys_markdown_is_set_as_the_pages_rules_set_it() {
         (text, line),
         "the text of a cell is the reply's"
     );
-    assert_eq!(native::view::MARKDOWN.table_rules, TableRules::Grid);
-    // Code: `.92em` of the text on the text's line, on the fill, in weft's bordered block with its
+    assert_eq!(native::view::MARKDOWN.table_rules, TableRules::HeadLine);
+    // Code: `.92em` of the text on the text's line, on the fill, in a block with no line round it, its
     // strip always there.
     assert_eq!(
         rule("code, pre, kbd", "font-size"),
@@ -251,7 +251,7 @@ fn a_replys_markdown_is_set_as_the_pages_rules_set_it() {
     assert!(!rule("pre", "border-radius").is_empty() && !STYLE.contains("pre { border"));
     assert!(STYLE.contains(".code:hover .tools"));
     assert_eq!(native::view::MARKDOWN.code_header, CodeHeader::Always);
-    const { assert!(native::view::MARKDOWN.code_border) };
+    const { assert!(!native::view::MARKDOWN.code_border) };
 }
 
 /// The sizes of the prose are the page's in the dark appearance as in the light; the quote's

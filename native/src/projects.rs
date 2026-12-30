@@ -711,23 +711,20 @@ fn fieldset(k: &Tokens, legend: &str, content: V) -> V {
 fn bot_row(k: &Tokens, bot: &Bot, on: bool, other: Option<&str>, full: bool) -> V {
     let off = other.is_some() || (!on && full);
     let dim = |v: V| if off { v.opacity(0.6) } else { v };
-    let mut name = col()
-        .w(0.0)
-        .grow(1.0)
-        .child(dim(words(&bot.name, SIZE_UI, LEADING, k.fg)));
-    if let Some(other) = other {
-        name = name.child(small_line(
-            k,
-            &format!("In {other}: a bot is in one project"),
-        ));
-    }
+    let why = other.map(|other| small_line(k, &format!("In {other}: a bot is in one project")));
+    let name = forms::named(
+        dim(words(&bot.name, SIZE_UI, LEADING, k.fg)),
+        why.into_iter().collect(),
+    )
+    .w(0.0)
+    .grow(1.0);
     let id = bot.id.clone();
     let b = crate::controls::button(k, format!("dialog-bot-{}", bot.id), &bot.name, off)
         .role(Role::Checkbox)
         .checked(on)
         .w_full()
         .min_h(ROW_H)
-        .pad_xy(SPACE_2, 0.0)
+        .pad_xy(SPACE_2, SPACE_1)
         .gap(SPACE_2)
         .child(dim(sheet::checkbox(k, on)))
         .child(dim(avatar(bot, AVATAR, k)))
@@ -817,6 +814,7 @@ pub fn dialog(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
             "Find a bot",
             &key,
             forms::field(app, k, &key, "Find a bot", "")
+                .search()
                 .build(cx)
                 .w_full(),
             None,

@@ -450,7 +450,7 @@ pub fn history(cx: Ctx<'_>) -> Option<V> {
         rows.push(
             row_of(cx, action(&entry.kind))
                 .hint(Hint::Rich(revealed(k, named(&entry.target))))
-                .control(forms::note(k, &said)),
+                .control(words(&said, SIZE_SMALL, LEADING_SMALL, k.fg_muted)),
         );
     }
     Some(forms::group(k, "history", "Approval history", rows))
@@ -504,15 +504,15 @@ pub fn secrets(cx: Ctx<'_>) -> V {
         let b5 = bot_id.clone();
         let mut card = col()
             .key(cx.key("secret-add-form"))
-            .pad_xy(SPACE_3, SPACE_3)
-            .gap(SPACE_2)
+            .pad(SPACE_3)
+            .gap(PART_GAP)
             .radius(RADIUS_M)
             .fill(k.bg_soft)
             .child(words("Add secret", SIZE_UI, LEADING, k.fg).weight(WEIGHT_STRONG))
             .child(
                 col()
                     .gap(SPACE_1)
-                    .child(words("Name", SIZE_SMALL, LEADING_SMALL, k.fg_muted))
+                    .child(words("Name", SIZE_UI, LEADING, k.fg))
                     .child(
                         forms::field(cx.app, k, &cx.key("secret-name"), "Secret name", "")
                             .placeholder("portal_password")
@@ -525,7 +525,7 @@ pub fn secrets(cx: Ctx<'_>) -> V {
             .child(
                 col()
                     .gap(SPACE_1)
-                    .child(words("Site", SIZE_SMALL, LEADING_SMALL, k.fg_muted))
+                    .child(words("Site", SIZE_UI, LEADING, k.fg))
                     .child(
                         forms::field(cx.app, k, &cx.key("secret-site"), "Secret site", "")
                             .placeholder("example.com")
@@ -537,7 +537,7 @@ pub fn secrets(cx: Ctx<'_>) -> V {
             .child(
                 col()
                     .gap(SPACE_1)
-                    .child(words("Value", SIZE_SMALL, LEADING_SMALL, k.fg_muted))
+                    .child(words("Value", SIZE_UI, LEADING, k.fg))
                     .child(
                         forms::secret_field(
                             k,
@@ -584,7 +584,7 @@ pub fn secrets(cx: Ctx<'_>) -> V {
             )
             .on_press(move |app: &mut App| submit_secret_form(app, &b4)),
         ]));
-        rows.push(card);
+        rows.push(col().pad_xy(0.0, SPACE_2).child(card));
     } else {
         let id = cx.bot.id.clone();
         rows.push(
@@ -599,7 +599,7 @@ pub fn secrets(cx: Ctx<'_>) -> V {
                 )
                 .on_press(move |app: &mut App| open_secret_form(app, &id)),
             ])
-            .pad_xy(0.0, SPACE_1),
+            .pad_xy(0.0, SPACE_2),
         );
     }
     let why = cx.failure("secrets").or_else(|| {

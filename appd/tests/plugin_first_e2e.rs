@@ -5,7 +5,7 @@
 //!    - Lazy boot (`0` plugins running at startup) + `.mcpb` SHA-256 verification (valid vs tampered)
 //!      + permission diff preview + on-demand lazy activation + idle hibernation back to `0`.
 //!    - Tier-3 hard-stops (cannot be set to Always or bypassed by grants).
-//!    - Daily spend cap (`$2.00/day` default, editable, hard-stops when crossed).
+//!    - Spend limit (`$2.00/day` default, editable).
 //!    - Site playbooks (`memory/sites/<host>.md`) + `forget_memory` with Undo versions.
 //!    - Notification policy (`approvals_only` default + `22:00-08:00` quiet hours).
 //!    - 1-click Recipe install (`morning-brief`, `page-watch`, `research-scout`).
@@ -452,7 +452,7 @@ fn daemon_lazy_boot_mcpb_hibernation_recipes_spend_cap_forget_and_mcp_sidecar() 
         assert_eq!(resp["success"], false, "{kind} must never allow `always`");
     }
 
-    // 4. Daily spend cap defaults to $2.00 (200 cents) and is editable.
+    // 4. The spend limit is $2.00 (200 cents) and is editable.
     let usage = c.ok("get_usage", json!({"bot": bot}));
     assert_eq!(usage["spend"]["dailyCapCents"], 200);
     c.ok(

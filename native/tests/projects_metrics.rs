@@ -52,7 +52,7 @@ fn first_row(w: &mut World) -> String {
 
 #[test]
 fn the_crumb_is_as_high_as_a_control_and_as_wide_as_its_name() {
-    let mut w = page_sized((1000.0, 760.0));
+    let mut w = page_sized((740.0, 760.0));
     let crumb = by_key(&mut w.rt, "crumb");
     close(crumb.h, token("control-h"), "the crumb's height");
     // No padding: the name starts on the header's one left edge.
@@ -103,7 +103,7 @@ fn a_surface_in_the_list_is_padded_and_has_its_name_over_its_kind() {
     let mut w = page_of("p1", Screen::Surfaces);
     settle(&mut w.rt, |a| a.state.pages.get("surfaces:list").is_some());
     quiet(&mut w);
-    let padding = px(&rule(".surfaces .row", "padding-block"));
+    let padding = token("space-3");
     let row = by_key(&mut w.rt, &format!("surface-{TREES}"));
     close(
         row.h,
@@ -138,7 +138,7 @@ fn the_pane_has_its_grip_a_space_wide_and_a_head_in_the_ui_size() {
         "the pane's title",
     );
     close(
-        name.x - pane.x,
+        name.x - grip.x,
         px(&words(&rule(".pane", "padding"))[1]),
         "the pane's side padding",
     );

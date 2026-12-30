@@ -82,7 +82,9 @@ pub fn open_find(app: &mut App, act: &mut Act) -> bool {
     if app.state.open.is_none() {
         return false;
     }
-    if app.screen != Screen::Chat {
+    if app.screen.of_bot() {
+        crate::panel::make_way(app);
+    } else {
         app.go(Screen::Chat);
     }
     let was_open = app.talk.find.open;
@@ -102,7 +104,7 @@ pub fn close_find(app: &mut App, act: &mut Act) {
     app.talk.find.hits = None;
     app.talk.find.at = 0;
     app.state.unwatch(FIND_KEY);
-    if app.screen == Screen::Chat {
+    if app.screen.of_bot() {
         act.focus(COMPOSER);
     }
 }
@@ -274,15 +276,16 @@ pub fn count(find: &Find) -> String {
     }
 }
 
-/// `.item.marked`: a ring of `--mark` inside the item, over it.
-pub fn marked(k: &Tokens) -> V {
+/// `.item.marked`: a ring of `--mark` round what was found, `out` px outside its sides, rounded
+/// as it is.
+pub fn marked(k: &Tokens, out: f32, radius: f32) -> V {
     el().key("marked")
         .absolute()
-        .left(0.0)
-        .right(0.0)
+        .left(-out)
+        .right(-out)
         .top(0.0)
         .bottom(0.0)
-        .radius(RADIUS_M)
+        .radius(radius)
         .border(2.0, k.mark)
 }
 

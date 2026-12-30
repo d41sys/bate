@@ -876,6 +876,7 @@ impl Engine {
             fast_model: self.fast_model.clone(),
             auto_route_fast: self.auto_route_fast,
             used_fallback: AtomicBool::new(false),
+            plan_stopped: AtomicBool::new(false),
             fallback: None,
             subagents_spawned: AtomicUsize::new(0),
             hydrated_tools: std::sync::Mutex::new(std::collections::HashSet::new()),

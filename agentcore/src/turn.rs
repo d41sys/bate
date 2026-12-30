@@ -125,6 +125,8 @@ pub struct Turn {
     pub auto_route_fast: bool,
     /// Latched once this turn switches to `fallback_model` so later rounds do not re-hit a dead primary.
     pub used_fallback: AtomicBool,
+    /// Whether the turn's last model call was refused by the limit of the person's own plan.
+    pub plan_stopped: AtomicBool,
     /// Optional cross-provider failover policy and shared cooldown circuit breaker.
     pub fallback: Option<(FallbackPolicy, Arc<Mutex<CircuitBreaker>>)>,
     /// Sub-agents started so far in this turn (shared across nested sub-agents).
@@ -1752,6 +1754,9 @@ impl Run<'_> {
             Ok((reason, error)) => (reason, error),
             Err(e) => (TurnEnd::Error, Some(e)),
         };
+        if reason == TurnEnd::Error && self.plan_stopped.load(Ordering::Relaxed) {
+            self.out.send(&Event::PlanStopped { resets_at: None });
+        }
         Event::TurnEnd { reason, error }
     }
 
@@ -2762,7 +2767,8 @@ impl Run<'_> {
                                  ep_api: Api,
                                  ep_ask: &Ask|
          -> Result<Reply, Fail> {
-            self.provider
+            let answer = self
+                .provider
                 .stream(ep_url, ep_key, ep_api, ep_ask, abort, |d| match d {
                     Delta::Retry { .. } => self.out.send(&event(d)),
                     Delta::Limit(limit) => self.out.send(&Event::ModelLimit {
@@ -2786,14 +2792,20 @@ impl Run<'_> {
                         });
                     }
                     d => on(d),
-                })
+                });
+            let refused = answer.as_ref().is_err_and(Fail::plan_limit);
+            self.plan_stopped.store(refused, Ordering::Relaxed);
+            answer
         };
+        // What answered: the model of the last call at `url`, or none when another server did.
+        let mut answered = Some(ask.model.to_owned());
         let mut reply = if !failover {
             call_endpoint(url, key, api, ask).map_err(|f| f.why)?
         } else if let Some((policy, breaker)) = &self.fallback {
             let route = lock(breaker).route_at(Instant::now());
             match route {
                 Route::Fallback => {
+                    answered = None;
                     self.out.send(&Event::Fallback {
                         from: ask.model.to_owned(),
                         to: policy.target.model.clone(),
@@ -2826,6 +2838,7 @@ impl Run<'_> {
                         let eligible = policy.matches(&fail);
                         lock(breaker).record_primary_failure_at(Instant::now(), eligible);
                         if eligible {
+                            answered = None;
                             self.out.send(&Event::Fallback {
                                 from: ask.model.to_owned(),
                                 to: policy.target.model.clone(),
@@ -2861,6 +2874,7 @@ impl Run<'_> {
             } else {
                 Ask { ..*ask }
             };
+            answered = Some(effective.model.to_owned());
             match call_endpoint(url, key, api, &effective) {
                 Ok(reply) => reply,
                 Err(fail)
@@ -2881,6 +2895,7 @@ impl Run<'_> {
                             effort: None,
                             ..*ask
                         };
+                        answered = Some(fb.to_owned());
                         call_endpoint(url, key, api, &backup).map_err(|f| f.why)?
                     } else {
                         return Err(fail.why);
@@ -2897,6 +2912,7 @@ impl Run<'_> {
             }
             self.out.send(&Event::Usage {
                 reported: reply.usage.is_some(),
+                model: answered,
                 tokens,
             });
         }
@@ -3332,6 +3348,7 @@ impl Run<'_> {
         if !reply.aborted {
             self.out.send(&Event::Usage {
                 reported: reply.usage.is_some(),
+                model: Some(model),
                 tokens: reply.usage.unwrap_or_default(),
             });
         }

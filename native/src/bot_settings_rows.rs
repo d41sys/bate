@@ -9,7 +9,7 @@ use crate::controls::words;
 use crate::forms;
 use crate::state::Bot;
 use crate::tokens::*;
-use weft::{Align, Cx, El, Justify, Role, Span, col, el, rich, row, span, wrap_row};
+use weft::{Align, Cx, El, Role, Span, col, rich, row, span};
 
 type V = El<App>;
 
@@ -197,53 +197,39 @@ impl Row<'_> {
                 .gap(SPACE_2)
                 .align(Align::Center)
                 .child(mark)
-                .child(words(&self.what, SIZE_UI, LEADING, k.fg).weight(500)),
-            None => words(&self.what, SIZE_UI, LEADING, k.fg).weight(500),
+                .child(words(&self.what, SIZE_UI, LEADING, k.fg)),
+            None => words(&self.what, SIZE_UI, LEADING, k.fg),
         };
-        let mut name = col().child(title);
-        match self.hint {
-            Hint::None => {}
-            Hint::Plain(s) => name = name.child(words(&s, SIZE_SMALL, LEADING_SMALL, k.fg_muted)),
-            Hint::Rich(spans) => {
-                name = name.child(
-                    rich(spans)
-                        .font_size(SIZE_SMALL)
-                        .line_height(LEADING_SMALL)
-                        .color(k.fg_muted),
-                )
-            }
-        }
-        let saved = self.saved.map(|on| {
-            if on {
-                saved_line(k)
-            } else {
-                // The empty `.saved` is a flex item too: it takes its gap.
-                el().size(0.0, 0.0)
-            }
+        let least = forms::name_min_w(match &self.hint {
+            Hint::Plain(s) => s.len(),
+            _ => 0,
         });
+        let hint = match self.hint {
+            Hint::None => Vec::new(),
+            Hint::Plain(s) => vec![words(&s, SIZE_SMALL, LEADING_SMALL, k.fg_muted)],
+            Hint::Rich(spans) => vec![
+                rich(spans)
+                    .font_size(SIZE_SMALL)
+                    .line_height(LEADING_SMALL)
+                    .color(k.fg_muted),
+            ],
+        };
+        let name = forms::named(title, hint);
+        let saved = self.saved.filter(|on| *on).map(|_| saved_line(k));
         let error = self.error.map(|message| {
             words(&message, SIZE_SMALL, LEADING_SMALL, k.danger)
                 .role(Role::Alert)
-                .pad_edges(edges_below(SPACE_1))
+                .pad_edges(edges_below(SPACE_2))
         });
         let mut body = match self.place {
             Place::End => {
                 // In a narrow window the control goes under the name rather than crush it.
-                let line = wrap_row()
-                    .gap(SPACE_4)
-                    .line_gap(SPACE_2)
+                let control = row()
+                    .gap(SPACE_2)
                     .align(Align::Center)
-                    .child(name.w(0.0).grow(1.0).min_w(NAME_MIN_W))
-                    .child(
-                        row()
-                            .gap(SPACE_2)
-                            .align(Align::Center)
-                            .justify(Justify::End)
-                            .shrink(0.0)
-                            .children(saved)
-                            .child(control),
-                    );
-                col().gap(0.0).child(line)
+                    .children(saved)
+                    .child(control);
+                col().child(forms::beside(name.w(0.0).grow(1.0), least, control))
             }
             Place::Field => {
                 let line = row()
@@ -259,22 +245,22 @@ impl Row<'_> {
                             .children(saved)
                             .child(control.grow(1.0).w(0.0)),
                     );
-                col().child(line)
+                col().child(line.pad_xy(0.0, SPACE_2))
             }
-            Place::Under => col().gap(SPACE_2).child(name).child(
-                row()
-                    .gap(SPACE_2)
-                    .align(Align::Center)
-                    .child(control.grow(1.0).w(0.0))
-                    .children(saved),
+            Place::Under => col().child(
+                col().gap(SPACE_2).pad_xy(0.0, SPACE_2).child(name).child(
+                    row()
+                        .gap(SPACE_2)
+                        .align(Align::Center)
+                        .child(control.grow(1.0).w(0.0))
+                        .children(saved),
+                ),
             ),
         };
         if let Some(error) = error {
             body = body.child(error);
         }
-        body.min_h(ROW_H)
-            .pad_xy(0.0, SPACE_1)
-            .justify(Justify::Center)
+        body
     }
 }
 

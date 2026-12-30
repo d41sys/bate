@@ -113,6 +113,14 @@ pub struct Data {
 }
 
 impl Data {
+    /// What a person has who has just started: nothing.
+    pub fn nobody() -> Data {
+        Data {
+            models: vec!["model-one".into(), "model-two".into(), "model-three".into()],
+            ..Data::default()
+        }
+    }
+
     /// The bots and projects of the pictures: a project of three bots in the states a row can
     /// show, one more in another project, and two in none. `b1` has a conversation to read.
     pub fn sample() -> Data {
@@ -1192,6 +1200,21 @@ fn answer(shared: &Shared, request: &Value) -> (String, Vec<Value>) {
                 .collect();
             json!({"later": later})
         }
+        "continue_later" => {
+            // The service keeps one such turn for a conversation.
+            let conversation = &request["conversation"];
+            let later = &mut inner.data.later;
+            later.retain(|l| l["conversation"] != *conversation || l["resume"].is_null());
+            later.push(
+                json!({"id": 90, "bot": bot_id, "conversation": conversation,
+                "dueMs": request["atMs"], "note": "Goes on by itself after the plan's limit.",
+                "resume": request["mode"]}),
+            );
+            later.sort_by_key(|l| l["dueMs"].as_i64());
+            frames.push(json!({"type": "later_changed", "bot": bot_id,
+                "conversation": conversation}));
+            json!({})
+        }
         "cancel_later" => {
             let found = inner
                 .data
@@ -1357,6 +1380,12 @@ fn answer(shared: &Shared, request: &Value) -> (String, Vec<Value>) {
                 }
             }
         }
+        "list_windows" => json!({"windows": [
+            {"id": 41, "app": "Notes", "title": "Plum jam, the slow way"},
+            {"id": 42, "app": "Safari", "title": "Frost dates for the valley and what to cover first in a cold week"},
+            {"id": 43, "app": "Finder", "title": ""},
+        ]}),
+        "take_picture" => json!({"path": "attachments/screenshot-1.png"}),
         "attach" => {
             let id = match request["upload"].as_str() {
                 Some(id) => id.to_owned(),

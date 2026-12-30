@@ -58,6 +58,7 @@ function PastRuns({ bot, routineId }: { bot: string; routineId: string }) {
               {runNote(x) && <small>{runNote(x)}</small>}
               {x.by === "user" && <small>Started by you</small>}
               {x.by === "after" && <small>Started after another bot</small>}
+              {x.by === "chat" && <small>Started from a chat</small>}
               <Outcome run={x} />
             </li>
           ))}
@@ -147,7 +148,7 @@ export function Routines({ bot }: { bot: string }) {
                   <small>
                     {r.enabled && (r.backoff?.nextRunMs ?? r.nextRunMs) !== undefined && `${r.watch ? "Next check" : "Next"}: ${dayTime((r.backoff?.nextRunMs ?? r.nextRunMs)!)}`}
                     {r.enabled && (r.backoff?.nextRunMs ?? r.nextRunMs) !== undefined && r.lastRun && ". "}
-                    {r.lastRun && `Last: ${dayTime(r.lastRun.atMs)}${r.lastRun.by === "user" ? " (started by you)" : r.lastRun.by === "after" ? " (after another bot)" : r.lastRun.by === "watch" ? " (a change)" : ""}`}
+                    {r.lastRun && `Last: ${dayTime(r.lastRun.atMs)}${r.lastRun.by === "user" ? " (started by you)" : r.lastRun.by === "after" ? " (after another bot)" : r.lastRun.by === "watch" ? " (a change)" : r.lastRun.by === "chat" ? " (from a chat)" : ""}`}
                   </small>
                   {r.lastRun?.error && <small className={reasonClass(r.lastRun)}>{r.lastRun.error}</small>}
                   {r.lastRun && skipWhy(r.lastRun) && <small>{skipWhy(r.lastRun)}</small>}
@@ -188,7 +189,7 @@ export function Routines({ bot }: { bot: string }) {
       {later.length > 0 && (
         <>
           <h3>Later turns</h3>
-          <p className="note">Turns the bot set for itself. Each runs once, when it is due, or when the bot is free after that.</p>
+          <p className="note">Turns that start by themselves. Each runs once, when it is due, or when the bot is free after that.</p>
           <ul className="rows">
             {later.map((l) => (
               <li key={l.id}>

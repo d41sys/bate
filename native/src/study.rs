@@ -2,8 +2,10 @@
 //! before anything starts. The service builds it from the card it stored; here are only the
 //! topic as the person may change it, what they add, and whether the summary goes too.
 
+use crate::addons;
 use crate::app::{App, COMPOSER};
 use crate::brief;
+use crate::controls::words;
 use crate::forms::{self, Kind};
 use crate::times;
 use crate::tokens::*;
@@ -121,7 +123,7 @@ pub fn offer(cx: &Cx, app: &App, k: &Tokens, card: &BriefCard, main: bool) -> V 
         return drawn(None);
     };
     if bot.agent.is_some() {
-        return drawn(None).child(forms::note(
+        return drawn(None).child(addons::small(
             k,
             &format!(
                 "Study takes Briefs of Bate's own engine only, and {} runs an installed agent.",
@@ -148,8 +150,8 @@ fn panel(cx: &Cx, app: &App, k: &Tokens, open: Open) -> V {
     let mut out = col()
         .key("today-study-panel")
         .shrink(0.0)
-        .pad_xy(SPACE_3, SPACE_2)
-        .gap(SPACE_1)
+        .pad(SPACE_3)
+        .gap(PART_GAP)
         .radius(RADIUS_M)
         .fill(k.tile_fill());
     let cancel = || {
@@ -166,23 +168,28 @@ fn panel(cx: &Cx, app: &App, k: &Tokens, open: Open) -> V {
             };
             out = out.child(match why {
                 Some(why) => forms::error(k, &why),
-                None => forms::note(k, "Loading…"),
+                None => addons::small(k, "Loading…"),
             });
             return out.child(forms::actions(vec![cancel()]));
         }
     };
     let when = times::day_time(&app.zone, p.card_at_ms, app.now);
-    out = out.child(forms::paragraph(k, "What Study gets"));
-    out = out.child(forms::note(
-        k,
-        &format!(
-            "From {}, card {} of {when}. Its actions, with their words and arguments, are not \
-             handed over. Its summary goes only if you add it.",
-            p.source_name, p.card_id
-        ),
+    out = out.child(forms::named(
+        words("What Study gets", SIZE_UI, LEADING, k.fg),
+        vec![addons::small(
+            k,
+            &format!(
+                "From {}, card {} of {when}. Its actions, with their words and arguments, are \
+                 not handed over. Its summary goes only if you add it.",
+                p.source_name, p.card_id
+            ),
+        )],
     ));
     if let Some(Started { bot, conversation }) = p.started {
-        out = out.child(forms::note(k, "A study of this Brief was already started."));
+        out = out.child(addons::small(
+            k,
+            "A study of this Brief was already started.",
+        ));
         let go = forms::action(k, "today-study-open", "Open", Kind::Primary, true, true)
             .on_press_with(move |app: &mut App, act| {
                 close(app);
@@ -193,22 +200,25 @@ fn panel(cx: &Cx, app: &App, k: &Tokens, open: Open) -> V {
     }
     let topic_key = open.key("topic");
     let saved = p.topic.clone().unwrap_or_default();
-    out = out
-        .child(forms::note(k, "Topic"))
-        .child(forms::field(app, k, &topic_key, "Topic", &saved).build(cx));
-    if let Some(why) = &p.topic_held {
-        out = out.child(forms::note(k, why));
-    }
-    out = out.child(forms::note(
-        k,
-        "A title can still carry words from mail or your calendar. What is in the Topic field \
-         is sent as shown.",
-    ));
+    let held = |why: &Option<String>| why.as_ref().map(|why| addons::small(k, why));
+    out = out.child(
+        col()
+            .gap(NAME_GAP)
+            .child(words("Topic", SIZE_UI, LEADING, k.fg))
+            .child(forms::field(app, k, &topic_key, "Topic", &saved).build(cx))
+            .children(held(&p.topic_held))
+            .child(addons::small(
+                k,
+                "A title can still carry words from mail or your calendar. What is in the Topic \
+                 field is sent as shown.",
+            )),
+    );
     let snippet_key = open.key("snippet");
     let added = app.forms.is_open(&snippet_key);
     if let Some(snippet) = &p.snippet {
         let toggled = snippet_key.clone();
-        out = out
+        let added_words = col()
+            .gap(SPACE_2)
             .child(row().align(Align::Center).gap(SPACE_2).child(forms::switch(
                 k,
                 snippet_key.clone(),
@@ -217,7 +227,7 @@ fn panel(cx: &Cx, app: &App, k: &Tokens, open: Open) -> V {
                 true,
                 move |app: &mut App| app.forms.toggle(&toggled),
             )))
-            .child(forms::note(
+            .child(addons::small(
                 k,
                 match (added, p.snippet_cut) {
                     (true, false) => {
@@ -235,32 +245,34 @@ fn panel(cx: &Cx, app: &App, k: &Tokens, open: Open) -> V {
             ))
             .child(
                 col()
-                    .pad_xy(SPACE_3, 0.0)
+                    .pad(SPACE_3)
                     .radius(RADIUS_M)
                     .fill(k.bg_field)
-                    .child(forms::paragraph(k, snippet)),
+                    .child(words(snippet, SIZE_UI, LEADING, k.fg)),
             );
+        out = out.child(added_words);
     }
-    if let Some(why) = &p.snippet_held {
-        out = out.child(forms::note(k, why));
-    }
+    out = out.children(held(&p.snippet_held));
     let snippet = p.snippet.filter(|_| added);
     let focus_key = open.key("focus");
+    let proposes = format!(
+        "Study proposes a new note in the {} folder of your vault. Nothing is written until you \
+         approve it.",
+        p.folder
+    );
+    let says = [&proposes, &p.deeptutor].into_iter().chain(&p.notes);
     out = out
-        .child(forms::note(k, "What to focus on (optional)"))
-        .child(forms::area(app, k, &focus_key, "What to focus on", "", 2).build(cx))
-        .child(forms::note(
-            k,
-            &format!(
-                "Study proposes a new note in the {} folder of your vault. Nothing is written \
-                 until you approve it.",
-                p.folder
-            ),
-        ))
-        .child(forms::note(k, &p.deeptutor));
-    for says in &p.notes {
-        out = out.child(forms::note(k, says));
-    }
+        .child(
+            col()
+                .gap(NAME_GAP)
+                .child(words("What to focus on (optional)", SIZE_UI, LEADING, k.fg))
+                .child(forms::area(app, k, &focus_key, "What to focus on", "", 2).build(cx)),
+        )
+        .child(
+            col()
+                .gap(NAME_GAP)
+                .children(says.map(|says| addons::small(k, says))),
+        );
     for why in &p.blockers {
         out = out.child(forms::error(k, why));
     }

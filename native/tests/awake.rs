@@ -137,7 +137,7 @@ fn the_dialog_chooses_what_happens_after_a_miss() {
 #[test]
 fn today_says_what_did_not_run_with_run_now_and_dismiss() {
     let mut w = world();
-    press(&mut w, "activity");
+    press(&mut w, "addons");
     quiet(&mut w);
     let miss = missed_routine()["miss"].clone();
     w.service.answer(
@@ -160,7 +160,7 @@ fn today_says_what_did_not_run_with_run_now_and_dismiss() {
 #[test]
 fn what_did_not_run_is_above_the_jobs_offered_to_a_day_with_nothing_done() {
     let mut w = world();
-    press(&mut w, "activity");
+    press(&mut w, "addons");
     quiet(&mut w);
     let miss = missed_routine()["miss"].clone();
     w.service.answer(
@@ -239,7 +239,10 @@ fn the_dialog_and_general_say_plainly_what_is_not_run_or_held() {
 fn each_reason_is_said_as_what_it_was() {
     for (why, words) in [
         ("busy", "The bot was busy."),
-        ("spend_cap", "The bot had reached its daily spend cap."),
+        (
+            "spend_cap",
+            "The bot had reached its spend limit for the day.",
+        ),
         ("signed_out", "A connector needed a sign-in."),
         ("backoff", "It was held back after failed runs."),
         ("precheck", "Its check could not run."),

@@ -1002,8 +1002,8 @@ fn a_key_that_was_taken_at_the_start_is_asked_for_again_when_settings_opens() {
     ));
     // The other app lets go; the next visit gets the key.
     keys.allow(SPACE);
-    press(&mut s.w, "bot-b1");
-    settle(&mut s.w.rt, |a| a.state.loaded && a.state.idle());
+    press(&mut s.w, native::settings::BACK);
+    settle(&mut s.w.rt, |a| a.state.idle());
     open_settings(&mut s);
     settle(&mut s.w.rt, |a| a.state.idle());
     assert_eq!(keys.held(), [SPACE]);
@@ -1096,6 +1096,61 @@ fn a_question_is_posted_when_another_screen_is_in_front_of_the_chat() {
 }
 
 #[test]
+fn a_chat_under_the_panel_is_not_in_sight_and_one_beside_it_is() {
+    let mut s = shell_from(Setup {
+        open: Some("b1"),
+        ..Setup::new()
+    });
+    s.notes.set_frontmost(true);
+    barrier(&mut s.w);
+    s.w.rt.update(|app, _| {
+        app.side.fit(1280.0);
+        app.go(native::app::Screen::Routines);
+    });
+    say(&mut s.w, "b1", question("q1", "run", "ls -l"));
+    barrier(&mut s.w);
+    assert!(s.notes.posts().is_empty(), "the card is in the chat");
+    let seen = requests_of(&s.w.service, "mark_seen").len();
+    s.w.rt.update(|app, _| app.side.fit(900.0));
+    say(&mut s.w, "b1", question("q2", "run", "ls -a"));
+    posted(&mut s, 1);
+    assert_eq!(s.notes.posts()[0].question, "q2");
+    say(
+        &mut s.w,
+        "b1",
+        json!({"type": "turn_end", "reason": "done"}),
+    );
+    barrier(&mut s.w);
+    assert_eq!(requests_of(&s.w.service, "mark_seen").len(), seen);
+    // The panel is shut: now it is read.
+    s.w.rt.update(|app, _| {
+        native::panel::close(app);
+    });
+    barrier(&mut s.w);
+    assert_eq!(requests_of(&s.w.service, "mark_seen").len(), seen + 1);
+}
+
+#[test]
+fn a_notified_question_is_not_left_under_the_changes_when_its_bot_is_opened() {
+    let mut s = shell_from(Setup {
+        open: Some("b1"),
+        ..Setup::new()
+    });
+    s.notes.set_frontmost(true);
+    barrier(&mut s.w);
+    s.w.rt.update(|app, _| app.side.fit(900.0));
+    press(&mut s.w, "conversation-chip");
+    press(&mut s.w, "foot-changes");
+    barrier(&mut s.w);
+    say(&mut s.w, "b1", question("q1", "run", "ls -l"));
+    posted(&mut s, 1);
+    s.w.rt.update(|app, _| {
+        app.open("b1");
+        assert!(app.chat_in_sight() && !app.changes.is_open());
+    });
+}
+
+#[test]
 fn a_secret_and_a_question_that_is_asked_every_time_have_no_buttons() {
     let mut s = shell();
     say(
@@ -1138,6 +1193,41 @@ fn a_click_on_the_notification_shows_the_bot() {
 }
 
 #[test]
+fn what_the_service_tells_is_posted_while_bate_is_not_in_front() {
+    let mut s = shell();
+    let notice = |kind: &str, title: &str| {
+        json!({"type": "notice", "bot": "b2", "kind": kind, "title": title,
+            "message": "Sorrel: the model server refused"})
+    };
+    s.w.service.send(notice("routine_failed", "Digest failed"));
+    s.w.service
+        .send(notice("routine_missed", "Digest\u{202e} did not run"));
+    // A soft warning of the token limit is for the window only.
+    s.w.service.send(
+        json!({"type": "notice", "bot": "b2", "kind": "token_limit_warning",
+            "message": "80%", "used": 8, "limit": 10, "percent": 80}),
+    );
+    barrier(&mut s.w);
+    let posts = s.notes.posts();
+    let said: Vec<_> = (posts.iter())
+        .map(|p| (p.notice.title.as_str(), p.notice.actions))
+        .collect();
+    assert_eq!(said, [("Digest failed", false), ("A bot needs you", false)]);
+    assert_eq!(posts[0].notice.body, "Sorrel: the model server refused");
+    s.notes.click(&posts[0].identifier(), "");
+    s.w.rt.run_proxied();
+    settle(&mut s.w.rt, |a| {
+        a.state.open.as_ref().is_some_and(|o| o.bot == "b2")
+    });
+
+    // In front, the row and the page say it.
+    s.notes.set_frontmost(true);
+    s.w.service.send(notice("several", "2 things to look at"));
+    barrier(&mut s.w);
+    assert_eq!(s.notes.posts().len(), 2);
+}
+
+#[test]
 fn the_buttons_answer_that_question_once_or_deny_it() {
     let mut s = shell();
     say(&mut s.w, "b2", question("q1", "run", "ls -l"));
@@ -1167,6 +1257,11 @@ fn the_buttons_answer_that_question_once_or_deny_it() {
 fn the_dock_badge_counts_the_conversations_that_need_the_person() {
     let mut s = shell();
     let now = needs_count(s.w.rt.state().state.attention.as_deref().expect("read"));
+    assert_eq!(
+        native::today::waiting(s.w.rt.state()),
+        now,
+        "the sidebar says the same"
+    );
     assert_eq!(
         s.w.rt.state().shell.notices.badge(),
         Some(now),
@@ -1203,6 +1298,19 @@ fn the_dock_badge_counts_the_conversations_that_need_the_person() {
         badges.windows(2).all(|pair| pair[0] != pair[1]),
         "{badges:?}"
     );
+    // A run that did not happen is counted too, though Today is not in front.
+    let miss = json!({"firstDueMs": 1, "dueMs": 1, "count": 1, "why": "asleep"});
+    s.w.service.answer(
+        "list_today",
+        json!({"runs": [], "spend": [], "briefs": [],
+            "missed": [{"bot": "b1", "routine": "r7", "name": "Brief", "miss": miss}]}),
+    );
+    s.w.rt.update(|app, _| app.go(native::app::Screen::Chat));
+    s.w.service
+        .send(json!({"type": "routines_changed", "bot": "b1"}));
+    settle(&mut s.w.rt, |a| {
+        a.state.idle() && a.shell.notices.badge() == Some(now + 2)
+    });
 }
 
 #[test]
@@ -1211,7 +1319,7 @@ fn notification_banners_obey_silent_quiet_hours_and_snooze_while_dock_badge_coun
     let initial_badge = s.w.rt.state().shell.notices.badge().unwrap_or(0);
     // Visiting and leaving Settings must never drop the shell-scoped notification policy.
     open_settings(&mut s);
-    press(&mut s.w, "activity");
+    press(&mut s.w, native::settings::BACK);
     idle(&mut s.w);
     assert!(
         s.w.rt
@@ -1387,7 +1495,7 @@ fn a_model_that_can_be_reached_shows_no_first_run() {
     assert!(!shows(&mut s.w.rt, "Welcome to Bate"));
     assert!(shows(
         &mut s.w.rt,
-        "What needs you, and what your bots did."
+        "What needs you, and what your bots are doing."
     ));
 }
 
@@ -1553,7 +1661,7 @@ fn set_up_later_puts_the_card_away_until_sign_in_is_pressed_and_is_kept() {
     assert!(!shows(&mut s.w.rt, "Welcome to Bate"));
     assert!(shows(
         &mut s.w.rt,
-        "What needs you, and what your bots did."
+        "What needs you, and what your bots are doing."
     ));
     assert!(has_key(&mut s.w.rt, "first-run-sign-in"));
     assert!(shows(&mut s.w.rt, "Set up a model"));
@@ -1958,7 +2066,9 @@ fn saved_claude(s: &mut Shell) {
 fn a_check_left_in_settings_saves_nothing_and_the_key_is_forgotten() {
     type Way = fn(&mut Shell);
     let ways: [(&str, Way); 3] = [
-        ("leaving Settings", |s| press(&mut s.w, "bot-b1")),
+        ("leaving Settings", |s| {
+            press(&mut s.w, native::settings::BACK)
+        }),
         ("ChatGPT", |s| {
             category(&mut s.w, "chatgpt");
             press(&mut s.w, "settings-sign-in");

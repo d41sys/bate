@@ -1,11 +1,11 @@
 //! What a page asks in a dialog: weft's [`weft_kit::Dialog`] with a body that scrolls when it is
 //! long, and its buttons, always in sight at the end of the bottom line, the main one last. A body
-//! that scrolls has a line under it and, until its end was seen, says that there is more.
+//! that scrolls says that there is more until its end was seen.
 
 use crate::app::App;
 use crate::controls::{kit_cx_window, words};
 use crate::tokens::*;
-use weft::{Align, Cx, El, Justify, col, el, row};
+use weft::{Align, Cx, El, Justify, col, row};
 
 type V = El<App>;
 
@@ -29,23 +29,15 @@ pub fn dialog(k: &Tokens, cx: &Cx, ask: Ask, dismiss: impl Fn(&mut App) + 'stati
     // buttons.
     let room = window.1 - 2.0 * SPACE_4;
     let key = format!("{}-body", ask.key);
-    // What the last frame showed: whether the body scrolls, and whether all of it was seen.
-    let (scrolls, more) = cx.scroll(&key).map_or((false, false), |seen| {
-        let scrolls = seen.content.h > seen.viewport.h + 0.5;
-        (scrolls, scrolls && !seen.at_end)
-    });
+    // What the last frame showed: whether there is more of the body than was seen.
+    let more = (cx.scroll(&key))
+        .is_some_and(|seen| seen.content.h > seen.viewport.h + 0.5 && !seen.at_end);
     let body = col()
         .key(key)
         .scroll_y()
-        .max_h(room - CONTROL_H - ROW_H - 2.0 * SPACE_5 - 2.0 * SPACE_4 - 1.0)
+        .max_h(room - CONTROL_H - ROW_H - 2.0 * SPACE_5 - 2.0 * SPACE_4)
         .child(ask.body);
-    let line = scrolls.then(|| {
-        el().key(format!("{}-rule", ask.key))
-            .h(1.0)
-            .shrink(0.0)
-            .fill(k.border)
-    });
-    // A field can be cut under the line at any height, so it is said that the form goes on.
+    // A field can be cut at any height, so it is said that the form goes on.
     let actions = row()
         .align(Align::Center)
         .justify(Justify::End)
@@ -59,7 +51,7 @@ pub fn dialog(k: &Tokens, cx: &Cx, ask: Ask, dismiss: impl Fn(&mut App) + 'stati
     kit_cx_window(k.scheme, window, |cx| {
         let mut d = weft_kit::Dialog::new(ask.key, ask.title)
             .size(width)
-            .child(col().child(body).children(line))
+            .child(col().child(body))
             .child(actions)
             .on_dismiss(move |app: &mut App, _| dismiss(app));
         if let Some(focus) = ask.focus {

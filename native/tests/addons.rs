@@ -90,7 +90,7 @@ fn the_three_pages_are_asked_for_when_shown_and_forgotten_when_left() {
     w.rt.update(|app, _| app.go(Screen::Chat));
     let before = count(&mut w, "list_skills");
     w.service.send(json!({"type": "skills_changed"}));
-    w.rt.update(|app, _| app.go(Screen::Activity));
+    w.rt.update(|app, _| app.go(Screen::Today));
     quiet(&mut w);
     assert_eq!(count(&mut w, "list_skills"), before);
 }
@@ -342,22 +342,11 @@ fn a_program_is_one_argument_on_each_line() {
 }
 
 #[test]
-fn the_list_of_the_catalog_is_read_when_asked_and_filled_in_to_add() {
+fn the_list_of_connectors_is_there_at_once_and_filled_in_to_add() {
     let mut w = on_page("Connectors");
-    assert_eq!(
-        count(&mut w, "list_catalog"),
-        0,
-        "reading it contacts GitHub: it waits"
-    );
-    assert!(shows(
-        &mut w.rt,
-        "A list in Bate's repository on GitHub. Reading it contacts GitHub, so it waits until you ask."
-    ));
-    press(&mut w, "catalog-connectors-load");
     let r = sent(&w, |r| r["type"] == "list_catalog");
     assert_eq!(r["kind"], "connectors");
-    quiet(&mut w);
-    assert!(shows(&mut w.rt, "Reload the catalog"));
+    assert!(!has_key(&mut w.rt, "catalog-connectors-load"));
     assert!(has_key(&mut w.rt, "catalog-connectors-calendar"));
     assert!(has_key(&mut w.rt, "catalog-connectors-files"));
     // The search narrows the rows.
@@ -380,8 +369,6 @@ fn the_list_of_the_catalog_is_read_when_asked_and_filled_in_to_add() {
 #[test]
 fn read_from_is_a_link_that_opens_the_makers_page_in_the_browser() {
     let mut w = on_page("Connectors");
-    press(&mut w, "catalog-connectors-load");
-    quiet(&mut w);
     assert!(shows(&mut w.rt, "Read from "));
     assert!(shows(&mut w.rt, "https://example.net/calendar"));
     assert!(w.rt.opened_urls().is_empty());
@@ -441,10 +428,20 @@ fn a_folder_panel_that_is_cancelled_looks_at_nothing() {
 
 #[test]
 fn the_catalog_is_refused_with_the_words_of_the_service() {
-    let mut w = on_page("Connectors");
+    let mut w = on_page("Workplaces");
+    assert!(
+        requests_of(&w.service, "list_catalog")
+            .iter()
+            .all(|r| r["kind"] != "workplaces"),
+        "reading it contacts GitHub: it waits"
+    );
+    assert!(shows(
+        &mut w.rt,
+        "A list in Bate's repository on GitHub. Reading it contacts GitHub, so it waits until you ask."
+    ));
     w.service
         .refuse("list_catalog", "unavailable", "GitHub did not answer");
-    press(&mut w, "catalog-connectors-load");
+    press(&mut w, "catalog-workplaces-load");
     settle(&mut w.rt, |a| a.state.idle());
     w.rt.finish_rows();
     assert!(shows(&mut w.rt, "GitHub did not answer"));
@@ -628,8 +625,6 @@ fn a_skill_a_bot_has_is_added_to_more_bots() {
 #[test]
 fn a_skill_of_the_catalog_is_installed_by_the_archive_that_was_shown() {
     let mut w = on_page("Skills");
-    press(&mut w, "catalog-skills-load");
-    quiet(&mut w);
     assert!(has_key(&mut w.rt, "catalog-skills-frost-watch"));
     press(&mut w, "catalog-skills-frost-watch");
     let r = sent(&w, |r| r["type"] == "preview_skill_catalog");
@@ -852,7 +847,9 @@ fn a_refused_switch_is_shown_by_the_sheet() {
 fn a_workplace_of_the_catalog_is_installed_with_the_downloads_agreed_to_and_switched_on() {
     let mut w = on_page("Workplaces");
     press(&mut w, "catalog-workplaces-load");
-    let r = sent(&w, |r| r["type"] == "list_catalog");
+    let r = sent(&w, |r| {
+        r["type"] == "list_catalog" && r["kind"] == "workplaces"
+    });
     assert_eq!(r["kind"], "workplaces");
     quiet(&mut w);
     assert!(shows(&mut w.rt, "1.3.0"));
@@ -1118,15 +1115,56 @@ fn a_press_inside_the_sheet_does_not_close_it() {
 
 #[test]
 fn leaving_add_ons_forgets_the_sheet_and_the_catalog() {
-    let mut w = on_page("Connectors");
-    press(&mut w, "catalog-connectors-load");
+    let mut w = on_page("Workplaces");
+    press(&mut w, "catalog-workplaces-load");
     quiet(&mut w);
-    press(&mut w, "connectors-new");
+    press(&mut w, "catalog-workplaces-weather-station");
+    quiet(&mut w);
+    assert!(sheet_is_open(&mut w));
     w.rt.update(|app, _| app.go(Screen::Chat));
     w.rt.update(|app, _| app.go(Screen::Addons));
     quiet(&mut w);
     assert!(!sheet_is_open(&mut w));
-    assert!(!has_key(&mut w.rt, "catalog-connectors-calendar"));
+    go_addons_page(&mut w, "Workplaces");
+    quiet(&mut w);
+    assert!(!has_key(&mut w.rt, "catalog-workplaces-weather-station"));
+}
+
+#[test]
+fn a_connector_that_takes_a_key_asks_for_it_alone_and_forgets_it_with_the_sheet() {
+    let mut w = on_page("Connectors");
+    press(&mut w, "catalog-connectors-github");
+    assert!(sheet_is_open(&mut w));
+    assert!(has_key(&mut w.rt, "addons:sheet:token"));
+    assert!(!has_key(&mut w.rt, "addons:sheet:headers"));
+    assert!(shows(&mut w.rt, "sent only to issues.example.net"));
+    press(&mut w, "addons:sheet:token:about/link-0");
+    assert_eq!(w.rt.opened_urls(), ["https://example.net/token"]);
+    press(&mut w, "sheet-who-b1");
+    // Nothing goes without the key, nor with one that is more than one word.
+    let _ = w.rt.press_key("sheet-go");
+    type_into(&mut w, "addons:sheet:token", "two words");
+    let _ = w.rt.press_key("sheet-go");
+    quiet(&mut w);
+    assert!(requests_of(&w.service, "set_connector").is_empty());
+    // It is not on the screen, and Cancel forgets it.
+    let typed = "pruned-pear";
+    type_into(&mut w, "addons:sheet:token", typed);
+    assert!(!shows(&mut w.rt, typed));
+    press(&mut w, "sheet-cancel");
+    assert!(w.rt.state().connectors.token.is_empty());
+    press(&mut w, "catalog-connectors-github");
+    press(&mut w, "sheet-who-b1");
+    type_into(&mut w, "addons:sheet:token", typed);
+    confirm(&mut w);
+    let set = requests_of(&w.service, "set_connector").remove(0);
+    assert_eq!(set["bot"], "b1");
+    assert_eq!(
+        set["connector"]["transport"]["headers"],
+        json!({"Authorization": format!("Bearer {typed}")})
+    );
+    assert!(!sheet_is_open(&mut w));
+    assert!(w.rt.state().connectors.token.is_empty());
 }
 
 // ---- Bundles & Recipes ------------------------------------------------------------------
@@ -1287,6 +1325,7 @@ fn a_recipe_waits_until_the_bundle_it_needs_is_switched_on() {
     quiet(&mut w);
     assert!(!shows(&mut w.rt, "Switch on these bundles first"));
     press(&mut w, "addons-recipe-install-press-day");
+    quiet(&mut w);
     assert_eq!(count(&mut w, "install_recipe"), 1);
 }
 

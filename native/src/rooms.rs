@@ -354,13 +354,12 @@ pub fn header(app: &App, cx: &Cx, k: &Tokens, room: &Project) -> V {
             ask(app, room.as_ref());
         },
     );
-    pages::header(
+    pages::bar(
         app,
         cx,
         k,
         pages::title(k, &room.name, None),
         Some(pages::line(k, who)),
         vec![edit],
-        None,
     )
 }

@@ -78,12 +78,20 @@ pub fn heading(k: &Tokens, title: &str) -> V {
 
 /// A group of settings: its heading, then its rows on one card. Groups follow each other a `--space-5` apart (`stack`).
 pub fn group(k: &Tokens, id: &str, title: &str, rows: Vec<V>) -> V {
-    let card = col()
+    section(k, id, title, plain_card(k, rows))
+}
+
+/// [`group`] with no heading, where the page's title says what it is.
+pub fn card(k: &Tokens, id: &str, rows: Vec<V>) -> V {
+    plain_card(k, rows).key(format!("group-{id}"))
+}
+
+fn plain_card(k: &Tokens, rows: Vec<V>) -> V {
+    col()
         .pad_xy(SPACE_4, SPACE_2)
         .radius(RADIUS_L)
         .fill(k.bg_card)
-        .children(rows);
-    section(k, id, title, card)
+        .children(rows)
 }
 
 /// [`group`] for what already stands apart, such as tiles: the heading and no card round them.
@@ -131,44 +139,68 @@ pub fn head(k: &Tokens, title: &str, action: Option<V>) -> V {
     r
 }
 
+/// The least width of a row's name with `hint` bytes of small words under it. A paragraph keeps the
+/// measure of one: a wide control goes under it before it is a column of a few words a line.
+pub(crate) fn name_min_w(hint: usize) -> f32 {
+    if hint > 120 {
+        NAME_MIN_W + SPACE_5 * 4.0
+    } else {
+        NAME_MIN_W
+    }
+}
+
 /// `.setting`: its name and one small line at the start, its control at the end. A control wide
 /// as a text field has the rest of the row (`wide`: under the name).
 pub fn setting(k: &Tokens, what: &str, hint: Option<&str>, control: V) -> V {
-    let mut name = col()
+    let least = name_min_w(hint.map_or(0, str::len));
+    let name = setting_name(k, what, hint).w(0.0).grow(1.0).min_w(least);
+    // In a narrow window the control goes under the name rather than crush it.
+    beside(name, least, control)
+}
+
+/// A name with the words that go with it under it, as every card and row has them.
+pub(crate) fn named(name: V, under: Vec<V>) -> V {
+    let under = (!under.is_empty()).then(|| col().children(under));
+    col().gap(NAME_GAP).child(name).children(under)
+}
+
+fn setting_name(k: &Tokens, what: &str, hint: Option<&str>) -> V {
+    let hint = hint.map(|hint| words(hint, SIZE_SMALL, LEADING_SMALL, k.fg_muted));
+    named(
+        words(what, SIZE_UI, LEADING, k.fg),
+        hint.into_iter().collect(),
+    )
+}
+
+/// `.setting`: a row's name, and its control at the end. Both start at the row's top, which with
+/// the card's room is as far from the card's top as they are from its sides; a name lower than
+/// the control is centred beside it.
+pub(crate) fn beside(name: V, min_w: f32, control: V) -> V {
+    let name = row()
         .w(0.0)
         .grow(1.0)
-        .min_w(NAME_MIN_W)
-        .child(words(what, SIZE_UI, LEADING, k.fg));
-    if let Some(hint) = hint {
-        name = name.child(words(hint, SIZE_SMALL, LEADING_SMALL, k.fg_muted));
-    }
-    // In a narrow window the control goes under the name rather than crush it.
+        .min_w(min_w)
+        .align(Align::Center)
+        .child(name);
     wrap_row()
-        .min_h(ROW_H)
-        .pad_xy(0.0, SPACE_1)
+        .pad_xy(0.0, SPACE_2)
         .gap(SPACE_4)
         .line_gap(SPACE_2)
-        .align(Align::Center)
+        .align(Align::Stretch)
         .child(name)
         .child(
-            row()
-                .gap(SPACE_2)
-                .align(Align::Center)
+            col()
                 .shrink(0.0)
-                .child(control),
+                .child(row().gap(SPACE_2).align(Align::Center).child(control)),
         )
 }
 
 /// `.setting.wide`: the name and its line, and under them the control as wide as the column.
 pub fn setting_wide(k: &Tokens, what: &str, hint: Option<&str>, control: V) -> V {
-    let mut name = col().child(words(what, SIZE_UI, LEADING, k.fg));
-    if let Some(hint) = hint {
-        name = name.child(words(hint, SIZE_SMALL, LEADING_SMALL, k.fg_muted));
-    }
     col()
-        .pad_xy(0.0, SPACE_1)
+        .pad_xy(0.0, SPACE_2)
         .gap(SPACE_2)
-        .child(name)
+        .child(setting_name(k, what, hint))
         .child(control)
 }
 
@@ -272,6 +304,7 @@ pub struct Field {
     key: String,
     field: V,
     area: bool,
+    search: bool,
 }
 
 impl Field {
@@ -287,11 +320,18 @@ impl Field {
                 .color(k.fg)
                 .focus_ring(Color::TRANSPARENT),
             area,
+            search: false,
         }
     }
 
     pub fn placeholder(mut self, words: &str) -> Field {
         self.field = self.field.placeholder(words);
+        self
+    }
+
+    /// It looks for something in a list: it has no line while it is written in.
+    pub fn search(mut self) -> Field {
+        self.search = true;
         self
     }
 
@@ -326,15 +366,15 @@ impl Field {
         self
     }
 
-    /// The field in its frame, as wide as what holds it: a fill, and a line only while it is
+    /// The field in its frame, as wide as what holds it: a fill, one step stronger while it is
     /// written in.
     pub fn build(self, cx: &Cx) -> V {
         let frame = format!("{}:box", self.key);
         let k = Tokens::of(cx.scheme());
-        let line = if cx.focus_within(&frame) {
-            k.border_field
+        let fill = if !self.search && cx.focus_within(&frame) {
+            k.field_active()
         } else {
-            Color::TRANSPARENT
+            k.bg_field
         };
         let pad = FIELD_PAD - 1.0 - weft::FIELD_TEXT_INSET;
         let shell = InputShell::new()
@@ -344,17 +384,16 @@ impl Field {
             // own room round what is typed are in it.
             .pad_x(pad, pad)
             .multiline(self.area);
-        // The window's own line is put on below, so the kit is not told of the focus: its line is
-        // wider then, and takes that from the padding.
+        // The kit is not told of the focus: it would put a line round the field.
         let shell = kit_cx(cx.scheme(), |kit| {
-            // 8 above and below the words of an area, the line's one px in it.
+            // 8 above and below the words of an area, the kit's one px of line in it.
             if self.area {
                 shell.pad_y(SPACE_2 - 1.0).child(self.field).build(kit)
             } else {
                 shell.child(self.field.h_full()).build(kit).h(FIELD_H)
             }
         });
-        shell.w_full().fill(k.bg_field).border(1.0, line)
+        shell.w_full().fill(fill).border(1.0, Color::TRANSPARENT)
     }
 }
 
@@ -561,7 +600,7 @@ fn dropdown(
     if field || open {
         trigger.fill(k.bg_field)
     } else {
-        trigger.fill(k.bg_field).hover_fill(k.tile_fill())
+        trigger.fill(k.bg_field).hover_fill(k.field_active())
     }
 }
 
@@ -571,13 +610,14 @@ pub fn code(k: &Tokens, key: &str, shown: &str) -> V {
     let copied = shown.to_owned();
     row()
         .gap(SPACE_2)
-        .align(Align::Center)
-        .pad_xy(0.0, SPACE_2)
+        .align(Align::Start)
+        .pad_xy(0.0, SPACE_1)
         .child(
             row()
                 .w(0.0)
                 .grow(1.0)
-                .pad_xy(SPACE_4, SPACE_3)
+                // One line of it is as high as the button beside it.
+                .pad_xy(SPACE_3, (FIELD_H - LEADING) / 2.0)
                 .radius(RADIUS_M)
                 .fill(k.tile_fill())
                 .child(
@@ -588,7 +628,7 @@ pub fn code(k: &Tokens, key: &str, shown: &str) -> V {
                 ),
         )
         .child(
-            action(k, format!("copy-{key}"), "Copy", Kind::Fill, true, true)
+            action(k, format!("copy-{key}"), "Copy", Kind::Fill, false, true)
                 .on_press_with(move |_, act| act.copy(copied.clone())),
         )
 }
@@ -604,28 +644,23 @@ pub fn actions(buttons: Vec<V>) -> V {
 
 /// A line of a list (`.rows li` on a group's plain rows): what it is and its buttons at the end.
 pub fn list_row(k: &Tokens, what: &str, hint: Option<&str>, buttons: Vec<V>) -> V {
-    let mut name = col()
-        .w(0.0)
-        .grow(1.0)
-        .child(words(what, SIZE_UI, LEADING, k.fg));
-    if let Some(hint) = hint {
-        name = name.child(words(hint, SIZE_SMALL, LEADING_SMALL, k.fg_muted));
+    let name = setting_name(k, what, hint).w(0.0).grow(1.0);
+    if buttons.is_empty() {
+        return row()
+            .min_h(ROW_H_L)
+            .pad_xy(0.0, SPACE_2)
+            .align(Align::Center)
+            .child(name);
     }
-    row()
-        .min_h(ROW_H_L)
-        .pad_xy(0.0, SPACE_2)
-        .gap(SPACE_3)
-        .align(Align::Center)
-        .child(name)
-        .child(actions(buttons))
+    beside(name, NAME_MIN_W, actions(buttons))
 }
 
 /// `.rows li`: a tile of its own, another tone than the page, with no line round it.
 pub fn tile(k: &Tokens, content: Vec<V>) -> V {
     col()
         .min_h(ROW_H_L)
-        .pad_xy(SPACE_4, SPACE_3)
-        .gap(SPACE_1)
+        .pad(SPACE_4)
+        .gap(PART_GAP)
         .radius(RADIUS_L)
         .fill(k.bg_card)
         .children(content)

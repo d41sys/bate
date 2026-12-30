@@ -226,6 +226,14 @@ while IFS= read -r line; do
         *'claude cut off'*)
           update '{"sessionUpdate":"usage_update","used":19821,"size":1000000}'
           say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32603,\"message\":\"Overloaded\"}}" ;;
+        *'claude limit'*)
+          # The error data of claude-agent-acp 0.109.1 for a limit of the plan.
+          say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32603,\"message\":\"You've hit your limit\",\"data\":{\"errorKind\":\"rate_limit\",\"rateLimit\":{\"status\":\"rejected\",\"resetsAt\":1798203600,\"rateLimitType\":\"five_hour\"}}}}" ;;
+        *'claude busy server'*)
+          say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32603,\"message\":\"Rate limited\",\"data\":{\"errorKind\":\"rate_limit\",\"rateLimit\":{\"status\":\"allowed\",\"resetsAt\":1798203600}}}}" ;;
+        *'codex limit'*)
+          # The error data of codex-acp 2.9.0.
+          say "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32603,\"message\":\"You've hit your usage limit.\",\"data\":{\"codexErrorInfo\":\"usageLimitExceeded\"}}}" ;;
         *'claude meter'*)
           # Recorded from claude-agent-acp 0.109.1: the context, the plan's limit and the model
           # come with each model call, the same numbers several times.
@@ -501,10 +509,12 @@ fn what_the_agent_says_it_used_is_reported_and_its_silence_is_said_so() {
         [
             Event::Usage {
                 reported: true,
+                model: None,
                 tokens: used
             },
             Event::Usage {
                 reported: false,
+                model: None,
                 tokens: Tokens::default()
             }
         ]
@@ -766,6 +776,34 @@ fn a_session_of_claude_has_no_tool_that_acts_past_the_turn_or_off_this_mac() {
                "disableClaudeAiConnectors": true})
     );
     assert_eq!(meta["env"]["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"], "1");
+}
+
+#[test]
+fn a_turn_the_plans_limit_refused_says_so_before_it_ends_and_when_it_starts_over_if_known() {
+    let mut bridge = Bridge::start("plan-stopped");
+    for (prompt, said) in [
+        (
+            "claude limit",
+            Some(json!({"type": "plan_stopped", "resetsAt": 1798203600})),
+        ),
+        // The server's own limit passes by itself, and any other error is no limit at all.
+        ("claude busy server", None),
+        ("claude cut off", None),
+        ("codex limit", Some(json!({"type": "plan_stopped"}))),
+    ] {
+        bridge.prompt(prompt);
+        let events: Vec<Value> = (bridge.rest().iter())
+            .map(|e| serde_json::to_value(e).unwrap())
+            .collect();
+        let at = events.iter().position(|e| e["type"] == "plan_stopped");
+        assert_eq!(at.map(|i| events[i].clone()), said, "{prompt}: {events:?}");
+        let end = events.last().unwrap();
+        assert_eq!(
+            (&end["type"], &end["reason"]),
+            (&json!("turn_end"), &json!("error")),
+            "{prompt}"
+        );
+    }
 }
 
 #[test]

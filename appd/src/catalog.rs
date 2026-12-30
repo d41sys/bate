@@ -4,7 +4,8 @@
 //! same way; `agents.json` lists the adapters of installed agents, each as the npm packages it
 //! runs on, pinned the same way; `connectors.json` lists connectors as the values of the "New
 //! connector" form, which installs nothing. An entry is a pointer, not something Bate has checked. Nothing here runs a
-//! server: a list and an archive are read over HTTPS from where the entries say.
+//! server. The lists of connectors and of skills come with Bate, and so do the archives of its own
+//! skills; the other lists, and every other archive, are read over HTTPS from where the entries say.
 
 use crate::core::{check_connector, check_connector_name};
 use crate::skills;
@@ -21,6 +22,30 @@ use std::time::Duration;
 
 /// The folder the lists are read from; `BATE_CATALOG` names a stand-in folder.
 const DEFAULT: &str = "https://raw.githubusercontent.com/d41sys/bate/main/catalog/";
+/// The archives of Bate's own skills, by their name under `catalog/skills/`: each is what
+/// `workplaces/pack.py` makes of `skills/<name>`.
+const SKILL_ARCHIVES: [(&str, &[u8]); 5] = [
+    (
+        "doc-summary.tar.gz",
+        include_bytes!("../../catalog/skills/doc-summary.tar.gz"),
+    ),
+    (
+        "meeting-notes.tar.gz",
+        include_bytes!("../../catalog/skills/meeting-notes.tar.gz"),
+    ),
+    (
+        "git-diff-review.tar.gz",
+        include_bytes!("../../catalog/skills/git-diff-review.tar.gz"),
+    ),
+    (
+        "log-triage.tar.gz",
+        include_bytes!("../../catalog/skills/log-triage.tar.gz"),
+    ),
+    (
+        "dependency-audit.tar.gz",
+        include_bytes!("../../catalog/skills/dependency-audit.tar.gz"),
+    ),
+];
 const MAX_LIST: u64 = 1 << 20;
 const MOST: usize = 200;
 /// The most an archive may be: what a workplace's own files may come to.
@@ -235,6 +260,17 @@ pub struct ConnectorEntry {
     pub oauth: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fill: Vec<String>,
+    /// The key the server asks for, which the person pastes in the form: it is sent as
+    /// `Authorization: Bearer <key>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<TokenAsked>,
+}
+
+/// A key of the maker's that a connector needs: what they call it, and their page that makes one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TokenAsked {
+    pub name: String,
+    pub url: String,
 }
 
 impl ConnectorEntry {
@@ -271,6 +307,15 @@ fn parse_connectors(text: &str) -> Result<Vec<ConnectorEntry>, String> {
                 Transport::Http { headers, .. } if !headers.is_empty() => Err(left_out("headers")),
                 _ => Ok(()),
             }?;
+            if let Some(token) = &e.token {
+                workplaces::line("token.name", &token.name, 80)?;
+                workplaces::line("token.url", &token.url, 2000)?;
+                download::validate_https_url(&token.url)
+                    .map_err(|_| "`token.url` must be an https address".to_owned())?;
+                if e.oauth || !matches!(e.transport, Transport::Http { .. }) {
+                    return Err("`token` is for a server on the web that has no sign-in".into());
+                }
+            }
             if e.fill.len() > 5 {
                 return Err("`fill` has at most 5 entries".into());
             }
@@ -281,15 +326,29 @@ fn parse_connectors(text: &str) -> Result<Vec<ConnectorEntry>, String> {
     )
 }
 
+/// The folder that stands in for the repository's, in a test.
+fn stand_in() -> Option<String> {
+    std::env::var("BATE_CATALOG").ok().filter(|u| !u.is_empty())
+}
+
+/// The list `file` that comes with Bate as `text`: nothing is contacted.
+fn own<T>(
+    file: &str,
+    text: &str,
+    parse: impl FnOnce(&str) -> Result<Vec<T>, String>,
+) -> Result<Vec<T>, Refusal> {
+    match stand_in() {
+        Some(_) => read(file, parse),
+        None => parse(text).map_err(failed),
+    }
+}
+
 /// Reads the list `file` of the catalog folder, and `parse`s it.
 fn read<T>(
     file: &str,
     parse: impl FnOnce(&str) -> Result<Vec<T>, String>,
 ) -> Result<Vec<T>, Refusal> {
-    let base = std::env::var("BATE_CATALOG")
-        .ok()
-        .filter(|u| !u.is_empty())
-        .unwrap_or_else(|| DEFAULT.to_owned());
+    let base = stand_in().unwrap_or_else(|| DEFAULT.to_owned());
     let url = format!("{base}{file}");
     let staged = skills::staging().map_err(failed)?;
     let agent = download::agent(5, Duration::from_secs(60));
@@ -305,14 +364,22 @@ pub fn list() -> Result<Vec<Entry>, Refusal> {
     read("workplaces.json", parse)
 }
 
-/// Reads the list of connectors.
+/// The list of connectors.
 pub fn connector_list() -> Result<Vec<ConnectorEntry>, Refusal> {
-    read("connectors.json", parse_connectors)
+    own(
+        "connectors.json",
+        include_str!("../../catalog/connectors.json"),
+        parse_connectors,
+    )
 }
 
-/// Reads the list of skills.
+/// The list of skills.
 pub fn skill_list() -> Result<Vec<SkillEntry>, Refusal> {
-    read("skills.json", parse_skills)
+    own(
+        "skills.json",
+        include_str!("../../catalog/skills.json"),
+        parse_skills,
+    )
 }
 
 /// Reads the list of adapters.
@@ -339,10 +406,24 @@ pub fn skill_entry(name: &str) -> Result<SkillEntry, Refusal> {
     (skill_list()?.into_iter().find(|e| e.name == name)).ok_or_else(|| no_entry(name))
 }
 
+/// The archive at `url` when it is one of Bate's own skills, which came with it.
+fn own_archive(url: &str) -> Option<&'static [u8]> {
+    let file = url.strip_prefix(DEFAULT)?.strip_prefix("skills/")?;
+    (SKILL_ARCHIVES.iter().find(|(name, _)| *name == file)).map(|(_, bytes)| *bytes)
+}
+
 fn download_pinned((url, size, sha256): (&str, u64, &str), archive: &Path) -> Result<(), Refusal> {
-    // The time allowed grows with the size, as for a workplace's downloads.
-    let agent = download::agent(5, Duration::from_secs(600 + size / (100 << 10)));
-    let got = download::to_file(&agent, url, size, archive, |_| {}).map_err(failed)?;
+    let got = if let Some(bytes) = own_archive(url) {
+        fs::write(archive, bytes).map_err(failed)?;
+        download::Got {
+            sha256: download::hex(ring::digest::digest(&ring::digest::SHA256, bytes).as_ref()),
+            size: bytes.len() as u64,
+        }
+    } else {
+        // The time allowed grows with the size, as for a workplace's downloads.
+        let agent = download::agent(5, Duration::from_secs(600 + size / (100 << 10)));
+        download::to_file(&agent, url, size, archive, |_| {}).map_err(failed)?
+    };
     if got.size != size {
         return Err(failed(format!(
             "{url} is {} bytes, not the {size} the catalog says",
@@ -646,11 +727,15 @@ mod tests {
     fn the_lists_of_the_repository_are_good() {
         let connectors = parse_connectors(include_str!("../../catalog/connectors.json")).unwrap();
         assert!(
-            connectors.len() <= 10,
-            "the list keeps to at most 10 connectors"
+            connectors.len() <= 15,
+            "the list keeps to at most 15 connectors"
         );
         assert!(connectors.iter().all(|c| c.author.is_some()));
-        parse_skills(include_str!("../../catalog/skills.json")).unwrap();
+        let skills = parse_skills(include_str!("../../catalog/skills.json")).unwrap();
+        assert_eq!(skills.len(), SKILL_ARCHIVES.len());
+        for e in &skills {
+            assert!(own_archive(&e.url).is_some(), "{} comes with Bate", e.name);
+        }
         parse(include_str!("../../catalog/workplaces.json")).unwrap();
         parse_adapters(include_str!("../../catalog/agents.json")).unwrap();
     }

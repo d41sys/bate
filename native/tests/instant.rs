@@ -618,7 +618,7 @@ fn a_draft_that_another_window_sent_is_no_draft_here() {
             settle(&mut w.rt, is_in);
         }
         // To another page, and to another conversation.
-        w.rt.update(|app, _| app.go(native::app::Screen::Settings));
+        w.rt.update(|app, _| app.go(native::app::Screen::Today));
         away_and_back(&mut w, "b1");
         assert_eq!(w.rt.state().text, "", "queued: {queued}");
         assert_eq!(requests_of(&w.service, "set_draft").len(), 1);

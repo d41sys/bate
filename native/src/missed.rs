@@ -4,7 +4,7 @@ use crate::app::App;
 use crate::forms::{self, Kind};
 use crate::times::{Calendar, day_time};
 use crate::tokens::*;
-use proto::routines::{Miss, MissWhy};
+use proto::routines::Miss;
 use serde_json::json;
 use weft::{El, col, row, wrap_row};
 
@@ -13,25 +13,10 @@ type V = El<App>;
 /// What is said before a routine is made that is not run late.
 pub const TOLD: &str = "If a time is missed, Bate tells you and does not run it later.";
 
-pub fn because(why: MissWhy) -> &'static str {
-    match why {
-        MissWhy::Asleep => "This Mac was asleep, or its clock was set forward.",
-        MissWhy::NotRunning => "Bate was not running.",
-        MissWhy::Paused => "The bot was paused.",
-        MissWhy::Limit => "The bot had reached its token limit.",
-        MissWhy::SpendCap => "The bot had reached its daily spend cap.",
-        MissWhy::Busy => "The bot was busy.",
-        MissWhy::SignedOut => "A connector needed a sign-in.",
-        MissWhy::Backoff => "It was held back after failed runs.",
-        MissWhy::Precheck => "Its check could not run.",
-        MissWhy::Ended => "The routine reached its end first.",
-    }
-}
-
 /// What did not happen, when and why.
 pub fn says(miss: &Miss, cal: &impl Calendar, now: i64) -> String {
     let due = day_time(cal, miss.due_ms as i64, now);
-    let why = because(miss.why);
+    let why = miss.why.says();
     let mut said = match miss.count {
         0 | 1 => format!("Did not run. It was due: {due}. {why}"),
         n => format!("Did not run {n} times. The last was due: {due}. {why}"),
@@ -81,20 +66,16 @@ pub fn block(
         })
     };
     // Something to look at: it is marked, and said in the page's own ink.
-    let mut block = col()
-        .key(id.to_owned())
-        .gap(SPACE_1)
-        .child(row().child(crate::routines::badge(k, "Missed", false)))
-        .child(crate::addons::small(k, &said).color(k.fg));
+    let mut under = vec![crate::addons::small(k, &said).color(k.fg)];
     // Why the last press did not run it.
     if let Some(why) = (saves.output(&key))
         .and_then(|out| out["skipped"].as_str())
         .and_then(|why| crate::routines::skip_why(Some(why), None))
     {
-        block = block.child(crate::addons::small(k, &format!("Not run: {why}")));
+        under.push(crate::addons::small(k, &format!("Not run: {why}")));
     }
     if let Some(why) = saves.error(&key) {
-        block = block.child(forms::error(k, why));
+        under.push(forms::error(k, why));
     }
     let mut answers = wrap_row().gap(SPACE_2);
     if !ran_since {
@@ -105,10 +86,15 @@ pub fn block(
             "run_routine",
         ));
     }
-    block.child(answers.child(button(
-        "dismiss",
-        "Dismiss",
-        Kind::Fill,
-        "dismiss_missed_run",
-    )))
+    let badge = row().child(crate::routines::badge(k, "Missed", false));
+    col()
+        .key(id.to_owned())
+        .gap(PART_GAP)
+        .child(forms::named(badge, under))
+        .child(answers.child(button(
+            "dismiss",
+            "Dismiss",
+            Kind::Fill,
+            "dismiss_missed_run",
+        )))
 }

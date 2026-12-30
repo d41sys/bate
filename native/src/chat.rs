@@ -186,6 +186,16 @@ pub enum CheckResult {
     NotChecked,
 }
 
+/// What the end of a turn says of the limit of the person's own plan, when that stopped it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanLimit {
+    /// When the limit starts over, in Unix seconds, if the provider said.
+    pub resets_at: Option<i64>,
+    /// The turn's mode: `act` or `plan`.
+    pub mode: String,
+}
+
 /// One entry of the transcript. An entry of a type this version does not know is `Unknown`: it makes nothing in the conversation.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -246,9 +256,11 @@ pub enum Entry {
         to: String,
         error: String,
     },
+    #[serde(rename_all = "camelCase")]
     TurnEnd {
         reason: String,
         error: Option<String>,
+        plan_limit: Option<PlanLimit>,
     },
     Steered {
         text: String,
@@ -361,6 +373,8 @@ pub enum Item {
         id: i64,
         reason: String,
         error: Option<String>,
+        /// Set when the limit of the person's own plan stopped it.
+        plan_limit: Option<PlanLimit>,
     },
     /// A message the user put into the running turn; the bot saw it at this point.
     Steered {
@@ -741,13 +755,18 @@ fn put(items: &mut Vec<Item>, row: &Row) -> bool {
             to: to.clone(),
             error: error.clone(),
         }),
-        Entry::TurnEnd { reason, error } => {
+        Entry::TurnEnd {
+            reason,
+            error,
+            plan_limit,
+        } => {
             // A turn that ended as it should needs no line of its own.
             if reason != "done" {
                 items.push(Item::Ended {
                     id,
                     reason: reason.clone(),
                     error: error.clone(),
+                    plan_limit: plan_limit.clone(),
                 });
             }
         }
@@ -1580,7 +1599,8 @@ mod tests {
                 Item::Ended {
                     id: 14,
                     reason: "error".to_string(),
-                    error: Some("the engine stopped".to_string())
+                    error: Some("the engine stopped".to_string()),
+                    plan_limit: None,
                 },
             ]
         );
@@ -1877,7 +1897,8 @@ mod tests {
                 Item::Ended {
                     id: 4,
                     reason: "limit".to_string(),
-                    error: Some("stopped after 100 tool rounds".to_string())
+                    error: Some("stopped after 100 tool rounds".to_string()),
+                    plan_limit: None,
                 },
             ]
         );

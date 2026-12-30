@@ -42,6 +42,7 @@ mod paths;
 mod plugins;
 mod power;
 mod precheck;
+mod prices;
 mod project_server;
 mod proxy;
 mod push;

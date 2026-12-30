@@ -20,6 +20,7 @@ pub mod connectors;
 pub mod deadlines;
 pub mod desktop;
 pub mod dir;
+pub mod fold;
 pub mod keys;
 pub mod memory;
 pub mod net;
@@ -601,6 +602,10 @@ pub enum Event {
     /// 0). Not part of the transcript.
     Usage {
         reported: bool,
+        /// The model that answered, at the server the service named for the request. Missing when
+        /// another server answered, and from an installed agent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
         #[serde(flatten)]
         tokens: Tokens,
     },
@@ -647,6 +652,13 @@ pub enum Event {
     PlanLimit {
         window: String,
         percent: u8,
+        #[serde(rename = "resetsAt", default, skip_serializing_if = "Option::is_none")]
+        resets_at: Option<u64>,
+    },
+    /// The turn that ends next with an error was refused by the limit of the person's own plan;
+    /// `resets_at` (Unix seconds) when the provider says when that limit starts over. Not part of
+    /// the transcript: the service puts it on the turn's end.
+    PlanStopped {
         #[serde(rename = "resetsAt", default, skip_serializing_if = "Option::is_none")]
         resets_at: Option<u64>,
     },

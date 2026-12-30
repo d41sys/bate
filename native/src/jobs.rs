@@ -42,7 +42,7 @@ pub fn resource() -> Resource {
 /// Called as the window takes in what the service said: where jobs are offered, they are read,
 /// and an install that went is said.
 pub fn sync(app: &mut App) {
-    if app.screen == Screen::Chat
+    if app.screen.of_bot()
         && app.state.open.is_some()
         && crate::starters::fresh(app)
         && !app.state.pages.is_watched(LISTED)
@@ -150,7 +150,7 @@ pub fn view(app: &App, cx: &Cx, k: &Tokens, bot: Option<&str>) -> Option<V> {
         .role(Role::Group)
         .label("Ready-made jobs")
         .shrink(0.0)
-        .gap(SPACE_1);
+        .gap(SPACE_2);
     if !offered.is_empty() || !unable.is_empty() {
         list = list.child(small(k, "Ready-made jobs").role(Role::Heading));
     }
@@ -193,11 +193,12 @@ fn job(app: &App, cx: &Cx, k: &Tokens, recipe: &Recipe, bot: &str, choose: bool)
     let open = app.jobs.open.as_deref() == Some(id.as_str());
     let at = |name: &str| format!("jobs-{id}-{name}");
     let mut head = row().gap(SPACE_3).align(Align::Center).child(
-        col()
-            .w(0.0)
-            .grow(1.0)
-            .child(words(&recipe.name, SIZE_UI, LEADING, k.fg).weight(500))
-            .child(small(k, &recipe.offer)),
+        forms::named(
+            words(&recipe.name, SIZE_UI, LEADING, k.fg).weight(500),
+            vec![small(k, &recipe.offer)],
+        )
+        .w(0.0)
+        .grow(1.0),
     );
     if !open {
         let id = id.clone();
@@ -212,21 +213,25 @@ fn job(app: &App, cx: &Cx, k: &Tokens, recipe: &Recipe, bot: &str, choose: bool)
         );
     }
     // A card, as the other things offered or asked here are: its edge is the column's.
-    let mut tile = forms::tile(k, vec![head])
-        .key(format!("jobs-{id}"))
-        .gap(SPACE_2);
+    let mut tile = forms::tile(k, vec![head]).key(format!("jobs-{id}"));
     if !open {
         return tile;
     }
-    for said in terms(recipe, bot) {
-        tile = tile.child(small(k, &said));
+    let terms: Vec<V> = (terms(recipe, bot).iter()).map(|t| small(k, t)).collect();
+    if !terms.is_empty() {
+        tile = tile.child(col().gap(NAME_GAP).children(terms));
     }
     if let Some((label, example)) = recipe.question() {
-        tile = tile.child(small(k, label)).child(
-            forms::field(app, k, ANSWER, label, "")
-                .placeholder(example)
-                .max_len(2000)
-                .build(cx),
+        tile = tile.child(
+            col()
+                .gap(NAME_GAP)
+                .child(words(label, SIZE_UI, LEADING, k.fg))
+                .child(
+                    forms::field(app, k, ANSWER, label, "")
+                        .placeholder(example)
+                        .max_len(2000)
+                        .build(cx),
+                ),
         );
     }
     if choose && app.state.bots.len() > 1 {

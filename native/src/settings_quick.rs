@@ -194,7 +194,7 @@ pub fn group(app: &App, cx: &Cx, k: &Tokens) -> V {
         ];
         for (name, title, hint, on) in switches {
             let hint = if missing {
-                format!("Needs Bate Helper: see “Bate Helper” above. {hint}")
+                format!("Needs Bate Helper, on the Devices page. {hint}")
             } else {
                 hint.to_owned()
             };

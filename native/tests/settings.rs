@@ -8,7 +8,7 @@ mod support;
 
 use native::app::Screen;
 use native::fixture::Reply;
-use native::settings::{self, Look, Section};
+use native::settings::{self, Look, Section, Topic};
 use native::settings_quick::{Pressed, chord, display, pressed};
 use native::window::rest;
 use native::window::settle;
@@ -17,7 +17,8 @@ use std::sync::{Arc, Mutex};
 use support::*;
 use weft::{KeyEvent, SchemeChoice};
 
-const KEYS: [&str; 10] = [
+const KEYS: [&str; 11] = [
+    native::settings_about::ABOUT,
     native::settings_general::AWAKE,
     settings::CHATGPT,
     settings::KEYCHAIN,
@@ -97,27 +98,29 @@ fn fields_of(request: &Value) -> Value {
 // ---- The screen ----
 
 #[test]
-fn settings_shows_one_category_at_a_time_and_asks_for_what_each_shows() {
+fn settings_shows_one_page_at_a_time_and_asks_for_what_each_shows() {
     let mut w = shown();
-    for section in Section::ALL {
-        category(&mut w, section.id());
-        assert_eq!(w.rt.state().settings.current, section);
-        for other in Section::ALL {
+    for topic in Topic::ALL {
+        press(&mut w, &format!("settings-nav-{}", topic.id()));
+        w.rt.finish_rows();
+        for section in Section::ALL {
             assert_eq!(
-                has_key(&mut w.rt, &format!("group-{}", other.id())),
-                other == section,
-                "{} while {} is chosen",
-                other.title(),
-                section.title()
+                has_key(&mut w.rt, &format!("group-{}", section.id())),
+                topic.sections().contains(&section),
+                "{} on {}",
+                section.title(),
+                topic.title()
             );
+        }
+        for other in Topic::ALL {
             assert_eq!(
                 node(&mut w, &format!("settings-nav-{}", other.id()))["checked"],
-                other == section
+                other == topic
             );
         }
         assert_eq!(
             has_key(&mut w.rt, "group-paired"),
-            section == Section::Devices,
+            topic == Topic::Devices,
             "the paired devices go with the other devices"
         );
     }
@@ -128,6 +131,7 @@ fn settings_shows_one_category_at_a_time_and_asks_for_what_each_shows() {
         "lan_status",
         "get_helper",
         "get_quick_ask",
+        "get_about_you",
         "get_awake",
         "get_shortcuts_folder",
         "get_update",
@@ -137,7 +141,7 @@ fn settings_shows_one_category_at_a_time_and_asks_for_what_each_shows() {
     }
     assert_eq!(error_banner(&w), None);
     // Leaving forgets what the screen read and was told.
-    press(&mut w, "activity");
+    press(&mut w, settings::BACK);
     assert!(w.rt.state().state.pages.get(settings::UPDATE).is_none());
     assert!(w.rt.state().forms.typed("settings:url").is_none());
 }
@@ -152,23 +156,35 @@ fn another_part_of_the_window_opens_settings_at_a_section() {
     assert_eq!(node(&mut w, "settings-nav-devices")["checked"], true);
 }
 
+#[test]
+fn every_section_is_on_the_page_it_says() {
+    for section in Section::ALL {
+        assert!(section.topic().sections().contains(&section), "{section:?}");
+    }
+    let listed: usize = Topic::ALL.iter().map(|t| t.sections().len()).sum();
+    assert_eq!(listed, Section::ALL.len(), "and on no other");
+}
+
 // ---- Appearance ----
 
 #[test]
 fn the_colours_are_the_windows_own_and_are_kept_while_it_is_open() {
     let mut w = shown();
     assert_eq!(w.rt.scheme_choice(), SchemeChoice::System);
-    assert_eq!(chosen(&mut w.rt, "settings-look"), "Same as macOS");
-    for (words, look, choice) in [
-        ("Dark", Look::Dark, SchemeChoice::Dark),
-        ("Light", Look::Light, SchemeChoice::Light),
-        ("Same as macOS", Look::System, SchemeChoice::System),
+    let checked = |w: &mut World, at: usize| {
+        (0..3).all(|i| node(w, &format!("settings-look:{i}"))["checked"] == (i == at))
+    };
+    assert!(checked(&mut w, 0));
+    for (at, look, choice) in [
+        (2, Look::Dark, SchemeChoice::Dark),
+        (1, Look::Light, SchemeChoice::Light),
+        (0, Look::System, SchemeChoice::System),
     ] {
         let before = w.service.requests().len();
-        choose(&mut w, "settings-look", words);
+        press(&mut w, &format!("settings-look:{at}"));
         assert_eq!(w.rt.scheme_choice(), choice);
         assert_eq!(w.rt.state().settings.look, look);
-        assert_eq!(chosen(&mut w.rt, "settings-look"), words);
+        assert!(checked(&mut w, at));
         assert!(shows(&mut w.rt, "✓ Saved"));
         assert_eq!(
             w.service.requests().len(),
@@ -176,53 +192,107 @@ fn the_colours_are_the_windows_own_and_are_kept_while_it_is_open() {
             "the service is not asked"
         );
     }
-    choose(&mut w, "settings-look", "Dark");
-    press(&mut w, "activity");
+    press(&mut w, "settings-look:2");
+    press(&mut w, settings::BACK);
     press(&mut w, "settings");
-    assert_eq!(
-        chosen(&mut w.rt, "settings-look"),
-        "Dark",
-        "the choice lasts"
-    );
+    assert!(checked(&mut w, 2), "the choice lasts");
 }
 
+/// The colours are chosen once: a window that opens later has them, and a file that says nothing
+/// known is macOS's own.
 #[test]
-fn the_colours_select_opens_with_its_three_and_shuts_on_escape_and_on_a_press_outside() {
+fn the_colours_are_there_the_next_time() {
+    let dir = std::env::temp_dir().join(format!("native-look-{}", std::process::id()));
+    let file = dir.join("look");
+    let next = |file: &std::path::Path| {
+        let mut page = settings::Page::default();
+        page.keep_in(file.to_path_buf());
+        page.look
+    };
     let mut w = shown();
-    assert!(options_of(&mut w.rt, "settings-look").is_empty());
-    press(&mut w, "settings-look");
+    w.rt.update(|app, _| app.settings.keep_in(file.clone()));
+    press(&mut w, "settings-look:2");
+    assert_eq!(next(&file), Look::Dark);
+    press(&mut w, "settings-look:0");
+    assert_eq!(next(&file), Look::System);
+    std::fs::write(&file, "purple").expect("the file");
+    assert_eq!(next(&file), Look::System);
+
+    // Where nothing can be written the choice holds, and is said not to be kept.
+    w.rt.update(|app, _| app.settings.keep_in(file.join("inside-a-file")));
+    press(&mut w, "settings-look:2");
+    assert_eq!(w.rt.scheme_choice(), SchemeChoice::Dark);
+    assert!(!shows(&mut w.rt, "✓ Saved"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The steps to Claude Code are the longest thing on the page of the models: whoever is signed in
+/// to ChatGPT opens them.
+#[test]
+fn the_steps_to_claude_are_folded_for_who_has_chatgpt() {
+    let mut w = shown();
+    press(&mut w, "settings-nav-models");
+    rest(&mut w.rt);
+    let first = format!("{}/summary", settings::CLAUDE_STEPS);
+    assert!(!has_key(&mut w.rt, "claude-plan"));
+    press(&mut w, &first);
+    rest(&mut w.rt);
+    assert!(has_key(&mut w.rt, "claude-plan"));
+}
+
+/// Settings at its notifications, of a service that has the level Approvals only.
+fn notified() -> World {
+    let mut w = world();
+    let policy =
+        json!({"level": "approvals_only", "quietStart": "", "quietEnd": "", "snoozeUntilMs": 0});
+    w.service.answer("get_notifications", policy.clone());
+    w.service.answer("set_notifications", policy);
+    open(&mut w);
+    category(&mut w, "notifications");
+    w
+}
+
+const LEVEL: &str = "settings-notify-level";
+
+#[test]
+fn a_select_opens_with_its_choices_and_shuts_on_escape_and_on_a_press_outside() {
+    let mut w = notified();
+    assert!(options_of(&mut w.rt, LEVEL).is_empty());
+    press(&mut w, LEVEL);
     assert_eq!(
-        options_of(&mut w.rt, "settings-look"),
-        ["Same as macOS", "Light", "Dark"]
+        options_of(&mut w.rt, LEVEL),
+        ["Approvals and problems", "Everything", "Silent"]
     );
     assert!(w.rt.key_down(&KeyEvent::new("Escape")));
     rest(&mut w.rt);
-    assert!(options_of(&mut w.rt, "settings-look").is_empty());
-    press(&mut w, "settings-look");
+    assert!(options_of(&mut w.rt, LEVEL).is_empty());
+    press(&mut w, LEVEL);
     w.rt.press_at(2.0, 2.0);
     rest(&mut w.rt);
-    assert!(options_of(&mut w.rt, "settings-look").is_empty());
-    assert_eq!(
-        w.rt.state().settings.look,
-        Look::System,
+    assert!(options_of(&mut w.rt, LEVEL).is_empty());
+    assert!(
+        requests_of(&w.service, "set_notifications").is_empty(),
         "shutting it chooses nothing"
     );
 }
 
 #[test]
-fn the_colours_select_is_chosen_from_the_keyboard() {
-    let mut w = shown();
-    assert!(w.rt.focus("settings-look"));
+fn a_select_is_chosen_from_the_keyboard() {
+    let mut w = notified();
+    assert!(w.rt.focus(LEVEL));
     assert!(w.rt.key_down(&KeyEvent::new("ArrowDown")));
     rest(&mut w.rt);
-    assert_eq!(options_of(&mut w.rt, "settings-look").len(), 3);
+    assert_eq!(options_of(&mut w.rt, LEVEL).len(), 3);
     // The list opens on the chosen one; the arrow moves to the next, Enter presses it.
     assert!(w.rt.key_down(&KeyEvent::new("ArrowDown")));
     assert!(w.rt.key_down(&KeyEvent::new("Enter")));
     rest(&mut w.rt);
-    assert_eq!(chosen(&mut w.rt, "settings-look"), "Light");
-    assert_eq!(w.rt.scheme_choice(), SchemeChoice::Light);
-    assert!(options_of(&mut w.rt, "settings-look").is_empty());
+    w.service.wait_request(|r| r["type"] == "set_notifications");
+    assert_eq!(
+        only(&w, "set_notifications")["level"],
+        "briefs_and_approvals"
+    );
+    assert!(options_of(&mut w.rt, LEVEL).is_empty());
 }
 
 // ---- ChatGPT ----
@@ -781,7 +851,7 @@ fn the_devices_are_looked_for_again_only_while_settings_is_shown() {
     w.rt.update(|app, _| settings::poll(app));
     idle(&mut w);
     assert_eq!(requests_of(&w.service, "lan_status").len(), 2);
-    press(&mut w, "activity");
+    press(&mut w, settings::BACK);
     w.rt.update(|app, _| settings::poll(app));
     idle(&mut w);
     assert_eq!(
@@ -803,7 +873,7 @@ fn the_devices_are_looked_for_by_the_clock_only_while_settings_is_shown() {
         settle(&mut w.rt, |a| a.state.idle());
         assert_eq!(asked(&w), before + 1);
     }
-    press(&mut w, "activity");
+    press(&mut w, settings::BACK);
     idle(&mut w);
     let before = asked(&w);
     w.rt.advance(3.0 * settings::POLL.as_secs_f32());
@@ -913,6 +983,61 @@ fn the_helper_is_read_again_when_it_says_it_changed() {
     });
     w.rt.finish_rows();
     assert!(shows(&mut w.rt, "Pictures of windows: Allowed"));
+}
+
+// ---- About you ----
+
+#[test]
+fn the_note_about_you_is_typed_saved_and_kept_when_it_is_refused() {
+    let mut w = world();
+    let state = Arc::new(Mutex::new(json!({"text": ""})));
+    keeps(&w, "get_about_you", &state);
+    let kept = Arc::clone(&state);
+    w.service.answer_with("set_about_you", move |_, request| {
+        let mut now = kept.lock().expect("lock");
+        now["text"] = request["text"].clone();
+        now.clone()
+    });
+    open(&mut w);
+    let save = |w: &mut World| node(w, "settings-about-save")["disabled"] == true;
+    assert!(save(&mut w), "nothing was changed");
+    type_into(&mut w, "settings:about:text", "  Call me Sam. ");
+    assert!(!save(&mut w));
+    press(&mut w, "settings-about-save");
+    w.service.wait_request(|r| r["type"] == "set_about_you");
+    idle(&mut w);
+    assert_eq!(
+        fields_of(&requests_of(&w.service, "set_about_you")[0]),
+        json!({"text": "Call me Sam."})
+    );
+    assert!(shows(&mut w.rt, "✓ Saved"));
+    assert!(save(&mut w), "it is as the service has it");
+    assert_eq!(node(&mut w, "settings:about:text")["value"], "Call me Sam.");
+    // Another window changed it: this one, with nothing typed, follows.
+    *state.lock().expect("lock") = json!({"text": "Call me Alex."});
+    w.service.send(json!({"type": "about_you_changed"}));
+    settle(&mut w.rt, |a| {
+        (a.state.pages.get(native::settings_about::ABOUT))
+            .is_some_and(|n| n["text"] == "Call me Alex.")
+    });
+    rest(&mut w.rt);
+    assert_eq!(
+        node(&mut w, "settings:about:text")["value"],
+        "Call me Alex."
+    );
+    // One that is refused stays in the box, with why.
+    w.service
+        .refuse("set_about_you", "internal", "the disk is full");
+    type_into(&mut w, "settings:about:text", " Short answers.");
+    press(&mut w, "settings-about-save");
+    idle(&mut w);
+    assert!(shows(&mut w.rt, "the disk is full"));
+    let typed = node(&mut w, "settings:about:text")["value"].clone();
+    assert!(
+        typed.as_str().is_some_and(|t| t.contains("Short answers.")),
+        "{typed}"
+    );
+    assert!(!save(&mut w));
 }
 
 // ---- Shortcuts ----
@@ -1163,7 +1288,7 @@ fn without_the_helper_a_switch_that_is_off_cannot_be_turned_on() {
     category(&mut w, "quick");
     assert!(shows(
         &mut w.rt,
-        "Needs Bate Helper: see “Bate Helper” above. The screen, or a window you pick, goes with your question as a picture. macOS asks for Screen Recording the first time."
+        "Needs Bate Helper, on the Devices page. The screen, or a window you pick, goes with your question as a picture. macOS asks for Screen Recording the first time."
     ));
     assert!(
         !w.rt.press_key("settings-screenshot"),
@@ -1336,10 +1461,16 @@ fn notifications_section_changes_level_saves_quiet_hours_and_snoozes_determinist
     open(&mut w);
     category(&mut w, "notifications");
 
-    assert_eq!(chosen(&mut w.rt, "settings-notify-level"), "Approvals only");
+    assert_eq!(
+        chosen(&mut w.rt, "settings-notify-level"),
+        "Approvals and problems"
+    );
     assert_eq!(node(&mut w, "settings:quiet-start")["value"], "22:00");
     assert_eq!(node(&mut w, "settings:quiet-end")["value"], "08:00");
-    assert!(shows(&mut w.rt, "Pause all notifications for a while."));
+    assert!(shows(
+        &mut w.rt,
+        "Hold all notifications for a while. What still waits is told after."
+    ));
     assert_eq!(
         node(&mut w, "settings-notify-snooze-clear")["disabled"],
         true
@@ -1443,7 +1574,10 @@ fn notifications_section_changes_level_saves_quiet_hours_and_snoozes_determinist
         fields_of(&requests_of(&w.service, "set_notifications")[5]),
         json!({"snoozeUntilMs": 0})
     );
-    assert!(shows(&mut w.rt, "Pause all notifications for a while."));
+    assert!(shows(
+        &mut w.rt,
+        "Hold all notifications for a while. What still waits is told after."
+    ));
     assert_eq!(
         node(&mut w, "settings-notify-snooze-clear")["disabled"],
         true
@@ -1459,6 +1593,7 @@ fn a_refused_notifications_change_shows_by_its_row() {
         "bad_request",
         "`99:00` is outside 00:00..23:59",
     );
+    type_into(&mut w, "settings:quiet-start", "99:00");
     press(&mut w, "settings-notify-quiet-save");
     idle(&mut w);
     assert!(shows(&mut w.rt, "`99:00` is outside 00:00..23:59"));
@@ -1513,11 +1648,27 @@ fn the_shortcut_that_waits_for_the_keys_looks_as_it_did() {
 }
 
 #[test]
-fn the_colours_select_looks_as_it_did() {
+fn a_select_looks_as_it_did() {
     run_script("settings/select", &SNAPSHOTS);
 }
 
 #[test]
 fn the_code_for_pairing_a_device_looks_as_it_did() {
     run_script("settings/pairing", &SNAPSHOTS);
+}
+
+#[test]
+fn a_page_of_settings_chosen_again_is_shown_from_its_top() {
+    let mut w = shown();
+    w.rt.resize((900.0, 420.0), 1.0);
+    category(&mut w, "model");
+    assert!(w.rt.scroll_to_end(settings::PAGE));
+    native::window::rest(&mut w.rt);
+    let offset = |w: &mut World| w.rt.scroll_offset(settings::PAGE).expect("it scrolls").1;
+    let low = offset(&mut w);
+    assert!(low > 40.0, "{low}");
+    press(&mut w, "settings-nav-models");
+    native::window::rest(&mut w.rt);
+    let top = offset(&mut w);
+    assert!(top < 40.0 && top < low, "{top}");
 }

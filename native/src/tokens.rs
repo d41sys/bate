@@ -91,14 +91,14 @@ const fn t(l: f32, c: f32, h: f32) -> Tone {
 }
 
 pub const BG: Pair = Pair::new(t(100.0, 0.0, 0.0), t(21.5, 0.016, 245.0));
-pub const BG_SIDE: Pair = Pair::new(t(96.2, 0.005, 245.0), t(17.5, 0.015, 245.0));
+pub const BG_SIDE: Pair = Pair::new(t(95.4, 0.006, 245.0), t(17.5, 0.015, 245.0));
 pub const BG_RAISED: Pair = Pair::new(t(100.0, 0.0, 0.0), t(26.5, 0.018, 245.0));
 /// A card on a sheet: a tone, with no line round it.
 pub const BG_CARD: Pair = Pair::new(t(97.6, 0.004, 245.0), t(25.0, 0.017, 245.0));
 pub const BG_SOFT: Pair = Pair::new(t(96.0, 0.005, 245.0), t(27.0, 0.018, 245.0));
 pub const BG_SOFT_2: Pair = Pair::new(t(93.0, 0.007, 245.0), t(31.0, 0.02, 245.0));
 pub const BG_SOFT_3: Pair = Pair::new(t(90.0, 0.009, 245.0), t(35.5, 0.022, 245.0));
-pub const BG_FIELD: Pair = Pair::new(t(95.2, 0.005, 245.0), t(29.0, 0.019, 245.0));
+pub const BG_FIELD: Pair = Pair::new(t(95.2, 0.005, 245.0), t(32.5, 0.021, 245.0));
 pub const BG_HOVER: Pair = Pair::new(
     t(22.0, 0.018, 245.0).alpha(0.05),
     t(97.0, 0.01, 85.0).alpha(0.06),
@@ -191,11 +191,17 @@ pub const SPACE_4: f32 = 16.0;
 pub const SPACE_5: f32 = 24.0;
 pub const SPACE_6: f32 = 40.0;
 
+/// Inside a card: from a name to the words under it.
+pub const NAME_GAP: f32 = SPACE_1;
+/// Inside a card: from one part (the name with its words, a field, a box, the buttons) to the next.
+pub const PART_GAP: f32 = SPACE_3;
+
 pub const RADIUS_S: f32 = 4.0;
 pub const RADIUS_M: f32 = 8.0;
 pub const RADIUS_L: f32 = 12.0;
 pub const RADIUS_BUBBLE: f32 = 16.0;
-pub const RADIUS_BOX: f32 = 20.0;
+/// The message box: the corner of a round button (`FIELD_H / 2`) with `SPACE_2` round it.
+pub const RADIUS_BOX: f32 = 24.0;
 pub const RADIUS_PILL: f32 = 999.0;
 
 pub const CONTROL_H: f32 = 30.0;
@@ -206,8 +212,8 @@ pub const ROW_H: f32 = 36.0;
 pub const ROW_H_L: f32 = 40.0;
 pub const HEAD_H: f32 = 52.0;
 pub const TITLEBAR_H: f32 = 40.0;
-/// The window's first bar, with its own buttons: the head of the page is `SPACE_2` in from the
-/// window's edge, and both have one middle.
+/// The window's first bar, with its own buttons: the sidebar's, the header of a chat and the head
+/// of its panel are each as high, so that all stand on one line.
 pub const WINDOW_BAR_H: f32 = TITLEBAR_H + 2.0 * SPACE_2;
 pub const AVATAR: f32 = 20.0;
 pub const AVATAR_CHAT: f32 = 24.0;
@@ -217,8 +223,6 @@ pub const SIDE_W: f32 = 264.0;
 pub const DRAWER_W: f32 = 760.0;
 /// The least the name of a row is given before the row's control or buttons go under it.
 pub const NAME_MIN_W: f32 = 180.0;
-/// Below this a window has no room for a list beside a page.
-pub const NARROW_W: f32 = 840.0;
 pub const THREAD_W: f32 = 720.0;
 pub const CHAT_W: f32 = 880.0;
 pub const POPOVER_W: f32 = 300.0;
@@ -251,7 +255,7 @@ pub const SIZE_CODE: f32 = 0.92 * SIZE_CHAT;
 pub const LEADING_CHAT: f32 = 24.0;
 pub const SIZE_CHAT_HEAD: f32 = 18.0;
 pub const LEADING_CHAT_HEAD: f32 = 24.0;
-pub const LEADING_SMALL: f32 = 16.0;
+pub const LEADING_SMALL: f32 = 18.0;
 pub const WEIGHT_STRONG: u16 = 600;
 /// How tall a long message of the person's is before it is cut: eight lines and a step
 /// (`.bubble.folded`).
@@ -358,6 +362,17 @@ pub struct Tokens {
 
 impl Tokens {
     pub fn of(scheme: Scheme) -> Tokens {
+        Tokens::painted(scheme, &crate::palettes::ALL[crate::palettes::chosen()])
+    }
+
+    /// The colours of `scheme` in `set`.
+    pub fn painted(scheme: Scheme, set: &crate::palettes::Set) -> Tokens {
+        let mut k = Tokens::plain(scheme);
+        set.paint(&mut k);
+        k
+    }
+
+    fn plain(scheme: Scheme) -> Tokens {
         Tokens {
             scheme,
             bg: BG.of(scheme),
@@ -394,6 +409,20 @@ impl Tokens {
         }
     }
 
+    /// The colours of what lies on the window's ground beside a sheet (the panel, the changes, a
+    /// shown file): the ground is the page, a card on it has the sheet's tone, and in light the
+    /// fills are a step darker, to be seen on it.
+    pub fn on_ground(&self) -> Tokens {
+        let mut k = self.clone();
+        k.bg = self.bg_side;
+        k.bg_card = self.bg;
+        if !self.scheme.is_dark() {
+            k.bg_soft = self.bg_soft_2;
+            k.bg_soft_2 = self.bg_soft_3;
+        }
+        k
+    }
+
     /// The fill of a button, and of a tile or well: `--fill` on a sheet.
     pub fn fill(&self) -> Color {
         self.bg_soft
@@ -401,6 +430,16 @@ impl Tokens {
 
     pub fn fill_hover(&self) -> Color {
         self.bg_soft_2
+    }
+
+    /// The inside of a field while it is written in or, a select's, pointed at: a step on from
+    /// `bg_field`, which in dark is already past a tile's fill so as to be seen in a dialog.
+    pub fn field_active(&self) -> Color {
+        if self.scheme.is_dark() {
+            self.bg_soft_3.mix(self.fg, 0.04)
+        } else {
+            self.bg_soft_2
+        }
     }
 
     /// `--fill` on a tile, a well or anything raised: one step up from the surface it is on.
@@ -536,9 +575,10 @@ pub fn theme(scheme: Scheme) -> Theme {
     p.cell_text = Some(size(SIZE_CHAT, LEADING_CHAT));
     p.cell_pad = Edges {
         top: SPACE_1,
-        right: SPACE_4,
+        right: SPACE_5,
         bottom: SPACE_1,
-        left: SPACE_3,
+        // No line goes down beside a column: its words start on the edge of the text round it.
+        left: 0.0,
     };
 
     let code = &mut t.code;

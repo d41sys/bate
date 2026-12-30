@@ -7,7 +7,7 @@
 mod common;
 mod support;
 
-use common::{px, rule, words};
+use common::{pad2, px, rule, words};
 use native::tokens::SPACE_4;
 use native::window::settle;
 use support::*;
@@ -54,8 +54,7 @@ fn a_row_is_a_tile_with_the_padding_the_gap_and_the_height_of_the_stylesheet() {
         native::tokens::SPACE_2,
         "the gap between two rows",
     );
-    let pad = words(&rule(".rows li", "padding"));
-    let (pad_y, pad_x) = (px(&pad[0]), px(&pad[1]));
+    let (pad_y, pad_x) = pad2(".rows li");
     let min = px(&rule(".rows li", "min-height"));
     assert!(tracker.h >= min, "a row is at least {min} high");
     let name = by_text_under(&mut w.rt, "connector-tracker", "tracker");
@@ -78,6 +77,11 @@ fn a_row_is_a_tile_with_the_padding_the_gap_and_the_height_of_the_stylesheet() {
         (tracker.x + tracker.w) - (more.x + more.w),
         pad_x,
         "the padding at the end of a row",
+    );
+    close(
+        more.y - tracker.y,
+        pad_y,
+        "the button in a row's corner is as far from the top as from the side",
     );
     close(
         more.w,
@@ -107,10 +111,14 @@ fn a_name_and_the_small_lines_under_it_have_the_sizes_of_the_stylesheet() {
         leading,
         "a small line",
     );
-    // The lines of `.what` are stacked with no gap: a small line is `leading-small` high.
+    // The words under a name are a little apart from it.
     let name = by_text(&mut w.rt, "harvest-log");
     let first = by_text(&mut w.rt, "Keeps a dated log of each harvest.");
-    close(first.y, name.y + name.h, "a small line follows its name");
+    close(
+        first.y - (name.y + name.h),
+        native::tokens::NAME_GAP,
+        "a small line follows its name",
+    );
     close(first.h, leading, "the height of a small line");
     // The line that says how many bots have it, in the row's `details > summary`.
     text_matches(
@@ -154,8 +162,6 @@ fn a_head_has_the_margins_of_the_stylesheet_and_its_button_is_in_line_with_its_t
 #[test]
 fn a_search_is_a_field_of_the_height_of_the_stylesheet() {
     let mut w = on_page("Connectors");
-    press(&mut w, "catalog-connectors-load");
-    quiet(&mut w);
     let search = by_key(&mut w.rt, "addons:catalog:connectors:query:box");
     close(search.h, native::tokens::FIELD_H, "the search");
     let rows = by_key(&mut w.rt, "catalog-connectors-row-calendar");
@@ -199,6 +205,28 @@ fn the_sheet_is_a_raised_card_of_the_width_and_the_padding_of_the_stylesheet() {
     // The scrim is the page's whole area, with `padding` around the card.
     let edge = px(&rule(".sheet", "padding"));
     assert!(panel.w <= scrim.w - 2.0 * edge + 0.5);
+}
+
+#[test]
+fn a_connectors_buttons_stay_in_its_tile_with_a_long_name_and_a_narrow_window() {
+    let mut w = page_sized((480.0, 700.0));
+    press(&mut w, "nav-toggle");
+    press(&mut w, "addons");
+    quiet(&mut w);
+    w.rt.update(|app, _| {
+        let bot = app.state.bots.iter_mut().find(|b| b.id == "b2");
+        bot.expect("the bot").name = "Quill the keeper of every list ".repeat(2);
+    });
+    press(&mut w, "addons:connectors:open:docs/summary");
+    quiet(&mut w);
+    let tile = by_key(&mut w.rt, "connector-docs");
+    for key in ["connector-docs-b2-on", "connector-docs-b2-signin"] {
+        let at = by_key(&mut w.rt, key);
+        assert!(
+            at.x >= tile.x + SPACE_4 - 0.01 && at.x + at.w <= tile.x + tile.w - SPACE_4 + 0.01,
+            "{key} {at:?} in {tile:?}"
+        );
+    }
 }
 
 #[test]
@@ -350,15 +378,11 @@ fn a_checkbox_row_of_the_sheet_is_as_high_as_a_control() {
 }
 
 #[test]
-fn a_line_parts_what_scrolls_from_the_buttons_under_it() {
+fn what_scrolls_ends_over_the_buttons_under_it() {
     let mut w = on_page("Connectors");
     press(&mut w, "connectors-new");
     quiet(&mut w);
     let body = by_key(&mut w.rt, "sheet-panel-body");
-    let line = by_key(&mut w.rt, "sheet-panel-rule");
     let actions = by_key(&mut w.rt, "sheet-actions");
-    close(line.h, 1.0, "a hairline");
-    close(line.w, body.w, "as wide as what scrolls");
-    close(line.y, body.y + body.h, "right under it");
-    assert!(actions.y > line.y, "the buttons are under the line");
+    assert!(actions.y >= body.y + body.h, "{actions:?} {body:?}");
 }

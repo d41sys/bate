@@ -1,3 +1,44 @@
 {
-  "skills": []
+  "skills": [
+    {
+      "name": "doc-summary",
+      "description": "Read a technical document, specification, or RFC read-only and produce a grounded summary of goals, decisions, tradeoffs, and open questions.",
+      "author": "Bate",
+      "url": "https://raw.githubusercontent.com/d41sys/bate/main/catalog/skills/doc-summary.tar.gz",
+      "size": 10263,
+      "sha256": "5359778eddbe301b4f56d1be25432dd4a8e55cc2942bfe8a7c1577979c4da866"
+    },
+    {
+      "name": "meeting-notes",
+      "description": "Extract structured decisions, action items, owners, dates, and open questions from meeting transcripts or raw notes read-only.",
+      "author": "Bate",
+      "url": "https://raw.githubusercontent.com/d41sys/bate/main/catalog/skills/meeting-notes.tar.gz",
+      "size": 10263,
+      "sha256": "4b5ddfc007d77450030f2d284a620b63cacbac6947cd5b6c2b9f10d1e7a130f8"
+    },
+    {
+      "name": "git-diff-review",
+      "description": "Inspect a git diff read-only and report correctness, security, edge-case, and maintainability findings with file and line references.",
+      "author": "Bate",
+      "url": "https://raw.githubusercontent.com/d41sys/bate/main/catalog/skills/git-diff-review.tar.gz",
+      "size": 10263,
+      "sha256": "f1a64994fc3ef4728cc5ff71ffca38e53b02d1db9c0c0621b708df0c65c45e13"
+    },
+    {
+      "name": "log-triage",
+      "description": "Read log files and error output read-only to reconstruct a timeline, isolate the first failure, and list evidence-backed root-cause hypotheses.",
+      "author": "Bate",
+      "url": "https://raw.githubusercontent.com/d41sys/bate/main/catalog/skills/log-triage.tar.gz",
+      "size": 10263,
+      "sha256": "33c314332bfcf64069d86501ff210b6471e883e10a88b5faccbbb7aac42bbcd4"
+    },
+    {
+      "name": "dependency-audit",
+      "description": "Inspect project dependency manifests and lockfiles read-only to inventory direct dependencies, version pins, licenses, and supply-chain risks.",
+      "author": "Bate",
+      "url": "https://raw.githubusercontent.com/d41sys/bate/main/catalog/skills/dependency-audit.tar.gz",
+      "size": 10263,
+      "sha256": "9078c384cbf6d83881d280db8c8355c6775c4b38b8c59d0302dec0c320697916"
+    }
+  ]
 }

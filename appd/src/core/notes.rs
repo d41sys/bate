@@ -947,7 +947,7 @@ impl Core {
         let shut = match (&vault, p.status.waits()) {
             (None, true) => Some(
                 "The vault this was proposed for is no longer set. Choose that folder again in \
-                 Settings › Notes vault, or dismiss this.",
+                 Settings › Other apps, or dismiss this.",
             ),
             (Some(_), true) if self.study_note_taken(p) => Some(TAKEN),
             _ => None,

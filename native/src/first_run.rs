@@ -113,9 +113,10 @@ pub(crate) fn chatgpt_waiting(
     let url = url.to_owned();
     let line = "Waiting for your browser…";
     let said = match title {
-        Some(title) => col()
-            .child(words(title, SIZE_UI, LEADING, k.fg).weight(500))
-            .child(words(line, SIZE_SMALL, LEADING_SMALL, k.fg_muted).role(Role::Status)),
+        Some(title) => forms::named(
+            words(title, SIZE_UI, LEADING, k.fg).weight(500),
+            vec![words(line, SIZE_SMALL, LEADING_SMALL, k.fg_muted).role(Role::Status)],
+        ),
         None => col().child(words(line, SIZE_UI, LEADING, k.fg).role(Role::Status)),
     };
     let said = said.children(reusing.then(|| {
@@ -126,7 +127,7 @@ pub(crate) fn chatgpt_waiting(
             k.fg_muted,
         )
     }));
-    col().gap(SPACE_2).child(said).child(forms::actions(vec![
+    col().gap(PART_GAP).child(said).child(forms::actions(vec![
         forms::action(
             k,
             format!("{prefix}-reopen"),
@@ -487,18 +488,19 @@ fn choice_head(k: &Tokens, head: V, title: &str, hint: &str, mark: Glyph) -> V {
         .pad_xy(SPACE_4, SPACE_3)
         .hover_fill(k.bg_soft_2)
         .child(
-            col()
-                .w(0.0)
-                .grow(1.0)
-                .child(words(title, SIZE_UI, LEADING, k.fg).weight(500))
-                .child(words(hint, SIZE_SMALL, LEADING_SMALL, k.fg_muted)),
+            forms::named(
+                words(title, SIZE_UI, LEADING, k.fg).weight(500),
+                vec![words(hint, SIZE_SMALL, LEADING_SMALL, k.fg_muted)],
+            )
+            .w(0.0)
+            .grow(1.0),
         )
         .child(sign(mark, ICON, k.fg_muted).shrink(0.0))
 }
 
 /// The tile of a choice.
 fn tile(k: &Tokens, content: V) -> V {
-    col().radius(RADIUS_L).fill(k.bg_soft).child(content)
+    col().radius(RADIUS_L).fill(k.bg_card).child(content)
 }
 
 /// A choice with fields: its tile opens under its name, and closes the other.
@@ -603,7 +605,7 @@ fn card(cx: &Cx, app: &App, k: &Tokens) -> V {
                 url,
                 sign.as_ref().is_some_and(|c| c.reusing),
             )
-            .pad_xy(SPACE_4, SPACE_3),
+            .pad(SPACE_4),
         ),
         None => {
             let choice = tile(

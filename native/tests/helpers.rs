@@ -1,5 +1,5 @@
 //! The helpers a turn has at work, as the person follows and stops them: on the strip over the
-//! message box and on the cards of Activity. `BATE_PICS=<dir>` also writes pictures of them.
+//! message box and on Today. `BATE_PICS=<dir>` also writes pictures of them.
 
 #![cfg(feature = "gui")]
 
@@ -254,16 +254,16 @@ fn a_helper_that_asks_says_so_on_its_line_and_its_card_says_who_asks() {
 }
 
 #[test]
-fn activity_shows_the_same_lines_and_stops_a_helper_or_the_whole_turn() {
+fn today_shows_the_same_lines_and_stops_a_helper_or_the_whole_turn() {
     let mut w = working((1180.0, 760.0), false);
-    press(&mut w, "activity");
+    press(&mut w, "today");
     assert!(
         shows(&mut w.rt, "3 helpers at work"),
         "{:?}",
         texts(&mut w.rt)
     );
     assert!(shows(&mut w.rt, "Searching for ripe in notes"));
-    let turn = by_key(&mut w.rt, "activity-stop-c-b1");
+    let turn = by_key(&mut w.rt, "today-stop-c-b1");
     let last = by_key(&mut w.rt, "c-b1-helper-stop-agent2");
     close(
         turn.x + turn.w,
@@ -271,13 +271,15 @@ fn activity_shows_the_same_lines_and_stops_a_helper_or_the_whole_turn() {
         "the stops end on one edge",
     );
     let card = by_key(&mut w.rt, "card-c-b1");
+    let [top, right, ..] = room(card, turn);
+    close(top, right, "Stop: over it as beside it");
     let [_, right, bottom, _] = room(card, last);
     close(right, bottom, "the last stop: under it as beside it");
     press(&mut w, "c-b1-helper-stop-agent2");
     assert_eq!(sent(&w, |r| r["type"] == "stop_agent")["agent"], "agent2");
-    press(&mut w, "activity-stop-c-b1");
+    press(&mut w, "today-stop-c-b1");
     assert_eq!(sent(&w, |r| r["type"] == "abort")["bot"], "b1");
-    assert!(shows(&mut w.rt, "Needs you"), "still on Activity");
+    assert!(shows(&mut w.rt, "Needs you"), "still on Today");
 }
 
 /// The room between `inner` and each edge of `outer`: top, right, bottom, left.
@@ -383,15 +385,15 @@ fn pictures() {
                 helpers_at_work(&mut w, 3);
             }
             if width > 480.0 {
-                press(&mut w, "activity");
-                picture(&mut w, &name("activity"));
+                press(&mut w, "today");
+                picture(&mut w, &name("today"));
                 press(&mut w, "bot-b1");
             }
             asks(&mut w);
             picture(&mut w, &name("asks"));
             if width > 480.0 {
-                press(&mut w, "activity");
-                picture(&mut w, &name("activity-asks"));
+                press(&mut w, "today");
+                picture(&mut w, &name("today-asks"));
             }
         }
     }

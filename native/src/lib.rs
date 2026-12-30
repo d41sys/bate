@@ -76,14 +76,17 @@ pub mod pages;
 #[cfg(feature = "gui")]
 pub mod pane;
 #[cfg(feature = "gui")]
+pub mod panel;
+#[cfg(feature = "gui")]
 pub mod plugins;
 #[cfg(feature = "gui")]
 pub mod pointed;
 #[cfg(feature = "gui")]
 pub mod settings;
 #[cfg(feature = "gui")]
-pub mod settings_devices;
+pub mod settings_about;
 #[cfg(feature = "gui")]
+pub mod settings_devices;
 pub mod settings_general;
 #[cfg(feature = "gui")]
 pub mod settings_helper;
@@ -161,6 +164,8 @@ pub mod newbot;
 pub mod notify;
 #[cfg(feature = "gui")]
 pub mod palette;
+#[cfg(feature = "gui")]
+pub mod palettes;
 #[cfg(feature = "gui")]
 pub mod project_bots;
 #[cfg(feature = "gui")]

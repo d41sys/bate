@@ -11,8 +11,9 @@ use crate::addons::{self, Flow};
 use crate::app::{App, Screen};
 use crate::controls::{self, words};
 use crate::forms::{self, Kind};
+use crate::panel::page;
 use crate::resource::Resource;
-use crate::routines::{disclosure, go_button, page, plain_button};
+use crate::routines::{disclosure, go_button, plain_button};
 use crate::state::{Bot, Project};
 use crate::times;
 use crate::tokens::*;
@@ -887,7 +888,7 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
         );
     }
     search_section(&mut flow, app, cx, k, Which::Bot(bot.id.clone()));
-    page("memory-page", flow.col())
+    page("memory-page", flow.flush().col())
 }
 
 /// The notes of a project, as its own page's body.
@@ -901,7 +902,7 @@ pub fn project_body(app: &App, cx: &Cx, k: &Tokens, project: &Project) -> V {
         "Every bot in this project reads them, and can add to them.",
     );
     search_section(&mut flow, app, cx, k, Which::Project(project.id.clone()));
-    page("memory-page", flow.col())
+    page("memory-page", flow.flush().col())
 }
 
 fn run_search(app: &mut App, default_which: &Which) {
@@ -982,6 +983,7 @@ fn search_section(flow: &mut Flow, app: &App, cx: &Cx, k: &Tokens, default_which
             }
         },
     )
+    .fill(k.bg_soft)
     .w(CONTROL_W_SHORT + SPACE_5);
 
     flow.push(
@@ -991,14 +993,15 @@ fn search_section(flow: &mut Flow, app: &App, cx: &Cx, k: &Tokens, default_which
             .gap(SPACE_3)
             .align(Align::Center)
             .child(
-                col()
-                    .w(0.0)
-                    .grow(1.0)
-                    .child(crate::forms::heading(k, "Search memory"))
-                    .child(addons::small(
+                forms::named(
+                    forms::heading(k, "Search memory"),
+                    vec![addons::small(
                         k,
                         "Full-text search across note titles and contents.",
-                    )),
+                    )],
+                )
+                .w(0.0)
+                .grow(1.0),
             )
             .child(scope_select),
     );
@@ -1012,10 +1015,12 @@ fn search_section(flow: &mut Flow, app: &App, cx: &Cx, k: &Tokens, default_which
         .align(Align::Center)
         .child(
             forms::field(app, k, SEARCH_INPUT, "Search memory", "")
+                .search()
                 .placeholder("Search notes by keyword…")
                 .max_len(200)
                 .on_submit(move |app: &mut App, _| run_search(app, &w_submit))
                 .build(cx)
+                .fill(k.bg_soft)
                 .w(0.0)
                 .grow(1.0),
         )
@@ -1176,11 +1181,9 @@ fn section(
             .gap(SPACE_3)
             .align(Align::Center)
             .child(
-                col()
+                forms::named(forms::heading(k, title), vec![addons::small(k, about)])
                     .w(0.0)
-                    .grow(1.0)
-                    .child(crate::forms::heading(k, title))
-                    .child(addons::small(k, about)),
+                    .grow(1.0),
             )
             .child(
                 row()
@@ -1529,12 +1532,7 @@ fn versions(part: &Part, name: &str) -> V {
     let (app, k, id) = (part.app, part.k, &part.id);
     let key = format!("{}{name}", versions_prefix(id));
     let pages = &app.state.pages;
-    let mut inner = col().pad_edges(weft::Edges {
-        top: 0.0,
-        right: 0.0,
-        bottom: SPACE_1,
-        left: SPACE_5,
-    });
+    let mut inner = col();
     inner = if let Some(why) = pages.error(&key) {
         inner.child(addons::error_line(k, why).pad_xy(0.0, SPACE_2))
     } else if let Some(v) = pages.get(&key) {
@@ -1550,44 +1548,43 @@ fn versions(part: &Part, name: &str) -> V {
                 .map(|v| {
                     let day = times::day_time(&app.zone, v.at_ms, app.now);
                     let (w, n, version) = (part.which.clone(), name.to_owned(), v.id.clone());
-                    addons::tile(
-                        k,
-                        format!("{id}-{name}-v-{}", v.id),
-                        addons::tile_line(
-                            addons::what_of(vec![
-                                words(day.clone(), SIZE_UI, LEADING, k.fg),
-                                addons::small(
-                                    k,
-                                    &format!("{}, changed by {}", size(v.bytes), who(&v.by)),
-                                ),
-                            ]),
-                            vec![
-                                forms::action(
-                                    k,
-                                    format!("{id}-{name}-restore-{}", v.id),
-                                    "Restore",
-                                    Kind::Fill,
-                                    true,
-                                    !part.dirty,
+                    // A line of the note's own tile, with its button under the note's.
+                    addons::tile_line(
+                        addons::what_of(vec![
+                            words(day.clone(), SIZE_UI, LEADING, k.fg),
+                            addons::small(
+                                k,
+                                &format!("{}, changed by {}", size(v.bytes), who(&v.by)),
+                            ),
+                        ]),
+                        vec![
+                            forms::action(
+                                k,
+                                format!("{id}-{name}-restore-{}", v.id),
+                                "Restore",
+                                Kind::Fill,
+                                true,
+                                !part.dirty,
+                            )
+                            .label(format!("Restore the version of {name} from {day}"))
+                            .on_press(move |app: &mut App| {
+                                run(
+                                    app,
+                                    &w,
+                                    &n,
+                                    "restore_memory_version",
+                                    w.about(&n, &[("version", &version)]),
+                                    Then::Restore,
                                 )
-                                .label(format!("Restore the version of {name} from {day}"))
-                                .on_press(move |app: &mut App| {
-                                    run(
-                                        app,
-                                        &w,
-                                        &n,
-                                        "restore_memory_version",
-                                        w.about(&n, &[("version", &version)]),
-                                        Then::Restore,
-                                    )
-                                }),
-                            ],
-                        ),
-                        Vec::new(),
+                            }),
+                        ],
                     )
+                    .key(format!("{id}-{name}-v-{}", v.id))
+                    .min_h(ROW_H_L)
                 })
                 .collect();
             inner
+                .gap(SPACE_2)
                 .child(addons::inline(k, "Earlier versions"))
                 .child(addons::rows(tiles).label(format!("Earlier versions of {name}")))
         }

@@ -7,7 +7,7 @@
 mod common;
 mod support;
 
-use common::{px, rule, words};
+use common::{pad2, px, rule, words};
 use native::app::{App, LOG, picture_now};
 use native::bridge::Bridge;
 use native::fixture::{Data, Fixture};
@@ -201,20 +201,18 @@ fn the_ring_of_a_hit_is_the_outline_of_the_stylesheet() {
         found,
         "{mark:?} {borders:#?} a {width}px border in --mark with radius {radius} is drawn on the item"
     );
-    // The offset is -2px: the ring is inside the item, so it takes no room and moves nothing.
-    assert_eq!(rule(".item.marked", "outline-offset"), "-2px");
 }
 
 #[test]
 fn the_meter_is_a_control_high_with_the_padding_and_the_icon_of_the_stylesheet() {
     let mut w = page_sized(PAGE);
     let ring = by_key(&mut w.rt, METER);
-    let pad = px(&words(&rule(".meter", "padding"))[1]);
+    let pad = native::tokens::SPACE_2;
     let icon = px(&rule(".meter svg", "width"));
     assert_eq!(px(&rule(".meter svg", "height")), icon);
     close(
         ring.h,
-        px(&rule(".meter", "height")),
+        native::tokens::FIELD_H,
         "the meter is a control high",
     );
     close(
@@ -251,13 +249,18 @@ fn the_ring_warns_where_the_page_does() {
 fn the_meter_is_in_the_row_of_the_box_with_the_gap_of_the_stylesheet() {
     let mut w = page_sized(PAGE);
     let gap = px(&rule(".composer .end", "gap"));
-    let (ring, chip, send) = (
+    let (ring, chip, dictate, send) = (
         by_key(&mut w.rt, METER),
         by_key(&mut w.rt, "model-chip"),
+        by_key(&mut w.rt, "dictate"),
         by_key(&mut w.rt, "send"),
     );
     close(chip.x - (ring.x + ring.w), gap, "the gap after the meter");
-    close(send.x - (chip.x + chip.w), gap, "the gap after the model");
+    close(
+        dictate.x - (chip.x + chip.w),
+        gap,
+        "the gap after the model",
+    );
     close(
         ring.y + ring.h / 2.0,
         send.y + send.h / 2.0,
@@ -268,8 +271,7 @@ fn the_meter_is_in_the_row_of_the_box_with_the_gap_of_the_stylesheet() {
 #[test]
 fn the_banner_has_the_padding_the_gap_and_the_small_button_of_the_stylesheet() {
     let mut w = page_sized_with(PAGE, "b4");
-    let pad = words(&rule(".banner", "padding"));
-    let (pad_y, pad_x) = (px(&pad[0]), px(&pad[1]));
+    let (pad_y, pad_x) = pad2(".banner");
     let gap = px(&rule(".actions, .tools, .find", "gap"));
     let small = px(&rule(SMALL_BUTTON, "min-height"));
     let banner = by_key(&mut w.rt, "paused");

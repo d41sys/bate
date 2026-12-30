@@ -6,7 +6,7 @@
 //! summary that opens), and the one sheet's state (`sheet`).
 
 use crate::app::App;
-use crate::controls::{Tip, mono, words};
+use crate::controls::{self, Tip, mono, words};
 use crate::forms;
 use crate::icons::Glyph;
 use crate::pages;
@@ -205,8 +205,8 @@ pub mod made_by {
     pub const FOLDER: &str = "A folder you chose on this Mac. Bate cannot tell who made it.";
     pub const FOUND: &str = "A skill folder found on this Mac. Bate cannot tell who made it.";
     pub const TYPED: &str = "You, here. Bate cannot tell who runs the server or the program.";
-    pub const CONNECTOR_LIST: &str = "Bate's list of connectors, a file in Bate's own repository on GitHub (d41sys/bate). An entry is a pointer, not a recommendation: Bate has not checked the server or the program it names.";
-    pub const SKILL_LIST: &str = "Bate's list of skills, a file in Bate's own repository on GitHub (d41sys/bate). Each entry pins the exact archive by its hash, but is not a recommendation: Bate has not checked what the skill says.";
+    pub const CONNECTOR_LIST: &str = "Bate's list of connectors, which comes with Bate. An entry is a pointer, not a recommendation: Bate has not checked the server or the program it names.";
+    pub const SKILL_LIST: &str = "Bate's list of skills, which comes with Bate. Each entry pins the exact archive by its hash, but is not a recommendation: Bate has not checked what the skill says.";
 
     pub fn copy(bot: &str) -> String {
         format!("{bot}'s copy. Bate cannot tell who made it.")
@@ -343,6 +343,14 @@ impl Flow {
         self.blocks.is_empty()
     }
 
+    /// The first block starts at the top: what is over it leaves the room.
+    pub fn flush(mut self) -> Flow {
+        if let Some(first) = self.blocks.first_mut() {
+            first.0 = 0.0;
+        }
+        self
+    }
+
     pub fn col(self) -> V {
         let mut out = col();
         let mut before = 0.0_f32;
@@ -383,13 +391,13 @@ pub fn rows(items: Vec<V>) -> V {
 }
 
 /// `.rows li`: a tile of its own. `line` is its first line (what it is, its buttons); what
-/// follows (a summary that opens, a note) is each on a line of its own `--space-3` under.
+/// follows (a summary that opens, a note) is each on a line of its own `PART_GAP` under.
 pub fn tile(k: &Tokens, key: String, line: V, more: Vec<V>) -> V {
     col()
         .key(key)
         .min_h(ROW_H_L)
-        .pad_xy(SPACE_4, SPACE_3)
-        .gap(SPACE_3)
+        .pad(SPACE_4)
+        .gap(PART_GAP)
         .radius(RADIUS_L)
         .fill(k.bg_card)
         .justify(weft::Justify::Center)
@@ -397,23 +405,26 @@ pub fn tile(k: &Tokens, key: String, line: V, more: Vec<V>) -> V {
         .children(more)
 }
 
-/// `.rows li > .what` and `.rows li > .actions`: a line of a tile.
+/// `.rows li > .what` and `.rows li > .actions`: a line of a tile. The buttons are in the tile's
+/// corner, as far from its top as from its side however many lines the words have; words lower
+/// than the buttons are centred beside them.
 pub fn tile_line(what: V, actions: Vec<V>) -> V {
-    let mut line = wrap_row()
-        .gap(SPACE_3)
-        .line_gap(SPACE_2)
+    if actions.is_empty() {
+        return wrap_row().align(Align::Center).child(what);
+    }
+    let what = row()
+        .w(0.0)
+        .grow(1.0)
+        .min_w(NAME_MIN_W)
         .align(Align::Center)
         .child(what);
-    if !actions.is_empty() {
-        line = line.child(
-            row()
-                .gap(SPACE_2)
-                .align(Align::Center)
-                .shrink(0.0)
-                .children(actions),
-        );
-    }
-    line
+    let actions = row().gap(SPACE_2).align(Align::Center).children(actions);
+    wrap_row()
+        .gap(SPACE_3)
+        .line_gap(SPACE_2)
+        .align(Align::Stretch)
+        .child(what)
+        .child(col().shrink(0.0).child(actions))
 }
 
 /// `.what`: a name in bold and a small line for each fact.
@@ -438,9 +449,13 @@ pub fn what_with_icon(k: &Tokens, icon: V, name: &str, lines: Vec<V>) -> V {
         .child(what(k, name, lines))
 }
 
-/// `.what` of lines that are all given.
-pub fn what_of(lines: Vec<V>) -> V {
-    col().w(0.0).grow(1.0).min_w(NAME_MIN_W).children(lines)
+/// `.what` of lines that are all given: the name first, the others together under it.
+pub fn what_of(mut lines: Vec<V>) -> V {
+    let under = lines.split_off(1);
+    forms::named(lines.remove(0), under)
+        .w(0.0)
+        .grow(1.0)
+        .min_w(NAME_MIN_W)
 }
 
 /// `label:has(> input[role=switch])` with words of its own: a switch that takes effect at once
@@ -540,12 +555,13 @@ pub fn small_error(k: &Tokens, s: &str) -> V {
 
 /// `<small><code>…</code></small>`: an address or a program in the mono font on the tile's fill.
 pub fn small_code(k: &Tokens, s: &str) -> V {
-    row().child(
+    // Its fill is a little lower than the line, so that it touches no line above or under it.
+    row().min_h(LEADING_SMALL).align(Align::Center).child(
         row()
             .pad_xy(SPACE_1, 0.0)
             .radius(RADIUS_S)
             .fill(k.bg_soft_2)
-            .child(mono(s, SIZE_SMALL, LEADING_SMALL, k.fg).selectable()),
+            .child(mono(s, SIZE_SMALL, LEADING_SMALL - SPACE_0, k.fg).selectable()),
     )
 }
 
@@ -572,9 +588,11 @@ pub fn summary_text(k: &Tokens, s: &str) -> V {
 pub fn facts(lines: Vec<V>) -> V {
     col()
         .pad_edges(weft::Edges {
-            top: SPACE_1,
+            top: SPACE_2,
             ..Default::default()
         })
+        // So that the fills of two lines with code in them do not touch.
+        .gap(SPACE_0)
         .children(lines)
 }
 
@@ -592,17 +610,21 @@ pub fn inline_error(k: &Tokens, s: &str) -> V {
 /// least a control high.
 pub fn inner_line(parts: Vec<V>) -> V {
     wrap_row()
-        .min_h(CONTROL_H)
-        .pad_xy(0.0, SPACE_1)
+        .min_h(LEADING)
         .gap(SPACE_3)
-        .line_gap(SPACE_3)
+        .line_gap(SPACE_2)
         .align(Align::Center)
         .children(parts)
 }
 
-/// `.rows` inside a tile (under a summary that is open): `--space-2` over and under it.
+/// `.rows` inside a tile (under a summary that is open): `--space-2` over it; the tile's own room
+/// is all there is under.
 pub fn inner_rows(items: Vec<V>) -> V {
-    rows(items).pad_xy(0.0, SPACE_2)
+    // The room is between the rows alone: under the last one is the card's own.
+    rows(items).gap(PART_GAP).pad_edges(weft::Edges {
+        top: SPACE_2,
+        ..weft::Edges::default()
+    })
 }
 
 /// `main > section` under the page's header: the page's own padding is `0 --space-5 --space-5`, so
@@ -633,11 +655,17 @@ pub fn find(cx: &Cx, app: &App, k: &Tokens, key: &str, label: &str, placeholder:
         .child(
             forms::field(app, k, key, label, "")
                 .placeholder(placeholder)
+                .search()
                 .build(cx)
+                // On a sheet and on the window's ground alike.
+                .fill(k.bg_soft)
                 .w(0.0)
                 .grow(1.0),
         )
 }
+
+/// The key of the choice of pages: a page's is `{PAGES}:{index}`.
+pub const PAGES: &str = "addons-pages";
 
 pub fn screen(app: &App, cx: &Cx, k: &Tokens) -> V {
     let tab = app.addons.tab;
@@ -654,10 +682,15 @@ pub fn screen(app: &App, cx: &Cx, k: &Tokens) -> V {
             app,
             cx,
             k,
-            pages::title(k, "Add-ons", None),
-            Some(pages::line(k, "What your bots can use.")),
+            pages::page_title(k, "Add-ons"),
+            pages::line(k, "What your bots can use."),
             Vec::new(),
-            pages::tabs(app, cx, k),
+            Some(controls::segments(
+                k,
+                weft_kit::Segmented::new(PAGES, "Pages of Add-ons", Tab::ALL.map(Tab::name))
+                    .selected(Tab::ALL.iter().position(|&t| t == tab))
+                    .on_select(|app: &mut App, _, at| show(app, Tab::ALL[at])),
+            )),
         ))
         .child(page_body("addons-page-body", THREAD_W, body))
         .children(sheet::view(app, cx, k))

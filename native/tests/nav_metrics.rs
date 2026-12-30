@@ -68,17 +68,13 @@ fn the_list_and_its_lines_have_the_padding_the_stylesheet_says() {
     // weft's list: the group's name on the list's padding, the lines right under it, each a row
     // of the list high.
     let heading = by_text_under(&mut w.rt, palette::LIST, "Commands");
-    close(
-        heading.y,
-        list.y + side / 2.0,
-        "the group's name is at the top",
-    );
+    close(heading.y, list.y + side, "the group's name is at the top");
     close(line.y, heading.y + heading.h, "the first line is under it");
     close(line.h, ROW, "a plain line");
 }
 
 /// How high weft draws a row of its command list.
-const ROW: f32 = 28.0;
+const ROW: f32 = native::tokens::ROW_H;
 
 #[test]
 fn a_lines_keys_end_it_on_its_middle() {
@@ -131,22 +127,20 @@ fn native_face(w: &mut World, key: &str) -> Bounds {
     bounds_of(face)
 }
 
-/// As the kit's lists are: the heading of a group of bots stands over their names, not over
-/// their faces.
+/// The heading of a group of bots stands over the faces, where every line of the list starts.
 #[test]
-fn a_groups_name_starts_where_its_lines_words_start() {
+fn a_groups_name_starts_where_its_lines_start() {
     let mut w = palette_open();
     w.rt.type_text("Quill");
     native::window::rest(&mut w.rt);
     let heading = by_text_under(&mut w.rt, palette::LIST, "Bots");
-    let name = by_text_under(&mut w.rt, "palette-0", "Quill");
-    // A heading is padded: where the first letter of each is drawn.
+    let face = native_face(&mut w, "palette-0");
+    // A heading is padded: where its first letter is drawn.
     let heading_x = drawn_at(&mut w, heading);
-    let name_x = drawn_at(&mut w, name);
     close(
         heading_x,
-        name_x,
-        "the heading and the names are one column",
+        face.x,
+        "the heading and the faces are one column",
     );
 }
 

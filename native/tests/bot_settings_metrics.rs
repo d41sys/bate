@@ -10,7 +10,7 @@ mod common;
 mod support;
 
 use bot_settings_world::*;
-use common::{px, rule, words};
+use common::{pad2, px, rule, words};
 use support::*;
 
 /// A group's rows are on a card with no line: its padding, at the sides and at the top.
@@ -44,13 +44,9 @@ fn a_group_has_its_margin_above_it_and_its_heading_is_the_h2_of_the_stylesheet()
         by_key(&mut w.rt, "group-bot"),
     );
     close(b.y - (a.y + a.h), above, "the margin above a group");
-    // The first group is below the header by the same margin (`main` has no other padding above).
+    // The first is at the page's top: the line over the page has the room between them.
     let scroller = by_key(&mut w.rt, "bot-settings");
-    close(
-        a.y - scroller.y,
-        above,
-        "the first group's margin below the header",
-    );
+    close(a.y, scroller.y, "the first group");
     // The heading is the first line of its group, and the first row is under it.
     let title = by_text_under(&mut w.rt, "group-tokens", "Tokens");
     let group = by_key(&mut w.rt, "group-tokens");
@@ -69,13 +65,12 @@ fn a_group_has_its_margin_above_it_and_its_heading_is_the_h2_of_the_stylesheet()
 #[test]
 fn a_setting_has_the_height_the_padding_and_the_lines_of_the_stylesheet() {
     let mut w = maple();
-    let min = px(&rule(".setting", "min-height"));
     let pad = px(&words(&rule(".setting", "padding"))[0]);
     let (body, leading) = body_font();
-    // Rows with no hint are as tall as the minimum, or as their control with the padding: these
-    // have a select, which is `--control-h` high (`.setting` has `box-sizing: border-box`).
-    // Bate's fields are the kit's height, two px over the stylesheet's.
-    let tall = min.max(native::tokens::FIELD_H + 2.0 * pad);
+    // Rows with no hint are as tall as their control with `--space-2` above and below, which with
+    // the card's own is the room at the card's side.
+    let around = 2.0 * native::tokens::SPACE_2;
+    let tall = native::tokens::FIELD_H + around;
     let (read, change, run) = (
         by_text(&mut w.rt, "Read files"),
         by_text(&mut w.rt, "Change files"),
@@ -99,7 +94,7 @@ fn a_setting_has_the_height_the_padding_and_the_lines_of_the_stylesheet() {
         heading.y + heading.h + native::tokens::SPACE_2 + CARD_TOP,
         "the first row begins under the heading",
     );
-    // A hint is the small line under the title, with nothing between.
+    // A hint is the small line under the title, a little apart from it.
     let title = by_text(&mut w.rt, "Used today");
     let hint = by_text(
         &mut w.rt,
@@ -107,7 +102,7 @@ fn a_setting_has_the_height_the_padding_and_the_lines_of_the_stylesheet() {
     );
     close(
         hint.y,
-        title.y + title.h,
+        title.y + title.h + native::tokens::NAME_GAP,
         "the hint is right under the title",
     );
     check_text(
@@ -122,7 +117,7 @@ fn a_setting_has_the_height_the_padding_and_the_lines_of_the_stylesheet() {
     let next = by_text(&mut w.rt, "Used this month");
     close(
         next.y - title.y,
-        pad + title.h + hint.h + pad,
+        pad + title.h + native::tokens::NAME_GAP + hint.h + pad,
         "a row that is taller than the minimum",
     );
     // The control is at the row's end, and a number box is `.short` wide.
@@ -190,11 +185,7 @@ fn a_select_is_a_box_of_the_controls_width_and_height_at_the_end_of_its_row() {
         "width",
     ));
     let group = by_key(&mut w.rt, "group-check");
-    for (name, shown) in [
-        ("check", "Bot Quill"),
-        ("perm-connector", "Read-only tools without asking"),
-        ("limit-stops", "Unattended work"),
-    ] {
+    for (name, shown) in [("fallback", "None"), ("perm-read", "Always")] {
         let key = k("b1", name);
         let select = by_key(&mut w.rt, &key);
         let column = by_key(
@@ -309,7 +300,7 @@ fn the_icon_picker_is_a_wrapping_row_of_square_cells_with_the_stylesheets_gap() 
         left = left.min(cell.x);
         right = right.max(cell.x + cell.w);
     }
-    assert_eq!(lines.len(), 2, "26 cells wrap in two lines");
+    assert_eq!(lines.len(), 3, "26 cells wrap in three lines");
     assert!(right <= picker.x + picker.w + 0.01 && left >= picker.x - 0.01);
     let ys: Vec<f32> = lines.iter().map(|y| *y as f32 / 100.0).collect();
     close(ys[1] - ys[0], side + gap, "the line gap is the gap");
@@ -338,7 +329,7 @@ fn a_switch_is_as_big_as_the_stylesheets_and_ends_its_row() {
         group.x + group.w - CARD_SIDE,
         "a switch is at the end of its row",
     );
-    // Its row is as tall as the minimum when it has no hint.
+    // Its row is as tall as its name, which is taller than the switch, with the room of a row.
     let hosts = by_text(
         &mut w.rt,
         "Commands reach only these hosts (otherwise any host)",
@@ -346,7 +337,7 @@ fn a_switch_is_as_big_as_the_stylesheets_and_ends_its_row() {
     let disk = by_text(&mut w.rt, "Whole disk (otherwise only the bot's folder)");
     close(
         hosts.y - disk.y,
-        px(&rule(".setting", "min-height")),
+        off.h.max(disk.h) + 2.0 * native::tokens::SPACE_2,
         "a switch row",
     );
 }
@@ -374,7 +365,7 @@ fn the_rows_of_a_list_have_the_minimum_and_the_padding_of_the_stylesheet_without
     let row = by_key(&mut w.rt, &k("b1", "export-check-0"));
     let group = by_key(&mut w.rt, "group-export");
     let min = px(&rule(".rows li", "min-height"));
-    let pad = px(&words(&rule(".rows li", "padding"))[0]);
+    let (pad, _) = pad2(".group-rows .rows li");
     let (_, line) = body_font();
     close(row.h, min.max(line + 2.0 * pad), ".rows li");
     close(
@@ -399,13 +390,13 @@ fn the_page_is_the_thread_wide_column_and_scrolls_under_its_header() {
     let max = px("var(--thread-w)");
     assert!(group.w <= max + 0.01, "the column is at most {max} wide");
     let tree = w.rt.tree();
-    let header = find(&tree, &|n| n["key"] == "header")
+    let tools = find(&tree, &|n| n["key"] == "panel-tools")
         .map(bounds_of)
-        .expect("the header");
+        .expect("the line over the page");
     close(
         scroller.y,
-        header.y + header.h,
-        "nothing is between the header and the page",
+        tools.y + tools.h,
+        "nothing is between that line and the page",
     );
 }
 

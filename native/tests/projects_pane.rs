@@ -456,6 +456,45 @@ fn the_head_of_a_table_stays_at_the_top_of_its_scroller_while_the_rows_pass() {
 }
 
 #[test]
+fn a_table_wider_than_its_pane_is_moved_sideways_and_one_that_fits_is_not() {
+    let mut w = surfaces_page();
+    open_surface(&mut w, TREES);
+    let at = w.rt.scroll_state("surface-table").expect("a scroller");
+    assert!(at.content.w <= at.viewport.w + 0.01, "it fits: {at:?}");
+    assert!(w.rt.focus("pane-grip"));
+    for _ in 0..30 {
+        key(&mut w, "ArrowRight");
+    }
+    let at = w.rt.scroll_state("surface-table").expect("a scroller");
+    assert!(at.content.w > at.viewport.w, "it is wider: {at:?}");
+    w.rt.scroll_by("surface-table", 1000.0, 0.0);
+    native::window::rest(&mut w.rt);
+    let moved = w.rt.scroll_state("surface-table").expect("a scroller");
+    assert!(
+        moved.offset.x > 0.0,
+        "the last column can be reached: {moved:?}"
+    );
+}
+
+#[test]
+fn a_row_of_a_table_is_as_high_as_its_longest_words() {
+    let mut w = surfaces_page();
+    open_surface(&mut w, TREES);
+    let words = by_text_under(
+        &mut w.rt,
+        "surface-table",
+        "Grafted from the old tree by the gate, so it needs more care in a dry spring",
+    );
+    let row = by_key(&mut w.rt, "surface-row-0");
+    let next = by_key(&mut w.rt, "surface-row-1");
+    assert!(
+        words.y >= row.y - 0.01 && words.y + words.h <= row.y + row.h + 0.01,
+        "{words:?} in {row:?}"
+    );
+    assert!(next.y >= row.y + row.h - 0.01, "{next:?} under {row:?}");
+}
+
+#[test]
 fn enter_on_a_row_opens_it_and_space_chooses_it() {
     let mut w = surfaces_page();
     open_surface(&mut w, TREES);
@@ -704,7 +743,7 @@ fn the_scrim_of_an_overlay_pane_closes_it_and_the_window_is_too_narrow_for_it_be
     open_surface(&mut w, TREES);
     assert!(
         has_key(&mut w.rt, "pane-scrim"),
-        "under 852 px the pane floats"
+        "too narrow for both, so the pane floats"
     );
     let pane = by_key(&mut w.rt, "pane");
     assert!(
@@ -749,23 +788,25 @@ fn the_grip_resizes_the_pane_by_the_arrow_keys_and_by_a_drag() {
     let grip = by_key(&mut w.rt, "pane-grip");
     let (x, y) = (grip.x + grip.w / 2.0, grip.y + grip.h / 2.0);
     w.rt.pointer_down(x, y);
-    w.rt.pointer_move(x - 60.0, y);
-    w.rt.pointer_up(x - 60.0, y);
+    w.rt.pointer_move(x - 40.0, y);
+    w.rt.pointer_up(x - 40.0, y);
     native::window::rest(&mut w.rt);
     let dragged = by_key(&mut w.rt, "pane").w;
     assert!(
-        (dragged - narrower - 60.0).abs() < 2.0,
+        (dragged - narrower - 40.0).abs() < 2.0,
         "{narrower} -> {dragged}"
     );
 }
 
 #[test]
-fn the_pane_stays_when_the_screen_changes_and_one_surface_replaces_another() {
+fn the_pane_stays_beside_the_room_and_gives_way_to_the_list_of_surfaces() {
     let mut w = surfaces_page();
     open_surface(&mut w, TREES);
     on(&mut w, Screen::Room);
     assert!(has_key(&mut w.rt, "pane"), "the pane belongs to the window");
+    // The list that is asked for comes out from under it.
     on(&mut w, Screen::Surfaces);
+    assert!(!has_key(&mut w.rt, "pane"));
     open_surface(&mut w, PRUNE);
     assert_eq!(node(&mut w, "pane")["label"], "Surface");
     assert!(has_key(&mut w.rt, "surface-code"));
@@ -881,8 +922,8 @@ fn a_link_to_a_file_in_a_reply_opens_it_in_the_pane() {
 
 #[test]
 fn the_project_crumb_in_a_bots_header_opens_the_projects_room() {
-    // Where the name, the tabs and the list do not fit in one bar.
-    let mut w = page_sized((1000.0, 760.0));
+    // Where the sidebar does not say it.
+    let mut w = page_sized((740.0, 760.0));
     let crumb = node(&mut w, "crumb");
     assert_eq!(crumb["role"], "button");
     assert_eq!(crumb["label"], "Orchard");

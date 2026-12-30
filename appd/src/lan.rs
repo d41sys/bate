@@ -183,6 +183,11 @@ impl Lan {
         self.2.notify(payload);
     }
 
+    /// Whether a paired device takes push notifications.
+    pub fn pushes(&self) -> bool {
+        self.2.any()
+    }
+
     /// Serves if the user left it on and it is not serving: at start, and again when the
     /// Keychain, which held back the certificate's key, has been answered.
     pub fn resume(self: &Arc<Self>) {
@@ -1661,6 +1666,10 @@ mod tests {
         "cancel_chatgpt_sign_in",
         "models_reset_seen",
         "open_helper_settings",
+        // A device takes such a turn back, and sends a prompt itself; it leaves none to start.
+        "continue_later",
+        "get_about_you",
+        "set_about_you",
         "get_quick_ask",
         "set_quick_ask",
         // The Shortcuts folder limit is set in the window on this Mac, never from the network.
@@ -1668,6 +1677,8 @@ mod tests {
         "set_shortcuts_folder",
         "quick_context",
         "quick_shot",
+        "list_windows",
+        "take_picture",
         "get_channels",
         "set_channel",
         "pair_channel",

@@ -19,7 +19,7 @@ use crate::state::{Bot, ExtraFolder};
 use crate::tokens::*;
 use crate::{controls, forms, lists};
 use serde_json::json;
-use weft::{Cx, El, Role, Side, col, el};
+use weft::{Cx, El, Role, Side, col};
 
 type V = El<App>;
 
@@ -87,13 +87,29 @@ pub fn chosen_extra_folder(app: &mut App, path: &std::path::Path) {
     app.forms.set(&key(&id, "extra-folder-path"), &path);
 }
 
+/// The page is shut. The question whether to delete the bot is not kept with what was typed, and
+/// neither are the limits: whether they changed since is not known (`Seen`).
+pub fn shut(app: &mut App) {
+    let Some(id) = app.state.open.as_ref().map(|o| o.bot.clone()) else {
+        return;
+    };
+    app.forms.set_open(&key(&id, "confirm-delete"), false);
+    for name in ["limit-day", "limit-month", "limit-stops", "limit-handover"] {
+        app.forms.forget(&key(&id, name));
+    }
+}
+
 /// The screen is shown: what it needs is asked for (`State::watch`, keys start `bot:`).
 pub fn enter(app: &mut App) -> Vec<String> {
+    // What the bot had when the page was shut stays, so that a text typed then gives way to a change
+    // made elsewhere since.
+    let seen = app.bot_settings.seen.take();
     app.bot_settings = Page::default();
+    app.bot_settings.seen = seen;
     let Some(id) = app.state.open.as_ref().map(|o| o.bot.clone()) else {
         return Vec::new();
     };
-    app.bot_settings.seen = app.bot().map(Seen::of);
+    sync(app);
     let of_bot = |name: &str, command: &'static str, events: &'static [&'static str]| {
         Resource::new(key(&id, name), command, json!({"bot": id}), events)
     };
@@ -213,47 +229,48 @@ pub fn screen(app: &App, ui: &Cx, k: &Tokens, bot: &Bot) -> V {
     let mut groups = vec![
         look::pause(cx),
         led("bot", look::the_bot(cx)),
-        look::check(cx),
+        // What it may do is what a person comes back to change, so it is not under the rest.
+        led("may", perms::may(cx)),
     ];
-    groups.extend(look::fallback(cx));
-    groups.push(led("tokens", usage::tokens(cx)));
-    groups.push(led("may", perms::may(cx)));
     groups.extend(perms::always(cx));
     groups.extend(perms::in_conversation(cx));
     groups.extend(perms::blocked(cx));
     groups.extend(perms::history(cx));
+    groups.push(look::check(cx));
+    groups.extend(look::fallback(cx));
+    groups.push(led("tokens", usage::tokens(cx)));
     groups.push(led("secrets", perms::secrets(cx)));
     groups.push(led("files", access::files_and_network(cx)));
     groups.extend(access::browser(cx));
     groups.extend(engine::engine(cx).map(|group| led("engine", group)));
     groups.push(led("export", export::export(cx)));
     groups.push(led("delete", export::delete(cx)));
-    // `.group` has a margin above it, the first too: the page's own padding is part of it.
-    forms::page(
-        PAGE,
-        THREAD_W,
-        col()
-            .child(el().h(SPACE_5 - SPACE_2).shrink(0.0))
-            .child(forms::stack(groups))
-            .child(el().h(SPACE_5 - SPACE_2).shrink(0.0)),
-    )
-    .on_scroll(|app: &mut App, at| {
+    let page = crate::panel::page(PAGE, forms::stack(groups)).on_scroll(|app: &mut App, at| {
         let y = at.offset.y;
         app.bot_settings.part = match app.bot_settings.part {
             Some((part, None)) => Some((part, Some(y))),
             Some((_, Some(got))) if (got - y).abs() > 4.0 => None,
             kept => kept,
         };
-    })
+    });
+    col()
+        .grow(1.0)
+        .h(0.0)
+        .child(crate::panel::tools(
+            k,
+            "What it is, and what it may do",
+            vec![parts_chip(k)],
+        ))
+        .child(page)
 }
 
 const PAGE: &str = "bot-settings";
 
-/// The page is long: its main groups, each a choice of the header's list.
+/// The page is long: its main groups, each a choice of the list at its top.
 const PARTS: [(&str, &str); 8] = [
     ("bot", "The bot"),
-    ("tokens", "Tokens"),
     ("may", "What it may do"),
+    ("tokens", "Tokens"),
     ("secrets", "Secrets"),
     ("files", "Files"),
     ("engine", "Engine"),
@@ -263,9 +280,8 @@ const PARTS: [(&str, &str); 8] = [
 
 const PARTS_CHIP: &str = "bot-settings-parts";
 
-/// The chip at the end of the header, where a chat has its conversations: pressed, the list of
-/// the page's parts.
-pub fn parts_chip(k: &Tokens) -> V {
+/// The chip over the page, at its end: pressed, the list of the page's parts.
+fn parts_chip(k: &Tokens) -> V {
     let label = "Go to a part of the settings".to_owned();
     lists::chip(k, PARTS_CHIP, label, "Go to", CONTROL_H_SMALL, true)
         .on_press(|app: &mut App| app.toggle(Popover::Parts))
