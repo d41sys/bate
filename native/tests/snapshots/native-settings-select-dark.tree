@@ -181,8 +181,8 @@ generic @0,0,1000,700
              generic @732,139,220,32
               generic @732,139,220,32
                combobox #settings-look @732,139,220,32 lb="Same as macOS" tab
-                generic #settings-look:body @745,139,172,32
-                 text @745,147,172,16 t="Same as macOS"
+                generic #settings-look:body @744,139,173,32
+                 text @744,147,173,16 t="Same as macOS"
                 generic #settings-look:chevron @921,141,28,28
                  image @928,148,14,14 deco
   generic @264,692,728,8

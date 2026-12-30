@@ -35,7 +35,7 @@ fn plums(size: (f32, f32)) -> World {
     settle(&mut w.rt, |a| {
         a.state.loaded && native::later::listed(a).len() == 2 && a.state.idle()
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     w
 }
 
@@ -52,7 +52,7 @@ fn fresh(size: (f32, f32)) -> World {
     settle(&mut w.rt, |a| {
         a.state.loaded && a.state.idle() && native::starters::fresh(a)
     });
-    w.rt.finish_rows();
+    native::window::rest(&mut w.rt);
     w
 }
 

@@ -182,7 +182,7 @@ generic @0,0,900,700
       generic #surface-tools @616,56,264,114
        button #surface-act-water @616,60,60.72,32 lb="Water" tab
         text @628,68,36.72,16 t="Water"
-       generic @616,100,279.75,32
+       generic @616,100,318.72,32
         generic #pane:input:note:box @616,100,220,32
          textbox #pane:input:note @626,101,200,30 lb="Add a note" v="" ph="Add a note" tab sc=0,0,0,0 end
         button #surface-act-note @844,100,90.72,32 lb="Add a note" tab

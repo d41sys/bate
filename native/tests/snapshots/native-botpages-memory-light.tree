@@ -256,8 +256,8 @@ generic @0,0,900,760
          heading @288,657,432,18 t="Search memory"
          text @288,675,432,16 t="Full-text search across note titles and contents."
         combobox #memory:search:scope @732,658,136,32 lb="This bot" tab
-         generic #memory:search:scope:body @745,658,88,32
-          text @745,666,88,16 t="This bot"
+         generic #memory:search:scope:body @744,658,89,32
+          text @744,666,89,16 t="This bot"
          generic #memory:search:scope:chevron @837,660,28,28
           image @844,667,14,14 deco
        generic @288,691,580,8

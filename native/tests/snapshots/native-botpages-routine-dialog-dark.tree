@@ -327,7 +327,7 @@ generic @0,0,900,760
       generic @115,381.5,670,40
        checkbox #routines-scheduled @115,381.5,92.68,16 lb="A schedule" ck tab
         generic @115,381.5,16,16
-         image #routines-scheduled:mark @117,383.5,12,12 deco
+         image #routines-scheduled:mark @117,383.5,12,12 deco trim_end=1 trim_start=0
         text @139,381.5,68.68,16 t="A schedule"
        checkbox #routines-after @223.68,381.5,130.72,16 lb="After another bot" ck=false tab
         generic @223.68,381.5,16,16

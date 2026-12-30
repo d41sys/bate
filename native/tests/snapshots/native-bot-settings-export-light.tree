@@ -293,8 +293,8 @@ generic @0,0,900,760
             generic @624,-1979,228,32
              generic @624,-1963,0,0
              combobox #bot:b1:check @632,-1979,220,32 lb="Bot Quill" tab
-              generic #bot:b1:check:body @645,-1979,172,32
-               text @645,-1971,172,16 t="Bot Quill"
+              generic #bot:b1:check:body @644,-1979,173,32
+               text @644,-1971,173,16 t="Bot Quill"
               generic #bot:b1:check:chevron @821,-1977,28,28
                image @828,-1970,14,14 deco
         generic #group-fallback @288,-1878,580,100
@@ -308,8 +308,8 @@ generic @0,0,900,760
             generic @624,-1831,228,32
              generic @624,-1815,0,0
              combobox #bot:b1:fallback @632,-1831,220,32 lb="None" tab
-              generic #bot:b1:fallback:body @645,-1831,172,32
-               text @645,-1823,172,16 t="None"
+              generic #bot:b1:fallback:body @644,-1831,173,32
+               text @644,-1823,173,16 t="None"
               generic #bot:b1:fallback:chevron @821,-1829,28,28
                image @828,-1822,14,14 deco
         generic #group-tokens @288,-1754,580,422
@@ -352,8 +352,8 @@ generic @0,0,900,760
              text @304,-1514,312,48 t="Unattended work is routines and messages from other bots and from channels. A turn that reaches the limit ends with the reason; a routine is skipped."
             generic @632,-1515,220,32
              combobox #bot:b1:limit-stops @632,-1515,220,32 lb="Unattended work" tab
-              generic #bot:b1:limit-stops:body @645,-1515,172,32
-               text @645,-1507,172,16 t="Unattended work"
+              generic #bot:b1:limit-stops:body @644,-1515,173,32
+               text @644,-1507,173,16 t="Unattended work"
               generic #bot:b1:limit-stops:chevron @821,-1513,28,28
                image @828,-1506,14,14 deco
           generic @304,-1462,548,74
@@ -377,8 +377,8 @@ generic @0,0,900,760
             generic @624,-1270,228,32
              generic @624,-1254,0,0
              combobox #bot:b1:perm-read @632,-1270,220,32 lb="Always" tab
-              generic #bot:b1:perm-read:body @645,-1270,172,32
-               text @645,-1262,172,16 t="Always"
+              generic #bot:b1:perm-read:body @644,-1270,173,32
+               text @644,-1262,173,16 t="Always"
               generic #bot:b1:perm-read:chevron @821,-1268,28,28
                image @828,-1261,14,14 deco
           generic @304,-1234,548,40
@@ -388,8 +388,8 @@ generic @0,0,900,760
             generic @624,-1230,228,32
              generic @624,-1214,0,0
              combobox #bot:b1:perm-write @632,-1230,220,32 lb="Ask me" tab
-              generic #bot:b1:perm-write:body @645,-1230,172,32
-               text @645,-1222,172,16 t="Ask me"
+              generic #bot:b1:perm-write:body @644,-1230,173,32
+               text @644,-1222,173,16 t="Ask me"
               generic #bot:b1:perm-write:chevron @821,-1228,28,28
                image @828,-1221,14,14 deco
           generic @304,-1194,548,40
@@ -399,18 +399,18 @@ generic @0,0,900,760
             generic @624,-1190,228,32
              generic @624,-1174,0,0
              combobox #bot:b1:perm-run @632,-1190,220,32 lb="Ask me" tab
-              generic #bot:b1:perm-run:body @645,-1190,172,32
-               text @645,-1182,172,16 t="Ask me"
+              generic #bot:b1:perm-run:body @644,-1190,173,32
+               text @644,-1182,173,16 t="Ask me"
               generic #bot:b1:perm-run:chevron @821,-1188,28,28
                image @828,-1181,14,14 deco
           generic @304,-1154,548,74
            generic @304,-1150,548,66
-            generic @304,-1150,289.21,66
-             text @304,-1150,289.21,18 t="Use connectors"
-             text @304,-1132,289.21,48 t="A tool its connector marks read-only runs without a question once you have confirmed it under Add-ons. Every other tool asks."
-            generic @609.21,-1133,242.79,32
-             generic @609.21,-1117,0,0
-             combobox #bot:b1:perm-connector @617.21,-1133,234.79,32 lb="Read-only tools without asking" tab
+            generic @304,-1150,290.21,66
+             text @304,-1150,290.21,18 t="Use connectors"
+             text @304,-1132,290.21,48 t="A tool its connector marks read-only runs without a question once you have confirmed it under Add-ons. Every other tool asks."
+            generic @610.21,-1133,241.79,32
+             generic @610.21,-1117,0,0
+             combobox #bot:b1:perm-connector @618.21,-1133,233.79,32 lb="Read-only tools without asking" tab
               generic #bot:b1:perm-connector:body @630.21,-1133,186.79,32
                text @630.21,-1125,186.79,16 t="Read-only tools without asking"
               generic #bot:b1:perm-connector:chevron @821,-1131,28,28
@@ -422,8 +422,8 @@ generic @0,0,900,760
             generic @624,-1076,228,32
              generic @624,-1060,0,0
              combobox #bot:b1:perm-desktop @632,-1076,220,32 lb="Never" tab
-              generic #bot:b1:perm-desktop:body @645,-1076,172,32
-               text @645,-1068,172,16 t="Never"
+              generic #bot:b1:perm-desktop:body @644,-1076,173,32
+               text @644,-1068,173,16 t="Never"
               generic #bot:b1:perm-desktop:chevron @821,-1074,28,28
                image @828,-1067,14,14 deco
           generic @304,-1040,548,44
@@ -433,8 +433,8 @@ generic @0,0,900,760
             generic @624,-1034,228,32
              generic @624,-1018,0,0
              combobox #bot:b1:perm-apple_read @632,-1034,220,32 lb="Ask me" tab
-              generic #bot:b1:perm-apple_read:body @645,-1034,172,32
-               text @645,-1026,172,16 t="Ask me"
+              generic #bot:b1:perm-apple_read:body @644,-1034,173,32
+               text @644,-1026,173,16 t="Ask me"
               generic #bot:b1:perm-apple_read:chevron @821,-1032,28,28
                image @828,-1025,14,14 deco
           generic @304,-996,548,44
@@ -444,8 +444,8 @@ generic @0,0,900,760
             generic @624,-990,228,32
              generic @624,-974,0,0
              combobox #bot:b1:perm-apple_change @632,-990,220,32 lb="Ask me" tab
-              generic #bot:b1:perm-apple_change:body @645,-990,172,32
-               text @645,-982,172,16 t="Ask me"
+              generic #bot:b1:perm-apple_change:body @644,-990,173,32
+               text @644,-982,173,16 t="Ask me"
               generic #bot:b1:perm-apple_change:chevron @821,-988,28,28
                image @828,-981,14,14 deco
         generic #group-always @288,-920,580,126
@@ -574,8 +574,8 @@ generic @0,0,900,760
             generic @624,-2,228,32
              generic @624,14,0,0
              combobox #bot:b1:engine @632,-2,220,32 lb="Bate's own engine" tab
-              generic #bot:b1:engine:body @645,-2,172,32
-               text @645,6,172,16 t="Bate's own engine"
+              generic #bot:b1:engine:body @644,-2,173,32
+               text @644,6,173,16 t="Bate's own engine"
               generic #bot:b1:engine:chevron @821,0,28,28
                image @828,7,14,14 deco
           generic @304,34,548,42
@@ -615,8 +615,8 @@ generic @0,0,900,760
             generic @624,255,228,32
              generic @624,271,0,0
              combobox #bot:b1:fast-model @632,255,220,32 lb="None" tab
-              generic #bot:b1:fast-model:body @645,255,172,32
-               text @645,263,172,16 t="None"
+              generic #bot:b1:fast-model:body @644,255,173,32
+               text @644,263,173,16 t="None"
               generic #bot:b1:fast-model:chevron @821,257,28,28
                image @828,264,14,14 deco
           generic @304,300,548,42

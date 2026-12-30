@@ -225,8 +225,8 @@ generic @0,0,1000,760
         generic @288,667,680,32
          heading @288,674,532,18 t="Recipes"
          combobox #addons:plugins:recipe-bot @832,667,136,32 lb="Maple" tab
-          generic #addons:plugins:recipe-bot:body @845,667,88,32
-           text @845,675,88,16 t="Maple"
+          generic #addons:plugins:recipe-bot:body @844,667,89,32
+           text @844,675,89,16 t="Maple"
           generic #addons:plugins:recipe-bot:chevron @937,669,28,28
            image @944,676,14,14 deco
         generic @288,699,680,8

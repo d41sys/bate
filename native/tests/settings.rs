@@ -792,15 +792,23 @@ fn the_devices_are_looked_for_again_only_while_settings_is_shown() {
 }
 
 #[test]
-fn the_ticker_asks_through_the_proxy_while_settings_is_shown() {
+fn the_devices_are_looked_for_by_the_clock_only_while_settings_is_shown() {
     let mut w = world();
-    w.rt.update(|app, _| app.settings.poll_every(std::time::Duration::from_millis(5)));
+    w.rt.update(|app, _| app.settings.poll_every(settings::POLL));
     open_polling(&mut w);
-    // The wait is for what the ticker makes happen, never for a time.
-    settle(&mut w.rt, |_| {
-        requests_of(&w.service, "lan_status").len() >= 3
-    });
+    let asked = |w: &World| requests_of(&w.service, "lan_status").len();
+    for _ in 0..2 {
+        let before = asked(&w);
+        w.rt.advance(settings::POLL.as_secs_f32());
+        settle(&mut w.rt, |a| a.state.idle());
+        assert_eq!(asked(&w), before + 1);
+    }
     press(&mut w, "activity");
+    idle(&mut w);
+    let before = asked(&w);
+    w.rt.advance(3.0 * settings::POLL.as_secs_f32());
+    idle(&mut w);
+    assert_eq!(asked(&w), before, "nothing is asked elsewhere");
 }
 
 // ---- Bate Helper ----

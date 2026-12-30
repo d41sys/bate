@@ -364,8 +364,8 @@ generic @0,0,1000,760
       generic @165,211.5,670,54
        text @165,211.5,670,18 t="Reached"
        combobox #addons:sheet:type @165,233.5,670,32 lb="by running a program" tab
-        generic #addons:sheet:type:body @178,233.5,622,32
-         text @178,241.5,622,16 t="by running a program"
+        generic #addons:sheet:type:body @177,233.5,623,32
+         text @177,241.5,623,16 t="by running a program"
         generic #addons:sheet:type:chevron @804,235.5,28,28
          image @811,242.5,14,14 deco
       generic @165,265.5,670,12

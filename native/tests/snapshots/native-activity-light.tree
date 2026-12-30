@@ -132,7 +132,7 @@ generic @0,0,900,720
         radiogroup #activity-tab @716.6,33,151.4,32 lb="Activity view"
          radio #activity-tab:0 @720.6,37,71.2,24 lb="Live" ck tab
           generic #activity-tab:pill:0 @720.6,37,71.2,24
-          text @744.24,41.5,23.93,15 t="Live"
+          text @744.45,41.5,23.5,15 t="Live"
          radio #activity-tab:1 @792.8,37,71.2,24 lb="Briefs" ck=false tab
           text @811.54,41.5,33.72,15 t="Briefs"
     generic #activity @264,86,628,626 sc=0,0,0,50

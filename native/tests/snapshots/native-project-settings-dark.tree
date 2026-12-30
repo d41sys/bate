@@ -182,8 +182,8 @@ generic @0,0,1000,1500
            text @304,430,412,18 t="Lead, who gets a room message with no @name"
           generic @732,423,220,32
            combobox #psettings:lead @732,423,220,32 lb="The first bot" tab
-            generic #psettings:lead:body @745,423,172,32
-             text @745,431,172,16 t="The first bot"
+            generic #psettings:lead:body @744,423,173,32
+             text @744,431,173,16 t="The first bot"
             generic #psettings:lead:chevron @921,425,28,28
              image @928,432,14,14 deco
        generic @288,467,680,24
@@ -206,8 +206,8 @@ generic @0,0,1000,1500
            text @304,733,412,16 t="A project has a workplace or a connector of its own, not both."
           generic @732,716,220,32
            combobox #psettings:workplace @732,716,220,32 lb="field-notes 1.2.0" tab
-            generic #psettings:workplace:body @745,716,172,32
-             text @745,724,172,16 t="field-notes 1.2.0"
+            generic #psettings:workplace:body @744,716,173,32
+             text @744,724,173,16 t="field-notes 1.2.0"
             generic #psettings:workplace:chevron @921,718,28,28
              image @928,725,14,14 deco
          text #psettings-needs @304,753,648,48 t="field-notes needs: Folders: notes; Commands: sort. Its program runs as this project's connector and reaches only the network hosts listed above; its skills go to every bot of the project."

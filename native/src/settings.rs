@@ -247,8 +247,6 @@ pub struct Page {
     /// How often the other devices are asked again while the screen is shown; none for a window
     /// that is not a person's (a picture, a test).
     every: Option<Duration>,
-    /// A wait for the next look is on its way.
-    ticking: bool,
 }
 
 impl Default for Page {
@@ -262,7 +260,6 @@ impl Default for Page {
             profile_form: None,
             profile_api_key: String::new(),
             every: None,
-            ticking: false,
         }
     }
 }
@@ -332,7 +329,6 @@ pub fn enter(app: &mut App) -> Vec<String> {
         "get_notifications",
         &["notifications_changed"],
     );
-    schedule(app);
     Vec::new()
 }
 
@@ -359,33 +355,6 @@ fn show(app: &mut App, act: &mut Act, section: Section) {
 pub fn poll(app: &mut App) {
     if app.screen == Screen::Settings {
         app.watch(lan_resource());
-    }
-}
-
-/// The next look is awaited on a thread that wakes the window through its proxy, and only while
-/// the screen is shown: a window that is somewhere else is not woken.
-fn schedule(app: &mut App) {
-    let Some(every) = app.settings.every else {
-        return;
-    };
-    if app.settings.ticking {
-        return;
-    }
-    let Some(proxy) = app.proxy().cloned() else {
-        return;
-    };
-    app.settings.ticking = true;
-    std::thread::spawn(move || {
-        std::thread::sleep(every);
-        proxy.send(|app: &mut App, _| tick(app));
-    });
-}
-
-fn tick(app: &mut App) {
-    app.settings.ticking = false;
-    if app.screen == Screen::Settings {
-        poll(app);
-        schedule(app);
     }
 }
 
@@ -557,11 +526,13 @@ pub fn screen(app: &App, cx: &Cx, k: &Tokens) -> V {
     // edge; the content starts `--space-2` lower, which is the page's own offset.
     // Too narrow for the list beside the settings, its buttons go in lines above them.
     let narrow = cx.size().0 < NARROW_W;
-    let shell = if narrow { col() } else { row() };
+    let mut shell = if narrow { col() } else { row() }.key("settings");
+    if let Some(every) = app.settings.every {
+        shell = shell.on_interval(every.as_secs_f32(), poll);
+    }
     // The list and the category are together the column every page has, so that the list's words
     // start at the title's edge.
     let shell = shell
-        .key("settings")
         .enter(crate::controls::arrive())
         .grow(1.0)
         .h(0.0)

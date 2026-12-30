@@ -335,7 +335,7 @@ generic @0,0,900,760
         text @247.68,311.5,106.72,16 t="After another bot"
        checkbox #routines-watching @370.39,311.5,203.4,16 lb="A change in a connected app" ck tab
         generic @370.39,311.5,16,16
-         image #routines-watching:mark @372.39,313.5,12,12 deco
+         image #routines-watching:mark @372.39,313.5,12,12 deco trim_end=1 trim_start=0
         text @394.39,311.5,179.4,16 t="A change in a connected app"
        checkbox #routines-webhook @589.79,311.5,115.18,16 lb="A web address" ck=false tab
         generic @589.79,311.5,16,16
@@ -349,16 +349,16 @@ generic @0,0,900,760
       generic @115,363.5,670,54
        text @115,363.5,670,18 t="Connector"
        combobox #routines:dialog:connector @115,385.5,670,32 lb="tracker" tab
-        generic #routines:dialog:connector:body @128,385.5,622,32
-         text @128,393.5,622,16 t="tracker"
+        generic #routines:dialog:connector:body @127,385.5,623,32
+         text @127,393.5,623,16 t="tracker"
         generic #routines:dialog:connector:chevron @754,387.5,28,28
          image @761,394.5,14,14 deco
       generic @115,417.5,670,12
       generic @115,429.5,670,54
        text @115,429.5,670,18 t="Tool"
        combobox #routines:dialog:tool-pick @115,451.5,670,32 lb="list_issues" tab
-        generic #routines:dialog:tool-pick:body @128,451.5,622,32
-         text @128,459.5,622,16 t="list_issues"
+        generic #routines:dialog:tool-pick:body @127,451.5,623,32
+         text @127,459.5,623,16 t="list_issues"
         generic #routines:dialog:tool-pick:chevron @754,453.5,28,28
          image @761,460.5,14,14 deco
       generic @115,483.5,670,12

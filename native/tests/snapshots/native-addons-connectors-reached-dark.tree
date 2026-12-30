@@ -229,8 +229,8 @@ generic @0,0,1000,760
       generic @165,159.5,670,54
        text @165,159.5,670,18 t="Reached"
        combobox #addons:sheet:type @165,181.5,670,32 lb="over the web" tab
-        generic #addons:sheet:type:body @178,181.5,622,32
-         text @178,189.5,622,16 t="over the web"
+        generic #addons:sheet:type:body @177,181.5,623,32
+         text @177,189.5,623,16 t="over the web"
         generic #addons:sheet:type:chevron @804,183.5,28,28
          image @811,190.5,14,14 deco
       generic @165,213.5,670,12
