@@ -12463,8 +12463,12 @@ fn an_install_waits_for_the_reply_to_end_and_then_swaps_the_programs() {
 
 /// A stand-in for `Bate Helper`: connects as the real one does, says which permissions it has,
 /// and answers calls. `look Gone` makes it quit without answering. Every call it got is kept.
+/// As the real one, it numbers each `look` and does nothing for an element that was not shown
+/// from the latest.
 struct FakeHelper {
     calls: std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
+    /// The number of the latest `look`.
+    reading: std::sync::Arc<std::sync::atomic::AtomicU64>,
     stream: UnixStream,
 }
 
@@ -12490,6 +12494,8 @@ impl FakeHelper {
         let _ = writeln!(out, "{status}");
         let calls: std::sync::Arc<std::sync::Mutex<Vec<Value>>> = Default::default();
         let (seen, input) = (calls.clone(), stream.try_clone().unwrap());
+        let reading: std::sync::Arc<std::sync::atomic::AtomicU64> = Default::default();
+        let latest = reading.clone();
         let gate = home.join("helper.gate");
         // What a test has the helper answer, where it wrote it.
         let (tree, messages) = (home.join("mail.tree"), home.join("messages.out"));
@@ -12499,7 +12505,12 @@ impl FakeHelper {
                 let call: Value = serde_json::from_str(&line).unwrap();
                 seen.lock().unwrap().push(call.clone());
                 let id = &call["id"];
-                let reply = match (call["action"].as_str().unwrap(), call["app"].as_str()) {
+                let look = call["action"] == "look";
+                if look {
+                    latest.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+                let number = latest.load(std::sync::atomic::Ordering::SeqCst);
+                let mut reply = match (call["action"].as_str().unwrap(), call["app"].as_str()) {
                     ("messages", _) if !full_disk_access => {
                         json!({"type": "reply", "id": id, "error": "Bate Helper is not allowed to read Messages."})
                     }
@@ -12558,6 +12569,9 @@ impl FakeHelper {
                     ("windows", _) => {
                         json!({"type": "reply", "id": id, "output": "5\tTextEdit\tUntitled\n7\tFinder\t\n"})
                     }
+                    _ if call.get("element").is_some() && call["reading"] != number => {
+                        json!({"type": "reply", "id": id, "error": proto::desktop::LOOK_AGAIN})
+                    }
                     (_, Some("Nowhere")) => {
                         json!({"type": "reply", "id": id, "error": "No app named Nowhere has a window on screen."})
                     }
@@ -12566,13 +12580,26 @@ impl FakeHelper {
                     }
                     _ => json!({"type": "reply", "id": id, "output": "done"}),
                 };
+                if look {
+                    reply["reading"] = json!(number);
+                }
                 if writeln!(out, "{reply}").is_err() {
                     break;
                 }
             }
             let _ = out.shutdown(std::net::Shutdown::Both);
         });
-        FakeHelper { calls, stream }
+        FakeHelper {
+            calls,
+            reading,
+            stream,
+        }
+    }
+
+    /// A `look` whose answer never reached the service: the numbers are new all the same.
+    fn renumber(&self) {
+        self.reading
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
@@ -12668,7 +12695,11 @@ fn a_bots_desktop_actions_go_to_the_helper_app_and_its_answers_come_back() {
 
     // What the bot asked reaches the helper exactly; what the helper says comes back.
     assert_eq!(desk(&mut w, "n2", "look TextEdit")["output"], "done");
-    assert_eq!(desk(&mut w, "n3", "press TextEdit 4")["output"], "done");
+    // An element that no reading showed to the bot: the helper does nothing.
+    assert_eq!(
+        desk(&mut w, "n3", "press TextEdit 4")["error"],
+        proto::desktop::LOOK_AGAIN
+    );
     assert_eq!(desk(&mut w, "n4", "type TextEdit hi")["output"], "done");
     assert_eq!(
         helper.calls.lock().unwrap()[1..]
@@ -38414,6 +38445,108 @@ fn a_brief_element_action_waits_for_a_fresh_look_after_any_look_at_any_app() {
     desktop_turn(&mut w, &bot, "n3");
     w.ok("act_brief", decide(&bot, &card, "press", "approve", 1));
     assert_eq!(desktop_acts(&helper), 1);
+}
+
+#[test]
+fn an_action_approved_from_an_older_reading_presses_nothing() {
+    let home = home("desktop-older-reading");
+    fs::write(
+        home.join("mail.tree"),
+        "Mail: window 5 \"Inbox\"\n[3] Button \"Next\"\n",
+    )
+    .unwrap();
+    let args = json!({"action": "press", "app": "Mail", "element": 3});
+    let press = |id: &str| proposed(id, "desktop", args.clone());
+    let done = || json!({"choices": [{"index": 0, "delta": {"content": "Done."}}]});
+    let script = vec![
+        desktop_look("Mail"),
+        card_chunk(json!([press("late"), press("fresh")])),
+        done(),
+        // The bot itself presses what it was shown, first too late and then after a new look.
+        tool_call_chunk("c3", "desktop", args.clone()),
+        done(),
+        desktop_look("Mail"),
+        tool_call_chunk("c4", "desktop", args.clone()),
+        done(),
+    ];
+    let (_service, mut w, helper, [bot, _]) = desktop_briefing(&home, script);
+    // What the helper was told each press was shown from.
+    let presses = || -> Vec<Value> {
+        let calls = helper.calls.lock().unwrap();
+        (calls.iter().filter(|c| c["action"] == "press"))
+            .map(|c| c["reading"].clone())
+            .collect()
+    };
+    let card = next_brief(&mut w, &bot, "n1");
+
+    // The window is read again, and the service never hears of it.
+    helper.renumber();
+    let reply = w.err("act_brief", decide(&bot, &card, "late", "approve", 1));
+    assert_eq!(
+        (&reply["code"], &reply["error"]),
+        (
+            &json!("dispatch_failed"),
+            &json!(proto::desktop::LOOK_AGAIN)
+        ),
+        "{reply}"
+    );
+    // Not sent, so not uncertain either.
+    assert_eq!(action_of(&mut w, &bot, &card, "late")["status"], "failed");
+    desktop_turn(&mut w, &bot, "n2");
+    assert_eq!(presses(), [1, 1]);
+
+    // Readings 1 and 2 are over; the bot's new look is the third.
+    desktop_turn(&mut w, &bot, "n3");
+    assert_eq!(presses(), [1, 1, 3]);
+    w.ok("act_brief", decide(&bot, &card, "fresh", "approve", 1));
+    assert_eq!(presses(), [1, 1, 3, 3]);
+}
+
+#[test]
+fn a_desktop_card_keeps_the_reading_it_was_made_from() {
+    let home = home("desktop-card-reading");
+    fs::write(
+        home.join("mail.tree"),
+        "Mail: window 5 \"Inbox\"\n[3] Button \"Next\"\n",
+    )
+    .unwrap();
+    let (_service, mut w, helper, [bot, _]) = desktop_briefing(&home, Vec::new());
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "desktop", "level": "ask"}),
+    );
+    let ask = |w: &mut Window, arguments: Value| {
+        let call = w.send(
+            "mcp_call",
+            json!({"bot": bot, "tool": "desktop", "arguments": arguments}),
+        );
+        let card = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question");
+        (call, card["entry"]["question"].clone())
+    };
+    let approve = |w: &mut Window, (call, question): (String, Value)| {
+        w.send(
+            "answer",
+            json!({"bot": bot, "question": question, "choice": "Approve"}),
+        );
+        w.wait_for(|f| f["type"] == "response" && f["id"] == call.as_str())
+    };
+    let look = json!({"action": "look", "app": "Mail"});
+    let press = json!({"action": "press", "app": "Mail", "element": 3});
+
+    let first = ask(&mut w, look.clone());
+    approve(&mut w, first);
+    let shown = ask(&mut w, press.clone());
+    // The bot reads the window again while the card waits.
+    let again = ask(&mut w, look);
+    approve(&mut w, again);
+    let reply = approve(&mut w, shown);
+    assert_eq!(reply["error"], proto::desktop::LOOK_AGAIN, "{reply}");
+    let now = ask(&mut w, press);
+    let reply = approve(&mut w, now);
+    assert_eq!(reply["data"]["output"], "done", "{reply}");
+    let calls = helper.calls.lock().unwrap();
+    let presses = calls.iter().filter(|c| c["action"] == "press");
+    assert!(presses.map(|c| &c["reading"]).eq([&json!(1), &json!(2)]));
 }
 
 #[test]

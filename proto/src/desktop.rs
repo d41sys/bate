@@ -1412,10 +1412,20 @@ pub fn is_service(exe: &Path) -> bool {
     exe.file_name() == Some(OsStr::new("appd"))
 }
 
+/// Why the helper does nothing for an action on an element: its number is not of the helper's
+/// latest reading, or that reading is of another window. Said before anything is touched, so the
+/// service knows from this very text that the action was not done.
+pub const LOOK_AGAIN: &str = "Nothing was done: the element number is not from the latest `look` \
+                              of that window. Look at the window again.";
+
 /// Service → helper: one call, with the id its `reply` carries back.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Request {
     pub id: u64,
+    /// The reading that an action's element was shown from. Beside the call, not in it: a bot
+    /// gives the call, and only the service says what it was shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reading: Option<u64>,
     #[serde(flatten)]
     pub call: Call,
 }
@@ -1435,7 +1445,7 @@ pub enum Frame {
         full_disk_access: bool,
     },
     /// Outcome of the request `id`: `output` (text for the bot) and, for a screenshot, `png`
-    /// (base64); or `error`.
+    /// (base64); or `error`. A `look` also has the number of its `reading`.
     Reply {
         id: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1444,6 +1454,8 @@ pub enum Frame {
         png: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reading: Option<u64>,
     },
 }
 
@@ -1522,6 +1534,7 @@ mod tests {
         }
         let line = serde_json::to_string(&Request {
             id: 1,
+            reading: None,
             call: call("read", "", "", "").unwrap(),
         })
         .unwrap();
@@ -1561,6 +1574,7 @@ mod tests {
     fn a_request_is_one_flat_frame() {
         let request = Request {
             id: 7,
+            reading: None,
             call: Call::SetValue {
                 app: "A".into(),
                 window: Some(4),
@@ -1630,6 +1644,7 @@ mod tests {
         // Request round-trip.
         let req = Request {
             id: 11,
+            reading: None,
             call: parsed,
         };
         let encoded = serde_json::to_string(&req).unwrap();
@@ -1697,6 +1712,7 @@ mod tests {
 
         let req = Request {
             id: 12,
+            reading: None,
             call: parsed,
         };
         let encoded = serde_json::to_string(&req).unwrap();
@@ -1755,6 +1771,7 @@ mod tests {
 
         let req = Request {
             id: 13,
+            reading: None,
             call: elem_scroll,
         };
         let encoded = serde_json::to_string(&req).unwrap();
@@ -1806,7 +1823,11 @@ mod tests {
         assert_eq!(dbl.describe(), "double-click (120.5, 240) in Notes");
         assert_eq!(dbl.title(), "Desktop: double-click (120.5, 240) in Notes");
 
-        let req = Request { id: 14, call: dbl };
+        let req = Request {
+            id: 14,
+            reading: None,
+            call: dbl,
+        };
         let encoded = serde_json::to_string(&req).unwrap();
         assert_eq!(serde_json::from_str::<Request>(&encoded).unwrap(), req);
 
@@ -1892,6 +1913,7 @@ mod tests {
         assert_eq!(Call::ActiveContext.target(), "context");
         let req = Request {
             id: 9,
+            reading: None,
             call: Call::ActiveContext,
         };
         let line = serde_json::to_string(&req).unwrap();

@@ -20,7 +20,7 @@ use core_foundation_sys::data::{
 };
 use core_foundation_sys::dictionary::CFDictionaryGetValue;
 use proto::desktop::{
-    ActiveContext, Denylist, MAX_CONTEXT_BYTES, MAX_TREE_BYTES, Modifier, Permissions,
+    ActiveContext, Denylist, LOOK_AGAIN, MAX_CONTEXT_BYTES, MAX_TREE_BYTES, Modifier, Permissions,
     SENSITIVE_APP_ERROR, TRUNCATED_MARKER, pid_exe, truncate_utf8_bytes,
 };
 use std::collections::{HashMap, HashSet};
@@ -588,6 +588,44 @@ fn why(error: i32) -> String {
         -25205 => "The element has no such attribute.".into(),
         -25206 => "The element cannot do that.".into(),
         n => format!("macOS refused (accessibility error {n})."),
+    }
+}
+
+/// The latest `look`, under a number of its own. A `look` whose answer never came, or that was
+/// another bot's, renumbers the elements too: an action says which one its number is from.
+pub struct Readings {
+    number: u64,
+    tree: Option<Tree>,
+}
+
+impl Readings {
+    /// Counts on from the time, so that a number from a helper that ran before is never one of
+    /// this one's.
+    pub fn start() -> Readings {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH);
+        Readings {
+            number: now.map_or(0, |d| d.as_millis() as u64),
+            tree: None,
+        }
+    }
+
+    pub fn keep(&mut self, tree: Tree) {
+        self.number += 1;
+        self.tree = Some(tree);
+    }
+
+    /// The number of the latest reading.
+    pub fn latest(&self) -> u64 {
+        self.number
+    }
+
+    /// The elements an action in `win` that was shown `reading` may name: only the latest
+    /// reading's, and only if it was of this window.
+    pub fn tree(&self, reading: Option<u64>, win: &Win) -> Result<&Tree, String> {
+        self.tree
+            .as_ref()
+            .filter(|t| reading == Some(self.number) && t.pid == win.pid && t.window == win.id)
+            .ok_or_else(|| LOOK_AGAIN.into())
     }
 }
 
@@ -3025,6 +3063,36 @@ mod tests {
             ]),
             (1 << 17) | (1 << 18) | (1 << 19) | (1 << 20)
         );
+    }
+
+    #[test]
+    fn only_an_action_shown_from_the_latest_reading_of_its_window_gets_elements() {
+        let tree = |window: u32, label: &str| Tree {
+            pid: 1,
+            window,
+            owner: "Mail".into(),
+            bundle_id: None,
+            title: "Inbox".into(),
+            elements: vec![CFString::new(label).as_CFType()],
+        };
+        let refused = |seen: &Readings, reading, window| {
+            let got = seen.tree(reading, &win(window, "Mail", "Inbox"));
+            got.err().is_some_and(|why| why == LOOK_AGAIN)
+        };
+        let mut seen = Readings::start();
+        assert!(refused(&seen, None, 5));
+        assert!(refused(&seen, Some(seen.latest()), 5));
+        seen.keep(tree(5, "Next"));
+        let shown = seen.latest();
+        let inbox = win(5, "Mail", "Inbox");
+        assert!(seen.tree(Some(shown), &inbox).is_ok());
+        // No number, or another window than the one read.
+        assert!(refused(&seen, None, 5));
+        assert!(refused(&seen, Some(shown), 6));
+        // The window is read again: element 1 may be another one now.
+        seen.keep(tree(5, "Send"));
+        assert!(refused(&seen, Some(shown), 5));
+        assert!(seen.tree(Some(seen.latest()), &inbox).is_ok());
     }
 
     #[test]

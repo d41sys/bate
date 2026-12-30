@@ -267,51 +267,49 @@ impl Link {
     /// saved in the bot's folder and its path given (`full_path`: by its full path). Blocks:
     /// not for the core's thread.
     pub fn call(&self, bot: &str, call: Call, full_path: bool) -> Result<String, String> {
-        self.call_with_picture(bot, call, full_path)
-            .map(|(output, _)| output)
+        self.call_with_picture(bot, call, None, full_path)
+            .map(|answer| answer.text)
     }
 
-    /// Like [`Link::call`], also returning the raw picture bytes when the helper returned one.
+    /// Like [`Link::call`], with all the helper answered. `reading`: the one that the element
+    /// the call names was shown from.
     pub fn call_with_picture(
         &self,
         bot: &str,
         call: Call,
+        reading: Option<u64>,
         full_path: bool,
-    ) -> Result<(String, Option<Vec<u8>>), String> {
-        match self.exchange(call)? {
-            (output, None) => Ok((output, None)),
-            (output, Some(png)) => {
-                let path = save_picture(bot, &png, full_path)?;
-                Ok((
-                    format!("{output} Saved in your folder as {path}."),
-                    Some(png),
-                ))
-            }
+    ) -> Result<Answer, String> {
+        let mut answer = self.exchange(call, reading)?;
+        if let Some(png) = &answer.png {
+            let path = save_picture(bot, png, full_path)?;
+            answer.text = format!("{} Saved in your folder as {path}.", answer.text);
         }
+        Ok(answer)
     }
 
     /// A call of Quick Ask that gives text: the selected text, or the list of windows.
     /// Blocks: not for the core's thread.
     pub fn text(&self, call: Call) -> Result<String, String> {
-        self.exchange(call).map(|(output, _)| output)
+        self.exchange(call, None).map(|answer| answer.text)
     }
 
     /// A call of Quick Ask that gives a picture: it is saved in the bot's folder as a
     /// bot's screenshot is, and its path given. Blocks: not for the core's thread.
     pub fn picture(&self, bot: &str, call: Call, full_path: bool) -> Result<String, String> {
-        match self.exchange(call)? {
-            (_, Some(png)) => {
+        match self.exchange(call, None)?.png {
+            Some(png) => {
                 let picture = filmstrip::fit_in(png, MOST_READ, &[2560, 1600]).ok_or(
                     "The picture is larger than a bot can read, and could not be made smaller.",
                 )?;
                 save_picture(bot, &picture, full_path)
             }
-            (_, None) => Err("Bate Helper sent no picture.".into()),
+            None => Err("Bate Helper sent no picture.".into()),
         }
     }
 
-    /// The helper's answer to one call: its text, and the PNG of a picture.
-    fn exchange(&self, call: Call) -> Result<(String, Option<Vec<u8>>), String> {
+    /// The helper's answer to one call.
+    fn exchange(&self, call: Call, reading: Option<u64>) -> Result<Answer, String> {
         let denylist = Denylist::load_local(&paths::home());
         check_call_allowed(&call, &denylist)?;
         let reply_kind = ReplyKind::of(&call);
@@ -335,7 +333,7 @@ impl Link {
         };
         let sent = {
             let _writing = lock(&self.0.write_lock);
-            write_frame(&mut writer, &Request { id, call }, MAX_FRAME)
+            write_frame(&mut writer, &Request { id, reading, call }, MAX_FRAME)
         };
         if let Err(e) = sent {
             let mut state = lock(&self.0.state);
@@ -351,18 +349,19 @@ impl Link {
             Ok(Frame::Reply {
                 output: Some(output),
                 png,
+                reading,
                 ..
             }) => {
-                let output = sanitize_reply(reply_kind, output, &denylist)?;
-                match png {
-                    None => Ok((output, None)),
-                    Some(png) => {
-                        let png = proto::base64::decode(&png)
+                let text = sanitize_reply(reply_kind, output, &denylist)?;
+                let png = match png {
+                    None => None,
+                    Some(png) => Some(
+                        proto::base64::decode(&png)
                             .filter(|png| png.len() <= attach::MAX_BYTES)
-                            .ok_or("Bate Helper sent a picture that is not usable.")?;
-                        Ok((output, Some(png)))
-                    }
-                }
+                            .ok_or("Bate Helper sent a picture that is not usable.")?,
+                    ),
+                };
+                Ok(Answer { text, png, reading })
             }
             Ok(_) => Err("Bate Helper answered with nothing.".into()),
             Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -405,6 +404,17 @@ impl Link {
         }
         Ok(())
     }
+}
+
+/// What the helper answered.
+#[derive(Debug)]
+pub struct Answer {
+    /// The text for the bot.
+    pub text: String,
+    /// The PNG of a picture.
+    pub png: Option<Vec<u8>>,
+    /// The number of the reading a `look` made.
+    pub reading: Option<u64>,
 }
 
 /// What a bot can read of a picture (`IMAGE_CAP` of `agentcore`): one of a large screen is more.
@@ -594,7 +604,7 @@ mod tests {
         link.attach(server);
 
         let caller_link = link.clone();
-        let caller = thread::spawn(move || caller_link.exchange(Call::Apps));
+        let caller = thread::spawn(move || caller_link.exchange(Call::Apps, None));
 
         // Wait until `exchange` holds `write_lock` (blocked inside `write_frame`).
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -632,7 +642,7 @@ mod tests {
         link.attach(s1);
 
         let caller_link = link.clone();
-        let caller = thread::spawn(move || caller_link.exchange(Call::Apps));
+        let caller = thread::spawn(move || caller_link.exchange(Call::Apps, None));
 
         // Reading the request proves `exchange` registered its waiter and is waiting for a reply.
         let mut c1_reader = BufReader::new(c1);
@@ -652,7 +662,7 @@ mod tests {
 
         // A new call on the replacement connection succeeds.
         let caller2_link = link.clone();
-        let caller2 = thread::spawn(move || caller2_link.exchange(Call::Apps));
+        let caller2 = thread::spawn(move || caller2_link.exchange(Call::Apps, None));
         let mut c2_reader = BufReader::new(c2.try_clone().unwrap());
         let req2: Request = read_frame(&mut c2_reader, MAX_FRAME, &mut buf)
             .unwrap()
@@ -665,11 +675,12 @@ mod tests {
                 output: Some("ok".to_owned()),
                 png: None,
                 error: None,
+                reading: None,
             },
             MAX_FRAME,
         )
         .unwrap();
-        assert_eq!(caller2.join().unwrap(), Ok(("ok".to_owned(), None)));
+        assert_eq!(caller2.join().unwrap().unwrap().text, "ok");
 
         drop(c1_reader);
         drop(c2_reader);
@@ -693,6 +704,7 @@ mod tests {
                 output: Some("stale".to_owned()),
                 png: None,
                 error: None,
+                reading: None,
             },
             MAX_FRAME,
         )

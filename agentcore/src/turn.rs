@@ -87,6 +87,12 @@ impl Waits {
 }
 
 impl Waiter {
+    /// Hands over what the desktop answered, with the number of the reading that came with it.
+    pub fn answer_desktop(self, answer: Result<String, String>, reading: Option<u64>) {
+        *lock(&self.control.reading) = reading;
+        let _ = self.to.send(Said::Answer(answer));
+    }
+
     /// Hands over the answer, with the picture that came with it.
     pub fn answer(self, answer: Result<String, String>, image: Option<tools::ImageData>) {
         if image.is_some() {
@@ -3863,9 +3869,13 @@ impl Run<'_> {
         let what = proto::desktop::permission_target(args)?;
         validate_args(DESKTOP, desktop_schema(), args)?;
         let app = args.get("app").and_then(Value::as_str).unwrap_or("");
-        let risk = {
+        let (risk, reading) = {
             let ctxs = lock(&self.desktop_ctx);
-            proto::risk::classify_desktop_action(args, ctxs.get(&app.trim().to_ascii_lowercase()))
+            let window = ctxs.get(&app.trim().to_ascii_lowercase());
+            (
+                proto::risk::classify_desktop_action(args, window),
+                window.and_then(|w| w.reading),
+            )
         };
         self.allowed_with_risk(
             Kind::Desktop,
@@ -3877,10 +3887,12 @@ impl Run<'_> {
         self.out.send(&Event::Desktop {
             request: wait.id.clone(),
             action: args.clone(),
+            reading,
         });
         match self.answer(&wait) {
             Some(Ok(output)) => {
-                if let Some(ctx) = DesktopContext::from_output(&output) {
+                let reading = lock(&self.control.reading).take();
+                if let Some(ctx) = DesktopContext::from_output(&output, reading) {
                     lock(&self.desktop_ctx).insert(ctx.app.to_ascii_lowercase(), ctx);
                 }
                 if is_context {

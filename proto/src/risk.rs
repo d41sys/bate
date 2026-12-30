@@ -153,11 +153,13 @@ pub struct DesktopContext {
     pub window: u32,
     pub window_title: String,
     pub elements: BTreeMap<u32, String>,
+    /// The number the helper gave this reading: an action on one of `elements` is sent with it.
+    pub reading: Option<u64>,
 }
 
 impl DesktopContext {
     /// Parses the formatted accessibility tree returned by the helper (`App: window 5 "Title"\n[1] ...`).
-    pub fn from_output(output: &str) -> Option<Self> {
+    pub fn from_output(output: &str, reading: Option<u64>) -> Option<Self> {
         let mut lines = output.lines();
         let header = lines.next()?;
         let (app, rest) = header.split_once(": window ")?;
@@ -183,6 +185,7 @@ impl DesktopContext {
             window,
             window_title,
             elements,
+            reading,
         })
     }
 
@@ -1581,6 +1584,7 @@ mod tests {
                 .iter()
                 .map(|(n, d)| (*n, (*d).to_owned()))
                 .collect(),
+            reading: None,
         }
     }
 
@@ -1593,7 +1597,7 @@ mod tests {
         assert_eq!(ctx.element_desc(2), Some("button \"Place order\""));
 
         let desk = "Mail: window 5 \"Compose\"\n[1] Window \"Compose\"\n  [2] Button \"Send\"\n";
-        let dctx = DesktopContext::from_output(desk).unwrap();
+        let dctx = DesktopContext::from_output(desk, None).unwrap();
         assert_eq!(dctx.app, "Mail");
         assert_eq!(dctx.window_title, "Compose");
         assert_eq!(dctx.element_desc(2), Some("Button \"Send\""));

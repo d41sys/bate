@@ -264,6 +264,9 @@ pub enum Op {
         output: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
+        /// After a `look`: the number of that reading, for the actions on its elements.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reading: Option<u64>,
     },
     /// What came of the open `check_back` request: what the model is told, or why it is refused.
     CheckBackResult {
@@ -541,6 +544,9 @@ pub enum Event {
     Desktop {
         request: String,
         action: Map<String, Value>,
+        /// The reading that the app's elements were last shown from, never the model's to give.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reading: Option<u64>,
     },
     /// Something to do in one of the user's Apple apps (`apple` module), which the service
     /// runs. The engine waits until the service sends `apple_result` for `request`.

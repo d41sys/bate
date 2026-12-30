@@ -907,6 +907,7 @@ fn fuzz_desktop_call_and_history_parsers() {
             }
             let req = DesktopRequest {
                 id: i as u64,
+                reading: Some(i as u64),
                 call: call.clone(),
             };
             let encoded = serde_json::to_string(&req).unwrap();

@@ -185,6 +185,7 @@ impl OpKind {
                 request: String::new(),
                 output: None,
                 error: None,
+                reading: None,
             },
             Self::ProposeRoutineResult => Op::ProposeRoutineResult {
                 request: String::new(),
@@ -453,6 +454,7 @@ impl EventKind {
             Self::Desktop => Event::Desktop {
                 request: String::new(),
                 action: Map::new(),
+                reading: None,
             },
             Self::Vault => Event::Vault {
                 request: String::new(),
