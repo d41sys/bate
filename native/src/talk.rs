@@ -1,16 +1,21 @@
 //! What the conversation has beyond its messages: find, the context meter, going to the latest
-//! message, the paused banner. (Later turns and the starters of an empty conversation are the
+//! message, a question asked aside, the paused banner. (Later turns and the starters of an empty conversation are the
 //! other half of what `Chat.tsx` has around the log.)
 //!
 //! Each part is a submodule with its own state in [`Page`], and the view reads it; the window's
 //! own handlers call the functions named here (`open_find`, `to_end`, `took_in`, `forget`).
 
+mod aside;
 mod banner;
 pub mod context;
 mod find;
 mod jump;
 mod meter;
 
+pub use aside::{
+    ASK, Aside, CARD as ASIDE, INPUT as ASIDE_INPUT, card as aside_card, open_aside,
+    refused as aside_refused, refused_by as aside_refused_by,
+};
 pub use banner::{
     HAND_BACK, PROMOTE, SHOW_BROWSER, STOP_RECORDING, TAKE_OVER, banner, browser_banner,
     ephemeral_banner, resume,
@@ -40,6 +45,7 @@ pub const HAND_BACK_KEY: &str = "chat:hand-back";
 pub struct Page {
     pub find: Find,
     pub jump: Jump,
+    pub aside: Aside,
 }
 
 /// The conversation shown is another: what was found in the one before, and where it was being
@@ -50,10 +56,12 @@ pub fn forget(app: &mut App) {
     app.state.unwatch(HAND_BACK_KEY);
     app.talk.find.forget();
     app.talk.jump.reset();
+    aside::forget(app);
 }
 
 /// The service's replies came in: a search that was asked for shows its first hit, and the one
 /// that waited for the conversation to be known is asked now. Run after every line taken in.
 pub fn took_in(app: &mut App, act: &mut Act) {
     find::took_in(app, act);
+    aside::took_in(app);
 }

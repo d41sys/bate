@@ -135,6 +135,10 @@ Another computer or phone, paired with this Mac, that uses Bate through its page
 The one note a person writes about themselves in Settings, which every bot is told and none can change.
 _Avoid_: profile, memory
 
+**Ask aside**:
+One question about a conversation, answered by the bot's model from what the conversation holds, with no tools, also while the bot works. The question and the answer are kept nowhere. In a channel it is `/btw`. Not a prompt, and not **Quick Ask**.
+_Avoid_: side chat, side question, btw (in the window)
+
 **Quick Ask**:
 A small floating window that a global shortcut, or the menu bar item, opens over any app, to ask one bot one question; the answer shows there, and it can go on in the bot's own window.
 _Avoid_: popup, launcher

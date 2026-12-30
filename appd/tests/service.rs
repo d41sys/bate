@@ -396,10 +396,15 @@ while IFS= read -r line; do
     *'"type":"compact"'*) sleep 0.3; echo '{"type":"context","used":7,"size":100}'; echo "$ok" ;;
     *'"type":"side_ask"'*)
       printf '%s\n' "$line" >> side_asks.log
+      # One that says `hold` is answered only by its stop.
+      case "$line" in *'"text":"hold"'*) continue ;; esac
       text=$(printf '%s' "$line" | sed 's/.*"text":"\([^"]*\)".*/\1/')
       echo "{\"type\":\"side_answer\",\"request\":\"$id\",\"text\":\"side-reply: $text\"}"
       echo '{"type":"usage","reported":true,"input":30,"cached":0,"output":12}'
       echo "$ok" ;;
+    *'"type":"stop_side_ask"'*)
+      request=$(printf '%s' "$line" | sed 's/.*"request":"\([^"]*\)".*/\1/')
+      echo "$ok"; echo "{\"type\":\"response\",\"id\":\"$request\",\"error\":\"aborted\"}" ;;
     *'"type":"connectors"'*)
       printf '%s\n' "$line" >> connectors.log
       case "$line" in *'"name":"broken","enabled":true'*) echo "connector broken: no such program" >&2 ;; esac
@@ -22296,6 +22301,7 @@ const NOT_WALKED: &[(&str, &str)] = &[(
 /// The walk holds their frames to "answered at last", and to the order of answers only for
 /// what the service refuses at once.
 const ANSWERS_LATER: &[&str] = &[
+    "ask_aside",
     "prompt",
     "take_over_browser",
     "show_browser",
@@ -31317,7 +31323,7 @@ fn channel_slash_commands_work_for_paired_owner_and_are_blocked_for_untrusted_se
     );
 
     telegram.say(7, "/btw while busy");
-    assert_eq!(telegram.heard(7, 15), "This bot is busy. Send /stop first.");
+    assert_eq!(telegram.heard(7, 15), "side-reply: while busy");
 
     // /stop aborts the running turn and clears the pending chat queue.
     telegram.say(7, "/stop");
@@ -31356,6 +31362,122 @@ fn channel_slash_commands_work_for_paired_owner_and_are_blocked_for_untrusted_se
     assert_eq!(telegram.heard(7, 21), "This bot is paused.");
     telegram.say(7, "/btw hello while paused");
     assert_eq!(telegram.heard(7, 22), "This bot is paused.");
+}
+
+/// Each `side_ask` the bot's engine got: what was asked, and of which session.
+fn asked_aside(home: &Path, bot: &str) -> Vec<(String, Option<String>)> {
+    complete_lines(&home.join("bots").join(bot).join("side_asks.log"))
+        .iter()
+        .map(|line| {
+            let op: Value = serde_json::from_str(line).unwrap();
+            let text = op["text"].as_str().unwrap().to_owned();
+            (text, op["session"].as_str().map(str::to_owned))
+        })
+        .collect()
+}
+
+#[test]
+fn a_question_asked_aside_is_answered_beside_the_work_and_kept_nowhere() {
+    let home = home("ask-aside");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": "ask"}));
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question");
+    let open = w.ok("open_bot", json!({"bot": bot}));
+    let (first, before) = (open["conversation"].clone(), open["history"].clone());
+
+    let asked = |w: &mut Window, conversation: &Value, text: &str| {
+        let fields = json!({"bot": bot, "conversation": conversation, "text": text});
+        w.ok("ask_aside", fields)["text"].clone()
+    };
+    assert_eq!(asked(&mut w, &first, " why? "), "side-reply: why?");
+    // Of another conversation, in which nothing was said, while the bot works in the first.
+    let second = w.ok("new_conversation", json!({"bot": bot}))["conversation"].clone();
+    let second = second.get("id").cloned().unwrap_or(second);
+    assert_eq!(asked(&mut w, &second, "and?"), "side-reply: and?");
+    let session = session_of(&home, &first);
+    assert!(session.is_some());
+    assert_eq!(
+        asked_aside(&home, &bot),
+        [("why?".to_owned(), session), ("and?".to_owned(), None)]
+    );
+
+    // Its use counts for the bot; the conversation has nothing of it, and the work still waits.
+    let usage = w.ok("get_usage", json!({"bot": bot}));
+    assert!(usage.to_string().contains("60"), "{usage}");
+    let open = w.ok("open_bot", json!({"bot": bot, "conversation": first}));
+    assert_eq!(open["history"], before);
+    let answer = json!({"bot": bot, "question": "q1", "choice": "Approve"});
+    w.ok("answer", answer);
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+}
+
+#[test]
+fn a_question_asked_aside_is_stopped_alone_and_a_stopped_engine_leaves_none_unanswered() {
+    let home = home("ask-aside-stop");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": "ask"}));
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question");
+    let reply = |w: &mut Window, id: &str| w.wait_for(|f| f["type"] == "response" && f["id"] == id);
+
+    let hold = json!({"bot": bot, "text": "hold"});
+    let (first, second) = (w.send("ask_aside", hold.clone()), w.send("ask_aside", hold));
+    let stop = w.send("stop_aside", json!({"bot": bot, "request": first}));
+    assert_eq!(reply(&mut w, &stop)["success"], true);
+    assert_eq!(reply(&mut w, &first)["error"], "aborted");
+    // Another window does not stop what this one asked, and one that is over is no error.
+    let mut other = Window::connect(&home);
+    for (window, request) in [(&mut other, &second), (&mut w, &first)] {
+        window.ok("stop_aside", json!({"bot": bot, "request": request}));
+    }
+    let bots = w.ok("list_bots", json!({}));
+    assert_eq!(bots["bots"][0]["busy"], true, "the turn goes on: {bots}");
+
+    fs::write(home.join("bots").join(&bot).join("die"), "").unwrap();
+    w.send("abort", json!({"bot": bot}));
+    let ended = reply(&mut w, &second);
+    assert_eq!(
+        ended["error"], "the bot stopped before answering",
+        "{ended}"
+    );
+}
+
+#[test]
+fn a_question_asked_aside_is_refused_with_the_reason() {
+    let home = home("ask-aside-refused");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let ask = json!({"bot": bot, "text": "why?"});
+    let refused = |w: &mut Window, fields: &Value| refusal(w, "ask_aside", fields.clone());
+    assert_eq!(
+        refused(&mut w, &json!({"bot": bot, "text": " \n "})),
+        "bad_request"
+    );
+    let elsewhere = json!({"bot": bot, "text": "why?", "conversation": "none"});
+    assert_eq!(refused(&mut w, &elsewhere), "no_such_conversation");
+
+    // The person at the window is stopped only by a limit for everything.
+    w.ok("ask_aside", ask.clone());
+    let limit = |stops: &str| json!({"bot": bot, "day": 1, "stops": stops});
+    w.ok("set_token_limit", limit("unattended"));
+    w.ok("ask_aside", ask.clone());
+    w.ok("set_token_limit", limit("everything"));
+    assert_eq!(refused(&mut w, &ask), "limit");
+    w.ok("set_token_limit", json!({"bot": bot, "day": null}));
+
+    w.ok("set_paused", json!({"bot": bot, "paused": true}));
+    assert_eq!(refused(&mut w, &ask), "paused");
+    w.ok("set_paused", json!({"bot": bot, "paused": false}));
+    w.ok(
+        "set_agent",
+        json!({"bot": bot, "command": ["/usr/bin/true"]}),
+    );
+    assert_eq!(refused(&mut w, &ask), "not_supported");
+    assert_eq!(asked_aside(&home, &bot).len(), 2);
 }
 
 #[test]

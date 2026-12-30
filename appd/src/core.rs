@@ -1467,11 +1467,23 @@ enum Waiter {
     },
     /// A `/compact` triggered from a paired channel chat.
     ChannelCompact { kind: &'static str, chat: String },
-    /// An ephemeral `/btw <question>` side ask from a paired channel chat.
-    ChannelSideAsk {
+    /// A question asked aside; the answer, when it came. The bot is not busy with it.
+    Aside {
+        asker: Asker,
+        /// The conversation it is asked of, which its use is counted for.
+        conversation: String,
+        answer: Option<String>,
+    },
+}
+
+/// Who asked a question aside, and is told the answer.
+enum Asker {
+    /// A window, with `ask_aside`.
+    Window { client: u64, id: Value },
+    /// A paired chat, with `/btw`.
+    Chat {
         kind: &'static str,
         chat: String,
-        answer: Option<String>,
         typing: Option<Arc<AtomicBool>>,
     },
 }
@@ -1732,9 +1744,9 @@ struct Running {
     silent: Option<String>,
     /// Secret-scrubbed structured output emitted via `final_output` during the running turn.
     structured_output: Option<Value>,
-    /// Who checks the running turn's answer, as set by the last `token` request that was for a
-    /// check; taken by the answer to it.
-    checking: Option<Checking>,
+    /// Who checks, for each `token` request that waits for the ChatGPT sign-in; taken by the
+    /// answer to it.
+    checking: HashMap<String, Checking>,
     /// What the running turn's model requests used, as the servers reported it; `None` until
     /// one did.
     used: Option<proto::Tokens>,
@@ -1809,7 +1821,7 @@ struct Running {
     /// What the server last named to the engine charges.
     billing: Billing,
     /// Attribution source for the in-flight `token` request (`chat`, `routine:<id>`,
-    /// `channel:<kind>`, `compact`, or `check`).
+    /// `channel:<kind>`, `compact`, or `check`; a question asked aside is `aside` and never here).
     last_token_source: Option<String>,
     /// Single-use approvals granted by the user for high-risk actions in the current turn.
     risk_approvals: VecDeque<RiskApproval>,
@@ -4646,6 +4658,33 @@ impl Core {
                     },
                 )?;
                 Ok(None)
+            }
+            "ask_aside" => {
+                let bot = self.bot_of(f)?;
+                let text = str_field(f, "text")?.trim();
+                if text.is_empty() {
+                    return Err(bad("`text` is empty"));
+                }
+                if self.is_paused(&bot) {
+                    return Err(refuse_paused());
+                }
+                let conversation = self.conversation_of(f, &bot)?;
+                let asker = Asker::Window {
+                    client,
+                    id: id.clone(),
+                };
+                self.ask_aside(&bot, &conversation, text.to_owned(), asker)?;
+                Ok(None)
+            }
+            // One that was just answered is no error: there is nothing left to stop.
+            "stop_aside" => {
+                let bot = self.bot_of(f)?;
+                let asked = (f.get("request")).ok_or(bad("`request` is missing"))?;
+                self.stop_asides(
+                    &bot,
+                    |a| matches!(a, Asker::Window { client: c, id } if *c == client && id == asked),
+                );
+                Ok(Some(json!({})))
             }
             "list_later" => {
                 let bot = self.bot_of(f)?;
@@ -8982,6 +9021,74 @@ impl Core {
         self.send_op(bot, op, Waiter::Open(conversation.to_owned()))
     }
 
+    /// Asks `question` aside: answered from what `conversation` holds by now, with no tools and
+    /// kept nowhere. The engine reads the conversation's file, so it is asked whatever the bot
+    /// is doing, and in whichever conversation.
+    fn ask_aside(
+        &mut self,
+        bot: &str,
+        conversation: &str,
+        question: String,
+        asker: Asker,
+    ) -> Result<(), Refusal> {
+        if self.store.agent(bot).map_err(internal)?.is_some() {
+            return Err((
+                "not_supported",
+                "a question aside is only answered by Bate's own engine".into(),
+            ));
+        }
+        if let Some(why) = self.token_stop(bot, matches!(asker, Asker::Chat { .. })) {
+            return Err(("limit", why));
+        }
+        self.ensure_engine(bot, Some(conversation))?;
+        let op = Op::SideAsk {
+            text: question,
+            session: self.store.session(conversation).map_err(internal)?,
+        };
+        let waiter = Waiter::Aside {
+            asker,
+            conversation: conversation.to_owned(),
+            answer: None,
+        };
+        self.send_op(bot, op, waiter)
+    }
+
+    /// Ends the questions asked aside by whom `of` says; the engine then answers each `aborted`.
+    fn stop_asides(&mut self, bot: &str, of: impl Fn(&Asker) -> bool) {
+        let asked: Vec<String> = (self.engines.get(bot).iter())
+            .flat_map(|r| &r.waiting)
+            .filter(|(_, w)| matches!(w, Waiter::Aside { asker, .. } if of(asker)))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for request in asked {
+            if let Err((_, e)) = self.send_op(bot, Op::StopSideAsk { request }, Waiter::Quiet) {
+                log!("bot {bot}: question aside not stopped: {e}");
+            }
+        }
+    }
+
+    fn settle_aside(&mut self, bot: &str, asker: Asker, answer: Result<String, String>) {
+        match asker {
+            Asker::Window { client, id } => {
+                let answer = match answer {
+                    Ok(text) => Ok(json!({"text": self.scrub_text_for_bot(bot, &text)})),
+                    Err(e) => Err(("engine_error", self.scrub_text_for_bot(bot, &e))),
+                };
+                self.reply(client, &id, "ask_aside", answer);
+            }
+            Asker::Chat { kind, chat, typing } => {
+                if let Some(t) = typing {
+                    t.store(true, Ordering::SeqCst);
+                }
+                let said = match answer {
+                    Ok(text) => text,
+                    Err(e) => format!("No reply: {}.", e.trim_end_matches('.')),
+                };
+                self.say(bot, kind, &chat, &said);
+            }
+        }
+    }
+
     /// What makes the engine open `conversation`: its session, or a new one.
     fn open_op(&self, bot: &str, conversation: &str) -> Result<Op, Refusal> {
         Ok(match self.store.session(conversation).map_err(internal)? {
@@ -9380,7 +9487,7 @@ impl Core {
                 plan_stopped: None,
                 silent: None,
                 structured_output: None,
-                checking: None,
+                checking: HashMap::new(),
                 used: None,
                 later: None,
                 depth: 0,
@@ -11077,7 +11184,6 @@ impl Core {
                             Waiter::Routine { .. }
                                 | Waiter::Watch { .. }
                                 | Waiter::TestWatch { .. }
-                                | Waiter::ChannelSideAsk { .. }
                                 | Waiter::Peer { .. }
                                 | Waiter::Queued { .. }
                                 | Waiter::Later { .. }
@@ -13469,6 +13575,10 @@ impl Core {
                 if running_busy && let Err((_, e)) = self.send_op(bot, Op::Abort, Waiter::Quiet) {
                     log!("bot {bot}: /stop abort not sent: {e}");
                 }
+                self.stop_asides(
+                    bot,
+                    |a| matches!(a, Asker::Chat { kind: k, chat: c, .. } if *k == kind && c == chat),
+                );
                 self.shrunk.insert(bot.to_owned());
                 self.say(bot, kind, chat, "Stopped.");
             }
@@ -13536,30 +13646,16 @@ impl Core {
                 if paused {
                     return self.say(bot, kind, chat, "This bot is paused.");
                 }
-                if !self.free(bot) {
-                    return self.say(bot, kind, chat, "This bot is busy. Send /stop first.");
-                }
-                if let Some(why) = self.token_stop(bot, true) {
-                    return self.say(bot, kind, chat, &format!("No reply: {why}."));
-                }
-                let conversation = match self.conversation_apart(bot) {
-                    Ok(c) => c,
-                    Err((_, e)) => return self.say(bot, kind, chat, &format!("No reply: {e}")),
-                };
-                if let Err((_, e)) = self.focus(bot, &conversation) {
-                    return self.say(bot, kind, chat, &format!("No reply: {e}"));
-                }
                 let typing = self.start_typing(bot, kind, chat);
-                if let Err((_, e)) = self.send_op(
-                    bot,
-                    Op::SideAsk { text: question },
-                    Waiter::ChannelSideAsk {
-                        kind,
-                        chat: chat.to_owned(),
-                        answer: None,
-                        typing: typing.clone(),
-                    },
-                ) {
+                let asker = Asker::Chat {
+                    kind,
+                    chat: chat.to_owned(),
+                    typing: typing.clone(),
+                };
+                let asked = self
+                    .conversation_apart(bot)
+                    .and_then(|c| self.ask_aside(bot, &c, question, asker));
+                if let Err((_, e)) = asked {
                     if let Some(t) = typing {
                         t.store(true, Ordering::SeqCst);
                     }
@@ -18211,7 +18307,7 @@ impl Core {
     ) {
         // A check by another model or bot is named in the answer to its own request.
         let checking = (self.engines.get_mut(bot))
-            .and_then(|r| r.checking.take())
+            .and_then(|r| r.checking.remove(&request))
             .unwrap_or_default();
         let model = checking.model.or(model);
         if key.is_ok()
@@ -18553,7 +18649,7 @@ impl Core {
                 .engines
                 .get_mut(bot)
                 .and_then(|r| r.waiting.get_mut(request));
-            if let Some(Waiter::ChannelSideAsk { answer: slot, .. }) = waiting {
+            if let Some(Waiter::Aside { answer: slot, .. }) = waiting {
                 *slot = Some(text.clone());
             }
             return;
@@ -18620,11 +18716,12 @@ impl Core {
         if let Event::Usage {
             reported,
             model,
+            side,
             tokens,
         } = &ev
         {
             // Not for the transcript.
-            return self.count_usage(bot, *reported, model.as_deref(), *tokens);
+            return self.count_usage(bot, *reported, model.as_deref(), *side, *tokens);
         }
         if let Event::AgentConfig {
             models,
@@ -18669,7 +18766,12 @@ impl Core {
             }
             return;
         }
-        if let Event::Token { request, .. } = &ev
+        // A question asked aside met the limit before it was sent, and ends no turn.
+        if let Event::Token {
+            request,
+            side: false,
+            ..
+        } = &ev
             && let Some(why) = self
                 .token_stop(bot, self.unattended(bot))
                 .or_else(|| self.over_limit(self.working_mail(bot)?))
@@ -18693,8 +18795,13 @@ impl Core {
             }
             return;
         }
-        if let Event::Token { request, check } = &ev {
-            if let Some(r) = self.engines.get_mut(bot) {
+        if let Event::Token {
+            request,
+            check,
+            side,
+        } = &ev
+        {
+            if let Some(r) = self.engines.get_mut(bot).filter(|_| !side) {
                 r.last_token_source = Some(token_source_for(r, *check));
             }
             // A check may be made by another model or bot; that is settled for this request alone.
@@ -18802,7 +18909,7 @@ impl Core {
             let unread = match self.store.chatgpt() {
                 Ok(Some(saved)) if saved.signed_in() => {
                     if let Some(r) = self.engines.get_mut(bot) {
-                        r.checking = Some(checking);
+                        r.checking.insert(request.clone(), checking);
                     }
                     let ask = PlanAsk::Token {
                         bot: bot.to_owned(),
@@ -20920,28 +21027,12 @@ impl Core {
                 }
                 self.drain_queue(bot);
             }
-            Waiter::ChannelSideAsk {
-                kind,
-                chat,
-                answer,
-                typing,
-            } => {
-                if let Some(t) = typing {
-                    t.store(true, Ordering::SeqCst);
-                }
-                match (error, answer) {
-                    (None, Some(text)) if !text.trim().is_empty() => {
-                        self.say(bot, kind, &chat, text.trim());
-                    }
-                    (None, _) => {
-                        self.say(bot, kind, &chat, "No reply: the model returned no answer.");
-                    }
-                    (Some(e), _) => {
-                        let clean = e.trim_end_matches('.');
-                        self.say(bot, kind, &chat, &format!("No reply: {clean}."));
-                    }
-                }
-                self.drain_queue(bot);
+            Waiter::Aside { asker, answer, .. } => {
+                let answer = match error {
+                    Some(e) => Err(e),
+                    None => answer.ok_or_else(|| "the model returned no answer".to_owned()),
+                };
+                self.settle_aside(bot, asker, answer);
             }
             Waiter::Quiet => {}
             Waiter::Decision => {
@@ -21280,18 +21371,8 @@ impl Core {
                 Waiter::ChannelCompact { kind, chat } => {
                     self.say(bot, kind, &chat, "The bot stopped before compacting.");
                 }
-                Waiter::ChannelSideAsk {
-                    kind, chat, typing, ..
-                } => {
-                    if let Some(t) = typing {
-                        t.store(true, Ordering::SeqCst);
-                    }
-                    self.say(
-                        bot,
-                        kind,
-                        &chat,
-                        "No reply: the bot stopped before answering.",
-                    );
+                Waiter::Aside { asker, .. } => {
+                    self.settle_aside(bot, asker, Err("the bot stopped before answering".into()))
                 }
                 Waiter::ChannelAnswer {
                     kind,
@@ -22487,25 +22568,28 @@ impl Core {
         bot: &str,
         reported: bool,
         answered: Option<&str>,
+        side: bool,
         used: proto::Tokens,
     ) {
         let (conversation, source, recorded_model, billing) = {
             let Some(r) = self.engines.get_mut(bot) else {
                 return;
             };
-            if reported {
+            // A question asked aside is none of the turn's work that may run beside it.
+            if reported && !side {
                 *r.used.get_or_insert_default() += used;
             }
-            let source = r
-                .last_token_source
-                .take()
-                .unwrap_or_else(|| token_source_for(r, false));
-            (
-                r.conversation.clone(),
-                source,
-                r.last_model.clone(),
-                r.billing,
-            )
+            let conversation = (r.waiting.values())
+                .find_map(|w| match w {
+                    Waiter::Aside { conversation, .. } if side => Some(conversation.clone()),
+                    _ => None,
+                })
+                .unwrap_or_else(|| r.conversation.clone());
+            let source = match side {
+                true => "aside".to_owned(),
+                false => (r.last_token_source.take()).unwrap_or_else(|| token_source_for(r, false)),
+            };
+            (conversation, source, r.last_model.clone(), r.billing)
         };
         let now = now_ms();
         let (day, _) = tokens::days(now, &TimeZone::system());
@@ -22516,7 +22600,7 @@ impl Core {
         {
             log!("bot {bot}: tokens not counted: {e}");
         }
-        if let Some(seq) = self.working_mail(bot) {
+        if let Some(seq) = self.working_mail(bot).filter(|_| !side) {
             let tokens = if reported { used.total() } else { 0 };
             if let Err(e) = self.store.add_mail_tokens(seq, tokens, !reported) {
                 log!("message {seq}: tokens not counted: {e}");
@@ -22582,12 +22666,7 @@ impl Core {
                 || r.call
                     .as_ref()
                     .is_some_and(|c| !matches!(c.caller, Caller::Room { .. }))
-                || r.waiting.values().any(|w| {
-                    matches!(
-                        w,
-                        Waiter::ChannelCompact { .. } | Waiter::ChannelSideAsk { .. }
-                    )
-                })
+                || (r.waiting.values()).any(|w| matches!(w, Waiter::ChannelCompact { .. }))
         })
     }
 
@@ -23862,11 +23941,7 @@ fn end_engine(bot: String, mut child: Child, input: EngineInput) {
 fn dispatch(bot: &str, r: &mut Running, id: String, op: Op) {
     // An `abort` goes after what it is meant to stop, as when everything waited for `ready`.
     let hold = match op {
-        Op::Prompt { .. }
-        | Op::Rewind { .. }
-        | Op::Compact
-        | Op::ContextReport
-        | Op::SideAsk { .. } => true,
+        Op::Prompt { .. } | Op::Rewind { .. } | Op::Compact | Op::ContextReport => true,
         Op::Abort => !r.held.is_empty(),
         _ => false,
     };

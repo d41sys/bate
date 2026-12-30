@@ -125,6 +125,8 @@ pub struct Turn {
     pub auto_route_fast: bool,
     /// Latched once this turn switches to `fallback_model` so later rounds do not re-hit a dead primary.
     pub used_fallback: AtomicBool,
+    /// This is no turn but a question asked aside, which the service is told of its requests.
+    pub side: bool,
     /// Whether the turn's last model call was refused by the limit of the person's own plan.
     pub plan_stopped: AtomicBool,
     /// Optional cross-provider failover policy and shared cooldown circuit breaker.
@@ -2913,6 +2915,7 @@ impl Run<'_> {
             self.out.send(&Event::Usage {
                 reported: reply.usage.is_some(),
                 model: answered,
+                side: false,
                 tokens,
             });
         }
@@ -3310,10 +3313,10 @@ impl Run<'_> {
         Ok(lesson)
     }
 
-    /// Ephemeral, tool-free, zero-history side question against a read-only snapshot of the
-    /// current conversation (`Op::SideAsk`). Never appends to `work.session` or disk, never
-    /// invokes tools, and never alters compaction state.
-    pub fn side_ask(&self, work: &Work, text: &str) -> Result<String, String> {
+    /// Answers one question asked aside (`Op::SideAsk`) from what the conversation `session`
+    /// holds by now. It reads the conversation's file, writes nothing and offers no tools, so
+    /// it runs beside a turn.
+    pub fn side_ask(&self, session: Option<&str>, text: &str) -> Result<String, String> {
         let question = text.trim();
         if question.is_empty() {
             return Err("side question is empty".into());
@@ -3321,19 +3324,28 @@ impl Run<'_> {
         if self.control.aborted() {
             return Err("aborted".into());
         }
-        let (url, key, api, model, _) = self.get_token()?;
+        let mut messages = session
+            .map_or(Ok(Vec::new()), |id| Session::peek(&self.dir, id))
+            .map_err(|e| format!("cannot read the conversation: {e}"))?;
+        let (url, key, api, model, holds) = self.get_token()?;
+        // Near the model's size, older tool output goes, as in a turn.
+        let guessed = crate::session::size(&messages) / 4;
+        if guessed >= self.window(holds).saturating_mul(6) / 10 {
+            messages = crate::session::mask_observations(&messages, KEEP, MASK_MIN_BYTES);
+        }
         let system = format!(
-            "{}\n\nThis is a brief side question from the user. Answer directly from the \
-             current conversation context alone. You have no tools, and this exchange will \
-             not be added to the conversation history.",
-            self.system() + &connector_instructions(&work.mcp)
+            "{}\n\nThis is a brief side question from the user, asked while your work on the \
+             conversation may still be under way. Answer it directly from the conversation \
+             alone, in the language it is asked in. You have no tools, do not go on with the \
+             work, and this exchange will not be added to the conversation.",
+            self.system()
         );
         let last = json!({"role": "user", "content": question});
         let none = json!([]);
-        let mut ask = self.ask_model(&model, &system, &work.session.messages, Some(&last), &none);
+        let mut ask = self.ask_model(&model, &system, &messages, Some(&last), &none);
         ask.web_search = false;
         ask.prompt_cache = false;
-        ask.cache_key = Some(&work.session.id);
+        ask.cache_key = session;
         let reply = self
             .provider
             .stream(
@@ -3349,6 +3361,7 @@ impl Run<'_> {
             self.out.send(&Event::Usage {
                 reported: reply.usage.is_some(),
                 model: Some(model),
+                side: true,
                 tokens: reply.usage.unwrap_or_default(),
             });
         }
@@ -4184,6 +4197,7 @@ impl Run<'_> {
         self.out.send(&Event::Token {
             request: wait.id.clone(),
             check,
+            side: self.side,
         });
         match self.reply_of(&wait) {
             Some(answer) => answer,

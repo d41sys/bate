@@ -229,6 +229,7 @@ pub enum Do {
     BotPage(BotPage),
     ProjectPage(ProjectPage),
     Find,
+    Aside,
     NewBot,
     NewProject,
     NewWindow,
@@ -363,6 +364,9 @@ pub fn choices(bots: &[Bot], projects: &[Project], front: Front<'_>) -> Vec<Choi
         all.push(Choice::new(COMMANDS, "Find in chat", Do::Find).keys("⌘F"));
     }
     if let Some(bot) = front.bot {
+        if crate::talk::aside_refused_by(bot).is_none() {
+            all.push(Choice::new(COMMANDS, "Ask aside…", Do::Aside).keys("⌘J"));
+        }
         // What is otherwise only in a conversation's list and the message box's `+`.
         // A second recording would drop the first, and a turn drives the same browser.
         if !bot.recording && !bot.busy {

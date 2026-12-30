@@ -10,8 +10,8 @@ mod support;
 use native::app::{App, COMPOSER, LOG, SEND, STOP, picture_now};
 use native::bridge::Bridge;
 use native::fixture::{Data, Fixture, Reply};
-use native::talk::{self, FIND, FIND_INPUT, JUMP, METER};
-use native::window::{runtime, settle};
+use native::talk::{self, ASIDE, ASIDE_INPUT, ASK, FIND, FIND_INPUT, JUMP, METER};
+use native::window::{rest, runtime, settle};
 use native::zone::Zone;
 use serde_json::{Value, json};
 use support::*;
@@ -962,6 +962,199 @@ fn a_hand_back_the_service_refuses_is_said_under_the_banner() {
     assert!(has_key(&mut w.rt, "browser-banner"));
 }
 
+// ---- A question asked aside ----
+
+/// ⌘J, and `words` asked with Enter.
+fn ask_aside(w: &mut World, words: &str) -> Value {
+    if !has_key(&mut w.rt, ASIDE) {
+        assert!(w.rt.key_down(&KeyEvent::new("j").cmd()), "⌘J");
+        w.rt.finish_rows();
+    }
+    type_into(w, ASIDE_INPUT, words);
+    assert!(w.rt.key_down(&KeyEvent::new("Enter")));
+    w.service
+        .wait_request(|r| r["type"] == "ask_aside" && r["text"] == words)
+}
+
+fn settled(w: &mut World) {
+    settle(&mut w.rt, |a| a.state.idle());
+    rest(&mut w.rt);
+}
+
+#[test]
+fn a_question_asked_aside_is_answered_while_the_bot_works_and_stays_out_of_the_log() {
+    let mut w = opened_on(Data::sample(), "b2");
+    assert!(has_key(&mut w.rt, STOP), "Quill works");
+    press(&mut w, "attach");
+    press(&mut w, "add-menu:4");
+    assert!(
+        w.rt.type_text("Why the valley?"),
+        "the focus is in the card"
+    );
+    w.service.hold("ask_aside");
+    press(&mut w, ASK);
+    let asked = w.service.wait_request(|r| r["type"] == "ask_aside");
+    assert_eq!(asked["bot"], "b2");
+    assert_eq!(asked["text"], "Why the valley?");
+    assert!(asked["conversation"].is_string());
+    assert!(shows(&mut w.rt, "Why the valley?") && shows(&mut w.rt, "Answering…"));
+    w.service.release("ask_aside");
+    settled(&mut w);
+    let card = node(&mut w.rt, ASIDE).expect("the card stays");
+    assert!(
+        find(&card, &|n| {
+            n["text"]
+                .as_str()
+                .is_some_and(|t| t.contains("last frost 14 April"))
+        })
+        .is_some()
+    );
+    let log = node(&mut w.rt, LOG).expect("the log");
+    assert!(
+        find(&log, &|n| {
+            n["text"]
+                .as_str()
+                .is_some_and(|t| t.contains("Why the valley?") || t.contains("last frost"))
+        })
+        .is_none()
+    );
+    // The work went on, and nothing was sent to the bot.
+    assert!(has_key(&mut w.rt, STOP));
+    assert!(
+        requests_of(&w.service, "prompt").is_empty() && requests_of(&w.service, "abort").is_empty()
+    );
+    // Another one takes its place, typed where the first was.
+    assert!(w.rt.type_text("And the plums?"));
+    assert!(w.rt.key_down(&KeyEvent::new("Enter")));
+    w.service
+        .wait_request(|r| r["type"] == "ask_aside" && r["text"] == "And the plums?");
+    settled(&mut w);
+    assert!(shows(&mut w.rt, "And the plums?") && !shows(&mut w.rt, "Why the valley?"));
+    press(&mut w, "aside-close");
+    assert!(!has_key(&mut w.rt, ASIDE));
+    assert!(
+        requests_of(&w.service, "stop_aside").is_empty(),
+        "it was answered"
+    );
+}
+
+#[test]
+fn escape_in_the_card_stops_the_question_and_not_the_bot() {
+    let mut w = opened_on(Data::sample(), "b2");
+    w.service.hold("ask_aside");
+    let asked = ask_aside(&mut w, "Why the valley?");
+    assert!(w.rt.key_down(&KeyEvent::new("Escape")));
+    let stopped = w.service.wait_request(|r| r["type"] == "stop_aside");
+    assert_eq!(
+        (&stopped["bot"], &stopped["request"]),
+        (&json!("b2"), &asked["id"])
+    );
+    rest(&mut w.rt);
+    assert!(!has_key(&mut w.rt, ASIDE));
+    assert!(requests_of(&w.service, "abort").is_empty());
+    // What comes after all is nothing to show, now or when the card is opened again.
+    w.service.release("ask_aside");
+    settled(&mut w);
+    assert!(w.rt.key_down(&KeyEvent::new("j").cmd()));
+    rest(&mut w.rt);
+    assert!(!shows(&mut w.rt, "last frost") && !shows(&mut w.rt, "Why the valley?"));
+}
+
+#[test]
+fn stop_in_the_card_gives_the_question_back_to_be_changed() {
+    let mut w = opened_on(Data::sample(), "b2");
+    w.service.hold("ask_aside");
+    let asked = ask_aside(&mut w, "Why the valley?");
+    rest(&mut w.rt);
+    press(&mut w, ASK);
+    let stopped = w.service.wait_request(|r| r["type"] == "stop_aside");
+    assert_eq!(stopped["request"], asked["id"]);
+    assert_eq!(w.rt.state().forms.value(ASIDE_INPUT, ""), "Why the valley?");
+    assert!(has_key(&mut w.rt, ASIDE));
+}
+
+#[test]
+fn a_question_aside_that_is_refused_or_lost_says_why_and_is_in_the_box_again() {
+    let mut w = opened_on(Data::sample(), "b2");
+    w.service
+        .refuse("ask_aside", "limit", "The daily limit is reached.");
+    ask_aside(&mut w, "Why the valley?");
+    settled(&mut w);
+    assert!(shows(&mut w.rt, "The daily limit is reached."));
+    assert_eq!(w.rt.state().forms.value(ASIDE_INPUT, ""), "Why the valley?");
+
+    w.service
+        .answer("ask_aside", json!({"text": "Never seen."}));
+    w.service.hold("ask_aside");
+    press(&mut w, ASK);
+    assert!(!shows(&mut w.rt, "The daily limit is reached."));
+    w.service
+        .send(json!({"type": "hello", "app": "appd", "protocols": [1], "pid": 2}));
+    settle(&mut w.rt, |a| {
+        a.state.idle() && a.forms.value(ASIDE_INPUT, "") == "Why the valley?"
+    });
+    rest(&mut w.rt);
+    assert!(shows(&mut w.rt, "The connection to the service was lost"));
+}
+
+#[test]
+fn another_conversation_shuts_the_card_and_stops_what_it_waits_for() {
+    let mut w = opened_on(Data::sample(), "b2");
+    w.service.hold("ask_aside");
+    let asked = ask_aside(&mut w, "Why the valley?");
+    assert!(w.rt.press_key("bot-b1"));
+    let stopped = w.service.wait_request(|r| r["type"] == "stop_aside");
+    assert_eq!(
+        (&stopped["bot"], &stopped["request"]),
+        (&json!("b2"), &asked["id"])
+    );
+    w.service.release("ask_aside");
+    settled(&mut w);
+    assert!(!has_key(&mut w.rt, ASIDE));
+}
+
+#[test]
+fn a_bot_that_runs_an_installed_agent_cannot_be_asked_aside_and_the_menu_says_so() {
+    let mut data = Data::sample();
+    let bot = data.bots.iter_mut().find(|b| b["id"] == "b1").expect("b1");
+    bot["agent"] = json!(["scout-agent", "--acp"]);
+    let mut w = opened_on(data, "b1");
+    w.rt.key_down(&KeyEvent::new("j").cmd());
+    rest(&mut w.rt);
+    assert!(!has_key(&mut w.rt, ASIDE));
+    press(&mut w, "attach");
+    assert!(shows(&mut w.rt, "Ask aside… (only with Bate's own engine)"));
+}
+
+#[test]
+fn the_card_aside_has_one_room_on_every_side() {
+    for size in [(1180.0, 760.0), (480.0, 760.0)] {
+        let mut w = opened_on(Data::sample(), "b2");
+        w.rt.resize(size, 1.0);
+        ask_aside(&mut w, "Why the valley?");
+        settled(&mut w);
+        let mut at =
+            |key: &str| bounds_of(&node(&mut w.rt, key).unwrap_or_else(|| panic!("{key}")));
+        let (card, close, copy, ask) = (at(ASIDE), at("aside-close"), at("aside-copy"), at(ASK));
+        let (answer, field) = (at("aside-answer"), at("aside-text:box"));
+        let room = [
+            close.y - card.y,
+            card.x + card.w - close.x - close.w,
+            card.x + card.w - ask.x - ask.w,
+            card.y + card.h - ask.y - ask.h,
+            field.x - card.x,
+            card.y + card.h - field.y - field.h,
+            answer.x - card.x,
+            field.y - answer.y - answer.h,
+        ];
+        assert!(
+            room.iter().all(|r| (r - 12.0).abs() <= 0.5),
+            "{size:?}: {room:?}"
+        );
+        assert!((close.y - copy.y).abs() <= 0.5 && (field.h - ask.h).abs() <= 0.5);
+    }
+}
+
 // ---- The pictures ----
 
 /// Where the goldens of a script in `scripts/talk/` are: with the others.
@@ -983,6 +1176,11 @@ fn the_jump_button_looks_as_it_did() {
         "talk/jump",
         &["--snapshots", "tests/snapshots", "--messages", "60"],
     );
+}
+
+#[test]
+fn a_question_asked_aside_looks_as_it_did() {
+    run_script("talk/aside", &SNAPSHOTS);
 }
 
 #[test]

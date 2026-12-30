@@ -497,11 +497,13 @@ fn what_the_agent_says_it_used_is_reported_and_its_silence_is_said_so() {
             Event::Usage {
                 reported: true,
                 model: None,
+                side: false,
                 tokens: used
             },
             Event::Usage {
                 reported: false,
                 model: None,
+                side: false,
                 tokens: Tokens::default()
             }
         ]
@@ -1053,7 +1055,10 @@ fn what_the_agent_cannot_do_is_refused_or_ends_the_turn_with_the_reason() {
         Some("context inspection is only supported by Bate's own engine")
     );
     assert_eq!(
-        bridge.request(Op::SideAsk { text: "hi".into() }),
+        bridge.request(Op::SideAsk {
+            text: "hi".into(),
+            session: None,
+        }),
         Some("Side questions (/btw) are only supported with Bate's built-in engine.".into())
     );
     assert!(

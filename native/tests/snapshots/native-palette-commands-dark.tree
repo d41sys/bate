@@ -265,7 +265,7 @@ generic @0,0,1180,760
       generic @370,664,704,40
        textbox #composer @370,664,704,40 v="" ph="Message Maple" multi tab sc=0,0,0,0 end
       generic @370,704,704,32
-       button #attach @370,704,32,32 lb="Attach files or a picture, teach a task or plan first" tab tip="Attach text, code, PDF, Office files or pictures, up to 25 MiB each, or teach a task"
+       button #attach @370,704,32,32 lb="Attach files or a picture, teach a task, plan first or ask aside" tab tip="Attach text, code, PDF, Office files or pictures, up to 25 MiB each, or teach a task"
         image @379,713,14,14 deco
        generic @406,720,461.22,0
        image #meter @871.22,704,32,32 lb="Context 40% full: 109k of 272k tokens. Past 80% the bot summarises the older messages." tab tip="Context 40% full: 109k of 272k tokens. Past 80% the bot summarises the older messages."
@@ -282,30 +282,33 @@ generic @0,0,1180,760
     generic @264,744,916,16
  generic #palette-scrim @0,0,1180,760 ovl
   generic @590,16,0,91.2
-  dialog #palette-panel @230,107.2,720,415 lb="Command palette"
+  dialog #palette-panel @230,107.2,720,451 lb="Command palette"
    generic #palette-box @230,107.2,720,50
     combobox #palette-input @230,107.2,720,50 lb="Search commands, bots and conversations" v="" ph="Find a command, bot or conversation" foc tab sc=0,0,0,0 end
-   listbox #palette-list @230,157.2,720,365 lb="Results" sc=0,0,0,0 end
-    group @238,165.2,704,349 lb="Commands"
+   listbox #palette-list @230,157.2,720,401 lb="Results" sc=0,0,0,0 end
+    group @238,165.2,704,385 lb="Commands"
      heading @238,165.2,704,25 t="Commands"
      option #palette-0 @238,190.2,704,36 lb="Find in chat"
       text @248,200.2,641.92,16 t="Find in chat"
       group @913.92,200.7,18.08,15 lb="⌘F" t="⌘F"
-     option #palette-1 @238,226.2,704,36 lb="Teach Maple a task…"
-      text @248,236.2,684,16 t="Teach Maple a task…"
-     option #palette-2 @238,262.2,704,36 lb="New temporary conversation"
-      text @248,272.2,684,16 t="New temporary conversation"
-     option #palette-3 @238,298.2,704,36 lb="Show what Maple changed"
-      text @248,308.2,684,16 t="Show what Maple changed"
-     option #palette-4 @238,334.2,704,36 lb="New bot"
-      text @248,344.2,639.87,16 t="New bot"
-      group @911.87,344.7,20.13,15 lb="⌘N" t="⌘N"
-     option #palette-5 @238,370.2,704,36 lb="New project"
-      text @248,380.2,684,16 t="New project"
-     option #palette-6 @238,406.2,704,36 lb="New window"
-      text @248,416.2,627.94,16 t="New window"
-      group @899.94,416.7,32.06,15 lb="⇧⌘N" t="⇧⌘N"
-     option #palette-7 @238,442.2,704,36 lb="Pause all bots"
-      text @248,452.2,684,16 t="Pause all bots"
-     option #palette-8 @238,478.2,704,36 lb="Resume all bots"
-      text @248,488.2,684,16 t="Resume all bots"
+     option #palette-1 @238,226.2,704,36 lb="Ask aside…"
+      text @248,236.2,642.16,16 t="Ask aside…"
+      group @914.16,236.7,17.84,15 lb="⌘J" t="⌘J"
+     option #palette-2 @238,262.2,704,36 lb="Teach Maple a task…"
+      text @248,272.2,684,16 t="Teach Maple a task…"
+     option #palette-3 @238,298.2,704,36 lb="New temporary conversation"
+      text @248,308.2,684,16 t="New temporary conversation"
+     option #palette-4 @238,334.2,704,36 lb="Show what Maple changed"
+      text @248,344.2,684,16 t="Show what Maple changed"
+     option #palette-5 @238,370.2,704,36 lb="New bot"
+      text @248,380.2,639.87,16 t="New bot"
+      group @911.87,380.7,20.13,15 lb="⌘N" t="⌘N"
+     option #palette-6 @238,406.2,704,36 lb="New project"
+      text @248,416.2,684,16 t="New project"
+     option #palette-7 @238,442.2,704,36 lb="New window"
+      text @248,452.2,627.94,16 t="New window"
+      group @899.94,452.7,32.06,15 lb="⇧⌘N" t="⇧⌘N"
+     option #palette-8 @238,478.2,704,36 lb="Pause all bots"
+      text @248,488.2,684,16 t="Pause all bots"
+     option #palette-9 @238,514.2,704,36 lb="Resume all bots"
+      text @248,524.2,684,16 t="Resume all bots"
