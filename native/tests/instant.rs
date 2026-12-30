@@ -795,3 +795,27 @@ fn the_sidebars_fill_waits_for_the_next_row_and_goes_when_the_pointer_does() {
     w.rt.pointer_move(700.0, 300.0);
     assert_eq!(w.rt.state().pointed.row(), None);
 }
+
+#[test]
+fn a_row_the_fill_leaves_is_never_darker_than_it_was() {
+    let mut w = opened("b1");
+    let at = by_key(&mut w.rt, "talk-c-b1");
+    // Inside the row, before its words.
+    let (x, y) = ((at.x + 12.0) as usize, (at.y + at.h / 2.0) as usize);
+    let Some(chosen) = pixel(&mut w.rt, x, y) else {
+        return;
+    };
+    over(&mut w, "talk-c-b1");
+    w.rt.advance(0.3);
+    assert_eq!(pixel(&mut w.rt, x, y), Some(chosen), "one fill, not two");
+    over(&mut w, "bot-b2");
+    let mut seen = vec![chosen];
+    for _ in 0..8 {
+        w.rt.advance(0.02);
+        seen.extend(pixel(&mut w.rt, x, y));
+    }
+    // The fill that slides off lies over it for a moment: a few levels, which nobody sees.
+    let darker = |now: &[u8; 3]| now.iter().zip(&chosen).any(|(n, c)| n + 4 < *c);
+    assert!(!seen.iter().any(darker), "{seen:?}");
+    assert_ne!(seen.last(), Some(&chosen), "it has gone");
+}

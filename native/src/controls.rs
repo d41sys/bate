@@ -79,6 +79,15 @@ pub fn slip() -> Motion {
     Motion::spring_bouncy(SLOW, 0.0)
 }
 
+/// `line` with this fill, or with none. A fill that goes fades in its own colour; towards
+/// `Color::TRANSPARENT`, which is black, it would darken on its way out.
+pub fn filled(line: V, fill: Option<Color>) -> V {
+    match fill {
+        Some(fill) => line.fill(fill),
+        None => line,
+    }
+}
+
 /// The fill under the chosen one of a list, put in that one before its words: it slides there from
 /// the one chosen before. `list` names the list, `item` the one.
 pub fn chosen(k: &Tokens, list: &str, item: &str) -> V {

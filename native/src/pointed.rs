@@ -60,9 +60,19 @@ impl Pointed {
 
 /// `row`, with nothing in it yet, as the one of its list with this `key`: the fill is under what
 /// is put in it.
-pub fn row(app: &App, k: &Tokens, key: &str, row: El<App>) -> El<App> {
+pub fn row(app: &App, k: &Tokens, key: &str, current: bool, row: El<App>) -> El<App> {
+    over(key, fill(app, k, key, current, row))
+}
+
+/// `whole` is all of the row `key`: the pointer is on that row while it is anywhere on this.
+pub fn over(key: &str, whole: El<App>) -> El<App> {
     let own = key.to_owned();
-    let row = row.on_hover(move |app: &mut App, on| app.pointed.hover(&own, on));
+    whole.on_hover(move |app: &mut App, on| app.pointed.hover(&own, on))
+}
+
+/// The fill of the row `key`, put in `row` before anything else. It is not seen on the `current` row, which has a fill of its own: the two would be
+/// one shade over another. It is never opaque, as it slides over the words of the rows between.
+pub fn fill(app: &App, k: &Tokens, key: &str, current: bool, row: El<App>) -> El<App> {
     if app.pointed.row() != Some(key) {
         return row;
     }
@@ -75,7 +85,11 @@ pub fn row(app: &App, k: &Tokens, key: &str, row: El<App>) -> El<App> {
             .top(0.0)
             .bottom(0.0)
             .radius(RADIUS_M)
-            .fill(k.bg_hover)
+            .fill(if current {
+                k.bg_hover.with_alpha(0.0)
+            } else {
+                k.bg_hover
+            })
             .shared(format!("pointed-{}", app.pointed.run))
             .animate(controls::slip()),
     )
