@@ -58,7 +58,7 @@ generic @0,0,900,720
         generic @227,260,26,32
          button #bot-more-b3 @227,263,26,26 lb="More actions: Bram" tab tip="More actions"
           image @233,269,14,14 deco
-       generic @8,292,248,32
+       generic #talks-b3 @8,292,248,32
         button #talk-c-b3 @8,292,248,32 lb="Notes about the orchard" tab
          generic #pointed:talk-c-b3 @8,292,248,32
          text @44,299,204,18 t="Notes about the orchard"
@@ -113,7 +113,7 @@ generic @0,0,900,720
     generic @288,16,69.08,24
      generic #page-menu @288,16,69.08,24
       generic @288,16,24,24
-       text @295.66,20.5,8.68,15 t="B"
+       text @295.62,20,8.77,16 t="B"
       heading @320,18,37.08,20 t="Bram"
     text @365.08,19,85.11,18 t="Waiting for you"
    button #conversation-chip @674.95,15,173.05,26 lb="Conversation: Notes about the orchard. Choose another" tab
@@ -122,9 +122,9 @@ generic @0,0,900,720
    button #panel-toggle @856,12,32,32 lb="Open the panel: routines, memory, channels, settings" tab tip="Open the panel: routines, memory, channels, settings"
     image @865,21,14,14 deco
   generic #find-place @264,56,636,0
-  generic #log-rows-b3-c-b3 @264,56,636,370
-   generic #log @264,56,636,370 sc=0,0,0,0 end
-    list #rows-b3-c-b3 @264,56,636,132 ls=2,0,1
+  generic #log-rows-b3-c-b3 @264,56,636,372
+   generic #log @264,56,636,372 sc=0,0,0,0 end
+    list #rows-b3-c-b3 @264,56,636,130 ls=2,0,1
      generic #1 @264,56,636,92 i=0
       generic @264,56,636,16
       generic @264,72,636,76
@@ -143,47 +143,47 @@ generic @0,0,900,720
           button #fork-1 @775.04,122,26,26 lb="Fork" dis tip="Fork: a new conversation from before this message; this one stays as it is"
            image @781.04,128,14,14 deco dis
          text @805.04,126,70.96,18 t="Today 09:30"
-     generic #3 @264,148,636,40 i=1
-      group @288,148,588,40 lb="Bram"
-       generic #m3 @288,156,588,24
-        text #m3/b1 @288,156,588,24 t="I need to look at what is in the notes folder first."
-       generic @820,158,56,30
-        button #copy-reply-3 @822,160,26,26 lb="Copy the reply" tab tip="Copy the reply"
-         image @828,166,14,14 deco
-        button #read-3 @848,160,26,26 lb="Read aloud" dis tip="Read aloud"
-         image @854,166,14,14 deco dis
-  generic #asks @264,426,636,182
-   generic #asks-rows-b3-c-b3 @264,426,636,182
-    generic #ask-q-bram @264,426,636,182
-     generic @264,430,636,174
-      group #question-q-bram @288,430,588,174 lb="Run a command"
-       generic @304,446,556,18
-        generic @304,446,556,18 sc=0,0,0,0 end
-         text @304,446,556,18 t="Run a command"
-       generic @304,476,556,68
-        generic @304,476,556,42
-         generic @320,488,524,18 sc=0,0,0,0 end
-          text @320,488,524,18 t="ls -la notes"
-        generic @304,526,556,18
-         text @304,526,556,18 t="In orchard"
-       generic @304,556,556,32
-        button #answer-q-bram-Approve @304,556,91.35,32 lb="Allow once" tab tip="Allow once (⌘Enter)"
-         text @316,564,67.35,16 t="Allow once"
-        button #answer-q-bram-Conversation @403.35,556,181.8,32 lb="Allow in this conversation" tab tip="Bate stops asking for this exact command in this conversation only. Another conversation, a fork and a routine's run still ask. Remove it in Settings."
-         text @415.35,564,157.8,16 t="Allow in this conversation"
-        button #answer-q-bram-Always @593.15,556,175.18,32 lb="Always allow ls -la notes" tab tip="Bate stops asking for this exact command. The bot still asks again for anything else. Remove it in Settings."
-         text @605.15,564,151.18,16 t="Always allow ls -la notes"
-        generic @776.33,556,83.67,32
-         button #answer-q-bram-Deny @804.31,556,55.69,32 lb="Deny" tab tip="Deny (Esc)"
-          text @816.31,564,31.69,16 t="Deny"
-  generic @264,608,636,112
-   generic @264,608,636,8
-   generic @264,616,636,104
-    generic @264,616,636,88
-     generic #box @288,616,588,88
-      generic #box-top @296,624,572,0
-      generic @296,624,572,40
-       textbox #composer @296,624,572,40 v="" ph="Or say what to do instead: that denies the request" multi foc tab sc=0,0,0,0 end
+     generic #3 @264,148,636,38 i=1
+      group @288,148,588,38 lb="Bram"
+       generic #m3 @288,156,588,22
+        text #m3/b1 @288,156,588,22 t="I need to look at what is in the notes folder first."
+       generic @820,156,56,30
+        button #copy-reply-3 @822,158,26,26 lb="Copy the reply" tab tip="Copy the reply"
+         image @828,164,14,14 deco
+        button #read-3 @848,158,26,26 lb="Read aloud" dis tip="Read aloud"
+         image @854,164,14,14 deco dis
+  generic #asks @264,428,636,182
+   generic #asks-rows-b3-c-b3 @264,428,636,182
+    generic #ask-q-bram @264,428,636,182
+     generic @264,432,636,174
+      group #question-q-bram @288,432,588,174 lb="Run a command"
+       generic @304,448,556,18
+        generic @304,448,556,18 sc=0,0,0,0 end
+         text @304,448,556,18 t="Run a command"
+       generic @304,478,556,68
+        generic @304,478,556,42
+         generic @320,490,524,18 sc=0,0,0,0 end
+          text @320,490,524,18 t="ls -la notes"
+        generic @304,528,556,18
+         text @304,528,556,18 t="In orchard"
+       generic @304,558,556,32
+        button #answer-q-bram-Approve @304,558,91.35,32 lb="Allow once" tab tip="Allow once (⌘Enter)"
+         text @316,566,67.35,16 t="Allow once"
+        button #answer-q-bram-Conversation @403.35,558,181.8,32 lb="Allow in this conversation" tab tip="Bate stops asking for this exact command in this conversation only. Another conversation, a fork and a routine's run still ask. Remove it in Settings."
+         text @415.35,566,157.8,16 t="Allow in this conversation"
+        button #answer-q-bram-Always @593.15,558,175.18,32 lb="Always allow ls -la notes" tab tip="Bate stops asking for this exact command. The bot still asks again for anything else. Remove it in Settings."
+         text @605.15,566,151.18,16 t="Always allow ls -la notes"
+        generic @776.33,558,83.67,32
+         button #answer-q-bram-Deny @804.31,558,55.69,32 lb="Deny" tab tip="Deny (Esc)"
+          text @816.31,566,31.69,16 t="Deny"
+  generic @264,610,636,110
+   generic @264,610,636,8
+   generic @264,618,636,102
+    generic @264,618,636,86
+     generic #box @288,618,588,86
+      generic #box-top @296,626,572,0
+      generic @296,626,572,38
+       textbox #composer @296,626,572,38 v="" ph="Or say what to do instead: that denies the request" multi foc tab sc=0,0,0,0 end
       generic @296,664,572,32
        button #attach @296,664,32,32 lb="Attach files or a picture, teach a task, plan first or ask aside" tab tip="Attach text, code, PDF, Office files or pictures, up to 25 MiB each, or teach a task"
         image @305,673,14,14 deco

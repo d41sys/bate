@@ -13,8 +13,8 @@ use crate::models::EFFORTS;
 use crate::state::{Change, ExportFormat};
 use crate::tokens::*;
 use weft::{
-    Act, Align, Cross, Cx, El, Justify, Placement, Role, Side, Span, col, el, overlay, rich, row,
-    span, text, text_field, wrap_row,
+    Align, Cross, Cx, El, Justify, Placement, Role, Side, Span, col, el, overlay, rich, row, span,
+    text, text_field, wrap_row,
 };
 
 type V = El<App>;
@@ -192,8 +192,8 @@ pub(crate) fn popover(k: &Tokens, key: &str, label: &str, anchor: &str, side: Si
 pub(crate) fn pick_row(k: &Tokens, key: String, label: &str) -> V {
     controls::button(k, key, label, false)
         .w_full()
-        .min_h(CONTROL_H + SPACE_2)
-        .pad_xy(SPACE_3, SPACE_1)
+        .h(CONTROL_H)
+        .pad_xy(SPACE_3, 0.0)
         .gap(SPACE_2)
         .justify(Justify::SpaceBetween)
         .hover_fill(k.bg_hover)
@@ -394,55 +394,48 @@ fn conversations_list(app: &App, k: &Tokens, tall: f32) -> V {
     // Lines part what starts a conversation, what is done with the one shown, and what it holds.
     let mut foot = col()
         .child(el().h(SPACE_1).shrink(0.0))
-        .child(foot_row(k, "foot-new", "New conversation", false, |app| {
-            app.new_conversation()
-        }))
+        .child(
+            foot_row(k, "foot-new", "New conversation", "", false)
+                .on_press(|app: &mut App| closing(app, App::new_conversation)),
+        )
         .child(
             foot_row(
                 k,
                 "foot-new-ephemeral",
                 "New temporary conversation",
+                "Gone in 24 h",
                 false,
-                |app| app.new_ephemeral_conversation(),
             )
-            .tip("Off the record: expires after 24 h unless you keep it"),
+            .describe("Off the record: expires after 24 h unless you keep it")
+            .on_press(|app: &mut App| closing(app, App::new_ephemeral_conversation)),
         )
         .child(el().h(SPACE_1).shrink(0.0))
-        .child(foot_row_with(
-            k,
-            "foot-find",
-            "Find in chat",
-            false,
-            |app, act| {
-                crate::talk::open_find(app, act);
-            },
-        ))
         .child(
-            controls::button(k, "foot-export".to_owned(), "Export chat", false)
-                .w_full()
-                .h(CONTROL_H)
-                .pad_xy(SPACE_3, 0.0)
-                .hover_fill(k.bg_hover)
-                .on_press(|app: &mut App| app.toggle(Popover::Export))
-                .child(
-                    text("Export chat")
-                        .font_size(SIZE_UI)
-                        .line_height(LEADING)
-                        .color(k.fg),
-                ),
+            foot_row(k, "foot-find", "Find in chat", "", false).on_press_with(
+                |app: &mut App, act| {
+                    app.close_popover();
+                    crate::talk::open_find(app, act);
+                },
+            ),
         )
         .child(
-            foot_row(k, "foot-changes", "Show changes", false, |app| {
-                crate::pane::close(app);
-                crate::changes::show(app)
-            })
-            .tip("What the bot changed in its folder, as a diff to comment on"),
+            foot_row(k, "foot-export", "Export chat", "", false)
+                .on_press(|app: &mut App| app.toggle(Popover::Export)),
         )
         .child(
-            foot_row(k, "foot-filmstrip", "Step filmstrip", false, |app| {
-                crate::filmstrip::toggle_open(app)
-            })
-            .tip("Visual audit screenshots captured during browser or desktop steps"),
+            foot_row(k, "foot-changes", "Show changes", "Files", false)
+                .describe("What the bot changed in its folder, as a diff to comment on")
+                .on_press(|app: &mut App| {
+                    closing(app, |app| {
+                        crate::pane::close(app);
+                        crate::changes::show(app)
+                    })
+                }),
+        )
+        .child(
+            foot_row(k, "foot-filmstrip", "Step filmstrip", "Screenshots", false)
+                .describe("Visual audit screenshots captured during browser or desktop steps")
+                .on_press(|app: &mut App| closing(app, crate::filmstrip::toggle_open)),
         );
     if app
         .bot()
@@ -451,30 +444,20 @@ fn conversations_list(app: &App, k: &Tokens, tall: f32) -> V {
         foot = foot
             .child(el().h(SPACE_1).shrink(0.0))
             .child(
-                controls::button(k, "foot-context".to_owned(), "Context breakdown", false)
-                    .w_full()
-                    .h(CONTROL_H)
-                    .pad_xy(SPACE_3, 0.0)
-                    .hover_fill(k.bg_hover)
-                    .tip("Inspect how much context system, memory, skills and history use")
-                    .on_press(|app: &mut App| app.toggle(Popover::Context))
-                    .child(
-                        text("Context breakdown")
-                            .font_size(SIZE_UI)
-                            .line_height(LEADING)
-                            .color(k.fg),
-                    ),
+                foot_row(k, "foot-context", "Context breakdown", "What fills it", false)
+                    .describe("Inspect how much context system, memory, skills and history use")
+                    .on_press(|app: &mut App| app.toggle(Popover::Context)),
             )
-            .child(
-                foot_row(
-                    k,
-                    "foot-compact",
-                    "Compact this conversation",
-                    !app.free(),
-                    |app| app.compact(),
-                )
-                .tip("Have the bot go on from a summary of the older messages, to make room in what it can hold; the chat here stays whole"),
-            );
+            .child({
+                let busy = !app.free();
+                let row = foot_row(k, "foot-compact", "Compact this conversation", "Makes room", busy)
+                    .describe("Have the bot go on from a summary of the older messages, to make room in what it can hold; the chat here stays whole");
+                if busy {
+                    row
+                } else {
+                    row.on_press(|app: &mut App| closing(app, App::compact))
+                }
+            });
     }
     list.child(foot)
 }
@@ -548,44 +531,30 @@ fn export_popover(app: &App, k: &Tokens) -> V {
     )
 }
 
-/// A line of the list's foot: it closes the list, then does its work.
-fn foot_row(
-    k: &Tokens,
-    key: &str,
-    words: &str,
-    disabled: bool,
-    work: impl Fn(&mut App) + 'static,
-) -> V {
-    foot_row_with(k, key, words, disabled, move |app, _| work(app))
-}
-
-/// `foot_row` for work that needs the window to act on (the focus goes somewhere).
-fn foot_row_with(
-    k: &Tokens,
-    key: &str,
-    words: &str,
-    disabled: bool,
-    work: impl Fn(&mut App, &mut Act) + 'static,
-) -> V {
-    let b = controls::button(k, key.to_owned(), words, disabled)
+/// A line of the list's foot. What it is for is a `hint` of two or three quiet words at its end:
+/// a tooltip would lie over the rows next to it.
+fn foot_row(k: &Tokens, key: &str, says: &str, hint: &str, disabled: bool) -> V {
+    let mut b = controls::button(k, key.to_owned(), says, disabled)
         .w_full()
         .h(CONTROL_H)
         .pad_xy(SPACE_3, 0.0)
-        .child(
-            text(words)
-                .font_size(SIZE_UI)
-                .line_height(LEADING)
-                .color(k.fg),
-        );
+        .gap(SPACE_2)
+        .justify(Justify::SpaceBetween)
+        .child(words(says, SIZE_UI, LEADING, k.fg));
+    if !hint.is_empty() {
+        b = b.child(words(hint, SIZE_SMALL, LEADING_SMALL, k.fg_muted));
+    }
     if disabled {
         b
     } else {
         b.hover_fill(k.bg_hover)
-            .on_press_with(move |app: &mut App, act| {
-                app.close_popover();
-                work(app, act);
-            })
     }
+}
+
+/// Puts the open list away, then does `work`.
+fn closing(app: &mut App, work: impl FnOnce(&mut App)) {
+    app.close_popover();
+    work(app);
 }
 
 /// `Show archived`, a checkbox at the line's end.
@@ -687,6 +656,7 @@ fn talk(app: &App, k: &Tokens, c: &Conversation, shown: &str) -> V {
     }
     name.push(
         text(label)
+            .min_w(0.0)
             .max_lines(1)
             .font_size(SIZE_UI)
             .line_height(LEADING)
@@ -711,50 +681,66 @@ fn talk(app: &App, k: &Tokens, c: &Conversation, shown: &str) -> V {
     let mut main = controls::button(k, format!("talk-pick-{}", c.id), label, false)
         .w(0.0)
         .grow(1.0)
-        .min_h(CONTROL_H + SPACE_2)
-        .pad_xy(SPACE_3, SPACE_1)
-        .hover_fill(k.bg_hover)
+        .h(CONTROL_H)
+        .pad_xy(SPACE_3, 0.0)
+        .gap(SPACE_2)
         .on_press(move |app: &mut App| {
             app.close_popover();
             app.show_conversation(&pick);
         })
         .child(
-            forms::named(
-                row().gap(SPACE_1).align(Align::Center).children(name),
-                vec![words(said, SIZE_SMALL, LEADING, k.fg_muted)],
-            )
-            .w(0.0)
-            .grow(1.0),
-        );
+            row()
+                .gap(SPACE_1)
+                .align(Align::Center)
+                .w(0.0)
+                .grow(1.0)
+                .children(name),
+        )
+        .child(words(said, SIZE_SMALL, LEADING_SMALL, k.fg_muted).shrink(0.0));
     if c.id == shown {
-        main = main.fill(k.bg_current);
+        main = main.child(
+            sign(Glyph::Check, ICON, k.fg_muted)
+                .shrink(0.0)
+                .label("Open now"),
+        );
     }
     let more = id.clone();
-    let mut li = wrap_row()
-        .key(format!("talk-{}", c.id))
-        .role(Role::ListItem)
+    // One line, lit whole: its `…` is in it, as far from its end as from its top.
+    let line = row()
         .align(Align::Center)
-        .gap(SPACE_1)
         .radius(RADIUS_M)
+        .pad_edges(weft::Edges {
+            top: 0.0,
+            right: (CONTROL_H - CONTROL_H_SMALL) / 2.0,
+            bottom: 0.0,
+            left: 0.0,
+        })
+        .hover_fill(k.bg_hover)
         .child(main)
         .child(
-            controls::ghost(
+            controls::icon(
                 k,
                 format!("talk-more-{}", c.id),
                 &format!("Actions for {label}"),
-                "",
+                Glyph::Ellipsis,
+                true,
                 false,
             )
-            .pad_xy(SPACE_2, 0.0)
+            .tip("Actions")
+            .expanded(acting)
             .on_press(move |app: &mut App| {
                 app.acting = if app.acting.as_deref() == Some(more.as_str()) {
                     None
                 } else {
                     Some(more.clone())
                 };
-            })
-            .child(sign(Glyph::Ellipsis, ICON, k.fg_muted)),
+            }),
         );
+    let mut li = col()
+        .key(format!("talk-{}", c.id))
+        .role(Role::ListItem)
+        .shrink(0.0)
+        .child(line);
     if acting {
         let (pin, name, archive, promote) = (id.clone(), id.clone(), id.clone(), id);
         let (pinned, archived, ephemeral) = (c.pinned, c.archived, c.ephemeral);

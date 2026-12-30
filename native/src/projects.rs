@@ -620,7 +620,7 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
         flow.p(crate::controls::empty(
             k,
             "projects-empty",
-            weft::Builtin::Folder,
+            crate::dots::Dotted::Folder,
             "No projects yet.",
         ));
     }

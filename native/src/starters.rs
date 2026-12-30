@@ -61,6 +61,7 @@ pub fn greeting(app: &App, k: &Tokens, bot: &Bot) -> V {
     // much off the middle of the box.
     col()
         .key(LOG)
+        .enter(crate::controls::arrive())
         .grow(1.0)
         .shrink(0.0)
         .justify(Justify::End)
@@ -76,7 +77,12 @@ pub fn greeting(app: &App, k: &Tokens, bot: &Bot) -> V {
                     bottom: SPACE_5,
                     left: SPACE_5,
                 })
-                .child(view::avatar_sized(bot, SIZE_GREETING, SIZE_CHAT_HEAD, k))
+                .child(view::avatar_sized(
+                    bot,
+                    SIZE_GREETING,
+                    SIZE_GREETING / 2.0,
+                    k,
+                ))
                 .child(
                     text(times::greeting(app.zone.hour(app.now)))
                         .max_lines(1)

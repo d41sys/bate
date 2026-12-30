@@ -37,7 +37,7 @@ generic @0,0,900,720
         generic @227,196,26,32
          button #bot-more-b1 @227,199,26,26 lb="More actions: Maple" tab tip="More actions"
           image @233,205,14,14 deco
-       generic @8,228,248,160
+       generic #talks-b1 @8,228,248,160
         button #talk-c-b1-pears @8,228,248,32 lb="Pruning the pear trees" tab
          text @44,235,204,18 t="Pruning the pear trees"
         button #talk-c-b1-frost @8,260,248,32 lb="Frost on the apple blossoms, working" tab
@@ -122,7 +122,7 @@ generic @0,0,900,720
     generic @288,16,74.68,24
      generic #page-menu @288,16,74.68,24
       generic @288,16,24,24
-       text @294.28,20.5,11.44,15 t="M"
+       text @294.22,20,11.55,16 t="M"
       heading @320,18,42.68,20 t="Maple"
     text @370.68,19,35.03,18 t="Ready"
    button #conversation-chip @769.82,15,78.18,26 lb="Conversation: Untitled. Choose another" tab
@@ -131,47 +131,47 @@ generic @0,0,900,720
    button #panel-toggle @856,12,32,32 lb="Open the panel: routines, memory, channels, settings" tab tip="Open the panel: routines, memory, channels, settings"
     image @865,21,14,14 deco
   generic #find-place @264,56,636,0
-  generic #log @264,56,636,251
-   generic #greeting @264,239,636,68
-    generic @456.48,243,36,36
-     text @466.67,250.5,15.63,21 t="M"
-    text @508.48,239,223.04,44 t="Good evening."
-  generic #asks @264,307,636,0
-   generic #asks-rows-b1-c-b1-new @264,307,636,0
-  generic @264,307,636,120
-   generic @264,307,636,8
-   generic @264,315,636,112
-    generic @264,315,636,112
-     generic #box @288,315,588,112
-      generic #box-top @296,323,572,0
-      generic @296,323,572,64
-       textbox #composer @296,323,572,64 v="" ph="Message Maple" multi foc tab sc=0,0,0,0 end
-      generic @296,387,572,32
-       button #attach @296,387,32,32 lb="Attach files or a picture, teach a task, plan first or ask aside" tab tip="Attach text, code, PDF, Office files or pictures, up to 25 MiB each, or teach a task"
-        image @305,396,14,14 deco
-       generic @332,403,329.22,0
-       button #context-button @665.22,387,32,32 lb="Inspect context window" tab tip="Inspect context window"
-        generic @673.22,395,16,16
-       button #model-chip @701.22,387,94.78,32 lb="Model: model-one. This bot" tab tip="This bot uses model-one. Other bots keep their own."
-        text @709.22,394,62.78,18 t="model-one"
-        image @776,397,12,12 deco
-       button #dictate @800,387,32,32 lb="Dictate" tab tip="Dictate with the system's Dictation (on this Mac)"
-        image @809,396,14,14 deco
-       button #send @836,387,32,32 lb="Send" dis tip="Send (Enter)"
-        image @845,396,14,14 deco dis
-    generic @264,427,636,0
-  generic #starters-foot @264,427,636,293 sc=0,0,0,0 end
-   generic @264,427,636,46
-    generic #starters @288,427,588,46
-     button #starter-brief-me @298.38,443,99.38,30 lb="Brief me" tab
-      image @310.38,450,16,16 deco
-      text @330.38,449,55.38,18 t="Brief me"
-     button #starter-set-up-a-routine @409.76,443,148.47,30 lb="Set up a routine" tab
-      image @421.76,450,16,16 deco
-      text @441.76,449,104.47,18 t="Set up a routine"
-     button #starter-read-a-web-page @570.23,443,156.5,30 lb="Read a web page" tab
-      image @582.23,450,16,16 deco
-      text @602.23,449,112.5,18 t="Read a web page"
-     button #starter-explain-a-file @738.73,443,126.89,30 lb="Explain a file" tab
-      image @750.73,450,16,16 deco
-      text @770.73,449,82.89,18 t="Explain a file"
+  generic #log @264,56,636,253
+   generic #greeting @264,241,636,68
+    generic @456.48,245,36,36
+     text @466.67,252.5,15.63,21 t="M"
+    text @508.48,241,223.04,44 t="Good evening."
+  generic #asks @264,309,636,0
+   generic #asks-rows-b1-c-b1-new @264,309,636,0
+  generic @264,309,636,116
+   generic @264,309,636,8
+   generic @264,317,636,108
+    generic @264,317,636,108
+     generic #box @288,317,588,108
+      generic #box-top @296,325,572,0
+      generic @296,325,572,60
+       textbox #composer @296,325,572,60 v="" ph="Message Maple" multi foc tab sc=0,0,0,0 end
+      generic @296,385,572,32
+       button #attach @296,385,32,32 lb="Attach files or a picture, teach a task, plan first or ask aside" tab tip="Attach text, code, PDF, Office files or pictures, up to 25 MiB each, or teach a task"
+        image @305,394,14,14 deco
+       generic @332,401,329.22,0
+       button #context-button @665.22,385,32,32 lb="Inspect context window" tab tip="Inspect context window"
+        generic @673.22,393,16,16
+       button #model-chip @701.22,385,94.78,32 lb="Model: model-one. This bot" tab tip="This bot uses model-one. Other bots keep their own."
+        text @709.22,392,62.78,18 t="model-one"
+        image @776,395,12,12 deco
+       button #dictate @800,385,32,32 lb="Dictate" tab tip="Dictate with the system's Dictation (on this Mac)"
+        image @809,394,14,14 deco
+       button #send @836,385,32,32 lb="Send" dis tip="Send (Enter)"
+        image @845,394,14,14 deco dis
+    generic @264,425,636,0
+  generic #starters-foot @264,425,636,295 sc=0,0,0,0 end
+   generic @264,425,636,46
+    generic #starters @288,425,588,46
+     button #starter-brief-me @298.38,441,99.38,30 lb="Brief me" tab
+      image @310.38,448,16,16 deco
+      text @330.38,447,55.38,18 t="Brief me"
+     button #starter-set-up-a-routine @409.76,441,148.47,30 lb="Set up a routine" tab
+      image @421.76,448,16,16 deco
+      text @441.76,447,104.47,18 t="Set up a routine"
+     button #starter-read-a-web-page @570.23,441,156.5,30 lb="Read a web page" tab
+      image @582.23,448,16,16 deco
+      text @602.23,447,112.5,18 t="Read a web page"
+     button #starter-explain-a-file @738.73,441,126.89,30 lb="Explain a file" tab
+      image @750.73,448,16,16 deco
+      text @770.73,447,82.89,18 t="Explain a file"

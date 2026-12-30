@@ -6,7 +6,7 @@
 use crate::app::{App, Screen};
 use crate::controls;
 use crate::tokens::*;
-use weft::{Color, El};
+use weft::{Color, El, Point};
 
 /// How long the fill waits on a row the pointer has left, so that it is still there to slide on
 /// from when the pointer has crossed the gap to the next row.
@@ -21,6 +21,10 @@ pub struct Pointed {
     offset: f32,
     /// The rows have moved since the pointer came to one.
     moved: bool,
+    /// What was pressed moves the rows: whichever comes under the resting pointer is not pointed at.
+    held: bool,
+    /// Where the pointer rests meanwhile, in the window.
+    rests: Option<Point>,
     /// One more for the first row reached after they moved: a fill of another run is another fill,
     /// which does not slide from the one before.
     run: u32,
@@ -29,19 +33,37 @@ pub struct Pointed {
 impl Pointed {
     /// The row the pointer is on.
     pub fn row(&self) -> Option<&str> {
-        self.row.as_deref()
+        self.row.as_deref().filter(|_| !self.held)
+    }
+
+    /// No row is pointed at until the pointer itself moves again.
+    pub fn hold(&mut self) {
+        self.held = self.row.is_some();
+        self.rests = None;
+    }
+
+    pub fn held(&self) -> bool {
+        self.held
+    }
+
+    /// The pointer is at `at`: told as well when what is under it moves and it does not.
+    fn at(&mut self, at: Option<Point>) {
+        if self.rests.is_some() && self.rests != at {
+            self.held = false;
+        }
+        self.rests = at;
     }
 
     fn hover(&mut self, row: &str, on: bool) {
         if on {
             self.left = false;
-            if self.row() != Some(row) {
+            if self.row.as_deref() != Some(row) {
                 self.row = Some(row.to_owned());
                 self.run = self
                     .run
                     .wrapping_add(u32::from(std::mem::take(&mut self.moved)));
             }
-        } else if self.row() == Some(row) {
+        } else if self.row.as_deref() == Some(row) {
             self.left = true;
         }
     }
@@ -56,6 +78,7 @@ impl Pointed {
     pub fn forget(&mut self) {
         self.row = None;
         self.left = false;
+        self.held = false;
     }
 }
 
@@ -122,11 +145,14 @@ fn rest(k: &Tokens) -> Color {
 
 /// What is round the lists: the fill goes back to the chosen row once the pointer is on none.
 pub fn list(app: &App, list: El<App>) -> El<App> {
-    let list = list.on_hover(|app: &mut App, on| {
+    let mut list = list.on_hover(|app: &mut App, on| {
         if !on {
             app.pointed.forget();
         }
     });
+    if app.pointed.held {
+        list = list.on_pointer_move_with(|app: &mut App, act, _| app.pointed.at(act.pointer()));
+    }
     if app.pointed.left {
         list.on_interval(LINGER, |app: &mut App| {
             if app.pointed.left {

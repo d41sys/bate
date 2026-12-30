@@ -2,6 +2,7 @@
 //! (none until pointed at) and the one-glyph button of a message's tray — built on `weft-kit`.
 
 use crate::app::App;
+use crate::dots::{self, Dotted};
 use crate::icons::Glyph;
 use crate::tokens::*;
 use weft::motion::{Motion, Transition};
@@ -508,15 +509,19 @@ pub fn banner(k: &Tokens, words_of: &str, warns: bool) -> V {
         .child(words(words_of, SIZE_UI, LEADING, ink).w(0.0).grow(1.0))
 }
 
-/// The one look of a screen or a section with nothing in it: [`weft_kit::EmptyState`], its sign,
-/// what is so, and under it (`child`) what can be done about it.
-pub fn empty(k: &Tokens, key: &str, glyph: weft::Builtin, title: &str) -> V {
-    kit_cx(k.scheme, |cx| {
-        weft_kit::EmptyState::new(key.to_owned(), title)
-            .icon(glyph)
-            .build(cx)
-    })
-    .shrink(0.0)
+/// The one look of a page with nothing in it: a sign in dots, what is so, and under it (`child`)
+/// what can be done about it.
+pub fn empty(k: &Tokens, key: &str, sign: Dotted, says: &str) -> V {
+    weft::col()
+        .key(key.to_owned())
+        .role(Role::Group)
+        .label(says)
+        .shrink(0.0)
+        .align(Align::Center)
+        .gap(SPACE_3)
+        .pad(SPACE_5)
+        .child(dots::sign(k, sign))
+        .child(words(says, SIZE_UI, LEADING, k.fg_muted))
 }
 
 /// A working mark, lit by steps: `turn` is its place in a row of marks that light one after

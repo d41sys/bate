@@ -48,7 +48,7 @@ generic @0,0,900,720
         generic @227,228,26,32
          button #bot-more-b2 @227,231,26,26 lb="More actions: Quill" tab tip="More actions"
           image @233,237,14,14 deco
-       generic @8,260,248,32
+       generic #talks-b2 @8,260,248,32
         button #talk-c-b2 @8,260,248,32 lb="Notes about the orchard" tab
          generic #pointed:talk-c-b2 @8,260,248,32
          text @44,267,204,18 t="Notes about the orchard"
@@ -113,7 +113,7 @@ generic @0,0,900,720
     generic @288,16,63.43,24
      generic #page-menu @288,16,63.43,24
       generic @288,16,24,24
-       text @295.01,20.5,9.98,15 t="Q"
+       text @294.96,20,10.08,16 t="Q"
       heading @320,18,31.43,20 t="Quill"
     text @359.43,19,56.14,18 t="Working…"
    button #conversation-chip @674.95,15,173.05,26 lb="Conversation: Notes about the orchard. Choose another" tab
@@ -122,9 +122,9 @@ generic @0,0,900,720
    button #panel-toggle @856,12,32,32 lb="Open the panel: routines, memory, channels, settings" tab tip="Open the panel: routines, memory, channels, settings"
     image @865,21,14,14 deco
   generic #find-place @264,56,636,0
-  generic #log-rows-b2-c-b2 @264,56,636,452
-   generic #log @264,56,636,452 sc=0,0,0,0 end
-    list #rows-b2-c-b2 @264,56,636,132 ls=2,0,1
+  generic #log-rows-b2-c-b2 @264,56,636,454
+   generic #log @264,56,636,454 sc=0,0,0,0 end
+    list #rows-b2-c-b2 @264,56,636,130 ls=2,0,1
      generic #1 @264,56,636,92 i=0
       generic @264,56,636,16
       generic @264,72,636,76
@@ -143,51 +143,51 @@ generic @0,0,900,720
           button #fork-1 @775.04,122,26,26 lb="Fork" dis tip="Fork: a new conversation from before this message; this one stays as it is"
            image @781.04,128,14,14 deco dis
          text @805.04,126,70.96,18 t="Today 09:30"
-     generic #3 @264,148,636,40 i=1
-      group @288,148,588,40 lb="Quill"
-       generic #m3 @288,156,588,24
-        text #m3/b1 @288,156,588,24 t="I'll list the crates first, then rename each one."
-       generic @820,158,56,30
-        button #copy-reply-3 @822,160,26,26 lb="Copy the reply" tab tip="Copy the reply"
-         image @828,166,14,14 deco
-        button #read-3 @848,160,26,26 lb="Read aloud" dis tip="Read aloud"
-         image @854,166,14,14 deco dis
-    generic @264,188,636,34
-     generic @288,188,588,34
-      status @288,196,588,18 lb="Working…"
-       generic @288,202.5,23,5
-        generic #working-dot-0 @288,202.5,5,5
-        generic #working-dot-1 @297,202.5,5,5
-        generic #working-dot-2 @306,202.5,5,5
-       text @315,196,60.21,18 t="Working…"
-  generic #asks @264,508,636,100
-   generic #asks-rows-b2-c-b2 @264,508,636,100
-    generic @264,508,636,58
-     generic @264,512,636,50
-      status #queue-paused-banner @288,512,588,50 lb="Queue paused. Waiting prompts go when you resume."
-       text @300,528,454.71,18 t="Queue paused. Waiting prompts go when you resume."
-       button #resume-queue @762.71,524,101.29,26 lb="Resume queue" tab
-        text @770.71,529.5,85.29,15 t="Resume queue"
-    generic @264,570,636,38
-     group #queue @288,570,588,38 lb="Waiting to be sent"
-      generic #queued-n-q2 @288,574,217.51,30
-       image @300,583,12,12 deco
-       text @316,580,155.51,18 t="And then count what is left."
-       button #unqueue-n-q2 @475.51,576,28,26 lb="Remove from the queue: And then count what is left." tab
-        image @483.51,583,12,12 deco
-      generic #queued-n-q3 @509.51,574,194.19,30
-       image @521.51,583,12,12 deco
-       text @537.51,580,132.19,18 t="Tell me when it is done."
-       button #unqueue-n-q3 @673.71,576,28,26 lb="Remove from the queue: Tell me when it is done." tab
-        image @681.71,583,12,12 deco
-  generic @264,608,636,112
-   generic @264,608,636,8
-   generic @264,616,636,104
-    generic @264,616,636,88
-     generic #box @288,616,588,88
-      generic #box-top @296,624,572,0
-      generic @296,624,572,40
-       textbox #composer @296,624,572,40 v="" ph="Enter queues, ⌥Enter steers the turn" multi foc tab sc=0,0,0,0 end
+     generic #3 @264,148,636,38 i=1
+      group @288,148,588,38 lb="Quill"
+       generic #m3 @288,156,588,22
+        text #m3/b1 @288,156,588,22 t="I'll list the crates first, then rename each one."
+       generic @820,156,56,30
+        button #copy-reply-3 @822,158,26,26 lb="Copy the reply" tab tip="Copy the reply"
+         image @828,164,14,14 deco
+        button #read-3 @848,158,26,26 lb="Read aloud" dis tip="Read aloud"
+         image @854,164,14,14 deco dis
+    generic @264,186,636,34
+     generic @288,186,588,34
+      status @288,194,588,18 lb="Working…"
+       generic @288,200.5,23,5
+        generic #working-dot-0 @288,200.5,5,5
+        generic #working-dot-1 @297,200.5,5,5
+        generic #working-dot-2 @306,200.5,5,5
+       text @315,194,60.21,18 t="Working…"
+  generic #asks @264,510,636,100
+   generic #asks-rows-b2-c-b2 @264,510,636,100
+    generic @264,510,636,58
+     generic @264,514,636,50
+      status #queue-paused-banner @288,514,588,50 lb="Queue paused. Waiting prompts go when you resume."
+       text @300,530,454.71,18 t="Queue paused. Waiting prompts go when you resume."
+       button #resume-queue @762.71,526,101.29,26 lb="Resume queue" tab
+        text @770.71,531.5,85.29,15 t="Resume queue"
+    generic @264,572,636,38
+     group #queue @288,572,588,38 lb="Waiting to be sent"
+      generic #queued-n-q2 @288,576,217.51,30
+       image @300,585,12,12 deco
+       text @316,582,155.51,18 t="And then count what is left."
+       button #unqueue-n-q2 @475.51,578,28,26 lb="Remove from the queue: And then count what is left." tab
+        image @483.51,585,12,12 deco
+      generic #queued-n-q3 @509.51,576,194.19,30
+       image @521.51,585,12,12 deco
+       text @537.51,582,132.19,18 t="Tell me when it is done."
+       button #unqueue-n-q3 @673.71,578,28,26 lb="Remove from the queue: Tell me when it is done." tab
+        image @681.71,585,12,12 deco
+  generic @264,610,636,110
+   generic @264,610,636,8
+   generic @264,618,636,102
+    generic @264,618,636,86
+     generic #box @288,618,588,86
+      generic #box-top @296,626,572,0
+      generic @296,626,572,38
+       textbox #composer @296,626,572,38 v="" ph="Enter queues, ⌥Enter steers the turn" multi foc tab sc=0,0,0,0 end
       generic @296,664,572,32
        button #attach @296,664,32,32 lb="Attach files or a picture, teach a task, plan first or ask aside" tab tip="Attach text, code, PDF, Office files or pictures, up to 25 MiB each, or teach a task"
         image @305,673,14,14 deco

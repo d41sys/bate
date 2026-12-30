@@ -109,7 +109,7 @@ generic @0,0,1000,700
             button #settings-notify-snooze-clear @913.5,346,46.5,26 lb="Clear" dis
              text @921.5,351.5,30.5,15 t="Clear" dis
  listbox #settings-notify-level:list @740,148,220,92 ovl side="bottom"
-  generic @744,152,212,84
+  generic @744,152,212,84 sc=0,0,0,0 end
    option #settings-notify-level:list:0 @744,152,212,28 lb="Approvals and problems" foc tab
     generic @754,158,16,16
      image @755,159,14,14 deco

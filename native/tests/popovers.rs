@@ -396,24 +396,22 @@ fn the_tools_under_a_message_have_the_tips_of_the_page() {
 }
 
 #[test]
-fn the_rows_of_the_conversations_list_that_have_a_tip_in_the_page_have_it_here() {
+fn no_row_of_the_conversations_list_lays_a_tip_over_the_next_one() {
     let mut w = opened("b1");
     press(&mut w, "conversation-chip");
-    assert_eq!(
-        tip(&mut w, "foot-changes").as_deref(),
-        Some("What the bot changed in its folder, as a diff to comment on")
-    );
-    assert_eq!(
-        tip(&mut w, "foot-compact").as_deref(),
-        Some(
-            "Have the bot go on from a summary of the older messages, to make room in what it can hold; the chat here stays whole"
-        )
-    );
-    assert_eq!(
-        tip(&mut w, "foot-export"),
-        None,
-        "the page has none on Export"
-    );
+    for key in [
+        "foot-new-ephemeral",
+        "foot-changes",
+        "foot-filmstrip",
+        "foot-context",
+        "foot-compact",
+    ] {
+        assert_eq!(tip(&mut w, key), None, "{key}");
+        let at = by_key(&mut w.rt, key);
+        w.rt.pointer_move(at.x + at.w / 2.0, at.y + at.h / 2.0);
+        w.rt.advance(2.0);
+        assert!(node_of(&mut w.rt, "weft-tooltip").is_none(), "{key}");
+    }
 }
 
 #[test]

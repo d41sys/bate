@@ -58,7 +58,7 @@ generic @0,0,900,760
         generic @227,260,26,32
          button #bot-more-b3 @227,263,26,26 lb="More actions: Bram" tab tip="More actions"
           image @233,269,14,14 deco
-       generic @8,292,248,32
+       generic #talks-b3 @8,292,248,32
         button #talk-c-b3 @8,292,248,32 lb="Notes about the orchard" tab
          generic #pointed:talk-c-b3 @8,292,248,32
          text @44,299,204,18 t="Notes about the orchard"
@@ -122,9 +122,9 @@ generic @0,0,900,760
    button #panel-toggle @856,12,32,32 lb="Close the panel" tab tip="Close the panel"
     image @865,21,14,14 deco
   generic #find-place @264,56,636,0
-  generic #log-rows-b3-c-b3 @264,56,636,410
-   generic #log @264,56,636,410 sc=0,0,0,0 end
-    list #rows-b3-c-b3 @264,56,636,132 ls=2,0,1
+  generic #log-rows-b3-c-b3 @264,56,636,412
+   generic #log @264,56,636,412 sc=0,0,0,0 end
+    list #rows-b3-c-b3 @264,56,636,130 ls=2,0,1
      generic #1 @264,56,636,92 i=0
       generic @264,56,636,16
       generic @264,72,636,76
@@ -137,47 +137,47 @@ generic @0,0,900,760
           button #copy-1 @775.04,122,26,26 lb="Copy the message" tab tip="Copy the message"
            image @781.04,128,14,14 deco
          text @805.04,126,70.96,18 t="Today 09:30"
-     generic #3 @264,148,636,40 i=1
-      group @288,148,588,40 lb="Bram"
-       generic #m3 @288,156,588,24
-        text #m3/b1 @288,156,588,24 t="I need to look at what is in the notes folder first."
-       generic @820,158,56,30
-        button #copy-reply-3 @822,160,26,26 lb="Copy the reply" tab tip="Copy the reply"
-         image @828,166,14,14 deco
-        button #read-3 @848,160,26,26 lb="Read aloud" dis tip="Read aloud"
-         image @854,166,14,14 deco dis
-  generic #asks @264,466,636,182
-   generic #asks-rows-b3-c-b3 @264,466,636,182
-    generic #ask-q-bram @264,466,636,182
-     generic @264,470,636,174
-      group #question-q-bram @288,470,588,174 lb="Run a command"
-       generic @304,486,556,18
-        generic @304,486,556,18 sc=0,0,0,0 end
-         text @304,486,556,18 t="Run a command"
-       generic @304,516,556,68
-        generic @304,516,556,42
-         generic @320,528,524,18 sc=0,0,0,0 end
-          text @320,528,524,18 t="ls -la notes"
-        generic @304,566,556,18
-         text @304,566,556,18 t="In orchard"
-       generic @304,596,556,32
-        button #answer-q-bram-Approve @304,596,91.35,32 lb="Allow once" tab
-         text @316,604,67.35,16 t="Allow once"
-        button #answer-q-bram-Conversation @403.35,596,181.8,32 lb="Allow in this conversation" tab tip="Bate stops asking for this exact command in this conversation only. Another conversation, a fork and a routine's run still ask. Remove it in Settings."
-         text @415.35,604,157.8,16 t="Allow in this conversation"
-        button #answer-q-bram-Always @593.15,596,175.18,32 lb="Always allow ls -la notes" tab tip="Bate stops asking for this exact command. The bot still asks again for anything else. Remove it in Settings."
-         text @605.15,604,151.18,16 t="Always allow ls -la notes"
-        generic @776.33,596,83.67,32
-         button #answer-q-bram-Deny @804.31,596,55.69,32 lb="Deny" tab
-          text @816.31,604,31.69,16 t="Deny"
-  generic @264,648,636,112
-   generic @264,648,636,8
-   generic @264,656,636,104
-    generic @264,656,636,88
-     generic #box @288,656,588,88
-      generic #box-top @296,664,572,0
-      generic @296,664,572,40
-       textbox #composer @296,664,572,40 v="" ph="Enter queues it for later" multi tab sc=0,0,0,0 end
+     generic #3 @264,148,636,38 i=1
+      group @288,148,588,38 lb="Bram"
+       generic #m3 @288,156,588,22
+        text #m3/b1 @288,156,588,22 t="I need to look at what is in the notes folder first."
+       generic @820,156,56,30
+        button #copy-reply-3 @822,158,26,26 lb="Copy the reply" tab tip="Copy the reply"
+         image @828,164,14,14 deco
+        button #read-3 @848,158,26,26 lb="Read aloud" dis tip="Read aloud"
+         image @854,164,14,14 deco dis
+  generic #asks @264,468,636,182
+   generic #asks-rows-b3-c-b3 @264,468,636,182
+    generic #ask-q-bram @264,468,636,182
+     generic @264,472,636,174
+      group #question-q-bram @288,472,588,174 lb="Run a command"
+       generic @304,488,556,18
+        generic @304,488,556,18 sc=0,0,0,0 end
+         text @304,488,556,18 t="Run a command"
+       generic @304,518,556,68
+        generic @304,518,556,42
+         generic @320,530,524,18 sc=0,0,0,0 end
+          text @320,530,524,18 t="ls -la notes"
+        generic @304,568,556,18
+         text @304,568,556,18 t="In orchard"
+       generic @304,598,556,32
+        button #answer-q-bram-Approve @304,598,91.35,32 lb="Allow once" tab
+         text @316,606,67.35,16 t="Allow once"
+        button #answer-q-bram-Conversation @403.35,598,181.8,32 lb="Allow in this conversation" tab tip="Bate stops asking for this exact command in this conversation only. Another conversation, a fork and a routine's run still ask. Remove it in Settings."
+         text @415.35,606,157.8,16 t="Allow in this conversation"
+        button #answer-q-bram-Always @593.15,598,175.18,32 lb="Always allow ls -la notes" tab tip="Bate stops asking for this exact command. The bot still asks again for anything else. Remove it in Settings."
+         text @605.15,606,151.18,16 t="Always allow ls -la notes"
+        generic @776.33,598,83.67,32
+         button #answer-q-bram-Deny @804.31,598,55.69,32 lb="Deny" tab
+          text @816.31,606,31.69,16 t="Deny"
+  generic @264,650,636,110
+   generic @264,650,636,8
+   generic @264,658,636,102
+    generic @264,658,636,86
+     generic #box @288,658,588,86
+      generic #box-top @296,666,572,0
+      generic @296,666,572,38
+       textbox #composer @296,666,572,38 v="" ph="Enter queues it for later" multi tab sc=0,0,0,0 end
       generic @296,704,572,32
        button #attach @296,704,32,32 lb="Attach files or a picture, teach a task, plan first or ask aside" tab tip="Attach text, code, PDF, Office files or pictures, up to 25 MiB each, or teach a task"
         image @305,713,14,14 deco
@@ -195,6 +195,12 @@ generic @0,0,900,760
   generic @412,0,488,760
    generic @412,0,8,760
     generic #panel-grip @412,16,8,728 lb="Resize the panel" tab
+     generic @415,371,2,18
+      generic @415,371,2,2
+      generic @415,375,2,2
+      generic @415,379,2,2
+      generic @415,383,2,2
+      generic @415,387,2,2
    group #panel @420,0,480,760 lb="Panel"
     generic #panel-head @420,0,480,56
      radiogroup #page-menu-list @428,12,353.4,32 lb="Pages of the bot"

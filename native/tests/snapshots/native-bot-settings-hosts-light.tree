@@ -83,7 +83,7 @@ generic @0,0,900,760
         generic @227,412,26,32
          button #bot-more-b5 @227,415,26,26 lb="More actions: Wren" tab tip="More actions"
           image @233,421,14,14 deco
-       generic @8,444,248,32
+       generic #talks-b5 @8,444,248,32
         button #talk-c-b5 @8,444,248,32 lb="Notes about the orchard" tab
          generic #pointed:talk-c-b5 @8,444,248,32
          text @44,451,204,18 t="Notes about the orchard"
@@ -122,8 +122,8 @@ generic @0,0,900,760
    button #panel-toggle @856,12,32,32 lb="Close the panel" tab tip="Close the panel"
     image @865,21,14,14 deco
   generic #find-place @264,56,636,0
-  generic #log-rows-b5-c-b5 @264,56,636,592
-   generic #log @264,56,636,592 sc=0,0,0,0 end
+  generic #log-rows-b5-c-b5 @264,56,636,594
+   generic #log @264,56,636,594 sc=0,0,0,0 end
     list #rows-b5-c-b5 @264,56,636,156 ls=2,0,1
      generic #1 @264,56,636,92 i=0
       generic @264,56,636,16
@@ -151,16 +151,16 @@ generic @0,0,900,760
         text @310,182,300.54,18 t="The reply failed: The model could not be reached."
         button #retry-turn @618.54,178,47.04,26 lb="Retry" tab
          text @626.54,183.5,31.04,15 t="Retry"
-  generic #asks @264,648,636,0
-   generic #asks-rows-b5-c-b5 @264,648,636,0
-  generic @264,648,636,112
-   generic @264,648,636,8
-   generic @264,656,636,104
-    generic @264,656,636,88
-     generic #box @288,656,588,88
-      generic #box-top @296,664,572,0
-      generic @296,664,572,40
-       textbox #composer @296,664,572,40 v="" ph="Message Wren" multi tab sc=0,0,0,0 end
+  generic #asks @264,650,636,0
+   generic #asks-rows-b5-c-b5 @264,650,636,0
+  generic @264,650,636,110
+   generic @264,650,636,8
+   generic @264,658,636,102
+    generic @264,658,636,86
+     generic #box @288,658,588,86
+      generic #box-top @296,666,572,0
+      generic @296,666,572,38
+       textbox #composer @296,666,572,38 v="" ph="Message Wren" multi tab sc=0,0,0,0 end
       generic @296,704,572,32
        button #attach @296,704,32,32 lb="Attach files or a picture, teach a task, plan first or ask aside" tab tip="Attach text, code, PDF, Office files or pictures, up to 25 MiB each, or teach a task"
         image @305,713,14,14 deco
@@ -180,6 +180,12 @@ generic @0,0,900,760
   generic @412,0,488,760
    generic @412,0,8,760
     generic #panel-grip @412,16,8,728 lb="Resize the panel" tab
+     generic @415,371,2,18
+      generic @415,371,2,2
+      generic @415,375,2,2
+      generic @415,379,2,2
+      generic @415,383,2,2
+      generic @415,387,2,2
    group #panel @420,0,480,760 lb="Panel"
     generic #panel-head @420,0,480,56
      radiogroup #page-menu-list @428,12,353.4,32 lb="Pages of the bot"

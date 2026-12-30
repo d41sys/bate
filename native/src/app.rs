@@ -820,6 +820,7 @@ impl App {
         // A job's terms are about the bot they were opened in.
         crate::jobs::close(self);
         self.leave_box();
+        self.pointed.hold();
         let requests = self.state.open(bot, None);
         self.send_all(requests);
         self.forget_view();

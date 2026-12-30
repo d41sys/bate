@@ -83,7 +83,7 @@ generic @0,0,1180,760
         generic @227,412,26,32
          button #bot-more-b5 @227,415,26,26 lb="More actions: Wren" tab tip="More actions"
           image @233,421,14,14 deco
-       generic @8,444,248,32
+       generic #talks-b5 @8,444,248,32
         button #talk-c-b5 @8,444,248,32 lb="Notes about the orchard" tab
          generic #pointed:talk-c-b5 @8,444,248,32
          text @44,451,204,18 t="Notes about the orchard"
@@ -113,7 +113,7 @@ generic @0,0,1180,760
     generic @288,16,68.94,24
      generic #page-menu @288,16,68.94,24
       generic @288,16,24,24
-       text @293.64,20.5,12.72,15 t="W"
+       text @293.58,20,12.85,16 t="W"
       heading @320,18,36.94,20 t="Wren"
     text @364.94,19,35.03,18 t="Ready"
    button #conversation-chip @954.95,15,173.05,26 lb="Conversation: Notes about the orchard. Choose another" tab
@@ -122,8 +122,8 @@ generic @0,0,1180,760
    button #panel-toggle @1136,12,32,32 lb="Open the panel: routines, memory, channels, settings" tab tip="Open the panel: routines, memory, channels, settings"
     image @1145,21,14,14 deco
   generic #find-place @264,56,916,0
-  generic #log-rows-b5-c-b5 @264,56,916,592
-   generic #log @264,56,916,592 sc=0,0,0,0 end
+  generic #log-rows-b5-c-b5 @264,56,916,594
+   generic #log @264,56,916,594 sc=0,0,0,0 end
     list #rows-b5-c-b5 @264,56,916,156 ls=2,0,1
      generic #1 @264,56,916,92 i=0
       generic @264,56,916,16
@@ -151,16 +151,16 @@ generic @0,0,1180,760
         text @384,182,300.54,18 t="The reply failed: The model could not be reached."
         button #retry-turn @692.54,178,47.04,26 lb="Retry" tab
          text @700.54,183.5,31.04,15 t="Retry"
-  generic #asks @264,648,916,0
-   generic #asks-rows-b5-c-b5 @264,648,916,0
-  generic @264,648,916,112
-   generic @264,648,916,8
-   generic @264,656,916,104
-    generic @264,656,916,88
-     generic #box @362,656,720,88
-      generic #box-top @370,664,704,0
-      generic @370,664,704,40
-       textbox #composer @370,664,704,40 v="" ph="Message Wren" multi tab sc=0,0,0,0 end
+  generic #asks @264,650,916,0
+   generic #asks-rows-b5-c-b5 @264,650,916,0
+  generic @264,650,916,110
+   generic @264,650,916,8
+   generic @264,658,916,102
+    generic @264,658,916,86
+     generic #box @362,658,720,86
+      generic #box-top @370,666,704,0
+      generic @370,666,704,38
+       textbox #composer @370,666,704,38 v="" ph="Message Wren" multi tab sc=0,0,0,0 end
       generic @370,704,704,32
        button #attach @370,704,32,32 lb="Attach files or a picture, teach a task, plan first or ask aside" tab tip="Attach text, code, PDF, Office files or pictures, up to 25 MiB each, or teach a task"
         image @379,713,14,14 deco
