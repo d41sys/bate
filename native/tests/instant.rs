@@ -10,6 +10,7 @@ use native::app::{App, COMPOSER};
 use native::window::{rest, settle};
 use serde_json::{Value, json};
 use support::*;
+use weft::Scheme;
 
 /// Types `words` into the message box and sends them.
 fn send(w: &mut World, words: &str) {
@@ -794,4 +795,87 @@ fn the_sidebars_fill_waits_for_the_next_row_and_goes_when_the_pointer_does() {
     // Out of the sidebar altogether.
     w.rt.pointer_move(700.0, 300.0);
     assert_eq!(w.rt.state().pointed.row(), None);
+}
+
+#[test]
+fn the_fill_goes_between_the_chosen_row_and_another_without_a_break() {
+    for scheme in [Scheme::Light, Scheme::Dark] {
+        let mut w = opened("b1");
+        w.rt.set_scheme(scheme);
+        w.rt.pointer_move(700.0, 300.0);
+        w.rt.advance(0.5);
+        let chosen = by_key(&mut w.rt, "talk-c-b1");
+        // Down the three rows, before their words.
+        let x = (chosen.x + 12.0) as usize;
+        let (from, to) = (chosen.y - 32.0, chosen.y + 64.0);
+        let rows = |w: &mut World| -> Option<Vec<i32>> {
+            let ground = i32::from(pixel(&mut w.rt, 3, chosen.y as usize)?[0]);
+            let image = w.rt.snapshot().expect("a picture");
+            let shade = |y: usize| i32::from(image.data[(y * image.width as usize + x) * 4]);
+            let rows = (from as usize..to as usize).step_by(4);
+            Some(rows.map(|y| (shade(y) - ground).abs()).collect())
+        };
+        let most = |rows: &[i32]| rows.iter().copied().max().unwrap_or(0);
+        let Some(rest) = rows(&mut w) else {
+            return;
+        };
+        let full = most(&rest);
+        over(&mut w, "talk-c-b1");
+        w.rt.advance(0.5);
+        let on = most(&rows(&mut w).expect("a picture"));
+        assert!((on - full).abs() <= 1, "one fill, not two: {on} {full}");
+        over(&mut w, "talk-c-b1-plums");
+        w.rt.advance(0.5);
+        let light = most(&rows(&mut w).expect("a picture"));
+        assert!(light > 4 && light + 3 < full, "{light} {full}");
+        for to in [
+            "talk-c-b1",
+            "talk-c-b1-plums",
+            "talk-c-b1-frost",
+            "talk-c-b1",
+        ] {
+            over(&mut w, to);
+            for _ in 0..10 {
+                let now = most(&rows(&mut w).expect("a picture"));
+                assert!(
+                    (light - 1..=full + 1).contains(&now),
+                    "{scheme:?} to {to}: {now}, not from {light} to {full}"
+                );
+                w.rt.advance(0.012);
+            }
+            w.rt.advance(0.3);
+        }
+    }
+}
+
+#[test]
+fn the_fill_on_its_way_is_not_in_the_way_of_the_pointer() {
+    let mut w = opened("b1");
+    for (away, back) in [("talk-c-b1-plums", "talk-c-b1"), ("bot-b3", "bot-b2")] {
+        over(&mut w, back);
+        w.rt.advance(0.3);
+        over(&mut w, away);
+        w.rt.advance(0.02);
+        over(&mut w, back);
+        assert_eq!(w.rt.state().pointed.row(), Some(back));
+    }
+}
+
+#[test]
+fn the_chosen_row_has_the_fill_as_soon_as_settings_opens_and_closes() {
+    let mut w = opened("b1");
+    let filled = |w: &mut World| keys_with(&mut w.rt, "pointed:");
+    let press_at = |w: &mut World, key: &str| {
+        over(w, key);
+        w.rt.advance(0.3);
+        press(w, key);
+        w.rt.advance(0.3);
+    };
+    assert_eq!(filled(&mut w), ["pointed:talk-c-b1"]);
+    press_at(&mut w, "settings");
+    assert_eq!(filled(&mut w), ["pointed:settings-nav-general"]);
+    press_at(&mut w, native::settings::BACK);
+    w.rt.pointer_move(700.0, 300.0);
+    w.rt.advance(0.3);
+    assert_eq!(filled(&mut w), ["pointed:talk-c-b1"]);
 }

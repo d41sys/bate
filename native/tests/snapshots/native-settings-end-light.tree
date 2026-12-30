@@ -34,6 +34,7 @@ generic @0,0,1000,700
       image @18,300,16,16 deco
      text @44,299,204,18 t="Devices"
     button #settings-nav-help @8,324,248,32 lb="Updates and help" ck tab
+     generic #pointed:settings-nav-help @8,324,248,32
      generic @16,332,20,16
       image @18,332,16,16 deco
      text @44,331,204,18 t="Updates and help"

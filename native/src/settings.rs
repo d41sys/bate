@@ -29,9 +29,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use weft::{
-    Act, Align, Color, Cx, Edges, El, KeyEvent, Role, SchemeChoice, col, el, rich, row, span,
-};
+use weft::{Act, Align, Cx, Edges, El, KeyEvent, Role, SchemeChoice, col, el, rich, row, span};
 
 type V = El<App>;
 
@@ -793,14 +791,14 @@ fn sets(app: &App, k: &Tokens) -> V {
     let count = palettes::ALL.len();
     let cells = palettes::ALL.iter().enumerate().map(|(at, set)| {
         let on = at == chosen;
-        controls::button(k, format!("settings-set:{at}"), set.name, false)
+        let cell = controls::button(k, format!("settings-set:{at}"), set.name, false);
+        controls::filled(cell, on.then_some(k.bg_current))
             .role(Role::Radio)
             .checked(on)
             .a11y_position(at, count)
             .w(SET_W)
             .pad(SPACE_2)
             .radius(RADIUS_M)
-            .fill(if on { k.bg_current } else { Color::TRANSPARENT })
             .hover_fill(if on { k.bg_current } else { k.bg_hover })
             .on_press_with(move |app: &mut App, act: &mut Act| choose_set(app, act, at))
             .child(

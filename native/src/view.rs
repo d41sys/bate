@@ -201,13 +201,13 @@ pub(crate) fn parse_color(hex: &str) -> Option<Color> {
 /// there, and the current row is told by its words' weight.
 fn side_row(app: &App, k: &Tokens, key: String, name: &str, current: bool) -> V {
     let line = side_line(app, k, key.clone(), name, current);
-    pointed::row(app, k, &key, line)
+    pointed::row(app, k, &key, current, line)
 }
 
 /// `side_row` that says nothing of the pointer.
 fn side_line(app: &App, k: &Tokens, key: String, name: &str, current: bool) -> V {
-    let filled = current && app.pointed.row().is_none_or(|row| row == key);
-    row()
+    let under = pointed::rest_of(app, k, &key, current);
+    let line = row()
         .key(key)
         .role(Role::Button)
         .label(name)
@@ -218,17 +218,13 @@ fn side_line(app: &App, k: &Tokens, key: String, name: &str, current: bool) -> V
         .pad_xy(SPACE_2, 0.0)
         .gap(SPACE_2)
         .radius(RADIUS_M)
-        .fill(if filled {
-            k.bg_current
-        } else {
-            Color::TRANSPARENT
-        })
         .pressed_fill(k.bg_current)
         .animate(Motion::ease(FAST))
         .cursor(Cursor::Pointer)
         .focusable()
         .focus_ring(k.accent)
-        .align(Align::Center)
+        .align(Align::Center);
+    controls::filled(line, under)
 }
 
 /// The name of a browser profile as it stands beside a bot's: a name may be 32 characters long, and
@@ -247,10 +243,12 @@ fn profile_pill_button(key: String, label: &str, k: &Tokens) -> V {
     controls::small(k, key, &format!("Browser profile: {label}"), label, false)
 }
 
+/// The name in a row of the sidebar; one that is cut is shown whole to who points at it.
 fn name_text(name: &str, current: bool, k: &Tokens) -> V {
     text(name)
         .weight(if current { 500 } else { 400 })
         .max_lines(1)
+        .tooltip_when_cut()
         .font_size(SIZE_UI)
         .line_height(LEADING)
         .color(k.fg)
@@ -285,7 +283,9 @@ fn bot_row(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, order: &Reorder<App>, inde
         RowState::Unread => format!("{}, new reply", bot.name),
         RowState::Idle => bot.name.clone(),
     };
-    let mut r = side_row(app, k, row_key.clone(), &says, current && !listed)
+    let filled = current && !listed;
+    let r = side_line(app, k, row_key.clone(), &says, filled);
+    let mut r = pointed::fill(app, k, &row_key, filled, r)
         .on_press_with(move |app: &mut App, act| {
             app.open_keeping_page(&id);
             if app.screen.of_bot() {
@@ -298,18 +298,22 @@ fn bot_row(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, order: &Reorder<App>, inde
         current || state == RowState::Unread,
         k,
     ));
-    // Only what is news stands at the row's end: a bot that is ready says nothing. A row that is
-    // reached has its menu after it.
-    let reached = app.pointed.row() == Some(row_key.as_str())
-        || app.palette.menu.as_deref() == Some(bot.id.as_str())
-        || cx.focus_within(&row_key);
-    r = r.children(match state {
+    // Only what is news stands at the row's end: a bot that is ready says nothing. Under the pointer
+    // the row's menu takes its place, and it keeps its room there, so that nothing in the row moves;
+    // who came with the keyboard reads it still, with the menu after it.
+    let pointed = app.pointed.row() == Some(row_key.as_str())
+        || app.palette.menu.as_deref() == Some(bot.id.as_str());
+    let reached =
+        pointed || cx.focus_within(&row_key) || cx.focus_within(&format!("bot-more-{}", bot.id));
+    let says = match state {
         RowState::Working => Some(controls::stands(k, "Working…", false)),
         RowState::Waiting => Some(controls::stands(k, "Needs you", true)),
         RowState::Paused => Some(controls::stands(k, "Paused", false)),
         RowState::Unread => Some(controls::stands(k, "New reply", false).color(k.fg)),
         RowState::Idle => None,
-    });
+    };
+    let after = reached && !(pointed && says.is_some());
+    r = r.children(says.map(|s| s.opacity(if pointed { 0.0 } else { 1.0 })));
     // Its browser profile stands there while there is no news, so that the name keeps its room.
     if state == RowState::Idle
         && !reached
@@ -320,21 +324,26 @@ fn bot_row(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, order: &Reorder<App>, inde
                 .key(format!("bot-profile-{}", bot.id)),
         );
     }
-    if state == RowState::Working && !reached {
+    if state == RowState::Working && !after {
         r = r.child(controls::beat(
             cx,
             el().key(format!("pulse-{}", bot.id))
                 .size(SPACE_2, SPACE_2)
                 .shrink(0.0)
                 .radius(SPACE_1)
-                .fill(k.lit),
+                .fill(if reached {
+                    k.lit.with_alpha(0.0)
+                } else {
+                    k.lit
+                }),
             0,
         ));
     }
-    if reached {
+    if after {
         r = r.child(el().w(CONTROL_H_SMALL - SPACE_1).shrink(0.0));
     }
-    let line = col()
+    // Its menu is over the row, not in it, and the pointer on that is on the row.
+    let line = pointed::over(&row_key, col().key(format!("line-{}", bot.id)))
         .shrink(0.0)
         .child(order.item(cx, index, row_key.clone(), r))
         .child(more(app, cx, k, bot, &row_key));
@@ -395,7 +404,8 @@ fn more(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, row_key: &str) -> V {
         .absolute()
         .top(0.0)
         .bottom(0.0)
-        .right(SPACE_1)
+        // As far from the row's end as from its top and bottom.
+        .right((FIELD_H - CONTROL_H_SMALL) / 2.0)
         .align(Align::Center)
         .child(trigger);
     if !shown {
@@ -504,7 +514,6 @@ fn talks(app: &App, k: &Tokens) -> Option<V> {
                 },
                 current,
             )
-            .tip(conversations::label(c))
             .on_press_with(move |app: &mut App, act| {
                 app.open_conversation(&bot, &id);
                 act.focus(COMPOSER);
@@ -660,7 +669,6 @@ fn sidebar(app: &App, cx: &Cx, k: &Tokens) -> V {
             &project.name,
             current,
         )
-        .tip("Open the project")
         .on_press(move |app: &mut App| app.open_project(&id))
         .child(
             name_text(&project.name, true, k)

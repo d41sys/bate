@@ -804,12 +804,7 @@ fn target_of(app: &App, drawn: &Option<String>) -> Option<String> {
 /// A press chooses it, a double click opens it.
 fn pickable(k: &Tokens, id: &str, on: bool, key: String, cell: V, first: bool) -> V {
     let (press_id, key_id, open_id) = (id.to_owned(), id.to_owned(), id.to_owned());
-    let mut c = cell
-        .fill(if on {
-            k.bg_current
-        } else {
-            weft::Color::TRANSPARENT
-        })
+    let mut c = controls::filled(cell, on.then_some(k.bg_current))
         .hover_fill(if on { k.bg_current } else { k.bg_hover })
         .cursor(weft::Cursor::Pointer)
         .on_press(move |app: &mut App| choose(app, &press_id))

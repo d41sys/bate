@@ -263,16 +263,12 @@ fn models(app: &App, k: &Tokens, list: &Listed) -> V {
         let on = model.id == *picked;
         let id = model.id.clone();
         let row = controls::button(k, format!("claude-pick-{}", model.id), &model.name, false);
+        // The chosen one has the fill that slides, and no other under the pointer.
+        let row = if on { row } else { row.hover_fill(k.bg_hover) };
         row.checked(on)
-            .fill(weft::Color::TRANSPARENT)
             .h(CONTROL_H)
             .pad_xy(SPACE_2, 0.0)
             .gap(SPACE_2)
-            .hover_fill(if on {
-                weft::Color::TRANSPARENT
-            } else {
-                k.bg_hover
-            })
             .children(on.then(|| controls::chosen(k, "claude-models", &model.id)))
             .disabled(held)
             .on_press(move |app: &mut App| {

@@ -42,6 +42,8 @@ pub(crate) fn chip(
         .child(
             text(words)
                 .max_lines(1)
+                // A long title is cut short on the chip.
+                .tooltip_when_cut()
                 .font_size(SIZE_SMALL)
                 .line_height(LEADING_SMALL)
                 .weight(500)
@@ -62,18 +64,14 @@ pub fn conversation_chip(app: &App, k: &Tokens) -> Option<V> {
         .iter()
         .find(|c| c.id == shown)
         .map_or("…", conversations::label);
-    Some(
-        chip(
-            k,
-            "conversation-chip",
-            format!("Conversation: {name}. Choose another"),
-            name,
-            CONTROL_H_SMALL,
-            true,
-        )
-        // A long title is cut short on the chip.
-        .tip(name),
-    )
+    Some(chip(
+        k,
+        "conversation-chip",
+        format!("Conversation: {name}. Choose another"),
+        name,
+        CONTROL_H_SMALL,
+        true,
+    ))
 }
 
 /// The chip of the message box: the model the bot uses, and, pressed, the list of them.

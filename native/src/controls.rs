@@ -79,19 +79,36 @@ pub fn slip() -> Motion {
     Motion::spring_bouncy(SLOW, 0.0)
 }
 
+/// `line` with this fill, or with none. A fill that goes fades in its own colour; towards
+/// `Color::TRANSPARENT`, which is black, it would darken on its way out.
+pub fn filled(line: V, fill: Option<Color>) -> V {
+    match fill {
+        Some(fill) => line.fill(fill),
+        None => line,
+    }
+}
+
 /// The fill under the chosen one of a list, put in that one before its words: it slides there from
 /// the one chosen before. `list` names the list, `item` the one.
 pub fn chosen(k: &Tokens, list: &str, item: &str) -> V {
+    let mark = format!("chosen-{list}");
+    sliding(format!("{list}:{item}:chosen"), mark, k.bg_current)
+}
+
+/// A fill for the whole of the item it is put in, before its words; it slides there from the item
+/// that had the same `mark` before. The pointer goes through it: on its way it lies on other items.
+pub fn sliding(key: String, mark: String, fill: Color) -> V {
     weft::el()
-        .key(format!("{list}:{item}:chosen"))
+        .key(key)
+        .ignore_pointer()
         .absolute()
         .left(0.0)
         .right(0.0)
         .top(0.0)
         .bottom(0.0)
         .radius(RADIUS_M)
-        .fill(k.bg_current)
-        .shared(format!("chosen-{list}"))
+        .fill(fill)
+        .shared(mark)
         .animate(slip())
 }
 

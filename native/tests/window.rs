@@ -2871,3 +2871,35 @@ fn a_field_and_the_button_beside_it_are_one_height() {
     let go = by_key(&mut w.rt, "memory-search-go");
     assert_eq!((search.h, go.h), (32.0, 32.0));
 }
+
+#[test]
+fn nothing_in_a_bots_row_moves_when_it_is_pointed_at() {
+    let mut w = opened("b1");
+    for (key, name, says) in [
+        ("bot-b2", "Quill", "Working…"),
+        ("bot-b3", "Bram", "Needs you"),
+    ] {
+        let was = [name, says].map(|t| by_text_under(&mut w.rt, key, t));
+        let at = by_key(&mut w.rt, key);
+        w.rt.pointer_move(at.x + at.w / 2.0, at.y + at.h / 2.0);
+        w.rt.advance(0.3);
+        let is = [name, says].map(|t| by_text_under(&mut w.rt, key, t));
+        assert_eq!(was, is, "{key}");
+        // On the row's own menu the pointer is on the row still.
+        let more = by_key(&mut w.rt, &key.replace("bot-", "bot-more-"));
+        w.rt.pointer_move(more.x + more.w / 2.0, more.y + more.h / 2.0);
+        w.rt.advance(0.3);
+        assert_eq!(w.rt.state().pointed.row(), Some(key));
+    }
+}
+
+#[test]
+fn the_menu_button_of_a_bots_row_lies_on_none_of_its_words_when_it_has_the_focus() {
+    let mut w = opened("b1");
+    // Where the focus is once the menu is closed.
+    assert!(w.rt.focus("bot-more-b3"));
+    rest(&mut w.rt);
+    let says = by_text_under(&mut w.rt, "bot-b3", "Needs you");
+    let more = by_key(&mut w.rt, "bot-more-b3");
+    assert!(says.x + says.w <= more.x, "{says:?} {more:?}");
+}

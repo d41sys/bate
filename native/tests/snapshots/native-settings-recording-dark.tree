@@ -22,6 +22,7 @@ generic @0,0,1000,700
       image @18,204,16,16 deco
      text @44,203,204,18 t="Notifications"
     button #settings-nav-quick @8,228,248,32 lb="Quick Ask and voice" ck tab
+     generic #pointed:settings-nav-quick @8,228,248,32
      generic @16,236,20,16
       image @18,236,16,16 deco
      text @44,235,204,18 t="Quick Ask and voice"

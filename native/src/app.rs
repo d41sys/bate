@@ -944,6 +944,10 @@ impl App {
         if to == Screen::Settings {
             crate::settings::opened_from(self, self.screen);
         }
+        // The sidebar's list is another one, and the row that was pointed at is gone.
+        if to == Screen::Settings || self.screen == Screen::Settings {
+            self.pointed.forget();
+        }
         if beside {
             self.leave_page();
         } else {
