@@ -36199,22 +36199,12 @@ wait
     eventually("the command runs", || said.exists());
     let pid: i32 = fs::read_to_string(&said).unwrap().trim().parse().unwrap();
     w.ok("abort", json!({"bot": bot}));
-    let ended = || {
+    eventually("the stop ends the command", || {
         // SAFETY: signal 0 only checks whether the process still exists.
         let gone = unsafe { libc::kill(pid, 0) } != 0;
         gone && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
-    };
-    let from = Instant::now();
-    while !ended() && from.elapsed() < Duration::from_secs(10) {
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    let left = !ended();
-    if left {
-        // SAFETY: the number of the command this test started, which still runs.
-        unsafe { libc::kill(pid, libc::SIGKILL) };
-    }
+    });
     let _ = fs::remove_dir_all(&bin);
-    assert!(!left, "the command outlived the stop");
 }
 
 #[test]
