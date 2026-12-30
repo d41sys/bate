@@ -85,6 +85,7 @@ generic @0,0,1180,760
           image @233,421,14,14 deco
        generic @8,444,248,32
         button #talk-c-b5 @8,444,248,32 lb="Notes about the orchard" tab
+         generic #pointed:talk-c-b5 @8,444,248,32
          text @44,451,204,18 t="Notes about the orchard"
       generic #li-b6 @8,476,248,32
        generic #line-b6 @8,476,248,32

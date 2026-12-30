@@ -1,11 +1,12 @@
-//! The fill under the row of a list that the pointer is on: one for the whole list, which slides
-//! from row to row. It is there at once on the first row the pointer comes to, and on the row that
-//! scrolling brings under it; with reduced motion it never slides (`El::shared`).
+//! The fill of a list: one for the whole list, on the row the pointer is on, else on the chosen
+//! one, which slides from row to row. It is there at once on the row that scrolling brings under the
+//! pointer, and in a list with no row chosen on the first one the pointer comes to; with reduced
+//! motion it never slides (`El::shared`).
 
-use crate::app::App;
+use crate::app::{App, Screen};
 use crate::controls;
 use crate::tokens::*;
-use weft::{El, el};
+use weft::{Color, El};
 
 /// How long the fill waits on a row the pointer has left, so that it is still there to slide on
 /// from when the pointer has crossed the gap to the next row.
@@ -26,7 +27,7 @@ pub struct Pointed {
 }
 
 impl Pointed {
-    /// The row that has the fill.
+    /// The row the pointer is on.
     pub fn row(&self) -> Option<&str> {
         self.row.as_deref()
     }
@@ -70,32 +71,56 @@ pub fn over(key: &str, whole: El<App>) -> El<App> {
     whole.on_hover(move |app: &mut App, on| app.pointed.hover(&own, on))
 }
 
-/// The fill of the row `key`, put in `row` before anything else. It is not seen on the `current` row, which has a fill of its own: the two would be
-/// one shade over another. It is never opaque, as it slides over the words of the rows between.
+/// The fill of the list, put in the row `key` before anything else if that is the row that has it.
+/// It is one shade wherever it is, and never opaque, as it slides over the words of the rows
+/// between; what the `current` row has beside it is [`rest_of`].
 pub fn fill(app: &App, k: &Tokens, key: &str, current: bool, row: El<App>) -> El<App> {
-    if app.pointed.row() != Some(key) {
+    if !has(app, key, current) {
         return row;
     }
-    row.child(
-        // A key of its own: what else is first in a row has none, and weft would take one for the other.
-        el().key(format!("{key}:pointed"))
-            .absolute()
-            .left(0.0)
-            .right(0.0)
-            .top(0.0)
-            .bottom(0.0)
-            .radius(RADIUS_M)
-            .fill(if current {
-                k.bg_hover.with_alpha(0.0)
-            } else {
-                k.bg_hover
-            })
-            .shared(format!("pointed-{}", app.pointed.run))
-            .animate(controls::slip()),
+    // The pages of Settings are another list, in the same place.
+    let list = if app.screen == Screen::Settings {
+        "settings"
+    } else {
+        "app"
+    };
+    // A key of its own: what else is first in a row has none, and weft would take one for the other.
+    let mark = format!("pointed-{list}-{}", app.pointed.run);
+    row.child(controls::sliding(
+        format!("pointed:{key}"),
+        mark,
+        k.bg_hover,
+    ))
+}
+
+/// The fill is on the row `key`: the one the pointer is on, else the `current` one.
+fn has(app: &App, key: &str, current: bool) -> bool {
+    app.pointed.row().map_or(current, |row| row == key)
+}
+
+/// What the `current` row has under the list's fill while that is on it, so that the two together
+/// are `bg_current`. It fades where it is as the fill comes and goes: the shade changes with no step.
+pub fn rest_of(app: &App, k: &Tokens, key: &str, current: bool) -> Option<Color> {
+    (current && has(app, key, current)).then(|| rest(k))
+}
+
+/// Thin, as the fill is under it and not over it on the way to a row above.
+fn rest(k: &Tokens) -> Color {
+    const THIN: f32 = 0.15;
+    let (ground, over, all) = (k.bg_side, k.bg_hover, k.bg_current);
+    let one = |ground: f32, over_it: f32, all: f32| {
+        let under = (all - over_it * over.a) / (1.0 - over.a);
+        ground + (under - ground) / THIN
+    };
+    Color::new(
+        one(ground.r, over.r, all.r),
+        one(ground.g, over.g, all.g),
+        one(ground.b, over.b, all.b),
+        THIN,
     )
 }
 
-/// What is round the lists: it takes the fill away once the pointer is on no row of them.
+/// What is round the lists: the fill goes back to the chosen row once the pointer is on none.
 pub fn list(app: &App, list: El<App>) -> El<App> {
     let list = list.on_hover(|app: &mut App, on| {
         if !on {
@@ -110,5 +135,22 @@ pub fn list(app: &App, list: El<App>) -> El<App> {
         })
     } else {
         list
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn in_every_set_of_colours_it_can_be_drawn() {
+        for set in &crate::palettes::ALL {
+            for scheme in [weft::Scheme::Light, weft::Scheme::Dark] {
+                let c = rest(&Tokens::painted(scheme, set));
+                for part in [c.r, c.g, c.b] {
+                    assert!((0.0..=1.0).contains(&part), "{} {scheme:?}: {c:?}", set.id);
+                }
+            }
+        }
     }
 }

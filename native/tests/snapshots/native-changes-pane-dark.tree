@@ -44,6 +44,7 @@ generic @0,0,1280,760
          text @44,267,139.86,18 t="Frost on the apple blossoms"
          text @191.86,267,56.14,18 t="Working…"
         button #talk-c-b1 @8,292,248,32 lb="Notes about the orchard" tab
+         generic #pointed:talk-c-b1 @8,292,248,32
          text @44,299,204,18 t="Notes about the orchard"
         button #talk-c-b1-plums @8,324,248,32 lb="Plum jam, three ways" tab
          text @44,331,204,18 t="Plum jam, three ways"

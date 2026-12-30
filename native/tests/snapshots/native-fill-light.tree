@@ -61,7 +61,7 @@ generic @0,0,900,720 hov
       generic #li-b3 @8,388,248,32 hov
        generic #line-b3 @8,388,248,32 hov
         button #bot-b3 @8,388,248,32 lb="Bram, needs you" hov tab
-         generic #bot-b3:pointed @8,388,248,32
+         generic #pointed:bot-b3 @8,388,248,32
          generic @16,394,20,20
           text @21.92,396.5,8.16,15 t="B"
          text @44,395,133.96,18 t="Bram" hov

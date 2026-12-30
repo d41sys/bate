@@ -50,7 +50,7 @@ generic @0,0,900,720 hov
       generic #li-b2 @8,356,248,32 hov
        generic #line-b2 @8,356,248,32 hov
         button #bot-b2 @8,356,248,32 lb="Quill, working" hov tab
-         generic #bot-b2:pointed @8,356,248,32
+         generic #pointed:bot-b2 @8,356,248,32
          generic @16,362,20,20
           text @21.31,364.5,9.37,15 t="Q"
          text @44,363,123.86,18 t="Quill" hov

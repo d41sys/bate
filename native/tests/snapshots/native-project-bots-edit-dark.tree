@@ -27,6 +27,7 @@ generic @0,0,1000,760
        text @44,127,204,18 t="Add-ons"
      generic @8,164,248,256
       button #project-p1 @8,164,248,32 lb="Orchard" tab
+       generic #pointed:project-p1 @8,164,248,32
        text @16,171,232,18 t="Orchard"
       generic #li-b1 @8,196,248,160
        generic #line-b1 @8,196,248,32

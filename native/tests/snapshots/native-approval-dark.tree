@@ -60,6 +60,7 @@ generic @0,0,900,720
           image @233,269,14,14 deco
        generic @8,292,248,32
         button #talk-c-b3 @8,292,248,32 lb="Notes about the orchard" tab
+         generic #pointed:talk-c-b3 @8,292,248,32
          text @44,299,204,18 t="Notes about the orchard"
      generic @8,336,248,64
       button #project-p2 @8,336,248,32 lb="Harbor" tab

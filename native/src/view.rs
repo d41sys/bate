@@ -206,7 +206,7 @@ fn side_row(app: &App, k: &Tokens, key: String, name: &str, current: bool) -> V 
 
 /// `side_row` that says nothing of the pointer.
 fn side_line(app: &App, k: &Tokens, key: String, name: &str, current: bool) -> V {
-    let filled = current && app.pointed.row().is_none_or(|row| row == key);
+    let under = pointed::rest_of(app, k, &key, current);
     let line = row()
         .key(key)
         .role(Role::Button)
@@ -224,7 +224,7 @@ fn side_line(app: &App, k: &Tokens, key: String, name: &str, current: bool) -> V
         .focusable()
         .focus_ring(k.accent)
         .align(Align::Center);
-    controls::filled(line, filled.then_some(k.bg_current))
+    controls::filled(line, under)
 }
 
 /// The name of a browser profile as it stands beside a bot's: a name may be 32 characters long, and

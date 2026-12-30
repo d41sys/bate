@@ -14,6 +14,7 @@ generic @0,0,1180,1800
        text @44,63,177.07,18 t="Search"
        text @229.07,63,18.93,18 t="⌘K"
       button #today @8,88,248,32 lb="Today, 3 need you" tab
+       generic #pointed:today @8,88,248,32
        generic @16,96,20,16
         image @18,96,16,16 deco
        text @44,95,178,18 t="Today"

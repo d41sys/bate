@@ -46,6 +46,7 @@ generic @0,0,900,720
         button #talk-c-b1 @8,292,248,32 lb="Notes about the orchard" tab
          text @44,299,204,18 t="Notes about the orchard"
         button #talk-c-b1-plums @8,324,248,32 lb="Plum jam, three ways" tab
+         generic #pointed:talk-c-b1-plums @8,324,248,32
          text @44,331,204,18 t="Plum jam, three ways"
       generic #li-b2 @8,356,248,32
        generic #line-b2 @8,356,248,32
