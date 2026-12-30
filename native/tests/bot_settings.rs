@@ -1287,7 +1287,7 @@ fn an_adapter_with_an_update_asks_what_it_would_fetch_and_installs_it() {
         json!({"name": "scout-agent"})
     );
     settle(&mut w.rt, |a| {
-        a.state.pages.get(&k("b3", "preview")).is_some()
+        a.state.pages.get(&k("b3", "preview-scout-agent")).is_some()
     });
     native::window::rest(&mut w.rt);
     for words in [
@@ -1326,7 +1326,7 @@ fn an_adapter_with_an_update_asks_what_it_would_fetch_and_installs_it() {
     settle(&mut w.rt, |a| {
         a.state
             .pages
-            .value::<native::bot_settings_engine::Preview>(&k("b3", "preview"))
+            .value::<native::bot_settings_engine::Preview>(&k("b3", "preview-scout-agent"))
             .is_some_and(|p| !p.update)
     });
     native::window::rest(&mut w.rt);
@@ -1363,9 +1363,10 @@ fn an_adapter_is_removed_after_the_sheet_asks() {
                 .is_some_and(|f| f["agents"][0]["adapter"]["version"].is_null())
     });
     native::window::rest(&mut w.rt);
-    // As on the page, an agent whose adapter is not installed has no adapter row.
+    // It can be installed again.
     assert!(!shows(&mut w.rt, "Scout agent adapter, installed by Bate"));
     assert!(!has_key(&mut w.rt, &k("b3", "adapter-check-scout-agent")));
+    assert!(has_key(&mut w.rt, &k("b3", "adapter-install-scout-agent")));
 }
 
 #[test]
@@ -1373,7 +1374,7 @@ fn an_adapter_that_cannot_run_here_says_why_and_cannot_be_installed() {
     let mut w = settings("b3");
     press(&mut w, &k("b3", "adapter-install-other-agent"));
     settle(&mut w.rt, |a| {
-        a.state.pages.get(&k("b3", "preview")).is_some()
+        a.state.pages.get(&k("b3", "preview-other-agent")).is_some()
     });
     native::window::rest(&mut w.rt);
     assert!(shows(&mut w.rt, "Install the Other agent adapter"));
@@ -1392,7 +1393,7 @@ fn a_refused_install_stays_in_the_sheet_with_the_reason() {
     let mut w = settings("b3");
     press(&mut w, &k("b3", "adapter-check-scout-agent"));
     settle(&mut w.rt, |a| {
-        a.state.pages.get(&k("b3", "preview")).is_some()
+        a.state.pages.get(&k("b3", "preview-scout-agent")).is_some()
     });
     native::window::rest(&mut w.rt);
     w.service
@@ -1413,11 +1414,121 @@ fn what_cannot_be_looked_at_says_why_by_the_adapters_row() {
         .refuse("preview_agent", "failed", "The list is not reachable.");
     press(&mut w, &k("b3", "adapter-check-scout-agent"));
     settle(&mut w.rt, |a| {
-        a.state.pages.error(&k("b3", "preview")).is_some()
+        a.state
+            .pages
+            .error(&k("b3", "preview-scout-agent"))
+            .is_some()
     });
     native::window::rest(&mut w.rt);
     assert!(shows(&mut w.rt, "The list is not reachable."));
     assert!(!has_key(&mut w.rt, &k("b3", "adapter-sheet")));
+    // It was said of that look: another press, even one that is taken back, is past it.
+    press(&mut w, &k("b3", "adapter-remove-scout-agent"));
+    press(&mut w, &k("b3", "adapter-cancel"));
+    assert!(!shows(&mut w.rt, "The list is not reachable."));
+}
+
+/// b3's Settings where the scout agent was found as `command` with `adapter`, and the list has
+/// `listed`.
+fn scout_with(command: Value, adapter: Value, listed: &str) -> World {
+    let preview = json!({"name": "scout-agent", "version": listed,
+        "installedVersion": adapter["version"], "update": listed == "0.5.0"});
+    settings_where("b3", |service| {
+        service.answer(
+            "list_agents",
+            json!({"agents": [{"label": "Scout agent", "command": command,
+                "path": "/opt/tools/scout-agent", "adapter": adapter}], "missing": []}),
+        );
+        service.answer("preview_agent", preview);
+    })
+}
+
+fn check_scout(w: &mut World) {
+    press(w, &k("b3", "adapter-check-scout-agent"));
+    settle(&mut w.rt, |a| {
+        a.state.pages.get(&k("b3", "preview-scout-agent")).is_some() && a.state.idle()
+    });
+    rest(&mut w.rt);
+}
+
+const OLDER: &str = "Version 0.4.0. It is older than the one this Bate was tested with, 0.5.0.";
+
+fn older() -> Value {
+    json!({"name": "scout-agent", "version": "0.4.0", "used": true, "olderThan": "0.5.0"})
+}
+
+#[test]
+fn an_older_adapter_is_said_to_be_older_until_a_check_finds_none_newer() {
+    let mut w = scout_with(json!(["scout-agent"]), older(), "0.4.0");
+    assert!(shows(&mut w.rt, OLDER));
+    assert!(!shows(&mut w.rt, "Update…"));
+    assert!(requests_of(&w.service, "preview_agent").is_empty());
+    check_scout(&mut w);
+    let none = "Version 0.4.0. No newer version is listed yet.";
+    assert!(shows(&mut w.rt, none));
+    assert!(!has_key(&mut w.rt, &k("b3", "adapter-sheet")));
+    // The reminder does not come back for another button of the row.
+    press(&mut w, &k("b3", "adapter-remove-scout-agent"));
+    press(&mut w, &k("b3", "adapter-cancel"));
+    assert!(shows(&mut w.rt, none));
+    assert!(!shows(&mut w.rt, "Update…"));
+}
+
+#[test]
+fn an_older_adapter_can_be_updated_once_the_list_has_a_newer_one() {
+    let mut w = scout_with(json!(["scout-agent"]), older(), "0.5.0");
+    check_scout(&mut w);
+    assert!(shows(&mut w.rt, "Update the Scout agent adapter"));
+    press(&mut w, &k("b3", "adapter-cancel"));
+    assert!(shows(
+        &mut w.rt,
+        "Version 0.4.0. Version 0.5.0 is newer and can be installed."
+    ));
+    assert!(shows(&mut w.rt, "Update…"));
+}
+
+#[test]
+fn an_older_list_offers_nothing_for_a_newer_adapter() {
+    let newer = json!({"name": "scout-agent", "version": "0.6.0", "used": true});
+    let mut w = scout_with(json!(["scout-agent"]), newer, "0.4.0");
+    check_scout(&mut w);
+    assert!(shows(
+        &mut w.rt,
+        "Version 0.6.0. Up to date: the newest listed is 0.4.0, which is older."
+    ));
+    assert!(!has_key(&mut w.rt, &k("b3", "adapter-sheet")));
+    assert!(!shows(&mut w.rt, "Update…"));
+}
+
+#[test]
+fn a_persons_own_adapter_is_theirs_to_update() {
+    let theirs = "Bate does not update yours: you do, the way you installed it.";
+    let none = json!({"name": "scout-agent", "version": null, "used": false});
+    let mut w = scout_with(json!(["scout-agent"]), none.clone(), "0.5.0");
+    assert!(shows(&mut w.rt, "Scout agent adapter, your own"));
+    assert!(shows(
+        &mut w.rt,
+        &format!("/opt/tools/scout-agent {theirs}")
+    ));
+    assert!(!has_key(&mut w.rt, &k("b3", "adapter-install-scout-agent")));
+
+    // With an old copy of Bate's beside it: only that one can be removed.
+    let mut both = older();
+    both["used"] = json!(false);
+    let mut w = scout_with(json!(["scout-agent"]), both, "0.5.0");
+    assert!(shows(
+        &mut w.rt,
+        &format!(
+            "Version 0.4.0. Your own copy comes first on the PATH, so this one is not used. {theirs}"
+        )
+    ));
+    assert!(!has_key(&mut w.rt, &k("b3", "adapter-check-scout-agent")));
+    assert!(has_key(&mut w.rt, &k("b3", "adapter-remove-scout-agent")));
+
+    // The agent without any adapter is not an adapter of their own.
+    let mut w = scout_with(json!(["cli", "scout-agent"]), none, "0.5.0");
+    assert!(!shows(&mut w.rt, "Scout agent adapter, your own"));
+    assert!(has_key(&mut w.rt, &k("b3", "adapter-install-scout-agent")));
 }
 
 #[test]

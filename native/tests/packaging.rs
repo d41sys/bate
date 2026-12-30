@@ -19,6 +19,7 @@ fn shell_scripts_pass_sh_syntax_check() {
         "dev-identity.sh",
         "smoke-bundle.sh",
         "release.sh",
+        "trial.sh",
     ] {
         let path = window_dir().join(rel);
         let out = Command::new("sh")
@@ -458,6 +459,7 @@ fn the_three_signing_tiers_are_chosen_by_name_and_say_what_they_give() {
             .env("HOME", &home)
             .env_remove("SIGN_IDENTITY")
             .env_remove("BATE_NOTARIZE_PROFILE")
+            .env_remove("BATE_IMESSAGE_DB")
             .envs(vars.iter().copied());
         let out = c.output().unwrap();
         (
@@ -497,6 +499,11 @@ fn the_three_signing_tiers_are_chosen_by_name_and_say_what_they_give() {
         &[("BATE_SIGNING", "adhoc"), ("SIGN_IDENTITY", "Somebody")],
         "SIGN_IDENTITY",
     );
+    refused(
+        &[("BATE_SIGNING", "adhoc"), ("BATE_TRIAL", "1")],
+        "makes no release",
+    );
+    refused(&[("BATE_TRIAL", "1")], "needs BATE_IMESSAGE_DB");
     chosen(&[("BATE_SIGNING", "adhoc")], "no certificate");
     fs::create_dir_all(home.join("Library/Keychains")).unwrap();
     fs::write(home.join("Library/Keychains/bate-dev.keychain-db"), "").unwrap();

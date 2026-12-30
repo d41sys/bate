@@ -744,17 +744,17 @@ generic @0,0,900,760
             text @460,800,124.21,18 t="More about this agent"
          generic @444,818,424,74
           generic @444,818,424,74
-           generic @444,826,205.38,58
-            generic @444,826,205.38,58
-             text @444,826,205.38,36 t="Scout agent adapter, installed by Bate"
-             generic @444,866,205.38,18
-              text @444,866,205.38,18 t="Version 0.4.0."
-           generic @665.38,826,202.62,58
-            generic @665.38,826,202.62,26
-             generic @665.38,826,202.62,26
-              generic @665.38,826,202.62,26
-               button #bot:b3:adapter-check-scout-agent @665.38,826,122.38,26 lb="Check for updates" tab
-                text @673.38,831.5,106.38,15 t="Check for updates"
+           generic @444,826,259.2,58
+            generic @444,826,259.2,58
+             text @444,826,259.2,18 t="Scout agent adapter, installed by Bate"
+             generic @444,848,259.2,36
+              text @444,848,259.2,36 t="Version 0.4.0. Version 0.4.1 is newer and can be installed."
+           generic @719.2,826,148.8,58
+            generic @719.2,826,148.8,26
+             generic @719.2,826,148.8,26
+              generic @719.2,826,148.8,26
+               button #bot:b3:adapter-check-scout-agent @719.2,826,68.56,26 lb="Update…" tab
+                text @727.2,831.5,52.56,15 t="Update…"
                button #bot:b3:adapter-remove-scout-agent @795.76,826,72.24,26 lb="Remove…" tab
                 text @803.76,831.5,56.24,15 t="Remove…"
          generic @444,892,424,82

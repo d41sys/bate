@@ -109,8 +109,10 @@ pub fn probe_socket(socket: &Path) -> Result<LiveStatus, String> {
     let greeting: Value = read_frame(&mut reader, MAX_EVENT_FRAME, &mut buf)
         .map_err(|e| format!("failed to read greeting: {e}"))?
         .ok_or_else(|| "socket closed before greeting".to_owned())?;
-    if greeting.get("type").and_then(Value::as_str) != Some("hello") {
-        return Err("unexpected greeting frame".to_owned());
+    match greeting.get("type").and_then(Value::as_str) {
+        Some("hello") => {}
+        Some("refused") => return Err(crate::cli::error_of(&greeting)),
+        _ => return Err("unexpected greeting frame".to_owned()),
     }
     let pid = greeting.get("pid").and_then(Value::as_u64);
 
@@ -452,6 +454,8 @@ enum Health {
     /// Nothing listens on the socket.
     NotRunning,
     Answered(Value),
+    /// The service does not take this program, so how it does cannot be asked.
+    Refused(String),
     /// Something listens, and did not answer within the probe's time.
     Silent(String),
 }
@@ -475,7 +479,11 @@ fn ask_health(socket: &Path) -> Health {
     let mut buf = Vec::new();
     // The core sends the greeting, so a core that hangs is silent from here on.
     match read_frame::<Value>(&mut reader, MAX_EVENT_FRAME, &mut buf) {
-        Ok(Some(_)) => {}
+        Ok(Some(greeting)) => {
+            if greeting.get("type").and_then(Value::as_str) == Some("refused") {
+                return Health::Refused(crate::cli::error_of(&greeting));
+            }
+        }
         Ok(None) => return silent("socket closed before greeting".to_owned()),
         Err(e) => return silent(format!("no greeting: {e}")),
     }
@@ -504,6 +512,7 @@ fn last_stall_line(logs: &Path) -> Option<String> {
 fn check_core_loop(socket: &Path, logs: &Path) -> Check {
     let (status, detail) = match ask_health(socket) {
         Health::NotRunning => (CheckStatus::Ok, "service not running".to_owned()),
+        Health::Refused(why) => (CheckStatus::Warn, format!("could not be checked: {why}")),
         Health::Answered(data) => {
             let ms = |key: &str| data.get(key).and_then(Value::as_u64).unwrap_or(0);
             let recent = data

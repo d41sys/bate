@@ -1,0 +1,4 @@
+#!/bin/sh
+# Stands in for sending an iMessage in a trial (window/trial.sh): the message is only written down.
+set -eu
+printf 'imessage [%s]\n' "$*" >> "$(dirname "$0")/apple.log"

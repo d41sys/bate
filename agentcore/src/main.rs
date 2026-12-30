@@ -1,6 +1,15 @@
 //! `agentcore`: Bate's own engine. Speaks the engine protocol (`PROTOCOL.md`) on
 //! stdin/stdout in the bot's folder; one turn at a time runs on its own thread.
 
+/// The standard one panics when nobody reads our diagnostics, which is so once the service is
+/// gone: what the engine runs has to be ended then, not left behind by a panic.
+macro_rules! eprintln {
+    ($($words:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), $($words)*);
+    }};
+}
+
 mod acp;
 mod cli;
 mod diff;
@@ -11,6 +20,7 @@ mod mcp;
 mod memory;
 mod model;
 mod outline;
+mod processes;
 mod router;
 mod safety;
 mod session;

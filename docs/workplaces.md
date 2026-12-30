@@ -106,6 +106,8 @@ Beside it, `catalog/connectors.json` and `catalog/skills.json` list connectors a
 2. For each package for macOS, download the tarball, check its sha512 against `integrity`, and write its `size` and `sha256` in the entry, with `cpu` for a package of one processor.
 3. Read each tarball's `package.json`: `scripts` has no `preinstall`, `install` or `postinstall` and there is no `binding.gyp`, every `dependencies` and required `peerDependencies` name is a pinned package, and the entry's `node` is the highest `engines.node` among them.
 4. Unpack the packages as the entry says on a copy, run the adapter with `node` and send it `initialize`: it must answer.
+5. Read what changed in the adapter's source since the version before. In `agentcore/src/acp.rs`, `CLAUDE_TOOLS`, `CLAUDE_TOOLS_OFF`, `UNASKED_MODES` and `Known::asking` must still hold for its tools and modes; in `appd/src/claude_code.rs`, `LEAST` must not be below the `minimumClaudeCodeVersion` of its `package.json`.
+6. Try it in Bate, then set its version in `TRIED` (`appd/src/adapters.rs`): a test holds the two equal. Settings then says when a Bate-installed copy is older than that.
 
 ```json
 {

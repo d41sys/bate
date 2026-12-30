@@ -346,7 +346,10 @@ pub fn install(service: &Fixture) {
     service.answer_with("install_agent", move |_, request| {
         let mut held = h.lock().expect("lock");
         if request["name"] == "scout-agent" {
-            held.agents["agents"][0]["adapter"]["version"] = request["version"].clone();
+            let agent = &mut held.agents["agents"][0];
+            agent["command"] = json!(["scout-agent", "--acp"]);
+            agent["adapter"] =
+                json!({"name": "scout-agent", "version": request["version"], "used": true});
         } else {
             held.agents["missing"][0]["adapter"]["version"] = request["version"].clone();
         }
@@ -356,7 +359,10 @@ pub fn install(service: &Fixture) {
     service.answer_with("remove_agent", move |_, request| {
         let mut held = h.lock().expect("lock");
         if request["name"] == "scout-agent" {
-            held.agents["agents"][0]["adapter"]["version"] = json!(null);
+            // The agent itself is still there, without its adapter.
+            let agent = &mut held.agents["agents"][0];
+            agent["command"] = json!(["cli", "scout-agent"]);
+            agent["adapter"] = json!({"name": "scout-agent", "version": null, "used": false});
         }
         json!({})
     });

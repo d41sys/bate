@@ -18,7 +18,8 @@ use std::sync::LazyLock;
 ///   bot's folder, project folder, engine program and the one more folder named for the run
 ///   (a workplace's) are let through again.
 /// - No way round through another program: no Apple events, no opening apps, no launchd jobs,
-///   no signals to or looks at processes outside, no drivers, no shared memory, no preferences (the preferences service writes into the
+///   no signals to or looks at processes outside (their numbers can be listed: the engine needs
+///   that to find what its agent started, and end it), no drivers, no shared memory, no preferences (the preferences service writes into the
 ///   user's home for whoever asks: an app's startup settings are a way out), and only the
 ///   system services a command-line program needs to look up names and check certificates
 ///   (so not the keychain, the clipboard or the file index).
@@ -47,6 +48,7 @@ const PROFILE: &str = r#"(version 1)
 (deny user-preference*)
 (deny signal process-info*)
 (allow signal process-info* (target same-sandbox))
+(allow process-info-listpids)
 (deny iokit-open ipc-posix-shm* ipc-posix-sem* ipc-sysv*)
 (allow ipc-posix-shm-read* (ipc-posix-name "apple.shm.notification_center"))
 (deny mach-register)

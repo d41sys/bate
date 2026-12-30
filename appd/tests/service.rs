@@ -1102,15 +1102,32 @@ fn a_service_signed_with_a_certificate_refuses_a_window_signed_otherwise() {
         c.env("APPD_ENGINE", home.join("fake-engine"))
             .env("BATE_SIGNER_LEAF", "0".repeat(40));
     });
-    let stream = UnixStream::connect(home.join("run/appd.sock")).unwrap();
-    // macOS refuses a timeout on a socket whose peer is already gone: then there is nothing to wait for.
-    let _ = stream.set_read_timeout(Some(TIMEOUT));
-    let mut line = String::new();
-    // Closed without the `hello` every accepted window gets first.
-    let read = BufReader::new(stream).read_line(&mut line).unwrap();
-    assert_eq!((read, line.as_str()), (0, ""));
+    for _ in 0..20 {
+        let stream = UnixStream::connect(home.join("run/appd.sock")).unwrap();
+        // macOS refuses a timeout on a socket whose peer is already gone: then there is nothing to wait for.
+        let _ = stream.set_read_timeout(Some(TIMEOUT));
+        let mut said = String::new();
+        BufReader::new(stream).read_to_string(&mut said).unwrap();
+        // Told why, in place of the `hello` every accepted window gets first, and nothing more.
+        let refused: Value = serde_json::from_str(&said).unwrap();
+        assert_eq!(refused["type"], "refused");
+        assert_eq!(refused["code"], "other_signer");
+    }
     let log = fs::read_to_string(home.join("logs/appd.log")).unwrap();
-    assert!(log.contains("not signed like the service"), "{log}");
+    let lines = log.matches("not signed like the service").count();
+    assert_eq!(lines, 1, "a window that goes on trying: {log}");
+
+    // The command line says why too.
+    let out = stand_ins::appd(&home)
+        .env("APPD_HOME", &*home)
+        .args(["run", "--bot", "any", "hello"])
+        .output()
+        .unwrap();
+    let why = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success() && why.contains("different builds"),
+        "{why}"
+    );
 }
 
 /// `appd <command>` as if run from `app`, with a fake in place of macOS's login items.
@@ -7722,6 +7739,113 @@ fn claude_adapter(dir: &Path, version: &str) -> PathBuf {
     let path = program(dir, "claude-agent-acp");
     fs::write(&path, format!("#!/bin/sh\necho {version}\n")).unwrap();
     path
+}
+
+/// A login shell with the folder `tools` on its `PATH`, which has `opencode`. The first time it is
+/// asked it is still busy when the service has waited long enough.
+fn slow_shell(home: &Path, tools: &Path) {
+    program(tools, "opencode");
+    let asked = home.join("asked");
+    fake_shell(
+        home,
+        &format!(
+            "if [ ! -e '{0}' ]; then : > '{0}'; exec /bin/sleep 600; fi; printf 'bate-path-begin:%s:bate-path-end' '{1}'",
+            asked.display(),
+            tools.display()
+        ),
+    );
+}
+
+/// Waits until the service has the folders of [`slow_shell`].
+fn slow_shell_answered(w: &mut Window) {
+    eventually("the agent that is only on the shell's PATH", || {
+        w.ok("list_agents", json!({}))["agents"][0]["label"] == "opencode"
+    });
+}
+
+#[test]
+fn a_slow_login_shell_leaves_an_agent_the_folders_it_said_at_an_earlier_start() {
+    let home = home("slow-shell-again");
+    let tools = home.join("tools");
+    slow_shell(&home, &tools);
+    let start = || {
+        Service::start_with(&home, |c| {
+            c.env("APPD_ENGINE", home.join("fake-engine"))
+                .env("PATH", "/usr/bin:/bin");
+        })
+    };
+    // At the first start the shell answers at once.
+    fs::write(home.join("asked"), "").unwrap();
+    let service = start();
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    slow_shell_answered(&mut w);
+    w.ok(
+        "set_agent",
+        json!({"bot": bot, "command": ["cli", "codex"], "wholeDisk": true}),
+    );
+    drop(w);
+    drop(service);
+
+    fs::remove_file(home.join("asked")).unwrap();
+    let _service = start();
+    let mut w = Window::connect(&home);
+    turn(&mut w, &bot, "early", "say early");
+    let log = fs::read_to_string(home.join("bots").join(&bot).join("path.log")).unwrap();
+    assert!(
+        std::env::split_paths(log.trim()).any(|dir| dir == tools),
+        "{log}"
+    );
+}
+
+#[test]
+fn an_agent_that_runs_is_not_started_anew_when_a_slow_login_shell_answers() {
+    build_engine();
+    let home = home("slow-shell-acp");
+    slow_shell(&home, &home.join("tools"));
+    let agent = home.join("agent.sh");
+    fs::write(&agent, WORKING_AGENT).unwrap();
+    fs::set_permissions(&agent, fs::Permissions::from_mode(0o755)).unwrap();
+    let _service = Service::start_with(&home, |c| {
+        c.env_remove("APPD_ENGINE").env("PATH", "/usr/bin:/bin");
+    });
+    let mut w = Window::connect(&home);
+    // It cannot open a conversation again: started anew it would remember nothing.
+    let bot = working_bot(&mut w, &home, &agent, "Ada", &["no-load"]);
+    turn(&mut w, &bot, "early", "one");
+    slow_shell_answered(&mut w);
+    turn(&mut w, &bot, "later", "two");
+    let agents = fs::read_to_string(home.join("bots").join(&bot).join("agents.pid")).unwrap();
+    assert_eq!(agents.lines().count(), 1, "{agents}");
+}
+
+#[test]
+fn a_login_shell_that_is_slow_when_the_service_starts_is_asked_again() {
+    let home = home("slow-shell");
+    let tools = home.join("tools");
+    slow_shell(&home, &tools);
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("PATH", "/usr/bin:/bin");
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok(
+        "set_agent",
+        json!({"bot": bot, "command": ["cli", "codex"], "wholeDisk": true}),
+    );
+    // Sent before the shell has answered: the engine does not have its folders.
+    turn(&mut w, &bot, "early", "say early");
+    slow_shell_answered(&mut w);
+    // The next turns are of an engine that has them, started once.
+    turn(&mut w, &bot, "later", "say later");
+    turn(&mut w, &bot, "again", "say again");
+    let log = fs::read_to_string(home.join("bots").join(&bot).join("path.log")).unwrap();
+    let has_tools: Vec<bool> = log
+        .lines()
+        .map(|path| std::env::split_paths(path).any(|dir| dir == tools))
+        .collect();
+    assert_eq!(has_tools, [false, true], "{log}");
 }
 
 #[test]
@@ -19938,16 +20062,26 @@ fn an_adapter_is_installed_updated_and_removed_from_pinned_packages_and_the_user
     assert_eq!(
         agents[0],
         json!({"label": "Codex", "command": ["codex-acp"], "path": script,
-            "adapter": {"name": "codex-acp", "version": "1.0.0", "used": true}})
+            "adapter": {"name": "codex-acp", "version": "1.0.0", "used": true,
+                "olderThan": tried_codex()}})
     );
     let run = Command::new(&script).env("PATH", &tools).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "one");
+
+    // An older one is not an update.
+    serve_list(
+        &files,
+        "agents",
+        vec![adapter_entry(&host, &files, "0.10.0", "old")],
+    );
+    let preview = w.ok("preview_agent", json!({"name": "codex-acp"}));
+    assert_eq!(preview["update"], false, "{preview}");
 
     // A newer one is offered, and applied only when asked, whole: nothing of the old stays.
     serve_list(
         &files,
         "agents",
-        vec![adapter_entry(&host, &files, "2.0.0", "two")],
+        vec![adapter_entry(&host, &files, "99.0.0", "two")],
     );
     let preview = w.ok("preview_agent", json!({"name": "codex-acp"}));
     assert_eq!(
@@ -19960,9 +20094,9 @@ fn an_adapter_is_installed_updated_and_removed_from_pinned_packages_and_the_user
     assert_eq!(installed_version(&home), "1.0.0");
     w.ok(
         "install_agent",
-        json!({"name": "codex-acp", "version": "2.0.0"}),
+        json!({"name": "codex-acp", "version": "99.0.0"}),
     );
-    assert_eq!(installed_version(&home), "2.0.0");
+    assert_eq!(installed_version(&home), "99.0.0");
     let run = Command::new(&script).env("PATH", &tools).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "two");
     staging_is_empty(&home);
@@ -19973,7 +20107,7 @@ fn an_adapter_is_installed_updated_and_removed_from_pinned_packages_and_the_user
     assert_eq!(
         agents[0],
         json!({"label": "Codex", "command": ["codex-acp"], "path": theirs,
-            "adapter": {"name": "codex-acp", "version": "2.0.0", "used": false}})
+            "adapter": {"name": "codex-acp", "version": "99.0.0", "used": false}})
     );
     w.ok("remove_agent", json!({"name": "codex-acp"}));
     assert!(theirs.is_file(), "the user's own copy stays");
@@ -20002,6 +20136,14 @@ fn an_adapter_is_installed_updated_and_removed_from_pinned_packages_and_the_user
             "{name}"
         );
     }
+}
+
+/// The version of Codex's adapter that Bate's own list pins, and that it was tried with.
+fn tried_codex() -> Value {
+    let list: Value = serde_json::from_str(include_str!("../../catalog/agents.json")).unwrap();
+    let agents = list["agents"].as_array().unwrap();
+    let codex = agents.iter().find(|a| a["name"] == "codex-acp").unwrap();
+    codex["version"].clone()
 }
 
 fn installed_version(home: &Path) -> String {
@@ -28283,6 +28425,18 @@ fn ephemeral_conversations_search_promote_sweep_and_lan_policy() {
     fs::create_dir_all(&stale_dir).unwrap();
     let stale_file = stale_dir.join("stale123.jsonl");
     fs::write(&stale_file, "{}\n").unwrap();
+    // Where `cli pi` and `cli omp` keep theirs; another conversation's stays.
+    let bot_dir = home.join("bots").join(&bot);
+    let stale_pi = bot_dir.join("stale123.jsonl");
+    fs::write(&stale_pi, "{}\n").unwrap();
+    let (stale_omp, other_omp) = (
+        bot_dir.join(".omp-sessions/stale123"),
+        bot_dir.join(".omp-sessions/other"),
+    );
+    for folder in [&stale_omp, &other_omp] {
+        fs::create_dir_all(folder).unwrap();
+        fs::write(folder.join("a_b.jsonl"), "{}\n").unwrap();
+    }
     service.kill();
     let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
     db.execute(
@@ -28307,8 +28461,9 @@ fn ephemeral_conversations_search_promote_sweep_and_lan_policy() {
         "expired off-the-record conversation should be swept on startup: {after_restart}"
     );
     eventually("stale session file deleted off-thread", || {
-        !stale_file.exists()
+        !stale_file.exists() && !stale_pi.exists() && !stale_omp.exists()
     });
+    assert!(other_omp.join("a_b.jsonl").exists());
 }
 
 #[test]
@@ -36323,6 +36478,51 @@ printf '%s\n' '{"type":"message_end","message":{"role":"assistant","usage":{"inp
 }
 
 #[test]
+fn stop_ends_a_command_in_a_group_of_its_own_under_a_bots_folder_limit() {
+    build_engine();
+    let home = home("cli-stop-own-group");
+    let _service = Service::start_with(&home, |c| {
+        c.env_remove("APPD_ENGINE").env("APPD_LAN_PORT", "0");
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let said = home.join("bots").join(&bot).join("command.pid");
+    let bin = std::env::temp_dir().join(format!("bate-cli-own-group-{}", std::process::id()));
+    fs::create_dir_all(&bin).unwrap();
+    let cli = bin.join("claude.sh");
+    // With `-m` what runs in the background leads a process group, as an agent's commands do.
+    fs::write(
+        &cli,
+        r#"#!/bin/sh
+set -m
+/usr/bin/tail -f /dev/null >/dev/null 2>&1 &
+WORK="${BATE_WORK_DIR:-.}"
+printf '%s\n' "$!" > "$WORK/part" && /bin/mv "$WORK/part" "$WORK/command.pid"
+wait
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&cli, fs::Permissions::from_mode(0o755)).unwrap();
+    w.ok(
+        "set_agent",
+        json!({"bot": bot, "command": ["cli", "claude", cli.to_string_lossy()]}),
+    );
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "own-group", "text": "run it"}),
+    );
+    eventually("the command runs", || said.exists());
+    let pid: i32 = fs::read_to_string(&said).unwrap().trim().parse().unwrap();
+    w.ok("abort", json!({"bot": bot}));
+    eventually("the stop ends the command", || {
+        // SAFETY: signal 0 only checks whether the process still exists.
+        let gone = unsafe { libc::kill(pid, 0) } != 0;
+        gone && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+    });
+    let _ = fs::remove_dir_all(&bin);
+}
+
+#[test]
 fn direct_cli_engine_runs_under_seatbelt_bridges_appd_mcp_serve_cleans_process_group_and_refuses_lan_set_agent()
  {
     build_engine();
@@ -38724,7 +38924,7 @@ sid="vendor-$$"
 prev=""
 for a in "$@"; do
   [ "$a" = "--" ] && break
-  case "$prev" in --resume|resume|--session) sid="$a" ;; esac
+  case "$prev" in --resume|resume|--session|--session-id) sid="$a" ;; esac
   prev="$a"
 done
 used() { printf '%s\n' "$sid" >> "$W/sid.log"; }
@@ -38750,13 +38950,14 @@ case "$0" in
         printf 'turn\n' >> "$sid"
         echo '{"type":"agent_settled"}' ;;
     esac; done; exit ;;
+  # It opens a session file only if it is there, and makes none by that name.
+  */mock-omp) case " $* " in *" --session "*) echo 'Session not found' >&2; exit 1 ;; esac ;;
 esac
 used
 case "$0" in
   *claude*) printf '{"type":"system","subtype":"init","session_id":"%s","mcp_servers":[{"name":"bate","status":"connected"}]}\n' "$sid"
     printf '{"type":"result","is_error":false,"session_id":"%s"}\n' "$sid" ;;
   *opencode*) printf '{"type":"text","sessionID":"%s","part":{"text":"ok"}}\n' "$sid" ;;
-  *) printf 'turn\n' >> "$sid" ;;
 esac
 "#;
 
@@ -38952,7 +39153,8 @@ fn a_queued_prompt_that_can_no_longer_run_leaves_the_queue_and_the_rest_go_on() 
 /// client, which a load replaces) and can keep working after a turn. A prompt with `START-BG`
 /// starts background work that, once there is a file `fire`, writes a note through Bate's tools
 /// twice: with what it held when it began and with the client as it is then. A prompt with
-/// `STAY` runs until it is cancelled. Files in its folder: `no-load` (it cannot load),
+/// `STAY` runs until it is cancelled, and with `COMMAND` too it runs one in a process group of its
+/// own meanwhile (`command.pid`). Files in its folder: `no-load` (it cannot load),
 /// `hold-load` (a load waits for `load-go`), `fail-load`, `fail-init`.
 const WORKING_AGENT: &str = r#"#!/bin/sh
 printf '%s\n' "$$" >> agents.pid
@@ -38989,6 +39191,13 @@ while IFS= read -r line; do
             call "$(url)" "$(auth)" bg-reloaded.md
             : > fired ) </dev/null >/dev/null 2>&1 &
           printf '%s\n' "$!" > bg.pid.tmp; /bin/mv bg.pid.tmp bg.pid ;;
+      esac
+      case "$line" in
+        *COMMAND*)
+          set -m
+          /bin/sleep 60 </dev/null >/dev/null 2>&1 &
+          set +m
+          printf '%s\n' "$!" > command.tmp; /bin/mv command.tmp command.pid ;;
       esac
       case "$line" in
         *STAY*) ;;
@@ -39365,6 +39574,31 @@ fn a_restriction_holds_over_a_restart_of_the_service() {
     s.running_turn("n2");
     s.assert_background_gets_nothing(first);
     assert_ne!(s.client().1, old.1);
+}
+
+/// launchd ends the whole process group of a service it stops, unless the job says otherwise. The
+/// engine has to outlive that: only it knows what its agent runs in groups of their own.
+#[test]
+fn a_service_ended_with_its_process_group_leaves_no_command_of_an_agent_running() {
+    let mut s = Working::new("acp-service-group", &[]);
+    for round in 0..3 {
+        s.service = None;
+        s.service = Some(Service::start_with(&s.home, |c| {
+            c.env_remove("APPD_ENGINE");
+            std::os::unix::process::CommandExt::process_group(c, 0);
+        }));
+        s.w = Window::connect(&s.home);
+        s.prompt(&format!("n{round}"), "STAY COMMAND", "act");
+        let pid = s.dir.join("command.pid");
+        eventually("the agent's command", || pid.exists());
+        let command: i32 = fs::read_to_string(&pid).unwrap().trim().parse().unwrap();
+        fs::remove_file(&pid).unwrap();
+        assert!(!group_is_gone(command));
+        let service = s.service.as_ref().unwrap().0.id() as i32;
+        // SAFETY: the service leads this group, and is not reaped yet.
+        unsafe { libc::killpg(service, libc::SIGKILL) };
+        eventually("the agent's command to end", || group_is_gone(command));
+    }
 }
 
 #[test]
