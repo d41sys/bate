@@ -65,6 +65,7 @@ export const CHANNEL_BRAND_SLUGS: Readonly<Record<string, string>> = {
   discord: "discord",
   matrix: "matrix",
   mattermost: "mattermost",
+  slack: "slack",
   telegram: "telegram",
   whatsapp: "whatsapp",
   zulip: "zulip",

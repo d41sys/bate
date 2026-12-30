@@ -8,7 +8,7 @@ import { inShell, listen, openInBrowser, request } from "./service.ts";
 import type { After, Bot, Connector, Frequency, Permissions, Routine, RoutineRun } from "./types.ts";
 import { useLater } from "./useLater.ts";
 
-const CHANNEL_NAME: Record<string, string> = { telegram: "Telegram", discord: "Discord" };
+const CHANNEL_NAME: Record<string, string> = { telegram: "Telegram", discord: "Discord", slack: "Slack" };
 type PairedChat = { kind: string; chat: string; name: string };
 const deliverKey = (channel?: string, chat?: string) => (channel && chat ? `${channel}:${chat}` : "");
 const splitDeliver = (value: string): { deliverChannel?: string; deliverChat?: string } => {
@@ -249,7 +249,7 @@ export function Routines({ bot }: { bot: string }) {
             )}
             <label><input type="checkbox" checked={form.webhook} onChange={(e) => setForm({ ...form, webhook: e.target.checked })} /> A web address</label>
             {form.webhook && <p className="note">The address is shown under the routine. Anyone on this Mac who knows it can start the routine. For a new address, turn this off and save, then turn it on and save.</p>}
-            <label><input type="checkbox" checked={form.chat} onChange={(e) => setForm({ ...form, chat: e.target.checked })} /> A paired chat (Telegram, Discord), by writing /run and its name</label>
+            <label><input type="checkbox" checked={form.chat} onChange={(e) => setForm({ ...form, chat: e.target.checked })} /> A paired chat (Telegram, Discord, Slack), by writing /run and its name</label>
             {(inShell || form.watching) && <label><input type="checkbox" checked={form.watching} disabled={!inShell} onChange={(e) => setForm({ ...form, watching: e.target.checked, scheduled: e.target.checked ? false : form.scheduled, after: e.target.checked ? false : form.after })} /> A change in a connected app</label>}
             {form.watching && inShell && (
               <>

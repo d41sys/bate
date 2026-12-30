@@ -6,10 +6,10 @@ import { channelName } from "./uiHardening.ts";
 
 export { channelName };
 
-type Channel = { kind: string; hasToken: boolean; pairing: boolean; chats: { chat: string; name: string }[]; error: string | null };
+type Channel = { kind: string; hasToken: boolean; pairing: boolean; chats: { chat: string; name: string }[]; error: string | null; connected?: boolean; account?: string; allowGroups?: boolean };
 type Code = { kind: string; code: string; expiresAt: number };
 
-/** Writing to the bot from Telegram or Discord: each one's bot token, who may write, and letting one more in. */
+/** Writing to the bot from Telegram, Discord or Slack: each one's tokens, who may write, letting one more in, and groups. */
 export function Channels({ bot }: { bot: string }) {
   const [channels, setChannels] = useState<Channel[]>([]);
   const [tokens, setTokens] = useState<Record<string, string>>({});
@@ -38,20 +38,29 @@ export function Channels({ bot }: { bot: string }) {
       <p>Write to this bot from a chat app. It answers when its turn ends; what it asks you is still answered here.</p>
       {!loaded && !error("load") && <p className="note">Loading…</p>}
       <Problem text={error("load")} />
-      {channels.map((c) => (
+      {channels.filter((c) => c.kind !== "imessage").map((c) => (
         <form
           key={c.kind}
           className="fields stack"
           onSubmit={(e) => {
             e.preventDefault();
-            act(`token-${c.kind}`, request("set_channel", { bot, kind: c.kind, token: tokens[c.kind] ?? "" }).then(() => setTokens({ ...tokens, [c.kind]: "" })));
+            const app = tokens.slackApp;
+            const token = tokens[c.kind];
+            // Only what was typed is sent: an empty `token` would remove the channel.
+            const fields = c.kind === "slack" ? { token: token || undefined, appToken: app || undefined } : { token: token ?? "" };
+            act(`token-${c.kind}`, request("set_channel", { bot, kind: c.kind, ...fields }).then(() => setTokens({ ...tokens, [c.kind]: "", ...(c.kind === "slack" ? { slackApp: "" } : {}) })));
           }}
         >
           <Field id={`token-${c.kind}`} icon={<BrandGlyph namespace="channel" id={c.kind} />} label={`${channelName(c.kind)} bot token`} hint={c.hasToken ? "A saved token is never shown again; enter a new one to change it." : undefined} error={error(`token-${c.kind}`)}>
             <input type="password" autoComplete="off" value={tokens[c.kind] ?? ""} placeholder={c.hasToken ? "saved" : ""} onChange={(e) => (edit(`token-${c.kind}`), setTokens({ ...tokens, [c.kind]: e.target.value }))} />
           </Field>
+          {c.kind === "slack" && (
+            <Field id="token-slack-app" label="Slack app-level token">
+              <input type="password" autoComplete="off" value={tokens.slackApp ?? ""} placeholder={c.hasToken ? "saved" : "xapp-…"} onChange={(e) => (edit("token-slack"), setTokens({ ...tokens, slackApp: e.target.value }))} />
+            </Field>
+          )}
           <div className="actions">
-            <button type="submit" disabled={!tokens[c.kind]?.trim()}>Save</button>
+            <button type="submit" disabled={c.kind !== "slack" ? !tokens[c.kind]?.trim() : c.hasToken ? !tokens.slack?.trim() && !tokens.slackApp?.trim() : !tokens.slack?.trim() || !tokens.slackApp?.trim()}>Save</button>
             {c.hasToken && (
               <button type="button" aria-label={`Remove the ${channelName(c.kind)} token`} onClick={() => act(`token-${c.kind}`, request("set_channel", { bot, kind: c.kind, token: "" }))}>Remove</button>
             )}
@@ -75,6 +84,13 @@ export function Channels({ bot }: { bot: string }) {
             </>
           )}
           <Problem text={c.error ? `${channelName(c.kind)} is not connected: ${c.error}` : undefined} />
+          {c.hasToken && !c.error && <p className="note">{c.connected ? `Connected${c.account ? ` as ${c.account}` : ""}` : "Connecting…"}</p>}
+          {c.hasToken && (
+            <label>
+              <input type="checkbox" role="switch" checked={!!c.allowGroups} onChange={(e) => act(`groups-${c.kind}`, request("set_channel", { bot, kind: c.kind, allowGroups: e.target.checked }))} /> Answers in groups when you mention it
+            </label>
+          )}
+          <Problem text={error(`groups-${c.kind}`)} />
           {c.hasToken && !c.chats.length && <p className="note">No chat is paired yet. Choose Pair a chat, then send the code to the bot.</p>}
           {!!c.chats.length && (
             <ul className="rows">

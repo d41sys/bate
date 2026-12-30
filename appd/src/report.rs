@@ -73,7 +73,8 @@ pub fn gather(store: &Store) -> io::Result<(Value, Vec<String>)> {
         secrets.extend(tokens.into_iter().filter(|t| !t.is_empty()));
     }
     for (_, _, token) in store.channels().map_err(io::Error::other)? {
-        secrets.push(token);
+        // Slack's two tokens are kept as one secret.
+        secrets.extend(token.split_whitespace().map(str::to_owned));
     }
     if let Some(vapid) = keychain::get(VAPID_KEYCHAIN_ACCOUNT).map_err(io::Error::other)? {
         secrets.push(vapid);

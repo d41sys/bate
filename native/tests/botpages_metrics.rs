@@ -506,47 +506,67 @@ fn the_empty_notes_say_so_in_the_middle_with_a_button_under() {
 // ---- Channels ----
 
 #[test]
-fn a_chat_app_is_a_name_over_a_card_with_its_token_field_and_save_on_one_line() {
+fn every_app_is_a_card_with_equal_insets_and_the_connected_one_is_first() {
     let mut w = on(PAGE, "b1", Some(3));
     quiet(&mut w);
-    let name = by_text(&mut w.rt, "Discord");
-    let card = by_key(&mut w.rt, "channels-telegram");
-    let field = by_key(&mut w.rt, "channels:b1:token-telegram:box");
-    let save = by_key(&mut w.rt, "channels-telegram-save");
-    let label = by_text_under(&mut w.rt, "channels-telegram", "Bot token");
-    let next = by_key(&mut w.rt, "channels-discord");
-    close(
-        next.y - bottom(name),
-        token("space-2"),
-        "a name and its card",
-    );
-    close(
-        name.y - bottom(card),
-        token("space-4"),
-        "a card and the next app's name",
-    );
     let side = token("space-4");
-    close(label.y - card.y, side, "the room over the first words");
-    close(label.x - card.x, side, "the words' left edge");
+    let telegram = by_key(&mut w.rt, "channels-telegram");
+    let slack = by_key(&mut w.rt, "channels-slack");
+    let discord = by_key(&mut w.rt, "channels-discord");
+    close(
+        slack.y - bottom(telegram),
+        token("space-3"),
+        "between cards",
+    );
+    close(discord.y - bottom(slack), token("space-3"), "between cards");
+
+    let name = by_text_under(&mut w.rt, "channels-telegram", "Telegram");
+    close(name.y - telegram.y, side, "the room over the name");
+    let remove = by_key(&mut w.rt, "channels-telegram-remove");
+    close(
+        right(telegram) - right(remove),
+        side,
+        "Remove is at the end",
+    );
+    close(bottom(telegram) - bottom(remove), side, "the room under it");
+    let switch = by_key(&mut w.rt, "channels-telegram-groups");
+    close(
+        right(telegram) - right(switch),
+        side,
+        "the switch at the end",
+    );
+
+    let button = by_key(&mut w.rt, "channels-discord-setup/summary");
+    let what = by_text(&mut w.rt, "Chat with this bot in a Discord direct message.");
+    close(button.y - discord.y, side, "the room over Set up");
+    close(right(discord) - right(button), side, "the room after it");
+    close(
+        bottom(discord) - bottom(what),
+        side,
+        "the room under the line",
+    );
+}
+
+#[test]
+fn the_fields_of_an_app_being_set_up_keep_to_the_cards_edges() {
+    let mut w = on(PAGE, "b1", Some(3));
+    quiet(&mut w);
+    assert!(w.rt.press_key("channels-discord-setup/summary"));
+    native::window::rest(&mut w.rt);
+    let side = token("space-4");
+    let card = by_key(&mut w.rt, "channels-discord");
+    let field = by_key(&mut w.rt, "channels:b1:token-discord:box");
+    let save = by_key(&mut w.rt, "channels-discord-save");
     close(field.x - card.x, side, "the field's left edge");
     close(right(card) - right(save), side, "the room after Save");
     close(field.h, native::tokens::FIELD_H, "input min-height");
-    close(save.h, field.h, "Save is as high as the field");
-    close(save.y, field.y, "and on its line");
+    close(save.y, field.y, "Save is on the field's line");
     close(
         save.x - right(field),
         token("space-2"),
         "the gap before Save",
     );
-    close(field.y - bottom(label), token("space-1"), "the label's gap");
-    let hint = by_text(
-        &mut w.rt,
-        "A saved token is never shown again; enter a new one to change it.",
-    );
-    close(hint.y - bottom(field), token("space-1"), "the hint's gap");
-    let remove = by_key(&mut w.rt, "channels-telegram-remove");
-    close(right(remove), right(save), "Remove token is at the end");
-    close(bottom(card) - bottom(remove), side, "the room under it");
+    close(bottom(card) - bottom(save), side, "the room under it");
 }
 
 #[test]

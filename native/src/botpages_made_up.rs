@@ -155,9 +155,12 @@ fn world() -> Held {
     h.channels.insert(
         "b1".into(),
         vec![
-            json!({"kind": "telegram", "hasToken": true, "pairing": false,
-                "chats": [{"chat": "1001", "name": "Sam's phone"}], "error": null}),
+            json!({"kind": "telegram", "hasToken": true, "pairing": false, "connected": true,
+                "account": "@maple_bot", "chats": [{"chat": "1001", "name": "Sam's phone"}],
+                "error": null}),
             json!({"kind": "discord", "hasToken": false, "pairing": false, "chats": [], "error": null}),
+            json!({"kind": "slack", "hasToken": true, "pairing": false, "chats": [],
+                "error": "app-level token: refused (200 OK): invalid_auth"}),
         ],
     );
     h.mail = vec![
@@ -499,6 +502,7 @@ fn channels(service: &Fixture, held: &Arc<Mutex<Held>>) {
         json!({"channels": own.unwrap_or_else(|| vec![
             json!({"kind": "telegram", "hasToken": false, "pairing": false, "chats": [], "error": null}),
             json!({"kind": "discord", "hasToken": false, "pairing": false, "chats": [], "error": null}),
+            json!({"kind": "slack", "hasToken": false, "pairing": false, "chats": [], "error": null}),
         ])})
     });
     let h = Arc::clone(held);
@@ -506,7 +510,9 @@ fn channels(service: &Fixture, held: &Arc<Mutex<Held>>) {
         let mut h = h.lock().expect("lock");
         let bot = text(request, "bot").to_owned();
         let kind = text(request, "kind");
-        let token = !text(request, "token").is_empty();
+        // A switch alone changes no token.
+        let groups = request["allowGroups"].as_bool();
+        let token = request["token"] != "";
         if let Some(c) = h
             .channels
             .entry(bot.clone())
@@ -514,7 +520,11 @@ fn channels(service: &Fixture, held: &Arc<Mutex<Held>>) {
             .iter_mut()
             .find(|c| c["kind"] == kind)
         {
-            c["hasToken"] = json!(token);
+            if let Some(on) = groups {
+                c["allowGroups"] = json!(on);
+            } else {
+                c["hasToken"] = json!(token);
+            }
             if !token {
                 c["pairing"] = json!(false);
                 c["chats"] = json!([]);

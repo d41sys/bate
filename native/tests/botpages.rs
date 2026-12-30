@@ -848,7 +848,7 @@ fn a_web_address_and_a_paired_chat_are_choices_of_their_own_with_their_notes() {
     press(&mut w, "routines-chat");
     assert!(said(
         &mut w,
-        "From Telegram or Discord: write /run and the routine's name in a paired chat."
+        "From Telegram, Discord or Slack: write /run and the routine's name in a paired chat."
     ));
     press(&mut w, "routines-go");
     quiet(&mut w);
@@ -1563,16 +1563,110 @@ fn a_project_has_its_own_notes_page() {
 
 // ---- Channels ----
 
+/// Unfolds the steps and fields of an app that is not set up.
+fn set_up(w: &mut World, kind: &str) {
+    press(w, &format!("channels-{kind}-setup/summary"));
+}
+
+/// The page with no app set up.
+fn with_no_app() -> World {
+    let mut w = open("b1");
+    let unset = |kind: &str| json!({"kind": kind, "hasToken": false, "pairing": false, "chats": [], "error": null});
+    w.service.answer(
+        "get_channels",
+        json!({"channels": [unset("telegram"), unset("discord"), unset("slack")]}),
+    );
+    go_page(&mut w, CHANNELS);
+    quiet(&mut w);
+    w
+}
+
+#[test]
+fn slack_is_set_up_from_its_steps_with_both_of_its_tokens() {
+    let mut w = with_no_app();
+    set_up(&mut w, "slack");
+    assert!(said_part(&mut w, "Copy the manifest"));
+    assert!(has_key(&mut w.rt, "channels-slack-open"));
+    assert!(has_key(&mut w.rt, "channels-slack-manifest"));
+    type_into(&mut w, "channels:b1:token-slack", "xoxb-made-up");
+    assert!(
+        !w.rt.press_key("channels-slack-save"),
+        "Slack needs both the first time"
+    );
+    type_into(&mut w, "channels:b1:apptoken-slack", "xapp-made-up");
+    press(&mut w, "channels-slack-save");
+    quiet(&mut w);
+    let r = last(&w, "set_channel");
+    assert_eq!(
+        (
+            r["kind"].as_str(),
+            r["token"].as_str(),
+            r["appToken"].as_str()
+        ),
+        (Some("slack"), Some("xoxb-made-up"), Some("xapp-made-up"))
+    );
+    assert_eq!(typed(&w, "channels:b1:token-slack"), "");
+    assert_eq!(typed(&w, "channels:b1:apptoken-slack"), "");
+}
+
+#[test]
+fn the_groups_switch_sends_only_whether_it_answers_in_groups() {
+    let mut w = channels();
+    quiet(&mut w);
+    assert!(
+        !has_key(&mut w.rt, "channels-discord-groups"),
+        "no token, no groups"
+    );
+    press(&mut w, "channels-telegram-groups");
+    quiet(&mut w);
+    let r = last(&w, "set_channel");
+    assert_eq!(
+        (
+            r["kind"].as_str(),
+            r["allowGroups"].as_bool(),
+            r.get("token")
+        ),
+        (Some("telegram"), Some(true), None)
+    );
+    press(&mut w, "channels-telegram-groups");
+    quiet(&mut w);
+    assert_eq!(last(&w, "set_channel")["allowGroups"], false);
+}
+
+#[test]
+fn what_a_chat_can_say_is_listed_once_asked_for() {
+    let mut w = channels();
+    quiet(&mut w);
+    assert!(!said(&mut w, "/run routine"));
+    press(&mut w, "channels-commands/summary");
+    assert!(said(&mut w, "/run routine"));
+    assert!(said_part(&mut w, "type a space before the /"));
+}
+
 #[test]
 fn each_kind_has_its_token_its_chats_and_the_words_of_the_page() {
     let mut w = channels();
     quiet(&mut w);
+    assert!(
+        !has_key(&mut w.rt, "channels:b1:token-discord"),
+        "an app that is not set up is one line"
+    );
+    assert!(said(
+        &mut w,
+        "Chat with this bot in a Discord direct message."
+    ));
+    set_up(&mut w, "discord");
+    press(&mut w, "channels-telegram-tokens/summary");
     for words in [
         "Channels",
         "Write to this bot from a chat app. It answers when its turn ends; what it asks you is still answered here.",
         "Telegram",
         "Discord",
+        "Slack",
         "Bot token",
+        "Connected as @maple_bot",
+        "Slack did not accept the token. Save a new one under Change tokens.",
+        "Paste the token below and save.",
         "A saved token is never shown again; enter a new one to change it.",
         "Sam's phone",
     ] {
@@ -1601,8 +1695,8 @@ fn each_kind_has_its_token_its_chats_and_the_words_of_the_page() {
     );
     assert!(!has_key(&mut w.rt, "channels-discord-remove"));
     assert!(
-        !said_part(&mut w, "No chat is paired yet"),
-        "telegram has one; discord has no token"
+        said_part(&mut w, "No chat is paired yet"),
+        "Slack has a token and no chat"
     );
     assert_eq!(
         node(&mut w, "channels-telegram-remove")["label"],
@@ -1619,6 +1713,7 @@ fn each_kind_has_its_token_its_chats_and_the_words_of_the_page() {
 fn save_is_for_a_typed_token_and_sends_it_then_empties_the_field() {
     let mut w = channels();
     quiet(&mut w);
+    set_up(&mut w, "discord");
     assert!(
         !w.rt.press_key("channels-discord-save"),
         "nothing typed, nothing to save"
@@ -1638,6 +1733,8 @@ fn save_is_for_a_typed_token_and_sends_it_then_empties_the_field() {
     );
     assert_eq!(typed(&w, "channels:b1:token-discord"), "");
     assert!(said(&mut w, "✓ Saved"));
+    assert!(said(&mut w, "Connecting…"));
+    press(&mut w, "channels-discord-tokens/summary");
     assert_eq!(
         node(&mut w, "channels:b1:token-discord")["placeholder"],
         "saved"
@@ -1656,6 +1753,7 @@ fn save_is_for_a_typed_token_and_sends_it_then_empties_the_field() {
 fn enter_in_the_token_field_saves_it() {
     let mut w = channels();
     quiet(&mut w);
+    set_up(&mut w, "discord");
     type_into(&mut w, "channels:b1:token-discord", "made-up-token");
     assert!(w.rt.key_down(&KeyEvent::new("Enter")));
     quiet(&mut w);
@@ -1666,6 +1764,7 @@ fn enter_in_the_token_field_saves_it() {
 fn a_refused_token_says_why_by_its_field_and_keeps_what_was_typed() {
     let mut w = channels();
     quiet(&mut w);
+    set_up(&mut w, "discord");
     w.service.refuse(
         "set_channel",
         "bad_token",
@@ -1692,9 +1791,9 @@ fn remove_takes_the_token_and_its_chats_away() {
     );
     assert!(!has_key(&mut w.rt, "channels-telegram-pair"));
     assert!(!said(&mut w, "Sam's phone"));
-    assert_eq!(
-        node(&mut w, "channels:b1:token-telegram")["placeholder"],
-        ""
+    assert!(
+        !has_key(&mut w.rt, "channels:b1:token-telegram"),
+        "its line comes back shut"
     );
 }
 

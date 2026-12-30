@@ -621,6 +621,7 @@ fn channel_label(kind: &str) -> &str {
     match kind {
         "telegram" => "Telegram",
         "discord" => "Discord",
+        "slack" => "Slack",
         other => other,
     }
 }
@@ -2550,7 +2551,7 @@ fn dialog(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &Dialog) -> [V; 2] {
     if d.chat {
         flow.p(note(
             k,
-            "From Telegram or Discord: write /run and the routine's name in a paired chat.",
+            "From Telegram, Discord or Slack: write /run and the routine's name in a paired chat.",
         ));
     }
     // The rest is for few routines: it is built apart and put behind "More options".

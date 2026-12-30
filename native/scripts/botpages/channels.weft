@@ -1,4 +1,5 @@
-# Maple's channels: Telegram with a chat and a code to pair another, Discord with no token. Light, then dark.
+# Maple's channels: Telegram connected with a chat and a code to pair another, Slack refused, Discord not set up
+# (then unfolded, with the commands). Light, then dark.
 # Run it with `--scale 1 --bot-pages`. `wait` is this window's own line: the script goes on when the service has answered everything.
 size 900 760
 press bot-b1
@@ -16,3 +17,11 @@ snapshot native-botpages-channels-light
 dark on
 settle
 snapshot native-botpages-channels-dark
+press channels-discord-setup/summary
+press channels-commands/summary
+size 900 1400
+settle
+snapshot native-botpages-channels-setup-dark
+dark off
+settle
+snapshot native-botpages-channels-setup-light

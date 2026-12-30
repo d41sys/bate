@@ -126,7 +126,7 @@ _Avoid_: poll, monitor
 ### The app
 
 **Channel**:
-A messaging service outside Bate, such as Telegram or Discord, through which people write to one bot.
+A messaging service outside Bate, such as Telegram, Discord or Slack, through which people write to one bot.
 
 **Device**:
 Another computer or phone, paired with this Mac, that uses Bate through its page.

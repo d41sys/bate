@@ -10910,7 +10910,7 @@ fn a_bot_is_messaged_from_discord_once_the_sender_has_paired_with_a_code() {
     assert_eq!(
         channel(&channels, "discord"),
         &json!({"kind": "discord", "hasToken": true, "pairing": false, "error": null,
-            "chats": [{"chat": "555", "name": "Person"}]})
+            "connected": true, "chats": [{"chat": "555", "name": "Person"}]})
     );
 
     // Only a person's direct message is a prompt: not what is said in a server, nor by a bot.
@@ -10992,6 +10992,409 @@ fn a_discord_token_that_is_refused_says_so() {
         fs::read_to_string(home.join("logs/appd.log")).is_ok_and(|log| log.contains(&expected_log))
     });
     assert_eq!(discord.identified.lock().unwrap().len(), 1);
+}
+
+/// Slack's part, for the app with `BOT` and `APP`: its Web API, the answer address of a button
+/// press, and the Socket Mode socket the API points to.
+struct Slack {
+    base: String,
+    /// Envelopes the socket has yet to send.
+    events: std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
+    /// What `chat.postMessage` was given.
+    posted: std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
+    /// The ids of the envelopes the service took.
+    acked: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    /// What was posted to the answer address of a press.
+    responded: std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
+    connections: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    /// Set to have the socket ask for a new connection.
+    refresh: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    next: std::sync::atomic::AtomicUsize,
+}
+
+impl Slack {
+    const BOT: &str = "xoxb-made-up-7";
+    const APP: &str = "xapp-made-up-8";
+    /// The person's direct conversation with the bot, and their user id.
+    const DM: &str = "D100";
+    const ME: &str = "U100";
+
+    fn start() -> Slack {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tungstenite::Message;
+        let api = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let slack = Slack {
+            base: format!("http://{}", api.local_addr().unwrap()),
+            events: Arc::default(),
+            posted: Arc::default(),
+            acked: Arc::default(),
+            responded: Arc::default(),
+            connections: Arc::default(),
+            refresh: Arc::default(),
+            next: AtomicUsize::new(0),
+        };
+        let link = format!("ws://{}/link?ticket=t", socket.local_addr().unwrap());
+        let (posted, responded) = (slack.posted.clone(), slack.responded.clone());
+        std::thread::spawn(move || {
+            for mut stream in api.incoming().flatten() {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let (mut first, mut length, mut token) = (String::new(), 0, String::new());
+                reader.read_line(&mut first).unwrap();
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line == "\r\n" || line.is_empty() {
+                        break;
+                    }
+                    let lower = line.to_ascii_lowercase();
+                    if let Some(v) = lower.strip_prefix("content-length:") {
+                        length = v.trim().parse().unwrap();
+                    }
+                    if lower.starts_with("authorization: bearer ") {
+                        token = line.trim()["authorization: bearer ".len()..].to_owned();
+                    }
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                let path = first.split(' ').nth(1).unwrap_or("").to_owned();
+                // Slack's refusal echoes what it was sent, so that scrubbing is seen.
+                let refused = json!({"ok": false, "error": format!("invalid_auth {token}")});
+                let answer = match path.as_str() {
+                    "/auth.test" if token == Slack::BOT => json!({"ok": true, "user_id": "UBOT",
+                        "user": "maple", "team": "Acme"}),
+                    "/apps.connections.open" if token == Slack::APP => {
+                        json!({"ok": true, "url": link})
+                    }
+                    "/users.info" if token == Slack::BOT => json!({"ok": true, "user":
+                        {"name": "sam", "real_name": "Sam Person",
+                         "profile": {"display_name": ""}}}),
+                    "/chat.postMessage" if token == Slack::BOT => {
+                        posted
+                            .lock()
+                            .unwrap()
+                            .push(serde_json::from_slice(&body).unwrap());
+                        json!({"ok": true, "ts": "1.000001"})
+                    }
+                    "/respond" => {
+                        responded
+                            .lock()
+                            .unwrap()
+                            .push(serde_json::from_slice(&body).unwrap());
+                        json!("ok")
+                    }
+                    _ => refused,
+                };
+                let answer = answer.to_string();
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 -\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{answer}",
+                    answer.len()
+                );
+            }
+        });
+        let (events, acked) = (slack.events.clone(), slack.acked.clone());
+        let (connections, refresh) = (slack.connections.clone(), slack.refresh.clone());
+        std::thread::spawn(move || {
+            for stream in socket.incoming().flatten() {
+                stream
+                    .set_read_timeout(Some(Duration::from_millis(20)))
+                    .unwrap();
+                let (events, acked) = (events.clone(), acked.clone());
+                let (connections, refresh) = (connections.clone(), refresh.clone());
+                std::thread::spawn(move || {
+                    let Ok(mut socket) = tungstenite::accept(stream) else {
+                        return;
+                    };
+                    connections.fetch_add(1, Ordering::SeqCst);
+                    let hello = json!({"type": "hello", "num_connections": 1});
+                    let _ = socket.send(Message::text(hello.to_string()));
+                    loop {
+                        if refresh.swap(false, Ordering::SeqCst) {
+                            let bye = json!({"type": "disconnect", "reason": "refresh_requested"});
+                            let _ = socket.send(Message::text(bye.to_string()));
+                        }
+                        let news: Vec<Value> = events.lock().unwrap().drain(..).collect();
+                        for envelope in news {
+                            let _ = socket.send(Message::text(envelope.to_string()));
+                        }
+                        match socket.read() {
+                            Ok(Message::Text(text)) => {
+                                let ack: Value = serde_json::from_str(&text).unwrap();
+                                acked
+                                    .lock()
+                                    .unwrap()
+                                    .push(ack["envelope_id"].as_str().unwrap().to_owned());
+                            }
+                            Ok(Message::Close(_)) => break,
+                            Ok(_) | Err(tungstenite::Error::Io(_)) => {}
+                            Err(_) => break,
+                        }
+                    }
+                });
+            }
+        });
+        slack
+    }
+
+    fn envelope(&self, kind: &str, payload: Value) -> String {
+        let n = self.next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let id = format!("e{n}");
+        self.events
+            .lock()
+            .unwrap()
+            .push(json!({"type": kind, "envelope_id": id, "payload": payload}));
+        id
+    }
+
+    /// An event; `more` sets it apart from a person's direct message. Gives its `ts`.
+    fn say(&self, text: &str, more: Value) -> String {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        let n = self.next.load(std::sync::atomic::Ordering::SeqCst);
+        let ts = format!("{}.{n:06}", now.unwrap().as_secs());
+        let mut event = json!({"type": "message", "channel_type": "im", "channel": Slack::DM,
+            "user": Slack::ME, "text": text, "ts": ts});
+        for (key, value) in more.as_object().unwrap() {
+            event[key] = value.clone();
+        }
+        self.envelope(
+            "events_api",
+            json!({"type": "event_callback", "event": event}),
+        );
+        ts
+    }
+
+    /// Waits until the bot has posted `count` messages to `channel`, and gives the last.
+    fn heard(&self, channel: &str, count: usize) -> Value {
+        let to_channel = || -> Vec<Value> {
+            let posted = self.posted.lock().unwrap();
+            let to = posted.iter().filter(|p| p["channel"] == channel);
+            to.cloned().collect()
+        };
+        eventually("a message from the bot", || to_channel().len() >= count);
+        let all = to_channel();
+        assert_eq!(all.len(), count, "{all:?}");
+        all[count - 1].clone()
+    }
+}
+
+#[test]
+fn a_bot_is_messaged_from_slack_in_threads_with_buttons_and_groups_only_when_allowed() {
+    let (home, slack) = (home("slack"), Slack::start());
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("BATE_SLACK_API", &slack.base);
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let on = json!({"bot": bot, "kind": "slack"});
+    let refused = |w: &mut Window, frame: Value| {
+        let id = w.send("set_channel", frame);
+        w.wait_for(|f| f["type"] == "response" && f["id"] == id)["code"].clone()
+    };
+    // Both tokens, each of its own kind.
+    let mut one = on.clone();
+    one["token"] = json!(Slack::BOT);
+    assert_eq!(refused(&mut w, one.clone()), "bad_request");
+    one["appToken"] = json!("xoxb-swapped");
+    assert_eq!(refused(&mut w, one.clone()), "bad_request");
+    one["appToken"] = json!(Slack::APP);
+    w.ok("set_channel", one.clone());
+
+    let mut channels = Value::Null;
+    eventually("the channel connected", || {
+        channels = w.ok("get_channels", json!({"bot": bot}));
+        channel(&channels, "slack")["connected"] == true
+    });
+    assert_eq!(channel(&channels, "slack")["account"], "@maple in Acme");
+    for secret in [Slack::BOT, Slack::APP] {
+        assert!(!channels.to_string().contains(secret), "{channels}");
+    }
+    // One Slack app is one Bate bot's: the app token alone is enough to be taken.
+    let other = w.create_bot();
+    let mut taken = one.clone();
+    taken["bot"] = json!(other);
+    taken["token"] = json!("xoxb-other");
+    assert_eq!(refused(&mut w, taken), "token_in_use");
+
+    // A stranger is told how to get in; the code pairs the chat, which goes by the person's name.
+    slack.say("hello?", json!({}));
+    assert!(
+        slack.heard(Slack::DM, 1)["text"]
+            .as_str()
+            .unwrap()
+            .contains("private")
+    );
+    let code = w.ok("pair_channel", on.clone())["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    slack.say(&code, json!({}));
+    assert!(
+        slack.heard(Slack::DM, 2)["text"]
+            .as_str()
+            .unwrap()
+            .contains("Paired")
+    );
+    assert_eq!(
+        channel(&w.ok("get_channels", json!({"bot": bot})), "slack")["chats"],
+        json!([{"chat": Slack::DM, "name": "Sam Person"}])
+    );
+    // What another bot says, and an edit, are no prompts; a stranger in a direct message is refused.
+    slack.say("from an app", json!({"bot_id": "B1"}));
+    slack.say("edited", json!({"subtype": "message_changed"}));
+    slack.say("let me in", json!({"user": "U999", "channel": "D999"}));
+    assert!(
+        slack.heard("D999", 1)["text"]
+            .as_str()
+            .unwrap()
+            .contains("private")
+    );
+
+    // The answer goes into the thread of what was asked, with no preview of addresses.
+    let ts = slack.say("what is new &amp; why", json!({}));
+    let answer = slack.heard(Slack::DM, 3);
+    assert_eq!(
+        (
+            &answer["text"],
+            &answer["thread_ts"],
+            &answer["unfurl_links"]
+        ),
+        (&json!("hello"), &json!(ts), &json!(false))
+    );
+    let history = w.ok("open_bot", json!({"bot": bot}))["history"].to_string();
+    assert!(history.contains("what is new & why"), "{history}");
+    for never in ["from an app", "edited", "let me in", "hello?"] {
+        assert!(!history.contains(never), "{never} in {history}");
+    }
+
+    // A turn that waits gets buttons; a press in a direct message answers it.
+    let ts = slack.say("ask", json!({}));
+    let card = slack.heard(Slack::DM, 4);
+    assert_eq!(card["thread_ts"], json!(ts));
+    let buttons = card["blocks"][1]["elements"].as_array().unwrap();
+    assert_eq!(buttons.len(), 2, "{card}");
+    let question = buttons[0]["action_id"].as_str().unwrap().to_owned();
+    assert!(question.starts_with("approve:"), "{card}");
+    let pressed = slack.envelope(
+        "interactive",
+        json!({"type": "block_actions", "channel": {"id": Slack::DM},
+            "user": {"id": Slack::ME}, "response_url": format!("{}/respond", slack.base),
+            "actions": [{"action_id": question}]}),
+    );
+    assert_eq!(slack.heard(Slack::DM, 5)["text"], "chose Approve");
+    eventually("the press answered", || {
+        slack.responded.lock().unwrap().iter().any(|r| {
+            r["response_type"] == "ephemeral" && r["text"].as_str().unwrap().contains("Allowed")
+        })
+    });
+    assert!(slack.acked.lock().unwrap().contains(&pressed));
+
+    // Off by default: a mention in a channel is not heard.
+    slack.say(
+        "<@UBOT> in a channel, off",
+        json!({"type": "app_mention", "channel_type": null, "channel": "C500"}),
+    );
+    // Heard after it, so it has been read by now.
+    slack.say("then this", json!({}));
+    assert_eq!(slack.heard(Slack::DM, 6)["text"], "hello");
+    assert!(
+        !slack
+            .posted
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|p| p["channel"] == "C500")
+    );
+    w.ok(
+        "set_channel",
+        json!({"bot": bot, "kind": "slack", "allowGroups": true}),
+    );
+    let ts = slack.say(
+        "<@UBOT> in a channel, on",
+        json!({"type": "app_mention", "channel_type": null, "channel": "C500"}),
+    );
+    let answer = slack.heard("C500", 1);
+    assert_eq!(
+        (&answer["text"], &answer["thread_ts"]),
+        (&json!("hello"), &json!(ts))
+    );
+    let history = w.ok("open_bot", json!({"bot": bot}))["history"].to_string();
+    assert!(history.contains("in a channel, on"), "{history}");
+    assert!(!history.contains("in a channel, off") && !history.contains("UBOT"));
+
+    // A routine's reply is delivered to the paired chat.
+    let routine = w.ok(
+        "set_routine",
+        json!({"bot": bot, "routine": {"name": "Digest", "prompt": "summarize", "enabled": true,
+            "webhook": true, "deliverChannel": "slack", "deliverChat": Slack::DM}}),
+    );
+    w.ok(
+        "run_routine",
+        json!({"bot": bot, "routineId": routine["routine"]["id"]}),
+    );
+    assert_eq!(slack.heard(Slack::DM, 7)["text"], "hello");
+
+    // Slack asks for a new connection every few hours: it is opened, and heard on.
+    let before = slack.connections.load(std::sync::atomic::Ordering::SeqCst);
+    slack
+        .refresh
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    eventually("a new connection", || {
+        slack.connections.load(std::sync::atomic::Ordering::SeqCst) > before
+    });
+    slack.say("still there?", json!({}));
+    assert_eq!(slack.heard(Slack::DM, 8)["text"], "hello");
+
+    // One token may be replaced alone, and an empty `token` takes both and the chats away.
+    w.ok(
+        "set_channel",
+        json!({"bot": bot, "kind": "slack", "appToken": Slack::APP}),
+    );
+    w.ok(
+        "set_channel",
+        json!({"bot": bot, "kind": "slack", "token": ""}),
+    );
+    assert_eq!(
+        channel(&w.ok("get_channels", json!({"bot": bot})), "slack"),
+        &json!({"kind": "slack", "hasToken": false, "pairing": false, "chats": [], "error": null})
+    );
+}
+
+#[test]
+fn refused_slack_tokens_are_in_no_error_and_no_log() {
+    let (home, slack) = (home("slack-refused"), Slack::start());
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("BATE_SLACK_API", &slack.base);
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    // A bad bot token, then a good one with a bad app token.
+    for (bot_token, app_token, which) in [
+        ("xoxb-wrong-secret", Slack::APP, "bot token"),
+        (Slack::BOT, "xapp-wrong-secret", "app-level token"),
+    ] {
+        w.ok(
+            "set_channel",
+            json!({"bot": bot, "kind": "slack", "token": bot_token, "appToken": app_token}),
+        );
+        let mut channels = Value::Null;
+        eventually("the channel's error", || {
+            channels = w.ok("get_channels", json!({"bot": bot}));
+            channel(&channels, "slack")["error"]
+                .as_str()
+                .is_some_and(|e| e.starts_with(which))
+        });
+        let error = channel(&channels, "slack")["error"].as_str().unwrap();
+        assert!(error.contains("invalid_auth [removed]"), "{which}: {error}");
+        let log = fs::read_to_string(home.join("logs/appd.log")).unwrap();
+        for secret in [bot_token, app_token] {
+            assert!(!log.contains(secret), "{log}");
+            assert!(!channels.to_string().contains(secret), "{channels}");
+        }
+    }
 }
 
 #[test]
