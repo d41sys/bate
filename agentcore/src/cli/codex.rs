@@ -2,12 +2,13 @@
 //! before it changes a file or runs a command, and each ask becomes the engine's `question`.
 
 use super::{CHILD_PID, ParseState, TurnParams, cap_text, kill_child, out, shown_args};
-use crate::tools::{kill_group, lock};
+use crate::processes;
+use crate::tools::lock;
 use proto::permissions::{APPROVE, DENY, Kind};
 use proto::safety::{check_builtin_sensitive_path, check_credential_path, redact_tool_secrets};
 use proto::{Event, Tokens, TurnMode};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{ChildStdin, Command};
@@ -94,7 +95,7 @@ pub(super) fn abort() {
         thread::sleep(INTERRUPT_GRACE);
         let running = lock(&CHILD_PID);
         if pid > 0 && *running == pid {
-            kill_group(pid);
+            processes::end(pid, &[]);
         }
     });
 }
@@ -149,6 +150,8 @@ struct Turn<'a> {
     changes: HashMap<String, Vec<Value>>,
     /// Why Bate refused an item, shown as what came of it.
     refused: HashMap<String, String>,
+    /// The messages whose text was sent on as it came.
+    streamed: HashSet<String>,
     thread_id: String,
 }
 
@@ -183,6 +186,7 @@ fn converse(p: &TurnParams, stdout: impl BufRead, st: &mut ParseState) -> Result
         p,
         changes: HashMap::new(),
         refused: HashMap::new(),
+        streamed: HashSet::new(),
         thread_id: String::new(),
     };
     let client = json!({"name": "bate", "title": "Bate", "version": env!("CARGO_PKG_VERSION")});
@@ -311,6 +315,17 @@ impl Turn<'_> {
         match method {
             "item/started" => self.item_started(&params["item"], st),
             "item/completed" => self.item_completed(&params["item"], st),
+            "item/agentMessage/delta" if params["threadId"] == self.thread_id.as_str() => {
+                if let (Some(item), Some(delta)) =
+                    (params["itemId"].as_str(), params["delta"].as_str())
+                    && !delta.is_empty()
+                {
+                    self.streamed.insert(item.to_owned());
+                    out(&Event::Text {
+                        delta: delta.to_owned(),
+                    });
+                }
+            }
             "thread/tokenUsage/updated" if params["threadId"] == self.thread_id.as_str() => {
                 let last = &params["tokenUsage"]["last"];
                 let count = |key: &str| last[key].as_u64().unwrap_or(0);
@@ -365,7 +380,7 @@ impl Turn<'_> {
         let text = |key: &str| item[key].as_str().filter(|t| !t.is_empty());
         match kind {
             "agentMessage" => {
-                if let Some(delta) = text("text") {
+                if let Some(delta) = text("text").filter(|_| !self.streamed.contains(id)) {
                     out(&Event::Text {
                         delta: delta.to_owned(),
                     });

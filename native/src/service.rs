@@ -1,7 +1,7 @@
 //! Starts the service with the app. From `Bate.app` the app's own `appd` is asked to register
 //! itself as the app's login item (`appd launch`); macOS may want the user's approval first, and
 //! a failure has a reason, so the window is given a note to show while the service is not there.
-//! Both windows (the web-view one, `window`, and the native one) start it this way.
+//! `appd restart` puts the app's own service in the place of one of another build.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -14,24 +14,21 @@ pub fn bundle() -> Option<PathBuf> {
     proto::paths::bundle().filter(|_| !custom_home)
 }
 
-/// Runs `appd launch` of the app this program is in, if it is in one, on a thread of its own;
+/// Runs `appd <command>` (`launch` or `restart`) of the app at `app` on a thread of its own;
 /// `done` is told, on that thread, what the user must read once it is over (see [`note_of`]).
-pub fn start(done: impl FnOnce(Option<String>) + Send + 'static) {
-    if let Some(app) = bundle() {
-        start_in(app, done);
-    }
+pub fn start(
+    app: PathBuf,
+    command: &'static str,
+    done: impl FnOnce(Option<String>) + Send + 'static,
+) {
+    thread::spawn(move || done(run(&app, command)));
 }
 
-/// [`start`] for the app at `app`.
-pub fn start_in(app: PathBuf, done: impl FnOnce(Option<String>) + Send + 'static) {
-    thread::spawn(move || done(launch(&app)));
-}
-
-/// What `appd launch` of `app` said that the user must read: `None` when the service is
+/// What `appd <command>` of `app` said that the user must read: `None` when the service is
 /// registered.
-pub fn launch(app: &Path) -> Option<String> {
+pub fn run(app: &Path, command: &str) -> Option<String> {
     let out = Command::new(app.join("Contents/MacOS/appd"))
-        .arg("launch")
+        .arg(command)
         .stdin(Stdio::null())
         .output();
     match out {
@@ -53,6 +50,11 @@ pub fn note_of(out: &Output) -> Option<String> {
             .map(str::trim)
             .find(|l| !l.is_empty())
             .unwrap_or("it stopped without a reason");
+        // A line of the service's log starts with its time in milliseconds.
+        let why = match why.split_once(' ') {
+            Some((time, rest)) if time.parse::<u64>().is_ok() => rest,
+            _ => why,
+        };
         return Some(format!("Bate's service could not be started: {why}"));
     }
     first
@@ -85,10 +87,13 @@ mod tests {
             )),
             Some("macOS needs your approval: switch on Bate in Login Items.".into())
         );
-        let failed = note_of(&out(1, "", "log line\nappd: move it to /Applications\n")).unwrap();
-        assert!(
-            failed.ends_with("appd: move it to /Applications"),
-            "{failed}"
+        assert_eq!(
+            note_of(&out(
+                1,
+                "",
+                "log line\n1700000000000 appd: move it to /Applications\n"
+            )),
+            Some("Bate's service could not be started: appd: move it to /Applications".into())
         );
     }
 
@@ -135,7 +140,7 @@ mod tests {
         std::fs::set_permissions(&bin, perms).unwrap();
 
         assert_eq!(
-            launch(&folder.0),
+            run(&folder.0, "launch"),
             Some("Bate's service could not be started: cannot launch".into())
         );
     }

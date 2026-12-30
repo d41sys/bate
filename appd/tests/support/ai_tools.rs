@@ -338,7 +338,7 @@ fn whether_claude_is_signed_in_is_asked_only_by_its_own_status_command() {
         (found, fs::read_to_string(bin.join("ran")).unwrap())
     };
     let (found, ran) = asked(
-        "2.1.326",
+        "2.1.327",
         "0",
         r#"{"loggedIn":true,"authMethod":"claude.ai"}"#,
     );
@@ -350,7 +350,7 @@ fn whether_claude_is_signed_in_is_asked_only_by_its_own_status_command() {
     let (found, _) = asked("2.1.330", "2", "");
     assert_eq!(found["signedIn"], Value::Null, "{found}");
     // An older one might take the words for a prompt, and is not asked.
-    let (found, ran) = asked("2.1.325", "0", "");
+    let (found, ran) = asked("2.1.326", "0", "");
     assert_eq!(
         (&found["tooOld"], &found["signedIn"]),
         (&json!(true), &Value::Null),

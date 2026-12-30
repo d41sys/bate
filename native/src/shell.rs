@@ -97,6 +97,23 @@ impl Dictation for SystemDictation {
     }
 }
 
+/// Why the window shows nothing of a service that is there: what every window of the app says.
+pub const OTHER_BUILD: &str =
+    "This window and the Bate service are from different builds, so they cannot connect.";
+
+/// Where this window is with starting the service.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Start {
+    #[default]
+    Idle,
+    /// With the app: one of another build that still runs makes way, and is not told of meanwhile.
+    Launching,
+    /// The person asked for this app's own.
+    Restarting,
+    /// It was restarted, and has not taken this window yet.
+    Restarted,
+}
+
 /// What the window keeps of its machine.
 pub struct Shell {
     pub notifier: Box<dyn Notifier>,
@@ -118,6 +135,9 @@ pub struct Shell {
     /// What starting the service with the app said that the person must read (macOS wants an
     /// approval, or it could not start), shown while the service is not there.
     pub service_note: Option<String>,
+    pub start: Start,
+    /// The app this program is in, whose service it can restart.
+    pub bundle: Option<std::path::PathBuf>,
 }
 
 impl Default for Shell {
@@ -135,6 +155,8 @@ impl Default for Shell {
             active: false,
             dictation_error: None,
             service_note: None,
+            start: Start::Idle,
+            bundle: proto::paths::bundle(),
         }
     }
 }
@@ -188,15 +210,50 @@ pub fn start(app: &mut App) {
 /// not there. `bundle` is the app to ask: none takes the one this program is in, if it is in one
 /// and has no data folder of its own.
 pub fn launch_service(app: &mut App, bundle: Option<std::path::PathBuf>) {
+    if let Some(bundle) = bundle.or_else(crate::service::bundle) {
+        start_service(app, bundle, "launch", Start::Launching, Start::Idle);
+    }
+}
+
+/// The person wants this app's own service in the place of the one that refuses the window.
+pub fn restart_service(app: &mut App) {
+    if let Some(bundle) = app.shell.bundle.clone() {
+        start_service(app, bundle, "restart", Start::Restarting, Start::Restarted);
+    }
+}
+
+/// Runs `appd <command>` of `bundle`: the window is at `during` until it is over, then at `after`,
+/// or at rest with a note when that says something the person must read.
+fn start_service(
+    app: &mut App,
+    bundle: std::path::PathBuf,
+    command: &'static str,
+    during: Start,
+    after: Start,
+) {
     let Some(proxy) = app.proxy().cloned() else {
         return;
     };
-    let said = move |note: Option<String>| {
-        proxy.send(move |app: &mut App, _| app.shell.service_note = note);
-    };
-    match bundle {
-        Some(bundle) => crate::service::start_in(bundle, said),
-        None => crate::service::start(said),
+    app.shell.start = during;
+    app.shell.service_note = None;
+    crate::service::start(bundle, command, move |note| {
+        proxy.send(move |app: &mut App, _| {
+            app.shell.start = if note.is_none() { after } else { Start::Idle };
+            app.shell.service_note = note;
+            // It may have taken this window before the command was over.
+            follow_service(app);
+            app.bridge().retry();
+        });
+    });
+}
+
+/// After the bridge woke the window: a service that refuses it answers nothing it may ask, and one
+/// that has taken it leaves nothing to say of its start.
+pub fn follow_service(app: &mut App) {
+    if app.bridge().refused() {
+        app.state.connection = crate::state::Connection::Connecting;
+    } else if app.connected() && app.shell.start == Start::Restarted {
+        app.shell.start = Start::Idle;
     }
 }
 

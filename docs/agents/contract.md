@@ -27,6 +27,7 @@ What every change to this repo follows, whoever makes it. `PROTOCOL.md` says wha
 - A temporary folder lives as long as what uses it.
 - No network. No real secret: a test that needs one builds a made-up word when it runs.
 - A service started by hand has `APPD_HOME` and `APPD_KEYCHAIN` in a temporary folder, and is stopped by its process id.
+- To try a change in the real window, `window/trial.sh` opens the built app beside the installed one, on data of its own; end it with `window/trial.sh remove`.
 
 ## The gate
 

@@ -9,7 +9,7 @@
 
 use crate::catalog::{self, AdapterEntry, Package};
 use crate::workplaces::Refusal;
-use crate::{login_path, paths, project_server, skills, sys, workplaces};
+use crate::{login_path, paths, project_server, skills, sys, update, workplaces};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -28,6 +28,8 @@ const SCRIPTS: [&str; 3] = ["preinstall", "install", "postinstall"];
 const NODE_WAIT: Duration = Duration::from_secs(5);
 /// The most output read from `node --version`.
 const MAX_NODE_OUTPUT: u64 = 4096;
+/// The version of each adapter that this Bate was tried with: the one the list of its source pins.
+const TRIED: [(&str, &str); 2] = [("claude-agent-acp", "0.119.2"), ("codex-acp", "2.18.0")];
 
 fn failed(e: impl std::fmt::Display) -> Refusal {
     ("adapter_failed", e.to_string())
@@ -51,6 +53,18 @@ pub fn installed(name: &str) -> Option<String> {
     }
     let text = fs::read_to_string(folder(name).join(MARK)).ok()?;
     serde_json::from_str::<Mark>(&text).ok().map(|m| m.version)
+}
+
+/// The version of the adapter `name` that this Bate was tried with.
+pub fn tried(name: &str) -> Option<&'static str> {
+    let (_, version) = TRIED.iter().find(|(known, _)| *known == name)?;
+    Some(version)
+}
+
+/// Whether version `a` comes after `b`. One that is not three numbers comes after none.
+pub fn is_newer(a: &str, b: &str) -> bool {
+    let versions = update::parse_version(a).zip(update::parse_version(b));
+    versions.is_some_and(|(a, b)| a > b)
 }
 
 /// This Mac's processor as the list names it.
@@ -138,7 +152,7 @@ pub fn preview(entry: &AdapterEntry) -> Value {
         "version": entry.version,
         "home": entry.home,
         "installedVersion": have,
-        "update": have.as_ref().is_some_and(|v| *v != entry.version),
+        "update": have.as_ref().is_some_and(|v| is_newer(&entry.version, v)),
         "packages": packages.len(),
         "bytes": packages.iter().map(|p| p.size).sum::<u64>(),
         "hosts": hosts,
@@ -329,6 +343,24 @@ pub fn remove(name: &str) -> io::Result<bool> {
 mod tests {
     use super::*;
     use std::time::Instant;
+
+    #[test]
+    fn the_versions_tried_are_the_ones_the_list_pins() {
+        let list: Value = serde_json::from_str(include_str!("../../catalog/agents.json")).unwrap();
+        let pinned: Vec<_> = (list["agents"].as_array().unwrap().iter())
+            .map(|a| (a["name"].as_str().unwrap(), a["version"].as_str().unwrap()))
+            .collect();
+        assert_eq!(pinned, TRIED);
+    }
+
+    #[test]
+    fn a_version_is_newer_by_its_numbers_only() {
+        assert!(is_newer("0.119.2", "0.109.1"));
+        assert!(is_newer("2.10.0", "2.9.0"));
+        assert!(!is_newer("2.9.0", "2.10.0"));
+        assert!(!is_newer("2.9.0", "2.9.0"));
+        assert!(!is_newer("2.18.0-beta", "2.9.0"));
+    }
 
     #[test]
     fn a_path_is_one_word_of_a_script() {
