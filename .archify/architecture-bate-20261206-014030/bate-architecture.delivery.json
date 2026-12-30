@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "866f1032-096e-442c-8a43-bf984adc4b46",
+  "status": "current",
+  "command": "deliver",
+  "type": "architecture",
+  "input": "/Users/d41sy/code/bate/.archify/architecture-bate-20261206-014030/candidate.json",
+  "output": "/Users/d41sy/code/bate/.archify/architecture-bate-20261206-014030/bate-architecture.html",
+  "specification": {
+    "sha256": "5f2ed1dcebb63a2feaee145fbae5725c30e0943bed15371ac89e8118fdb072e7",
+    "bytes": 7347
+  },
+  "artifact": {
+    "sha256": "e86a5a75f5a88281d1ae0f55ecc908739d8250e32f7f66dccdbcc704dab444b3",
+    "bytes": 855186
+  }
+}

@@ -1,0 +1,54 @@
+{
+  "schemaVersion": 1,
+  "ok": true,
+  "command": "finalize",
+  "status": "pass",
+  "type": "architecture",
+  "quality": "showcase",
+  "specification": {
+    "path": "/Users/d41sy/code/bate/.archify/architecture-bate-20261206-014030/candidate.json",
+    "sha256": "5f2ed1dcebb63a2feaee145fbae5725c30e0943bed15371ac89e8118fdb072e7",
+    "bytes": 7347
+  },
+  "artifact": {
+    "path": "/Users/d41sy/code/bate/.archify/architecture-bate-20261206-014030/bate-architecture.html",
+    "sha256": "e86a5a75f5a88281d1ae0f55ecc908739d8250e32f7f66dccdbcc704dab444b3",
+    "bytes": 855186
+  },
+  "gates": {
+    "validate": "pass",
+    "deliver": "pass",
+    "check": "pass",
+    "browser-check": "pass"
+  },
+  "diagnostics": [],
+  "diagnosticSummary": {
+    "total": 0,
+    "shown": 0,
+    "truncated": false
+  },
+  "evidence": {
+    "receipt": "/Users/d41sy/code/bate/.archify/architecture-bate-20261206-014030/bate-architecture.finalize.json",
+    "summaryReceipt": "/Users/d41sy/code/bate/.archify/architecture-bate-20261206-014030/bate-architecture.finalize-summary.json",
+    "browserCheckReceipt": "/Users/d41sy/code/bate/.archify/architecture-bate-20261206-014030/bate-architecture.browser-check.json"
+  },
+  "update": {
+    "status": "update_available",
+    "installedVersion": "3.2.0",
+    "availableVersion": "3.3.4",
+    "releaseNotes": "https://github.com/tt-a1i/archify/releases/tag/v3.3.4",
+    "severity": "normal",
+    "summary": "Defaults Explainer to lightweight offer mode with opt-in proactive and opt-out on-demand, and links contributor card replies to archify.si.",
+    "checkedAt": "2026-12-06T00:42:50.984Z",
+    "source": "network",
+    "noticeRequired": true,
+    "noticeText": "Archify update: 3.2.0 → 3.3.4. A newer release is available. Release notes: https://github.com/tt-a1i/archify/releases/tag/v3.3.4. Would you like me to update Archify?",
+    "eventKey": "archify@sha256:5fe3dc8ea44ba520fb85bdd7ab7f0ceff6ee8c8957eef91d6540dc947d8c5f99"
+  },
+  "visualReview": "not-requested",
+  "durationMs": 3147,
+  "browserCheck": {
+    "requested": true,
+    "ran": true
+  }
+}

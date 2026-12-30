@@ -1,0 +1,1 @@
+- [No local CI](no-local-ci.md) — in bate, never run tests/clippy/fmt-check locally; GitHub Actions only

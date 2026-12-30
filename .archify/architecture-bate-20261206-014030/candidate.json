@@ -1,0 +1,250 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Bate System Architecture",
+    "locale": "en",
+    "output": ".archify/architecture-bate-20261206-014030/bate-architecture.html",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "https://github.com/d41sys/bate.git",
+      "provider": "github",
+      "link_mode": "web",
+      "revision": "2dc7efa984d621c8694153b7bbf4afb9d53e9a14"
+    }
+  },
+  "components": [
+    {
+      "id": "user",
+      "type": "external",
+      "label": "User",
+      "sublabel": "macOS · LAN",
+      "pos": [40, 178],
+      "size": [110, 58]
+    },
+    {
+      "id": "native",
+      "type": "frontend",
+      "label": "Native Window",
+      "sublabel": "weft + weft-kit (Zinc)",
+      "pos": [225, 100],
+      "size": [162, 62],
+      "sources": [
+        { "path": "native/src/window.rs", "line": 345, "end_line": 372, "label": "Window runtime" },
+        { "path": "native/src/tokens.rs", "line": 93, "end_line": 153, "label": "Zinc tokens" }
+      ]
+    },
+    {
+      "id": "webview",
+      "type": "frontend",
+      "label": "WebView & LAN UI",
+      "sublabel": "Tauri · React · PWA",
+      "pos": [225, 250],
+      "size": [162, 62],
+      "sources": [
+        { "path": "window/src/main.rs", "line": 29, "end_line": 64, "label": "Tauri bridge" },
+        { "path": "appd/src/lan.rs", "line": 1, "end_line": 44, "label": "LAN HTTPS server" }
+      ]
+    },
+    {
+      "id": "keychain",
+      "type": "security",
+      "label": "macOS Keychain",
+      "sublabel": "secrets.keychain",
+      "pos": [505, 40],
+      "size": [168, 58],
+      "sources": [
+        { "path": "appd/src/keychain.rs", "line": 1, "end_line": 37, "label": "Keychain store" }
+      ]
+    },
+    {
+      "id": "appd",
+      "type": "backend",
+      "label": "appd Service",
+      "sublabel": "Core · Proxy · Gate",
+      "tag": "launchd",
+      "pos": [505, 165],
+      "size": [168, 84],
+      "sources": [
+        { "path": "appd/src/main.rs", "line": 1, "end_line": 76, "label": "Daemon entry" },
+        { "path": "appd/src/core.rs", "line": 1, "end_line": 68, "label": "Single-thread core" },
+        { "path": "appd/src/proxy.rs", "line": 1, "end_line": 34, "label": "MCP & OAuth proxy" }
+      ]
+    },
+    {
+      "id": "sqlite",
+      "type": "database",
+      "label": "SQLite Store",
+      "sublabel": "app.db (WAL)",
+      "pos": [505, 325],
+      "size": [168, 58],
+      "sources": [
+        { "path": "appd/src/store.rs", "line": 1, "end_line": 45, "label": "SQLite WAL store" },
+        { "path": "proto/src/paths.rs", "line": 6, "end_line": 35, "label": "Data & socket paths" }
+      ]
+    },
+    {
+      "id": "helper",
+      "type": "security",
+      "label": "Bate Helper.app",
+      "sublabel": "AX · Screen · FDA",
+      "tag": "isolated perms",
+      "pos": [790, 40],
+      "size": [168, 62],
+      "sources": [
+        { "path": "helper/src/main.rs", "line": 1, "end_line": 67, "label": "Helper daemon" }
+      ]
+    },
+    {
+      "id": "agentcore",
+      "type": "backend",
+      "label": "agentcore Engine",
+      "sublabel": "Loop · ACP · CLI · MCP",
+      "tag": "stdio · sandbox",
+      "pos": [790, 165],
+      "size": [168, 84],
+      "sources": [
+        { "path": "agentcore/src/main.rs", "line": 1, "end_line": 49, "label": "Engine stdio loop" },
+        { "path": "agentcore/src/acp.rs", "line": 1, "end_line": 24, "label": "ACP adapter" },
+        { "path": "agentcore/src/cli.rs", "line": 1, "end_line": 26, "label": "Headless CLI driver" }
+      ]
+    },
+    {
+      "id": "models",
+      "type": "external",
+      "label": "Model Providers",
+      "sublabel": "OpenAI · Anthropic · Local",
+      "pos": [1072, 165],
+      "size": [166, 64],
+      "sources": [
+        { "path": "agentcore/src/model.rs", "line": 36, "end_line": 55, "label": "API detection" }
+      ]
+    },
+    {
+      "id": "channels",
+      "type": "external",
+      "label": "MCP & Channels",
+      "sublabel": "MCP · Telegram · Discord",
+      "pos": [1072, 322],
+      "size": [166, 64],
+      "sources": [
+        { "path": "appd/src/channels.rs", "line": 1, "end_line": 30, "label": "Bot gateways" },
+        { "path": "appd/src/egress.rs", "line": 1, "end_line": 35, "label": "Egress allowlist" }
+      ]
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "Local Mac (~/Library/Application Support/Bate)",
+      "wraps": ["native", "webview", "keychain", "appd", "sqlite", "helper", "agentcore"]
+    },
+    {
+      "kind": "security-group",
+      "label": "Sandbox & Permission Boundary",
+      "wraps": ["helper", "agentcore"]
+    }
+  ],
+  "connections": [
+    {
+      "id": "user-native",
+      "from": "user",
+      "to": "native",
+      "label": "macOS",
+      "variant": "emphasis"
+    },
+    {
+      "id": "user-webview",
+      "from": "user",
+      "to": "webview",
+      "label": "Web / LAN"
+    },
+    {
+      "id": "native-appd",
+      "from": "native",
+      "to": "appd",
+      "label": "appd.sock",
+      "variant": "emphasis"
+    },
+    {
+      "id": "webview-appd",
+      "from": "webview",
+      "to": "appd",
+      "label": "NDJSON / HTTPS"
+    },
+    {
+      "id": "appd-keychain",
+      "from": "appd",
+      "to": "keychain",
+      "label": "secrets",
+      "variant": "security",
+      "fromSide": "top",
+      "toSide": "bottom"
+    },
+    {
+      "id": "appd-sqlite",
+      "from": "appd",
+      "to": "sqlite",
+      "label": "SQL WAL",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "id": "appd-helper",
+      "from": "appd",
+      "to": "helper",
+      "label": "helper.sock",
+      "variant": "security"
+    },
+    {
+      "id": "appd-agentcore",
+      "from": "appd",
+      "to": "agentcore",
+      "label": "stdio NDJSON",
+      "variant": "emphasis"
+    },
+    {
+      "id": "agentcore-models",
+      "from": "agentcore",
+      "to": "models",
+      "label": "LLM streams",
+      "variant": "emphasis"
+    },
+    {
+      "id": "agentcore-channels",
+      "from": "agentcore",
+      "to": "channels",
+      "label": "MCP / egress",
+      "variant": "dashed"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Dual Frontends (Shared Protocol)",
+      "items": [
+        "Native macOS app built on weft + weft-kit (Zinc light/dark tokens)",
+        "WebView shell (Tauri + React window/ui) and opt-in LAN HTTPS PWA (:47822)",
+        "Both speak NDJSON frames over Unix socket appd.sock via shared proto crate"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Single-Owner Daemon (appd)",
+      "items": [
+        "Core::run single-thread state owner; blocking I/O runs on worker threads",
+        "Exclusive writer to SQLite app.db (WAL) and macOS secrets.keychain",
+        "Hosts permission gates, routines scheduler, OAuth/MCP proxy, egress allowlist, and Telegram/Discord bridges"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Sandboxed Execution & Helper",
+      "items": [
+        "One agentcore subprocess per active bot: built-in loop (OpenAI, Anthropic, local), ACP adapter, or headless CLI driver",
+        "Secrets stay in appd; agentcore reaches OAuth MCP servers and host-limited HTTP via local proxies",
+        "Bate Helper.app isolates macOS Accessibility, Screen Recording, and Full Disk Access permissions"
+      ]
+    }
+  ]
+}
