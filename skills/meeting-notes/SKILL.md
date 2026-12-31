@@ -15,7 +15,7 @@ Use this skill when the person asks a bot to turn a meeting recording, transcrip
 
 ## A recording
 
-`read` gives the words of a recording (`.m4a`, `.mp3`, `.wav`, `.mp4`): each line starts with its time. A long one takes minutes and comes in parts: read on with `offset` until the end before writing anything.
+`read_recording`, or `read` where you have no such tool, gives the words of a recording (`.m4a`, `.mp3`, `.wav`, `.mp4`): each line starts with its time. A long one takes minutes and comes in parts: read on with `offset` until the end before writing anything.
 
 - The words were written down by a program. A name, a number or a date that sounds wrong or matters is marked `(heard as ...)` with its time, not corrected in silence.
 - It does not say who speaks. A task belongs to someone only when a name is said; `I will do it` without a name is `unassigned`, with its time.

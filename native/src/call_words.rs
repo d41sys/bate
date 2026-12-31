@@ -193,6 +193,12 @@ fn words(call: &Call) -> Option<Phrase> {
         "fan_out" => phrase("Asked", "Asking", "ask", "helpers"),
         "message_bot" => phrase("Messaged", "Messaging", "message", arg(call, "bot")?),
         "memory_list" | "memory_read" => phrase("Read", "Reading", "read", "its memory"),
+        "read_recording" => phrase(
+            "Listened to",
+            "Listening to",
+            "listen to",
+            arg(call, "path")?,
+        ),
         "memory_write" => phrase("Wrote to", "Writing to", "write to", "its memory"),
         "vault" | "list_peers" | "list_surfaces" | "read_surface" | "browser_vault_fill" => {
             phrase("Used", "Using", "use", &call.tool)

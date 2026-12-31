@@ -66,7 +66,8 @@ use crate::{
     oauth, project_server, surfaces, workplaces,
 };
 use crate::{
-    limit, login_path, memory, paths, precheck, roles, schedule, skills, store, undo, update,
+    limit, listen, login_path, memory, paths, precheck, roles, schedule, skills, store, undo,
+    update,
 };
 
 mod awake;
@@ -14162,7 +14163,8 @@ impl Core {
         self.broadcast(&json!({"type": "bots_changed"}));
         let (tx, bot) = (self.tx.clone(), bot.to_owned());
         thread::spawn(move || {
-            let result = precheck::run(built, &cancel, precheck::HANDOFF_WAIT);
+            let result =
+                precheck::run(built, &cancel, precheck::HANDOFF_WAIT, precheck::MAX_OUTPUT);
             let _ = tx.send(Msg::HandoffChecked {
                 bot,
                 mail,
@@ -15090,6 +15092,10 @@ impl Core {
                     format!("Read surface {uri}"),
                 ))
             }
+            "read_recording" => {
+                let path = arg_str("path").ok_or("`path` is required")?;
+                Ok((Kind::Read, path.to_owned(), format!("Listen to {path}")))
+            }
             "list_peers" => Ok((Kind::Connector, "peers".into(), "List project peers".into())),
             "approve" => classify_approve(arguments),
             "nothing_to_report" | "emit_brief_card" => {
@@ -15347,6 +15353,7 @@ impl Core {
                 tool,
                 "memory_list"
                     | "memory_read"
+                    | "read_recording"
                     | "apple"
                     | "list_surfaces"
                     | "list_peers"
@@ -16181,6 +16188,40 @@ impl Core {
                     } else {
                         link.read(&uri, None, None).map(|v| v.to_string())
                     };
+                    let _ = tx.send(Msg::McpBridgeDone {
+                        bot,
+                        conversation,
+                        call_id,
+                        result,
+                        reply,
+                        window: None,
+                    });
+                });
+            }
+            "read_recording" => {
+                let path = arguments.get("path").and_then(Value::as_str);
+                let path = path.unwrap_or("").trim().to_owned();
+                let offset = arguments.get("offset").and_then(Value::as_u64);
+                let command = match self.limited_command(bot, "listen", &engine_program()) {
+                    Ok(mut command) => {
+                        command.arg(listen::ARG).arg(&path);
+                        command
+                    }
+                    Err(e) => {
+                        return self.finish_mcp_bridge(bot, conversation, call_id, Err(e), reply);
+                    }
+                };
+                // Listening to hours of speech takes minutes, and has a limit of its own.
+                reply.set_waiting(true);
+                let state = match &reply {
+                    McpReply::Bridge { state, .. } => state.clone(),
+                    _ => Arc::default(),
+                };
+                let (bot, conversation, tx) =
+                    (bot.to_owned(), conversation.to_owned(), self.tx.clone());
+                thread::spawn(move || {
+                    let offset = offset.unwrap_or(1) as usize;
+                    let result = listen::part(command, &bot, &path, offset, &state.gone);
                     let _ = tx.send(Msg::McpBridgeDone {
                         bot,
                         conversation,
@@ -21908,6 +21949,19 @@ impl Core {
     /// `command` as the bot's own commands run: in its folder, held to the folder and network
     /// limits the bot has.
     fn precheck_command(&mut self, bot: &str, command: &str) -> Result<Command, String> {
+        let mut run = self.limited_command(bot, "precheck", Path::new("/bin/sh"))?;
+        run.arg("-c").arg(command);
+        Ok(run)
+    }
+
+    /// `program` in the bot's folder, held to the folder and network limits the bot has; `what`
+    /// it is for names its part in the network limit.
+    fn limited_command(
+        &mut self,
+        bot: &str,
+        what: &str,
+        program: &Path,
+    ) -> Result<Command, String> {
         let dir = paths::bot_dir(bot);
         sys::create_private_dir(&dir).map_err(|e| e.to_string())?;
         let project = self.project_of(bot).map_err(|e| e.to_string())?;
@@ -21923,7 +21977,7 @@ impl Core {
         let extra_folders = self.store.extra_folders(bot).map_err(|e| e.to_string())?;
         let held = match self.store.network(bot).map_err(|e| e.to_string())? {
             Some(_) => Some(
-                self.held(format!("precheck:{bot}"), None)
+                self.held(format!("{what}:{bot}"), None)
                     .map_err(|e| e.to_string())?,
             ),
             None => None,
@@ -21936,7 +21990,7 @@ impl Core {
             key,
         });
         let mut run = limit::command_with_extra_folders(
-            Path::new("/bin/sh"),
+            program,
             &dir,
             &work,
             read.as_deref(),
@@ -21945,10 +21999,7 @@ impl Core {
             egress.as_ref(),
         )
         .map_err(|e| e.to_string())?;
-        run.arg("-c")
-            .arg(command)
-            .current_dir(&work)
-            .env_remove(limit::FALLBACK_KEY);
+        run.current_dir(&work).env_remove(limit::FALLBACK_KEY);
         Ok(run)
     }
 
@@ -22050,7 +22101,7 @@ impl Core {
         let cancel = Arc::new(AtomicBool::new(false));
         let (tx, flag, (bot, routine)) = (self.tx.clone(), cancel.clone(), key.clone());
         thread::spawn(move || {
-            let result = precheck::run(command, &flag, precheck::WAIT);
+            let result = precheck::run(command, &flag, precheck::WAIT, precheck::MAX_OUTPUT);
             let _ = tx.send(Msg::Prechecked {
                 bot,
                 routine,
@@ -23526,7 +23577,7 @@ impl Core {
             },
         );
         thread::spawn(move || {
-            let result = precheck::run(command, &flag, precheck::WAIT);
+            let result = precheck::run(command, &flag, precheck::WAIT, precheck::MAX_OUTPUT);
             let _ = tx.send(Msg::RoutineTested {
                 bot: bot_name,
                 routine: routine_id,

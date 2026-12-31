@@ -19,7 +19,7 @@ pub const WAIT: Duration = Duration::from_secs(20);
 pub const HANDOFF_WAIT: Duration = Duration::from_secs(600);
 
 /// How much of its output is kept; the rest is read and dropped.
-const MAX_OUTPUT: usize = 4096;
+pub const MAX_OUTPUT: usize = 4096;
 
 pub enum Checked {
     /// Exit 0, with what it printed (standard output and error together).
@@ -34,9 +34,14 @@ pub enum Checked {
     },
 }
 
-/// Runs `command` to its end, or until `cancel` is set or `wait` is over, which kill it. An
-/// error: it could not be started.
-pub fn run(mut command: Command, cancel: &AtomicBool, wait: Duration) -> io::Result<Checked> {
+/// Runs `command` to its end, or until `cancel` is set or `wait` is over, which kill it, and keeps
+/// `most` bytes of its output. An error: it could not be started.
+pub fn run(
+    mut command: Command,
+    cancel: &AtomicBool,
+    wait: Duration,
+    most: usize,
+) -> io::Result<Checked> {
     let (reader, writer) = io::pipe()?;
     command
         .stdin(Stdio::null())
@@ -51,7 +56,7 @@ pub fn run(mut command: Command, cancel: &AtomicBool, wait: Duration) -> io::Res
     drop(command);
     let (done, finished) = mpsc::channel();
     thread::spawn(move || {
-        let _ = done.send(read_bounded(reader, MAX_OUTPUT));
+        let _ = done.send(read_bounded(reader, most));
     });
     let started = Instant::now();
     let status = loop {
@@ -162,7 +167,8 @@ mod tests {
         };
         let off = AtomicBool::new(false);
         let script = format!("echo $$ > {}; sleep 600", pid.display());
-        let Checked::Stopped { how, .. } = run(sh(script), &off, Duration::from_secs(1)).unwrap()
+        let Checked::Stopped { how, .. } =
+            run(sh(script), &off, Duration::from_secs(1), MAX_OUTPUT).unwrap()
         else {
             panic!("a command that does not end passed");
         };
@@ -173,7 +179,7 @@ mod tests {
         let gone = unsafe { libc::kill(written.trim().parse().unwrap(), 0) } != 0;
         assert!(gone, "the command still runs");
 
-        let passed = run(sh("echo ok".into()), &off, WAIT).unwrap();
+        let passed = run(sh("echo ok".into()), &off, WAIT, MAX_OUTPUT).unwrap();
         assert!(matches!(passed, Checked::Passed(out) if out == "ok\n"));
     }
 
@@ -238,7 +244,8 @@ mod tests {
             "-c",
             "s='€€€€€€€€€€'; s=\"$s$s$s$s$s$s$s$s$s$s\"; i=0; while [ $i -lt 20 ]; do printf '%s' \"$s\"; i=$((i+1)); done",
         ]);
-        let Checked::Passed(out) = run(cmd, &AtomicBool::new(false), WAIT).unwrap() else {
+        let Checked::Passed(out) = run(cmd, &AtomicBool::new(false), WAIT, MAX_OUTPUT).unwrap()
+        else {
             panic!("expected Passed");
         };
         assert_eq!(out.len(), 4095);

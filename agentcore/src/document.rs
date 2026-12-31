@@ -9,12 +9,12 @@
 //! here; an Office file is a zip of XML, of which only the parts that hold text are opened by
 //! name, no document type definition is accepted and no external target is looked at.
 
-use crate::tools::{Control, LINE, lock};
+use crate::tools::{self, Control, LINE, lock};
 use quick_xml::events::{BytesStart, Event};
 use std::fmt::Write as _;
 use std::fs::File;
 use std::io::{self, BufReader, Cursor, Read, Write};
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -24,6 +24,8 @@ use std::time::{Duration, Instant};
 
 /// The argument that makes this program the reader of one document.
 pub const ARG: &str = "__document";
+/// The argument with which the service has this program listen to one recording of a bot.
+pub const LISTEN_ARG: &str = "__listen";
 /// The largest file that is read as a document.
 pub const MAX_FILE: u64 = 25 << 20;
 /// The most text one document gives.
@@ -326,6 +328,32 @@ fn printed(code: i32, text: &str) -> i32 {
     match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
         Ok(()) => code,
         Err(_) => 2,
+    }
+}
+
+/// Prints the words of the recording at `path`, seen from the folder this program is in and held to
+/// the paths the `read` tool may open; else why there are none, with another exit code.
+pub fn listen(path: &str) -> i32 {
+    leave_with_the_engine();
+    let words = tools::checked_path(&crate::work_dir(), path, false).and_then(|path| {
+        let failed = |why: String| format!("{}: {why}", path.display());
+        if kind(&path, &[]) != Some(Kind::Recording) {
+            return Err(failed("not a recording, which its name tells".to_owned()));
+        }
+        // A pipe with no writer must not hold the call.
+        let file = File::options()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&path)
+            .map_err(|e| failed(e.to_string()))?;
+        if !file.metadata().is_ok_and(|m| m.is_file()) {
+            return Err(failed("not a file".to_owned()));
+        }
+        read_anew(file, Kind::Recording, &Control::default()).map_err(failed)
+    });
+    match words {
+        Ok(words) => printed(0, &words),
+        Err(why) => printed(REFUSED, &why),
     }
 }
 

@@ -108,6 +108,7 @@ pub fn bridge_tool(name: &str) -> Option<&str> {
         "memory_list",
         "memory_read",
         "memory_write",
+        "read_recording",
         "list_surfaces",
         "read_surface",
         "list_peers",

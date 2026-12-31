@@ -466,7 +466,7 @@ pub fn bind_target(dir: &Path, raw: &str) -> Result<Binding, String> {
     files::bind(&checked_path(dir, raw, true)?)
 }
 
-fn checked_path(dir: &Path, raw: &str, for_write: bool) -> Result<PathBuf, String> {
+pub(crate) fn checked_path(dir: &Path, raw: &str, for_write: bool) -> Result<PathBuf, String> {
     if raw == "~" || raw.starts_with("~/") {
         check_credential_path(Path::new(raw))?;
         check_workspace_path(Path::new(raw), dir, for_write)?;
