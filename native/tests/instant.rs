@@ -795,7 +795,90 @@ fn fill_of(w: &mut World, key: &str) -> Option<i32> {
 }
 
 #[test]
-fn the_row_under_the_pointer_is_lit_in_the_frame_the_pointer_comes_and_no_other_is() {
+fn the_light_follows_a_sweep_in_one_piece_and_never_goes_back() {
+    for scheme in [Scheme::Light, Scheme::Dark] {
+        let mut w = opened("b1");
+        w.rt.set_scheme(scheme);
+        over(&mut w, "today");
+        w.rt.advance(0.5);
+        let from = by_key(&mut w.rt, "today");
+        let to = by_key(&mut w.rt, "bot-b3");
+        let x = from.x + 4.0;
+        // The top and the height of each piece that is lit beside the words, down the sidebar.
+        let lit = |w: &mut World| -> Option<Vec<(usize, usize)>> {
+            let image = w.rt.snapshot().ok()?;
+            let at = |x: f32, y: usize| {
+                i32::from(image.data[(y * image.width as usize + x as usize) * 4])
+            };
+            let mut pieces: Vec<(usize, usize)> = Vec::new();
+            for y in from.y as usize..(to.y + to.h) as usize {
+                if (at(x, y) - at(x - 5.0, y)).abs() <= 2 {
+                    continue;
+                }
+                match pieces.last_mut() {
+                    Some((top, h)) if *top + *h == y => *h += 1,
+                    _ => pieces.push((y, 1)),
+                }
+            }
+            Some(pieces)
+        };
+        let Some(rest) = lit(&mut w) else {
+            return;
+        };
+        assert_eq!(rest.len(), 1, "{scheme:?}: {rest:?}");
+        let (mut last, mut y) = (rest[0].0, from.y + 16.0);
+        let mut between = 0;
+        // Over the names of the sections and the gaps too, about as fast as a hand goes.
+        while y < to.y + 16.0 {
+            y += 8.0;
+            w.rt.pointer_move(x + 60.0, y);
+            w.rt.advance(1.0 / 60.0);
+            let now = lit(&mut w).expect("a picture");
+            assert_eq!(now.len(), 1, "{scheme:?} at {y}: {now:?}");
+            let (top, h) = now[0];
+            assert!((30..=33).contains(&h), "{scheme:?} at {y}: {now:?}");
+            assert!(top >= last, "{scheme:?} at {y}: back from {last} to {top}");
+            let on_a_row = |key: &str| by_key(&mut w.rt, key).y;
+            let rows = ["today", "bot-b1", "talk-c-b1", "bot-b2", "bot-b3"].map(on_a_row);
+            between += usize::from(rows.iter().all(|row| (row - top as f32).abs() > 1.5));
+            last = top;
+        }
+        // It goes there, and does not turn up there.
+        assert!(between >= 10, "{scheme:?}: {between}");
+        w.rt.advance(0.3);
+        let end = lit(&mut w).expect("a picture")[0].0;
+        assert!(end.abs_diff(to.y as usize) <= 1, "{scheme:?}: {end}");
+    }
+}
+
+#[test]
+fn a_bots_face_stays_while_its_row_is_pointed_at() {
+    let mut w = opened("b1");
+    let at = by_key(&mut w.rt, "bot-b2");
+    let face = |w: &mut World| {
+        let image = w.rt.snapshot().ok()?;
+        // The letter in the middle of the face, where the light of the row does not come through.
+        let (x0, y0) = (at.x as usize + 14, at.y as usize + 10);
+        Some(
+            (0..12)
+                .flat_map(move |y| (0..8).map(move |x| (x0 + x, y0 + y)))
+                .map(|(x, y)| i32::from(image.data[(y * image.width as usize + x) * 4]))
+                .collect::<Vec<i32>>(),
+        )
+    };
+    let Some(was) = face(&mut w) else {
+        return;
+    };
+    over(&mut w, "bot-b2");
+    w.rt.advance(0.5);
+    let is = face(&mut w).expect("a picture");
+    let spread = |v: &[i32]| v.iter().max().unwrap() - v.iter().min().unwrap();
+    assert!(spread(&was) > 40);
+    assert!((spread(&was) - spread(&is)).abs() < 20, "{was:?} {is:?}");
+}
+
+#[test]
+fn the_row_the_pointer_rests_on_is_lit_and_no_other_is() {
     for scheme in [Scheme::Light, Scheme::Dark] {
         let mut w = opened("b1");
         w.rt.set_scheme(scheme);
@@ -823,12 +906,11 @@ fn the_row_under_the_pointer_is_lit_in_the_frame_the_pointer_comes_and_no_other_
         lit(&mut w, "talk-c-b1");
         for row in rows {
             over(&mut w, row);
-            // With no time gone by, and as it is at rest.
-            lit(&mut w, row);
             w.rt.advance(0.5);
             lit(&mut w, row);
         }
         w.rt.pointer_move(700.0, 300.0);
+        w.rt.advance(0.5);
         lit(&mut w, "talk-c-b1");
     }
 }
@@ -836,17 +918,51 @@ fn the_row_under_the_pointer_is_lit_in_the_frame_the_pointer_comes_and_no_other_
 #[test]
 fn the_pointer_on_a_bots_menu_or_arrow_is_on_its_row() {
     let mut w = opened("b1");
-    for part in ["bot-b2", "bot-more-b2", "bot-fold-b2"] {
-        w.rt.pointer_move(700.0, 300.0);
+    // Out of the sidebar and in, from one to the next, and long enough for a tooltip.
+    for part in [
+        "bot-b2",
+        "bot-more-b2",
+        "bot-fold-b2",
+        "bot-more-b2",
+        "bot-b2",
+        "bot-fold-b2",
+    ] {
         over(&mut w, part);
         assert_eq!(w.rt.state().pointed.as_deref(), Some("b2"), "{part}");
-        w.rt.advance(0.5);
-        if let Some(fill) = fill_of(&mut w, "bot-b2") {
-            assert!(fill > 1, "{part}: {fill}");
+        for wait in [0.4, 2.0] {
+            w.rt.advance(wait);
+            let fills = ["bot-b2", "talk-c-b1"].map(|row| fill_of(&mut w, row));
+            if let [Some(row), Some(chosen)] = fills {
+                assert!(row > 1 && chosen <= 1, "{part}, {wait}: {row} {chosen}");
+            }
         }
     }
     w.rt.pointer_move(700.0, 300.0);
     assert_eq!(w.rt.state().pointed, None);
+}
+
+#[test]
+fn a_row_whose_arrow_was_pressed_is_as_it_was_once_the_pointer_is_gone() {
+    let mut w = opened("b1");
+    let at = by_key(&mut w.rt, "bot-b3");
+    let picture = |w: &mut World| {
+        w.rt.pointer_move(700.0, 300.0);
+        w.rt.advance(0.5);
+        let image = w.rt.snapshot().ok()?;
+        let row = image.width as usize * 4;
+        let (from, to) = (at.x as usize * 4, (at.x + at.w) as usize * 4);
+        Some(
+            (at.y as usize..(at.y + at.h) as usize)
+                .flat_map(|y| image.data[y * row + from..y * row + to].to_vec())
+                .collect::<Vec<u8>>(),
+        )
+    };
+    let Some(was) = picture(&mut w) else {
+        return;
+    };
+    press(&mut w, "bot-fold-b3");
+    press(&mut w, "bot-fold-b3");
+    assert!(picture(&mut w).expect("a picture") == was);
 }
 
 #[test]

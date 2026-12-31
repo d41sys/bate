@@ -717,6 +717,8 @@ fn talk(app: &App, k: &Tokens, c: &Conversation, shown: &str) -> V {
             left: 0.0,
         })
         .hover_fill(k.bg_hover)
+        // Without it the fill does not slide from line to line.
+        .animate(weft::motion::Motion::ease(FAST))
         .child(main)
         .child(
             controls::icon(

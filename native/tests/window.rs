@@ -2496,6 +2496,7 @@ fn a_bot_that_is_reached_still_says_how_it_stands() {
         node_of(&mut w.rt, "bot-b3").expect("Bram")["label"],
         "Bram, needs you"
     );
+    w.rt.key_down(&KeyEvent::new("Tab"));
     assert!(w.rt.focus("bot-b3"));
     rest(&mut w.rt);
     let says = by_text_under(&mut w.rt, "bot-b3", "Needs you");
@@ -2992,7 +2993,8 @@ fn nothing_in_a_bots_row_moves_when_it_is_pointed_at() {
 #[test]
 fn the_menu_button_of_a_bots_row_lies_on_none_of_its_words_when_it_has_the_focus() {
     let mut w = opened("b1");
-    // Where the focus is once the menu is closed.
+    // Where the focus is once the menu is closed with the keyboard.
+    w.rt.key_down(&KeyEvent::new("Tab"));
     assert!(w.rt.focus("bot-more-b3"));
     rest(&mut w.rt);
     let says = by_text_under(&mut w.rt, "bot-b3", "Needs you");

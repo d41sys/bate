@@ -228,8 +228,10 @@ fn side_row(k: &Tokens, key: String, name: &str, current: bool) -> V {
 }
 
 /// `line` with the fill of a list's row: the list is a `hover_group`, so while the pointer is on
-/// another row the fill is there, and the `current` one is told by its words' weight.
+/// another row the fill is there, and the `current` one is told by its words' weight. The fill
+/// slides from row to row with the hand, which only a row that is `animate` lets it do.
 fn lit(k: &Tokens, current: bool, line: V) -> V {
+    let line = line.animate(Motion::ease(FAST));
     if current {
         line.fill(k.bg_current)
             .hover_fill(k.bg_current)
@@ -320,9 +322,6 @@ fn bot_row(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, order: &Reorder<App>, inde
     };
     let filled = current && !listed;
     let own = app.pointed.as_deref() == Some(bot.id.as_str());
-    let fold = format!("bot-fold-{}", bot.id);
-    // The arrow that folds its list takes the place of its face.
-    let turned = !narrow(cx) && (own || cx.focus_within(&fold));
     let mut r = side_line(k, row_key.clone(), &says)
         .on_press_with(move |app: &mut App, act| {
             app.open_keeping_page(&id);
@@ -330,18 +329,17 @@ fn bot_row(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, order: &Reorder<App>, inde
                 act.focus(COMPOSER);
             }
         })
-        .child(avatar(bot, AVATAR, k).opacity(if turned { 0.0 } else { 1.0 }));
+        .child(avatar(bot, AVATAR, k));
     r = r.child(name_text(
         &bot.name,
         current || state == RowState::Unread,
         k,
     ));
     // Only what is news stands at the row's end: a bot that is ready says nothing. Under the pointer
-    // the row's menu takes its place, and it keeps its room there, so that nothing in the row moves;
-    // who came with the keyboard reads it still, with the menu after it.
+    // the row's buttons take its place, and it keeps its room there, so that nothing in the row
+    // moves; who came with the keyboard reads it still, with the buttons after it.
     let pointed = own || app.palette.menu.as_deref() == Some(bot.id.as_str());
-    let reached =
-        pointed || cx.focus_within(&row_key) || cx.focus_within(&format!("bot-more-{}", bot.id));
+    let reached = pointed || keys_on(cx, bot);
     let says = match state {
         RowState::Working => Some(controls::stands(k, "Working…", false)),
         RowState::Waiting => Some(controls::stands(k, "Needs you", true)),
@@ -350,7 +348,14 @@ fn bot_row(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, order: &Reorder<App>, inde
         RowState::Idle => None,
     };
     let after = reached && !(pointed && says.is_some());
-    r = r.children(says.map(|s| s.opacity(if pointed { 0.0 } else { 1.0 })));
+    // What goes is gone at once and what comes fades in, so that the two never lie on each other.
+    r = r.children(says.map(|s| {
+        if pointed {
+            s.opacity(0.0)
+        } else {
+            s.animate(Motion::ease(FAST))
+        }
+    }));
     // Its browser profile stands there while there is no news, so that the name keeps its room.
     if state == RowState::Idle
         && !reached
@@ -376,10 +381,12 @@ fn bot_row(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, order: &Reorder<App>, inde
             0,
         ));
     }
+    let folds = (!narrow(cx)).then_some(unfolded);
     if after {
-        r = r.child(el().w(CONTROL_H_SMALL - SPACE_1).shrink(0.0));
+        let buttons = if folds.is_some() { 2.0 } else { 1.0 };
+        r = r.child(el().w(buttons * CONTROL_H_SMALL - SPACE_1).shrink(0.0));
     }
-    // Its menu and its arrow are over the row, not in it, and the pointer on them is on the row.
+    // Its buttons are over the row, not in it, and the pointer on them is on the row.
     let (over, keys) = (bot.id.clone(), bot.id.clone());
     let line = lit(k, filled, col().key(format!("line-{}", bot.id)))
         .on_hover(move |app: &mut App, on| {
@@ -400,8 +407,7 @@ fn bot_row(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, order: &Reorder<App>, inde
         .radius(RADIUS_M)
         .shrink(0.0)
         .child(order.item(cx, index, row_key.clone(), r))
-        .children((!narrow(cx)).then(|| fold_arrow(k, fold, bot, unfolded, turned)))
-        .child(more(app, cx, k, bot, &row_key));
+        .child(row_buttons(app, cx, k, bot, folds, pointed));
     col()
         .key(format!("li-{}", bot.id))
         .shrink(0.0)
@@ -410,28 +416,27 @@ fn bot_row(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, order: &Reorder<App>, inde
         .children(unfolded.then(|| talks(app, k, bot)).flatten())
 }
 
-/// The arrow in the place of a bot's face while its row is pointed at or the arrow has the focus:
-/// it folds the bot's conversations away, or lists them.
-fn fold_arrow(k: &Tokens, key: String, bot: &Bot, unfolded: bool, shown: bool) -> V {
+/// Whether the person came to the row of `bot`, or to a button of it, with the keyboard. A press of
+/// the pointer leaves the focus there too, and is no reason to keep the buttons once it is gone.
+fn keys_on(cx: &Cx, bot: &Bot) -> bool {
+    cx.focus_visible() && cx.focus_within(&format!("line-{}", bot.id))
+}
+
+/// How far a button in a row is from the row's edges, the same on each side.
+const ROW_BUTTON_IN: f32 = (FIELD_H - CONTROL_H_SMALL) / 2.0;
+
+/// The arrow at the end of a bot's row: it folds the bot's conversations away, or lists them.
+fn fold_arrow(k: &Tokens, bot: &Bot, unfolded: bool) -> V {
     let id = bot.id.clone();
-    el().key(key)
+    el().key(format!("bot-fold-{}", bot.id))
         .role(Role::Button)
         .label(format!("Conversations of {}", bot.name))
         .expanded(unfolded)
-        .absolute()
-        .left(0.0)
-        .top(0.0)
-        // All of the row's start is the arrow's, so that it is not missed for the row.
-        .size(SPACE_2 + AVATAR + SPACE_1, FIELD_H)
-        .pad_edges(Edges {
-            top: 0.0,
-            right: SPACE_1,
-            bottom: 0.0,
-            left: SPACE_2,
-        })
+        .size(CONTROL_H_SMALL, CONTROL_H_SMALL)
+        .shrink(0.0)
         .center()
-        .radius(RADIUS_M)
-        .opacity(if shown { 1.0 } else { 0.0 })
+        .radius(RADIUS_M - ROW_BUTTON_IN)
+        .hover_fill(k.bg_current)
         .cursor(Cursor::Pointer)
         .focusable()
         .focus_ring(k.accent)
@@ -456,15 +461,15 @@ fn reorder(app: &App, list: &str, members: &[usize]) -> Reorder<App> {
     )
 }
 
-/// `li.bot > .more`: the round `⋯` button at the row's end, drawn while the row is pointed at,
-/// has the focus, or its menu is open. The menu has the one thing a bot's row can do: pause it, or
-/// let it work again.
-fn more(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, row_key: &str) -> V {
+/// `li.bot > .more`: the `⋯` at the row's end and, where its conversations can be listed (`folds`:
+/// whether they are), the arrow after it. Drawn while the row is pointed at, has the focus, or the
+/// menu is open. The menu has the one thing a bot's row can do: pause it, or let it work again.
+fn row_buttons(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, folds: Option<bool>, pointed: bool) -> V {
     let key = format!("bot-more-{}", bot.id);
     let open = app.palette.menu.as_deref() == Some(bot.id.as_str());
-    let shown = open || cx.focus_within(row_key);
+    let shown = pointed || keys_on(cx, bot);
     let toggle = bot.id.clone();
-    let trigger = controls::icon(
+    let button = controls::icon(
         k,
         key.clone(),
         &format!("More actions: {}", bot.name),
@@ -472,7 +477,8 @@ fn more(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, row_key: &str) -> V {
         true,
         false,
     )
-    .fill(k.bg_current)
+    .radius(RADIUS_M - ROW_BUTTON_IN)
+    .hover_fill(k.bg_current)
     .expanded(open)
     .tip("More actions")
     .on_press(move |app: &mut App| {
@@ -482,16 +488,21 @@ fn more(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, row_key: &str) -> V {
             Some(toggle.clone())
         };
     });
+    let trigger = controls::filled(button, open.then_some(k.bg_current));
     let mut place = row()
         .absolute()
         .top(0.0)
         .bottom(0.0)
-        // As far from the row's end as from its top and bottom.
-        .right((FIELD_H - CONTROL_H_SMALL) / 2.0)
+        .right(ROW_BUTTON_IN)
         .align(Align::Center)
-        .child(trigger);
+        // Lit by themselves, while the row under them stays lit.
+        .hover_group()
+        .child(trigger)
+        .children(folds.map(|unfolded| fold_arrow(k, bot, unfolded)));
     if !shown {
-        place = place.show_on_hover();
+        place = place.opacity(0.0);
+    } else if pointed {
+        place = place.animate(Motion::ease(FAST));
     }
     if open {
         let (id, paused) = (bot.id.clone(), bot.paused);
