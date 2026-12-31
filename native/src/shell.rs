@@ -271,7 +271,8 @@ pub fn install_system(app: &mut App, home: std::path::PathBuf) {
     }
     app.shell.quick.keep_in(home.clone());
     app.shell.talk.keep_in(home.clone());
-    app.shell.first_run.keep_in(home);
+    app.shell.first_run.keep_in(home.clone());
+    crate::bot_lists::keep_in(app, home);
 }
 
 /// A line from the service, before the state takes it in.

@@ -255,8 +255,10 @@ pub struct App {
     pub secrets: HashMap<String, Typed>,
     /// The list that is open, if one is.
     pub popover: Option<Popover>,
-    /// The sidebar's row the pointer is on.
-    pub pointed: crate::pointed::Pointed,
+    /// The bot whose row in the sidebar the pointer is on.
+    pub pointed: Option<String>,
+    /// Where the bots whose conversations the sidebar lists are kept (`bot_lists`).
+    pub lists_home: Option<PathBuf>,
     /// What is typed in the model list's search box.
     pub model_query: String,
     /// The conversations list shows the archived ones too.
@@ -403,7 +405,8 @@ impl App {
             editing: None,
             secrets: HashMap::new(),
             popover: None,
-            pointed: Default::default(),
+            pointed: None,
+            lists_home: None,
             model_query: String::new(),
             archived: false,
             renaming: None,
@@ -824,9 +827,9 @@ impl App {
         // A job's terms are about the bot they were opened in.
         crate::jobs::close(self);
         self.leave_box();
-        self.pointed.hold();
         let requests = self.state.open(bot, None);
         self.send_all(requests);
+        crate::bot_lists::set(self, bot, true);
         self.forget_view();
         self.fill_box();
         self.unread = true;
@@ -896,6 +899,7 @@ impl App {
         self.leave_box();
         let requests = self.state.open(bot, Some(conversation));
         self.send_all(requests);
+        crate::bot_lists::set(self, bot, true);
         self.forget_view();
         self.fill_box();
         self.unread = true;
@@ -948,10 +952,6 @@ impl App {
         self.close_popover();
         if to == Screen::Settings {
             crate::settings::opened_from(self, self.screen);
-        }
-        // The sidebar's list is another one, and the row that was pointed at is gone.
-        if to == Screen::Settings || self.screen == Screen::Settings {
-            self.pointed.forget();
         }
         if beside {
             self.leave_page();

@@ -39,6 +39,8 @@ generic @0,0,900,760
            image @16,202,20,20 deco trim_end=1 trim_start=0
            image @16,202,20,20 deco trim_end=1 trim_start=0
          text @44,203,204,18 t="Maple"
+        button #bot-fold-b1 @8,196,32,32 lb="Conversations of Maple" tab
+         image @20,206,12,12 deco
         generic @227,196,26,32
          button #bot-more-b1 @227,199,26,26 lb="More actions: Maple" tab tip="More actions"
           image @233,205,14,14 deco
@@ -49,7 +51,6 @@ generic @0,0,900,760
          text @44,267,139.86,18 t="Frost on the apple blossoms"
          text @191.86,267,56.14,18 t="Working…"
         button #talk-c-b1-new @8,292,248,32 lb="Untitled" tab
-         generic #pointed:talk-c-b1-new @8,292,248,32
          text @44,299,204,18 t="Untitled"
         button #talk-c-b1 @8,324,248,32 lb="Notes about the orchard" tab
          text @44,331,204,18 t="Notes about the orchard"
@@ -63,6 +64,8 @@ generic @0,0,900,760
          text @44,395,123.86,18 t="Quill"
          text @175.86,395,56.14,18 t="Working…"
          generic #pulse-b2 @240,400,8,8
+        button #bot-fold-b2 @8,388,32,32 lb="Conversations of Quill" tab
+         image @20,398,12,12 deco
         generic @227,388,26,32
          button #bot-more-b2 @227,391,26,26 lb="More actions: Quill" tab tip="More actions"
           image @233,397,14,14 deco
@@ -73,6 +76,8 @@ generic @0,0,900,760
           image @18,428,16,16 deco
          text @44,427,133.96,18 t="Bram"
          text @185.96,427,62.04,18 t="Needs you"
+        button #bot-fold-b3 @8,420,32,32 lb="Conversations of Bram" tab
+         image @20,430,12,12 deco
         generic @227,420,26,32
          button #bot-more-b3 @227,423,26,26 lb="More actions: Bram" tab tip="More actions"
           image @233,429,14,14 deco
@@ -86,6 +91,8 @@ generic @0,0,900,760
           image @18,504,16,16 deco
          text @44,503,154.48,18 t="Moss"
          text @206.48,503,41.52,18 t="Paused"
+        button #bot-fold-b4 @8,496,32,32 lb="Conversations of Moss" tab
+         image @20,506,12,12 deco
         generic @227,496,26,32
          button #bot-more-b4 @227,499,26,26 lb="More actions: Moss" tab tip="More actions"
           image @233,505,14,14 deco
@@ -98,6 +105,8 @@ generic @0,0,900,760
          generic @16,578,20,20
           image @18,580,16,16 deco
          text @44,579,204,18 t="Wren"
+        button #bot-fold-b5 @8,572,32,32 lb="Conversations of Wren" tab
+         image @20,582,12,12 deco
         generic @227,572,26,32
          button #bot-more-b5 @227,575,26,26 lb="More actions: Wren" tab tip="More actions"
           image @233,581,14,14 deco
@@ -107,6 +116,8 @@ generic @0,0,900,760
          generic @16,610,20,20
           text @22.03,612.5,7.93,15 t="S"
          text @44,611,204,18 t="Sedge"
+        button #bot-fold-b6 @8,604,32,32 lb="Conversations of Sedge" tab
+         image @20,614,12,12 deco
         generic @227,604,26,32
          button #bot-more-b6 @227,607,26,26 lb="More actions: Sedge" tab tip="More actions"
           image @233,613,14,14 deco
@@ -117,10 +128,11 @@ generic @0,0,900,760
      generic @16,728,20,16
       image @18,728,16,16 deco
      text @44,727,57.82,18 t="Settings"
-    button #resume-all @109.82,720,78.68,32 lb="Resume all" tab
-     text @117.82,728.5,62.68,15 t="Resume all"
-    button #pause-all @188.51,720,67.49,32 lb="Pause all" tab
-     text @196.51,728.5,51.49,15 t="Pause all"
+    generic @109.82,720,146.18,32
+     button #resume-all @109.82,720,78.68,32 lb="Resume all" tab
+      text @117.82,728.5,62.68,15 t="Resume all"
+     button #pause-all @188.51,720,67.49,32 lb="Pause all" tab
+      text @196.51,728.5,51.49,15 t="Pause all"
  generic #sheet @264,0,636,760
   generic #header @264,0,636,56
    generic @288,16,473.82,24
@@ -148,8 +160,11 @@ generic @0,0,900,760
       generic @442.48,251,64,64
        image #mascot-b1-64 @442.48,251,64,64 lb=""
         generic #mascot-b1-64:Idle:scene @442.48,251,64,64
-         generic #mascot-b1-64:Idle:body @442.48,251,64,64
-          image #mascot-b1-64:Idle:grains @442.48,251,64,64
+         generic #mascot-b1-64:Idle:lean @442.48,251,64,64
+          generic #mascot-b1-64:Idle:body @442.48,251,64,64
+           generic #mascot-b1-64:Idle:gaze @442.48,251,64,64
+            image @442.48,251,64,64 deco trim_end=1 trim_start=0
+           image #mascot-b1-64:Idle:grains @442.48,251,64,64
     text @522.48,261,223.04,44 t="Good evening."
   generic #asks @264,339,636,0
    generic #asks-rows-b1-c-b1-new @264,339,636,0

@@ -399,7 +399,12 @@ pub(crate) fn beside(ground: &Tokens, place: &str, grip: V, aside: V) -> V {
         .shrink(0.0)
         .fill(ground.bg)
         .child(grip)
-        .child(aside)
+        // A tint laid over itself would be twice as thick.
+        .child(if crate::glass::seen_through(ground.bg) {
+            aside.fill(weft::Color::TRANSPARENT)
+        } else {
+            aside
+        })
 }
 
 /// What floats over the chat: its keys, how it is shut, and what Escape does in it.

@@ -11,6 +11,7 @@ use crate::claude_key;
 use crate::controls::{self, words};
 use crate::first_run;
 use crate::forms::{self, Kind};
+use crate::glass::{self, Glass};
 use crate::icons::Glyph;
 use crate::notify::{self, Policy as NotificationPolicy};
 use crate::palettes;
@@ -74,6 +75,7 @@ const REMOVE_CLAUDE: &str = "settings:run:claude-remove";
 /// Open while a saved Claude key is being replaced.
 pub(crate) const REPLACE_KEY: &str = "settings:claude:replace";
 const LOOK: &str = "settings:run:look";
+const GLASS: &str = "settings:run:glass";
 const SETS: &str = "settings:run:colours";
 const SIGN: &str = "settings:run:chatgpt";
 const NOTIFY_LEVEL: &str = "settings:run:notify-level";
@@ -342,6 +344,8 @@ pub struct Page {
     pub look: Look,
     /// Where the set of colours is kept, beside `store`.
     set_store: Option<PathBuf>,
+    /// Where how much is glass is kept, beside `store`.
+    glass_store: Option<PathBuf>,
     /// Where `look` is kept for the next time; none for a window that is not a person's.
     store: Option<PathBuf>,
     /// The Shortcut button waits for the next chord.
@@ -367,6 +371,7 @@ impl Default for Page {
             look: Look::System,
             store: None,
             set_store: None,
+            glass_store: None,
             recording: false,
             recording_talk: false,
             pairing: 0,
@@ -399,6 +404,11 @@ impl Page {
         if let Ok(id) = std::fs::read_to_string(&set) {
             palettes::choose(id.trim());
         }
+        let glass = file.with_file_name("glass");
+        if let Ok(name) = std::fs::read_to_string(&glass) {
+            glass::choose(name.trim());
+        }
+        self.glass_store = Some(glass);
         self.set_store = Some(set);
         self.store = Some(file);
     }
@@ -767,8 +777,42 @@ fn appearance(app: &App, k: &Tokens) -> V {
         k,
         Section::Appearance.id(),
         Section::Appearance.title(),
-        vec![with_error(app, k, row, LOOK), sets(app, k)],
+        vec![
+            with_error(app, k, row, LOOK),
+            see_through(app, k),
+            sets(app, k),
+        ],
     )
+}
+
+/// How much of the window lets the desktop through.
+fn see_through(app: &App, k: &Tokens) -> V {
+    let choose = controls::segments(
+        k,
+        weft_kit::Segmented::new(
+            "settings-glass",
+            "See-through",
+            Glass::ALL.map(Glass::title),
+        )
+        .selected((Glass::ALL.iter()).position(|&one| one == glass::chosen()))
+        .on_select(|app: &mut App, act, at| {
+            let to = Glass::ALL[at];
+            if to == glass::chosen() {
+                return;
+            }
+            glass::choose(to.name());
+            crate::window::repaint(app, act);
+            let kept = keep(app.settings.glass_store.as_deref(), to.name());
+            say_kept(app, GLASS, kept);
+        }),
+    );
+    let row = forms::setting(
+        k,
+        "See-through",
+        Some("How much of the window shows the desktop, blurred, behind it."),
+        controls_of(app, k, GLASS, vec![choose]),
+    );
+    with_error(app, k, row, GLASS)
 }
 
 /// How wide a set of colours stands: five on the page's card.

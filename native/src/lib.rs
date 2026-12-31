@@ -35,6 +35,8 @@ pub mod app;
 #[cfg(feature = "gui")]
 pub mod ask;
 #[cfg(feature = "gui")]
+pub mod bot_lists;
+#[cfg(feature = "gui")]
 pub mod bot_settings;
 #[cfg(feature = "gui")]
 pub mod brand_icons;
@@ -65,6 +67,8 @@ pub mod fixture;
 #[cfg(feature = "gui")]
 pub mod forms;
 #[cfg(feature = "gui")]
+pub mod glass;
+#[cfg(feature = "gui")]
 pub mod icons;
 #[cfg(feature = "gui")]
 pub mod jobs;
@@ -81,8 +85,6 @@ pub mod pane;
 pub mod panel;
 #[cfg(feature = "gui")]
 pub mod plugins;
-#[cfg(feature = "gui")]
-pub mod pointed;
 #[cfg(feature = "gui")]
 pub mod settings;
 #[cfg(feature = "gui")]

@@ -8,6 +8,7 @@ use crate::app::{
 };
 use crate::ask;
 use crate::avatars::{self, Alive};
+use crate::bot_lists;
 use crate::brief;
 use crate::call_words;
 use crate::changes;
@@ -15,13 +16,13 @@ use crate::chat::{self, Call, Item, Part, Said, Shown, Status};
 use crate::controls::Kind;
 use crate::controls::{self, Tip};
 use crate::conversations;
+use crate::glass;
 use crate::icons::{Glyph, sign, sign_icon};
 use crate::later;
 use crate::lists;
 use crate::live_strip;
 use crate::nav::{self, RowState};
 use crate::pages;
-use crate::pointed;
 use crate::settings;
 use crate::shell::Start;
 use crate::starters;
@@ -81,15 +82,17 @@ pub fn view(app: &App, cx: &Cx) -> V {
     // The sidebar, the page and what stands beside it go from the window's top to its bottom: their
     // tones part them, with no gap and no line. A day turns over without the service saying
     // anything: every window looks each minute.
-    let mut window = row().on_interval(60.0, App::tick).fill(k.bg);
+    let mut window = glass::window(row().on_interval(60.0, App::tick), &k);
+    let tint = glass::chosen().tint(&k);
     if !narrow(cx) {
-        window = window.child(sidebar(app, cx, &k).w(SIDE_W).shrink(0.0));
+        let side = glass::side(sidebar(app, cx, &tint));
+        window = window.child(side.w(SIDE_W).shrink(0.0));
     }
     window = window
-        .child(sheet(app, cx, &k))
-        .children(changes::pane(app, cx, &k))
-        .children(crate::pane::pane(app, cx, &k))
-        .children(crate::panel::panel(app, cx, &k));
+        .child(sheet(app, cx, &tint))
+        .children(changes::pane(app, cx, &tint))
+        .children(crate::pane::pane(app, cx, &tint))
+        .children(crate::panel::panel(app, cx, &tint));
     if narrow(cx) && app.drawer {
         window = window.children(drawer(app, cx, &k));
     }
@@ -219,17 +222,26 @@ pub(crate) fn parse_color(hex: &str) -> Option<Color> {
         .map(Color::hex)
 }
 
-/// A line of the sidebar: a bot's, or a page's. While the pointer is on another one the fill is
-/// there, and the current row is told by its words' weight.
-fn side_row(app: &App, k: &Tokens, key: String, name: &str, current: bool) -> V {
-    let line = side_line(app, k, key.clone(), name, current);
-    pointed::row(app, k, &key, current, line)
+/// A line of the sidebar: a bot's, or a page's.
+fn side_row(k: &Tokens, key: String, name: &str, current: bool) -> V {
+    lit(k, current, side_line(k, key, name))
 }
 
-/// `side_row` that says nothing of the pointer.
-fn side_line(app: &App, k: &Tokens, key: String, name: &str, current: bool) -> V {
-    let under = pointed::rest_of(app, k, &key, current);
-    let line = row()
+/// `line` with the fill of a list's row: the list is a `hover_group`, so while the pointer is on
+/// another row the fill is there, and the `current` one is told by its words' weight.
+fn lit(k: &Tokens, current: bool, line: V) -> V {
+    if current {
+        line.fill(k.bg_current)
+            .hover_fill(k.bg_current)
+            .yield_fill(k.bg_current.with_alpha(0.0))
+    } else {
+        line.hover_fill(k.bg_hover)
+    }
+}
+
+/// `side_row` with no fill of its own.
+fn side_line(k: &Tokens, key: String, name: &str) -> V {
+    row()
         .key(key)
         .role(Role::Button)
         .label(name)
@@ -241,12 +253,10 @@ fn side_line(app: &App, k: &Tokens, key: String, name: &str, current: bool) -> V
         .gap(SPACE_2)
         .radius(RADIUS_M)
         .pressed_fill(k.bg_current)
-        .animate(Motion::ease(FAST))
         .cursor(Cursor::Pointer)
         .focusable()
         .focus_ring(k.accent)
-        .align(Align::Center);
-    controls::filled(line, under)
+        .align(Align::Center)
 }
 
 /// The name of a browser profile as it stands beside a bot's: a name may be 32 characters long, and
@@ -286,10 +296,13 @@ fn bot_row(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, order: &Reorder<App>, inde
     let current = app.screen.of_bot() && app.state.open.as_ref().is_some_and(|o| o.bot == bot.id);
     let id = bot.id.clone();
     let row_key = format!("bot-{}", bot.id);
+    // The drawer keeps to what a window has no other way to: the header of the chat already offers
+    // the conversations, and listed here they pushed the other bots out of sight.
+    let unfolded = !narrow(cx) && app.state.unfolded.contains(&bot.id);
     // With its conversations listed under it, the one that is open has the fill: one row of the
     // sidebar has it at a time.
     let listed = app.screen.of_bot()
-        && !narrow(cx)
+        && unfolded
         && (app.state.open.as_ref())
             .and_then(|o| o.conversation.as_deref())
             .is_some_and(|open| {
@@ -306,15 +319,18 @@ fn bot_row(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, order: &Reorder<App>, inde
         RowState::Idle => bot.name.clone(),
     };
     let filled = current && !listed;
-    let r = side_line(app, k, row_key.clone(), &says, filled);
-    let mut r = pointed::fill(app, k, &row_key, filled, r)
+    let own = app.pointed.as_deref() == Some(bot.id.as_str());
+    let fold = format!("bot-fold-{}", bot.id);
+    // The arrow that folds its list takes the place of its face.
+    let turned = !narrow(cx) && (own || cx.focus_within(&fold));
+    let mut r = side_line(k, row_key.clone(), &says)
         .on_press_with(move |app: &mut App, act| {
             app.open_keeping_page(&id);
             if app.screen.of_bot() {
                 act.focus(COMPOSER);
             }
         })
-        .child(avatar(bot, AVATAR, k));
+        .child(avatar(bot, AVATAR, k).opacity(if turned { 0.0 } else { 1.0 }));
     r = r.child(name_text(
         &bot.name,
         current || state == RowState::Unread,
@@ -323,8 +339,7 @@ fn bot_row(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, order: &Reorder<App>, inde
     // Only what is news stands at the row's end: a bot that is ready says nothing. Under the pointer
     // the row's menu takes its place, and it keeps its room there, so that nothing in the row moves;
     // who came with the keyboard reads it still, with the menu after it.
-    let pointed = app.pointed.row() == Some(row_key.as_str())
-        || app.palette.menu.as_deref() == Some(bot.id.as_str());
+    let pointed = own || app.palette.menu.as_deref() == Some(bot.id.as_str());
     let reached =
         pointed || cx.focus_within(&row_key) || cx.focus_within(&format!("bot-more-{}", bot.id));
     let says = match state {
@@ -364,22 +379,64 @@ fn bot_row(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, order: &Reorder<App>, inde
     if after {
         r = r.child(el().w(CONTROL_H_SMALL - SPACE_1).shrink(0.0));
     }
-    // Its menu is over the row, not in it, and the pointer on that is on the row.
-    let line = pointed::over(&row_key, col().key(format!("line-{}", bot.id)))
+    // Its menu and its arrow are over the row, not in it, and the pointer on them is on the row.
+    let (over, keys) = (bot.id.clone(), bot.id.clone());
+    let line = lit(k, filled, col().key(format!("line-{}", bot.id)))
+        .on_hover(move |app: &mut App, on| {
+            if on {
+                app.pointed = Some(over.clone());
+            } else if app.pointed.as_ref() == Some(&over) {
+                app.pointed = None;
+            }
+        })
+        .on_key(move |app: &mut App, ev| {
+            let on = ev.key == "ArrowRight";
+            let turns = (on || ev.key == "ArrowLeft") && on != unfolded;
+            if turns {
+                bot_lists::set(app, &keys, on);
+            }
+            turns
+        })
+        .radius(RADIUS_M)
         .shrink(0.0)
         .child(order.item(cx, index, row_key.clone(), r))
+        .children((!narrow(cx)).then(|| fold_arrow(k, fold, bot, unfolded, turned)))
         .child(more(app, cx, k, bot, &row_key));
-    let chosen = app.state.open.as_ref().is_some_and(|o| o.bot == bot.id);
-    // The conversations of the bot that is opened unfold as those of the one before fold away, so
-    // the bots under them glide to where they go.
     col()
         .key(format!("li-{}", bot.id))
         .shrink(0.0)
         .ease_height(controls::unfold())
         .child(line)
-        // The drawer keeps to what a window has no other way to: the header of the chat already
-        // offers the conversations, and listed here they pushed the other bots out of sight.
-        .children((chosen && !narrow(cx)).then(|| talks(app, k)).flatten())
+        .children(unfolded.then(|| talks(app, k, bot)).flatten())
+}
+
+/// The arrow in the place of a bot's face while its row is pointed at or the arrow has the focus:
+/// it folds the bot's conversations away, or lists them.
+fn fold_arrow(k: &Tokens, key: String, bot: &Bot, unfolded: bool, shown: bool) -> V {
+    let id = bot.id.clone();
+    el().key(key)
+        .role(Role::Button)
+        .label(format!("Conversations of {}", bot.name))
+        .expanded(unfolded)
+        .absolute()
+        .left(0.0)
+        .top(0.0)
+        // All of the row's start is the arrow's, so that it is not missed for the row.
+        .size(SPACE_2 + AVATAR + SPACE_1, FIELD_H)
+        .pad_edges(Edges {
+            top: 0.0,
+            right: SPACE_1,
+            bottom: 0.0,
+            left: SPACE_2,
+        })
+        .center()
+        .radius(RADIUS_M)
+        .opacity(if shown { 1.0 } else { 0.0 })
+        .cursor(Cursor::Pointer)
+        .focusable()
+        .focus_ring(k.accent)
+        .on_press(move |app: &mut App| bot_lists::set(app, &id, !unfolded))
+        .child(controls::chevron(unfolded, k.fg_muted))
 }
 
 /// The drag and the Alt+arrows of one list of bots, named `list`: the bot at `from` goes to where
@@ -434,11 +491,7 @@ fn more(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, row_key: &str) -> V {
         .align(Align::Center)
         .child(trigger);
     if !shown {
-        place = if app.pointed.held() {
-            place.opacity(0.0)
-        } else {
-            place.show_on_hover()
-        };
+        place = place.show_on_hover();
     }
     if open {
         let (id, paused) = (bot.id.clone(), bot.paused);
@@ -493,7 +546,7 @@ fn page_row(
         1 => format!("{name}, 1 needs you"),
         many => format!("{name}, {many} need you"),
     };
-    side_row(app, k, key.to_owned(), &says, active)
+    side_row(k, key.to_owned(), &says, active)
         .on_press(move |app: &mut App| app.go(screen))
         .child(side_sign(sign_icon(
             glyph,
@@ -520,24 +573,25 @@ fn page_row(
 /// How many of a bot's conversations the sidebar lists; the header's chip has them all.
 const LISTED: usize = 8;
 
-/// `.talks`: the open bot's conversations, the pinned first and then the newest, a few of them.
-fn talks(app: &App, k: &Tokens) -> Option<V> {
-    let state = &app.state;
-    let open = state.open.as_ref()?;
-    if state.conversations.is_empty() {
+/// `.talks`: a bot's conversations, the pinned first and then the newest, a few of them.
+fn talks(app: &App, k: &Tokens, of: &Bot) -> Option<V> {
+    let all = app.state.conversations_of(&of.id);
+    if all.is_empty() {
         return None;
     }
+    let open = (app.state.open.as_ref())
+        .filter(|open| app.screen.of_bot() && open.bot == of.id)
+        .and_then(|open| open.conversation.as_deref());
     let mut list = col()
-        .key(format!("talks-{}", open.bot))
+        .key(format!("talks-{}", of.id))
         .shrink(0.0)
         .enter(controls::arrive())
         .exit(controls::arrive());
-    for c in conversations::recent(&state.conversations, LISTED) {
-        let current = app.screen.of_bot() && open.conversation.as_deref() == Some(c.id.as_str());
-        let (bot, id) = (open.bot.clone(), c.id.clone());
+    for c in conversations::recent(all, LISTED) {
+        let current = open == Some(c.id.as_str());
+        let (bot, id) = (of.id.clone(), c.id.clone());
         list = list.child(
             side_row(
-                app,
                 k,
                 format!("talk-{}", c.id),
                 &if c.busy {
@@ -562,14 +616,18 @@ fn talks(app: &App, k: &Tokens) -> Option<V> {
             .children(c.busy.then(|| controls::stands(k, "Working…", false))),
         );
     }
-    let live = state.conversations.iter().filter(|c| !c.archived).count();
+    let live = all.iter().filter(|c| !c.archived).count();
     if live > LISTED {
         let says = format!("All {live} conversations…");
+        let bot = of.id.clone();
         list = list.child(
-            side_row(app, k, "talks-all".to_owned(), &says, false)
+            side_row(k, format!("talks-all-{}", of.id), &says, false)
                 .pad_edges(under_name())
-                .on_press(|app: &mut App| {
-                    if !app.screen.of_bot() {
+                .on_press(move |app: &mut App| {
+                    // The list of them all is the header's, which is of the open bot.
+                    if app.state.open.as_ref().is_none_or(|o| o.bot != bot) {
+                        app.open(&bot);
+                    } else if !app.screen.of_bot() {
                         app.go(Screen::Chat);
                     }
                     app.toggle(Popover::Conversations);
@@ -592,8 +650,8 @@ fn under_name() -> Edges {
 }
 
 /// The first thing in the sidebar: what opens the command palette, a row like the others.
-fn search_row(app: &App, k: &Tokens) -> V {
-    side_row(app, k, "search".to_owned(), "Search and commands", false)
+fn search_row(k: &Tokens) -> V {
+    side_row(k, "search".to_owned(), "Search and commands", false)
         .child(side_sign(
             weft::icon(weft::Builtin::Search)
                 .size(ICON)
@@ -652,7 +710,7 @@ fn sidebar(app: &App, cx: &Cx, k: &Tokens) -> V {
     parts = parts.child(
         col()
             .shrink(0.0)
-            .child(search_row(app, k))
+            .child(search_row(k))
             .child(page_row(
                 app,
                 k,
@@ -678,7 +736,7 @@ fn sidebar(app: &App, cx: &Cx, k: &Tokens) -> V {
                 let current =
                     app.screen.of_project() && app.project.as_deref() == Some(room.id.as_str());
                 let id = room.id.clone();
-                side_row(app, k, format!("room-row-{}", room.id), &room.name, current)
+                side_row(k, format!("room-row-{}", room.id), &room.name, current)
                     .on_press(move |app: &mut App| crate::rooms::open(app, &id))
                     .child(side_sign(sign_icon(
                         Glyph::CircleDot,
@@ -695,19 +753,13 @@ fn sidebar(app: &App, cx: &Cx, k: &Tokens) -> V {
         let id = project.id.clone();
         let current =
             app.screen.of_project() && app.project.as_deref() == Some(project.id.as_str());
-        let head = side_row(
-            app,
-            k,
-            format!("project-{}", project.id),
-            &project.name,
-            current,
-        )
-        .on_press(move |app: &mut App| app.open_project(&id))
-        .child(
-            name_text(&project.name, true, k)
-                .font_size(SIZE_SMALL)
-                .color(if current { k.fg } else { k.fg_muted }),
-        );
+        let head = side_row(k, format!("project-{}", project.id), &project.name, current)
+            .on_press(move |app: &mut App| app.open_project(&id))
+            .child(
+                name_text(&project.name, true, k)
+                    .font_size(SIZE_SMALL)
+                    .color(if current { k.fg } else { k.fg_muted }),
+            );
         parts = parts.child(
             col().shrink(0.0).child(head).children(
                 members
@@ -750,7 +802,6 @@ fn sidebar(app: &App, cx: &Cx, k: &Tokens) -> V {
         .grow(1.0)
         .h(0.0)
         .scroll_y()
-        .on_scroll(|app: &mut App, at| app.pointed.scrolled(at.offset.y))
         .pad_edges(Edges {
             top: 0.0,
             right: SPACE_2,
@@ -760,19 +811,27 @@ fn sidebar(app: &App, cx: &Cx, k: &Tokens) -> V {
         .child(parts);
     // A row that is only half in sight fades out: there is more to scroll. At the end the
     // padding under the last row is what the fade lies on.
-    let rows = col().grow(1.0).h(0.0).child(rows).child(
-        el().absolute()
-            .left(0.0)
-            .right(0.0)
-            .bottom(0.0)
-            .h(SPACE_5)
-            .linear_gradient(180.0, [(0.0, k.bg_side.with_alpha(0.0)), (1.0, k.bg_side)]),
-    );
-    let list = col()
+    let rows = col().grow(1.0).h(0.0).child(rows);
+    let rows = if glass::seen_through(k.bg_side) {
+        glass::dissolve(rows, false, SPACE_5)
+    } else {
+        rows.child(
+            el().absolute()
+                .left(0.0)
+                .right(0.0)
+                .bottom(0.0)
+                .h(SPACE_5)
+                .linear_gradient(180.0, [(0.0, k.bg_side.with_alpha(0.0)), (1.0, k.bg_side)]),
+        )
+    };
+    col()
         .fill(k.bg_side)
+        .hover_group()
         // On the line of the window's buttons and of the head of the page. It moves the window too.
         .child(
+            // Its buttons are lit by themselves: the chosen row keeps its fill meanwhile.
             row()
+                .hover_group()
                 .key("side-bar")
                 .titlebar()
                 .h(WINDOW_BAR_H)
@@ -784,14 +843,13 @@ fn sidebar(app: &App, cx: &Cx, k: &Tokens) -> V {
                 .children(start),
         )
         .child(rows)
-        .child(side_foot(app, k));
-    pointed::list(app, list)
+        .child(side_foot(app, k))
 }
 
 /// The sidebar while Settings is shown: back to where the person came from, and the pages of
 /// Settings, each a row like those of the app's pages.
 fn settings_side(app: &App, k: &Tokens) -> V {
-    let back = side_row(app, k, settings::BACK.to_owned(), "Back", false)
+    let back = side_row(k, settings::BACK.to_owned(), "Back", false)
         .on_press(settings::back)
         .child(side_sign(sign_icon(Glyph::ChevronLeft, k.fg_muted)))
         .child(name_text("Back", false, k));
@@ -806,7 +864,6 @@ fn settings_side(app: &App, k: &Tokens) -> V {
         let current = topic == shown;
         rows = rows.child(
             side_row(
-                app,
                 k,
                 format!("settings-nav-{}", topic.id()),
                 topic.title(),
@@ -821,8 +878,9 @@ fn settings_side(app: &App, k: &Tokens) -> V {
             .child(name_text(topic.title(), current, k)),
         );
     }
-    let list = col()
+    col()
         .fill(k.bg_side)
+        .hover_group()
         .child(row().key("side-bar").titlebar().h(WINDOW_BAR_H).shrink(0.0))
         .child(
             col()
@@ -830,13 +888,11 @@ fn settings_side(app: &App, k: &Tokens) -> V {
                 .grow(1.0)
                 .h(0.0)
                 .scroll_y()
-                .on_scroll(|app: &mut App, at| app.pointed.scrolled(at.offset.y))
                 .pad_xy(SPACE_2, 0.0)
                 .gap(SPACE_3)
                 .child(back)
                 .child(rows),
-        );
-    pointed::list(app, list)
+        )
 }
 
 /// The foot of the sidebar, in sight however long the list: Settings, and at its end the controls
@@ -896,8 +952,8 @@ fn side_foot(app: &App, k: &Tokens) -> V {
                     .w(0.0)
                     .grow(1.0),
                 )
-                .children(resume)
-                .children(pause),
+                // Lit by themselves, as those of the bar are.
+                .child(row().hover_group().children(resume).children(pause)),
         )
 }
 
@@ -1271,7 +1327,11 @@ pub(crate) fn header(app: &App, cx: &Cx, bot: &Bot, k: &Tokens) -> V {
     who = who.child(pages::title(
         k,
         &bot.name,
-        Some(avatar(bot, AVATAR_CHAT, k)),
+        // The face the person talks to looks at the pointer; those in a list hold still.
+        Some(
+            mascot_tile(bot, AVATAR_CHAT, k, Alive::LOOKING)
+                .unwrap_or_else(|| avatar(bot, AVATAR_CHAT, k)),
+        ),
     ));
     let stands = match nav::row_state(bot, app.state.unread.contains(&bot.id)) {
         RowState::Working => "Working…",
@@ -1380,19 +1440,22 @@ fn conversation(app: &App, cx: &Cx, k: &Tokens) -> V {
     // What is scrolled up dissolves under the header, which has no line of its own: without this
     // the letters are cut in two in the middle of the sheet.
     let above = cx.scroll(LOG).is_some_and(|seen| seen.offset.y > 0.5);
-    col()
+    let log = col()
         .key(format!("log-{key}"))
         // Another conversation comes in as one thing: its rows are there when it is built.
         .enter(controls::arrive())
         .grow(1.0)
         .h(0.0)
-        .child(log)
-        .children(above.then(|| {
-            weft_kit::Fade::new(weft_kit::FadeEdge::Top)
-                .size(SPACE_5)
-                .base(k.bg)
-                .build(cx)
-        }))
+        .child(log);
+    if above && glass::seen_through(k.bg) {
+        return glass::dissolve(log, true, SPACE_5);
+    }
+    log.children(above.then(|| {
+        weft_kit::Fade::new(weft_kit::FadeEdge::Top)
+            .size(SPACE_5)
+            .base(k.bg)
+            .build(cx)
+    }))
 }
 
 /// What a row says as plain text, for a copy that reaches a row that is not built.
@@ -1849,6 +1912,7 @@ fn working_row(app: &App, cx: &Cx, k: &Tokens) -> Option<V> {
     let alive = Alive {
         state,
         reduced: cx.reduced_motion(),
+        follows: true,
     };
     let inner = match live.and_then(|bot| mascot_tile(bot, avatars::MASCOT_SIDE, k, alive)) {
         Some(face) => row()
@@ -2296,6 +2360,7 @@ fn line(cx: &Cx, app: &App, item: &Item, latest: bool, k: &Tokens) -> V {
                     let alive = Alive {
                         state: MascotState::Error,
                                         reduced: cx.reduced_motion(),
+follows: true,
                     };
                     mascot_tile(bot, avatars::MASCOT_SIDE, k, alive)
                 });
