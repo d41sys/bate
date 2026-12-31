@@ -21,6 +21,8 @@ mod memory;
 mod model;
 mod outline;
 mod processes;
+#[cfg(target_os = "macos")]
+mod recording;
 mod router;
 mod safety;
 mod session;
@@ -198,6 +200,11 @@ fn main() {
         // The reader of one document, which the engine starts; its exit code says how it went.
         #[allow(clippy::disallowed_methods)]
         std::process::exit(document::child(args.get(1).map(String::as_str)));
+    }
+    if args.first().is_some_and(|arg| arg == document::LISTEN_ARG) {
+        // The words of one recording, for the service (its `read_recording` tool).
+        #[allow(clippy::disallowed_methods)]
+        std::process::exit(document::listen(args.get(1).map_or("", String::as_str)));
     }
     if args.first().is_some_and(|arg| arg == "acp") {
         // Top-level dispatch to the ACP engine mode; forward its exact process exit code.

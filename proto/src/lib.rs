@@ -30,6 +30,7 @@ pub mod pipe;
 pub mod projects;
 pub mod qr;
 pub mod quick;
+pub mod recording;
 pub mod reveal;
 pub mod risk;
 pub mod routines;

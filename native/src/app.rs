@@ -5,7 +5,7 @@
 //! bridge's thread has a line for it (`window::prepare` joins the two through weft's `Proxy`): a
 //! window that nothing is sent to draws no frame.
 
-use crate::attach::MAX;
+use crate::attach;
 use crate::bridge::Bridge;
 use crate::chat::{self, Item, Shown};
 use crate::conversations::Conversation;
@@ -40,6 +40,10 @@ pub const SEND: &str = "send";
 pub const ATTACH: &str = "attach";
 /// What the panel that picks files to attach is asked for (`file_chosen` takes its answer).
 pub const ATTACH_PANEL: &str = "attach";
+/// What the panel that picks a recording for notes is asked for.
+pub const RECORDING_PANEL: &str = "recording";
+/// What a bot is asked for with a recording: the person can change it before it goes.
+pub const NOTES_REQUEST: &str = "Listen to this recording and write the notes of the meeting: a short summary, the decisions, the action items with who does each and by when, and the open questions. Give the time in the recording for each decision and action item.";
 /// The key of the model chip's search box.
 pub const MODEL_SEARCH: &str = "model-search";
 /// The key of the box in which a conversation is renamed.
@@ -251,8 +255,10 @@ pub struct App {
     pub secrets: HashMap<String, Typed>,
     /// The list that is open, if one is.
     pub popover: Option<Popover>,
-    /// The sidebar's row the pointer is on.
-    pub pointed: crate::pointed::Pointed,
+    /// The bot whose row in the sidebar the pointer is on.
+    pub pointed: Option<String>,
+    /// Where the bots whose conversations the sidebar lists are kept (`bot_lists`).
+    pub lists_home: Option<PathBuf>,
     /// What is typed in the model list's search box.
     pub model_query: String,
     /// The conversations list shows the archived ones too.
@@ -399,7 +405,8 @@ impl App {
             editing: None,
             secrets: HashMap::new(),
             popover: None,
-            pointed: Default::default(),
+            pointed: None,
+            lists_home: None,
             model_query: String::new(),
             archived: false,
             renaming: None,
@@ -820,9 +827,9 @@ impl App {
         // A job's terms are about the bot they were opened in.
         crate::jobs::close(self);
         self.leave_box();
-        self.pointed.hold();
         let requests = self.state.open(bot, None);
         self.send_all(requests);
+        crate::bot_lists::set(self, bot, true);
         self.forget_view();
         self.fill_box();
         self.unread = true;
@@ -892,6 +899,7 @@ impl App {
         self.leave_box();
         let requests = self.state.open(bot, Some(conversation));
         self.send_all(requests);
+        crate::bot_lists::set(self, bot, true);
         self.forget_view();
         self.fill_box();
         self.unread = true;
@@ -944,10 +952,6 @@ impl App {
         self.close_popover();
         if to == Screen::Settings {
             crate::settings::opened_from(self, self.screen);
-        }
-        // The sidebar's list is another one, and the row that was pointed at is gone.
-        if to == Screen::Settings || self.screen == Screen::Settings {
-            self.pointed.forget();
         }
         if beside {
             self.leave_page();
@@ -1610,6 +1614,16 @@ impl App {
         );
     }
 
+    /// The system's panel picks a recording to write notes from.
+    pub fn choose_recording(&self, act: &mut Act) {
+        act.open_panel(
+            RECORDING_PANEL,
+            OpenOptions::new()
+                .title("Choose a recording")
+                .extensions(proto::recording::KINDS),
+        );
+    }
+
     /// A file panel was answered. A panel that was cancelled changes nothing.
     pub fn file_chosen(&mut self, choice: &FileChoice) {
         if choice.cancelled() {
@@ -1618,6 +1632,13 @@ impl App {
         let paths = choice.paths.clone();
         match choice.tag.as_str() {
             ATTACH_PANEL => self.attach(paths),
+            RECORDING_PANEL => {
+                self.attach(paths);
+                // What the person wrote already says what they want.
+                if self.text.trim().is_empty() {
+                    self.type_composer(NOTES_REQUEST);
+                }
+            }
             crate::skills::FOLDER_PANEL => crate::skills::chosen(self, &paths[0]),
             crate::workplaces::FOLDER_PANEL => crate::workplaces::chosen(self, &paths[0]),
             crate::connectors::PROGRAM_PANEL => crate::connectors::chose_program(self, &paths[0]),
@@ -1659,7 +1680,11 @@ impl App {
             let id = self.state.add_file(&name);
             match std::fs::metadata(&path) {
                 Ok(m) if !m.is_file() => self.state.fail_file(id, "this is not a file"),
-                Ok(m) if m.len() > MAX => self.state.fail_file(id, "a file may be at most 25 MiB"),
+                Ok(m) if m.len() > attach::most(&name) => {
+                    let most = attach::most(&name) >> 20;
+                    self.state
+                        .fail_file(id, &format!("a file may be at most {most} MiB"));
+                }
                 Err(e) => self.state.fail_file(id, &e.to_string()),
                 Ok(_) => reading.push((id, path)),
             }

@@ -30,7 +30,6 @@ generic @0,0,1000,700
       image @18,268,16,16 deco
      text @44,267,204,18 t="Other apps"
     button #settings-nav-devices @8,292,248,32 lb="Devices" ck tab
-     generic #pointed:settings-nav-devices @8,292,248,32
      generic @16,300,20,16
       image @18,300,16,16 deco
      text @44,299,204,18 t="Devices"

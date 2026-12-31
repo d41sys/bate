@@ -29,6 +29,14 @@ for recipe in "$(dirname "$0")"/../recipes/*.md; do
     [ -f "$app/$rel" ] || fail "missing required file: $app/$rel"
 done
 
+# The engine listens to a recording with the speech models in the app, in a sandbox and with no
+# network: a sentence of the system's voice comes back as its words.
+heard=$(mktemp -d)
+trap 'rm -rf -- "$heard"' EXIT INT TERM
+say -v Samantha -o "$heard/said.m4a" "The meeting starts at nine. Please send the report on Friday." || fail "the system voice said nothing"
+"$app/Contents/MacOS/agentcore" __document recording < "$heard/said.m4a" > "$heard/words" || fail "the engine did not listen to a recording: $(cat "$heard/words")"
+grep -qi 'report' "$heard/words" || fail "the engine did not hear what was said: $(cat "$heard/words")"
+
 [ -d "$app/Contents/Helpers/Bate Helper.app" ] || fail "missing helper bundle: $app/Contents/Helpers/Bate Helper.app"
 
 for bin in bate appd agentcore bate-voice; do

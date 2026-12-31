@@ -7,6 +7,17 @@ use std::io::{self, Write};
 
 /// Most bytes of one attached file.
 pub const MAX_BYTES: usize = 25 * 1024 * 1024;
+
+/// Most bytes of the attached file `name`: a recording may be larger, but not from another device,
+/// whose parts wait in this Mac's memory.
+pub fn most(name: &str, device: bool) -> usize {
+    if !device && proto::recording::named(name) {
+        proto::recording::MAX_BYTES as usize
+    } else {
+        MAX_BYTES
+    }
+}
+
 /// Most files one window may be sending at a time.
 pub const MAX_UPLOADS: usize = 4;
 const DIR: &str = "attachments";
@@ -742,6 +753,13 @@ pub fn export_with(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn only_a_recording_of_this_mac_may_be_larger() {
+        assert_eq!(most("Weekly.M4A", false), 200 << 20);
+        assert_eq!(most("Weekly.M4A", true), MAX_BYTES);
+        assert_eq!(most("weekly.zip", false), MAX_BYTES);
+    }
 
     #[test]
     fn only_plain_names_are_taken() {

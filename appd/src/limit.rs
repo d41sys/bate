@@ -41,6 +41,7 @@ const PROFILE: &str = r#"(version 1)
 (allow file-read-metadata)
 (allow file-read* (literal (param "ENGINE")))
 (allow file-read* (subpath (param "READ")))
+(allow file-read* (subpath (param "SPEECH")))
 (allow file-read* file-write* (subpath (param "FOLDER")))
 (allow file-read* file-write* (subpath (param "WORK")))
 (allow file-write* (literal "/dev/null") (literal "/dev/tty") (literal "/dev/dtracehelper"))
@@ -68,7 +69,8 @@ const PROFILE: &str = r#"(version 1)
   (global-name "com.apple.networkd")
   (global-name "com.apple.nehelper")
   (global-name "com.apple.symptomsd")
-  (global-name "com.apple.usymptomsd"))
+  (global-name "com.apple.usymptomsd")
+  (global-name "com.apple.audio.AudioComponentRegistrar"))
 (deny network-outbound (remote unix-socket))
 (allow network-outbound (remote unix-socket
   (path-literal "/private/var/run/mDNSResponder") (path-literal "/private/var/run/syslog")))
@@ -158,6 +160,17 @@ fn allowed_env(name: &str) -> bool {
     }
     !proto::safety::is_sensitive_env_name(name)
         && (proto::safety::is_base_env_name(name) || ALLOWED_BATE.contains(&name))
+}
+
+/// The speech models beside the engine `program` in the app, which its reader of recordings opens;
+/// the program again where there are none.
+fn speech_models(program: &Path) -> PathBuf {
+    program
+        .parent()
+        .and_then(Path::parent)
+        .map(|dir| dir.join("Resources/speech"))
+        .filter(|dir| dir.is_dir())
+        .unwrap_or_else(|| program.to_owned())
 }
 
 /// Creates or opens `folder/.tmp` without following symlinks and forces mode `0o700` on the
@@ -754,6 +767,8 @@ fn sandbox_command_with_extra(
         .arg(param("WORK", &work))
         .arg("-D")
         .arg(param("READ", &read))
+        .arg("-D")
+        .arg(param("SPEECH", &speech_models(&program)))
         .arg("-D")
         .arg(param("ENGINE", &program))
         .env_clear()

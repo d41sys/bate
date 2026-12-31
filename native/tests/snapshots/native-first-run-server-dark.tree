@@ -28,6 +28,7 @@ generic @0,0,1000,700
      generic @16,668,20,16
       image @18,668,16,16 deco
      text @44,667,204,18 t="Settings"
+    generic @256,676,0,0
  generic #sheet @264,0,736,700
   generic @264,0,736,700
    generic #empty @264,0,736,684 sc=0,0,0,122

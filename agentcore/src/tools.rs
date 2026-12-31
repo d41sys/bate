@@ -147,7 +147,7 @@ pub fn definitions() -> Value {
     json!([
         tool(
             "read",
-            "Read a text file (lines come numbered), read the text of a PDF, .docx, .xlsx or .pptx file (pages, sheets and slides are named; `offset` and `limit` count its lines), inspect an image (PNG/JPEG/GIF/WebP), or list a folder's entries.",
+            "Read a text file (lines come numbered), read the text of a PDF, .docx, .xlsx or .pptx file (pages, sheets and slides are named), write down what is said in an audio or video recording such as .m4a, .mp3, .wav or .mp4 (each line starts with its time; a long one takes minutes), inspect an image (PNG/JPEG/GIF/WebP), or list a folder's entries. `offset` and `limit` count lines of the text.",
             json!({"path": path,
             "offset": {"type": "integer", "description": "First line, from 1"},
             "limit": {"type": "integer", "description": "Most lines to return (default 2000)"}}),
@@ -466,7 +466,7 @@ pub fn bind_target(dir: &Path, raw: &str) -> Result<Binding, String> {
     files::bind(&checked_path(dir, raw, true)?)
 }
 
-fn checked_path(dir: &Path, raw: &str, for_write: bool) -> Result<PathBuf, String> {
+pub(crate) fn checked_path(dir: &Path, raw: &str, for_write: bool) -> Result<PathBuf, String> {
     if raw == "~" || raw.starts_with("~/") {
         check_credential_path(Path::new(raw))?;
         check_workspace_path(Path::new(raw), dir, for_write)?;

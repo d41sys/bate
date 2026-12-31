@@ -986,7 +986,7 @@ fn a_question_asked_aside_is_answered_while_the_bot_works_and_stays_out_of_the_l
     let mut w = opened_on(Data::sample(), "b2");
     assert!(has_key(&mut w.rt, STOP), "Quill works");
     press(&mut w, "attach");
-    press(&mut w, "add-menu:4");
+    press(&mut w, "add-menu:5");
     assert!(
         w.rt.type_text("Why the valley?"),
         "the focus is in the card"

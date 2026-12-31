@@ -1,6 +1,6 @@
-# The fill under the sidebar's row that the pointer is on: part of the way from one row to the next,
-# to a row it was on before (as wide as the rows, wherever it is), at rest, and at once on the row
-# that is reached after the list was scrolled. Run it with `--scale 1`.
+# The fill under the sidebar's row that the pointer is on: on the next row in the frame the pointer
+# comes, at rest, and on the row that is reached after the list was scrolled. The chosen row has none
+# meanwhile. Run it with `--scale 1`.
 size 900 720
 wait
 settle
@@ -13,8 +13,7 @@ settle
 hover bot-b2
 settle
 hover bot-b3
-tick 60
-snapshot native-fill-between-light
+snapshot native-fill-at-once-light
 settle
 snapshot native-fill-light
 move 130 300

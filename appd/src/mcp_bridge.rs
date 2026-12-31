@@ -76,9 +76,11 @@ pub struct BridgeCall {
 /// What `Core` and the connection of a call tell each other while it runs.
 #[derive(Default)]
 pub struct CallState {
-    /// Set by `Core` while the call waits for the person or a peer: its time does not run.
+    /// Set by `Core` while the call waits for the person or a peer, or listens to a recording: its
+    /// time does not run.
     pub waiting: AtomicBool,
-    /// Set by the bridge when the caller gave the call up: nothing of it may run from here on.
+    /// Set by the bridge when the caller gave the call up, or its turn ended: nothing of it may run
+    /// from here on.
     pub gone: AtomicBool,
     /// Pictures the call answers with, set by `Core` before it sends the text.
     pub images: Mutex<Vec<proto::Image>>,
@@ -927,6 +929,7 @@ fn wait_for_call(
     let mut pings = 0;
     loop {
         if ctx.stop.load(Ordering::SeqCst) {
+            state.gone.store(true, Ordering::SeqCst);
             return Err("the bot stopped".to_owned());
         }
         if state.gone.load(Ordering::SeqCst) {
@@ -959,6 +962,7 @@ fn wait_for_call(
                 }
                 // Revoked: an answer that was sent with the revocation still goes out.
                 if lock(&ctx.authority).turn != turn {
+                    state.gone.store(true, Ordering::SeqCst);
                     return reply_rx
                         .try_recv()
                         .unwrap_or_else(|_| Err("the turn ended".to_owned()));
@@ -1342,6 +1346,18 @@ pub fn tool_schemas() -> Value {
                     "text": {"type": "string"}
                 },
                 "required": ["name", "text"]
+            }
+        },
+        {
+            "name": "read_recording",
+            "description": "Read what is said in an audio or video recording (.m4a, .mp3, .wav, .mp4 and others): the words, each line after the time it starts at. Use this for a recording; your own file and shell tools cannot listen. The words are written down on this Mac: a long recording takes minutes, and comes in parts (go on with `offset`). It does not tell who speaks, and names and numbers can be wrong.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "The recording's file"},
+                    "offset": {"type": "integer", "minimum": 1, "description": "The line to start from, 1 when left out"}
+                },
+                "required": ["path"]
             }
         },
         {
@@ -2303,6 +2319,7 @@ mod tests {
             "memory_list",
             "memory_read",
             "memory_write",
+            "read_recording",
             "apple",
             "list_surfaces",
             "read_surface",
