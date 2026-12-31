@@ -380,6 +380,12 @@ fn ask(args: impl IntoIterator<Item = String>) -> Result<Asked, String> {
                     return Err(format!("--colours knows no `{set}`"));
                 }
             }
+            "--glass" => {
+                let name = args.next().ok_or("--glass needs a name")?;
+                if !crate::glass::choose(&name) {
+                    return Err(format!("--glass knows no `{name}`"));
+                }
+            }
             _ => asked.rest.push(arg),
         }
     }
@@ -411,7 +417,8 @@ fn default_snapshots(script: &Path) -> PathBuf {
 /// - `--today`: the made-up service has a Brief, runs and spend for Today, and no bot is asked for,
 ///   so the window is on its first screen.
 /// - `--projects`: a project's room, bots, settings and surfaces are answered, and change;
-/// - `--colours zinc`: a set of colours of `palettes`, until one is read or chosen in Settings.
+/// - `--colours zinc`: a set of colours of `palettes`, until one is read or chosen in Settings;
+/// - `--glass sidebar`: how much of the window lets the desktop through (`glass`), likewise.
 pub fn main(args: impl IntoIterator<Item = String>) -> Result<(), String> {
     let asked = ask(args)?;
     let args = Args::parse(asked.rest.clone())?;
