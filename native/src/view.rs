@@ -7,6 +7,7 @@ use crate::app::{
     ATTACH, App, BOX, COMPOSER, LOG, Popover, SEND, SHOWN_CHARS, STOP, Screen, open_link,
 };
 use crate::ask;
+use crate::avatars::{self, Alive};
 use crate::brief;
 use crate::call_words;
 use crate::changes;
@@ -35,7 +36,7 @@ use weft::{
     Align, Color, ColorExt, Cursor, Cx, Edges, El, Justify, Placement, Rect, Reorder, Role, Side,
     col, el, list, row, text, text_area, wrap_row,
 };
-use weft_kit::Tone as KitTone;
+use weft_kit::{MascotState, Tone as KitTone};
 use weft_md::{CodeHeader, MdStyle, Quote, TableRules};
 
 type V = El<App>;
@@ -171,17 +172,42 @@ pub(crate) fn avatar_sized(bot: &Bot, size: f32, font: f32, k: &Tokens) -> V {
         }
     };
     let ink = tint.mix(k.fg, 0.5);
-    let face = el()
-        .size(size, size)
-        .shrink(0.0)
-        .radius(RADIUS_M)
-        .fill(tint.with_alpha(0.24))
-        .center();
+    if let Some(tile) = mascot_tile(bot, size, k, Alive::default()) {
+        return tile;
+    }
+    let face = face_tile(tint, size);
     // The icon of that name (`.avatar svg.lucide`: four fifths of the face), else the characters.
-    if let Some(sign) = crate::avatars::sign(&bot.avatar, 0.8 * size, true, ink) {
+    if let Some(sign) = avatars::sign(&bot.avatar, 0.8 * size, true, ink) {
         return face.child(sign);
     }
     face.child(text(mark).font_size(font).weight(WEIGHT_STRONG).color(ink))
+}
+
+/// The wash of the bot's colour that its sign stands on.
+fn face_tile(tint: Color, size: f32) -> V {
+    el().size(size, size)
+        .shrink(0.0)
+        .radius(RADIUS_M)
+        .fill(tint.with_alpha(0.24))
+        .center()
+}
+
+/// The face of a bot that has a mascot, doing what `alive` says; none for any other bot. A large
+/// one stands on the page by itself: its dots are pale on a wash of their own colour.
+pub(crate) fn mascot_tile(bot: &Bot, size: f32, k: &Tokens, alive: Alive) -> Option<V> {
+    let tint = parse_color(&bot.color).unwrap_or(k.fg_muted);
+    let key = format!("mascot-{}-{size}", bot.id);
+    let drawn = avatars::mascot(&bot.avatar, key, size, tint, k, alive)?;
+    let place = if size < avatars::MASCOT_SIDE {
+        face_tile(tint, size)
+    } else {
+        el().size(size, size).shrink(0.0).center()
+    };
+    Some(
+        place
+            .key(format!("mascot-{}-{}", bot.id, bot.avatar))
+            .child(drawn),
+    )
 }
 
 /// `#rrggbb`, as a bot's colour is saved.
@@ -1348,7 +1374,7 @@ fn conversation(app: &App, cx: &Cx, k: &Tokens) -> V {
             .row_text(|app: &App, i| row_text(app, i)),
         )
         // After the list, not a row of it: a row that is built does not play how it comes in.
-        .children(app.show_working().then(|| working_row(cx, k)));
+        .children(working_row(app, cx, k));
     // Each conversation has a scroll view of its own, which starts at its end: the place the
     // last one was read at is not shown for a frame.
     // What is scrolled up dissolves under the header, which has no line of its own: without this
@@ -1808,9 +1834,39 @@ pub(crate) fn reply(app: &App, cx: &Cx, id: i64, words: &str) -> V {
     md.view(cx)
 }
 
-/// `.item.working`: three dots and a word under the last message while the bot works.
-fn working_row(cx: &Cx, k: &Tokens) -> V {
-    column(col().pad_xy(0.0, SPACE_2).child(working(cx, k, "Working…")))
+/// `.item.working`: under the last message while the bot works. A bot with a mascot is there
+/// itself, thinking, or speaking as its reply arrives (also beside a run of calls, which says in
+/// words that it works); any other has three dots and a word.
+fn working_row(app: &App, cx: &Cx, k: &Tokens) -> Option<V> {
+    let says = app.show_working().then_some("Working…");
+    let live = app
+        .bot()
+        .filter(|_| app.working() && app.state.questions.is_empty());
+    let state = match app.shown.last() {
+        Some(Shown::Item(Item::Reply { .. })) => MascotState::Speaking,
+        _ => MascotState::Thinking,
+    };
+    let alive = Alive {
+        state,
+        reduced: cx.reduced_motion(),
+    };
+    let inner = match live.and_then(|bot| mascot_tile(bot, avatars::MASCOT_SIDE, k, alive)) {
+        Some(face) => row()
+            .key("working-mascot")
+            .role(Role::Status)
+            .label("Working…")
+            .gap(SPACE_2)
+            .align(Align::Center)
+            .child(face)
+            .children(says.map(|says| {
+                text(says)
+                    .font_size(SIZE_UI)
+                    .line_height(LEADING)
+                    .color(k.fg_muted)
+            })),
+        None => working(cx, k, says?),
+    };
+    Some(column(col().pad_xy(0.0, SPACE_2).child(inner)))
 }
 
 /// The three dots with `says`: something is being written.
@@ -2235,10 +2291,18 @@ fn line(cx: &Cx, app: &App, item: &Item, latest: bool, k: &Tokens) -> V {
                     let why = error.as_deref().unwrap_or(reason);
                     (k.danger, k.fg, format!("The reply failed: {why}"))
                 };
+                // The newest turn's failure is shown by a bot that has a mascot.
+                let face = app.bot().filter(|_| latest && !aborted).and_then(|bot| {
+                    let alive = Alive {
+                        state: MascotState::Error,
+                                        reduced: cx.reduced_motion(),
+                    };
+                    mascot_tile(bot, avatars::MASCOT_SIDE, k, alive)
+                });
                 let mut r = row()
                     .gap(SPACE_2)
                     .align(Align::Center)
-                    .child(sign(Glyph::CircleAlert, 14.0, sign_ink))
+                    .child(face.unwrap_or_else(|| sign(Glyph::CircleAlert, 14.0, sign_ink)))
                     // As wide as its words, and no wider than a line is read at, so that
                     // Retry is beside them.
                     .child(

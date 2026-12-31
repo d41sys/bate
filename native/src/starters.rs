@@ -4,6 +4,7 @@
 //! starter in the box and sends nothing.
 
 use crate::app::{App, COMPOSER, LOG};
+use crate::avatars::{Alive, MASCOT_GREETING};
 use crate::controls::words;
 use crate::icons::{Glyph, sign_icon};
 use crate::jobs;
@@ -57,6 +58,9 @@ pub fn fresh(app: &App) -> bool {
 /// hour, at the foot of the room above the box, so that the group of this, the box and the
 /// starters is in the middle of the page.
 pub fn greeting(app: &App, k: &Tokens, bot: &Bot) -> V {
+    // A mascot is shown large. It holds still: a window that is only open draws nothing.
+    let face = view::mascot_tile(bot, MASCOT_GREETING, k, Alive::default())
+        .unwrap_or_else(|| view::avatar_sized(bot, SIZE_GREETING, SIZE_GREETING / 2.0, k));
     // `.items` reaches past the column by `--space-5` at its start edge only, so the line is that
     // much off the middle of the box.
     col()
@@ -77,12 +81,7 @@ pub fn greeting(app: &App, k: &Tokens, bot: &Bot) -> V {
                     bottom: SPACE_5,
                     left: SPACE_5,
                 })
-                .child(view::avatar_sized(
-                    bot,
-                    SIZE_GREETING,
-                    SIZE_GREETING / 2.0,
-                    k,
-                ))
+                .child(face)
                 .child(
                     text(times::greeting(app.zone.hour(app.now)))
                         .max_lines(1)

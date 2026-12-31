@@ -434,6 +434,44 @@ fn the_bot_form_saves_what_was_typed_and_picked_in_one_set_bot() {
     assert!(on(&mut w, &k("b1", "icon-wrench")));
 }
 
+/// How many faces in the window are the mascot `name` of the bot `bot`.
+fn mascots(w: &mut World, bot: &str, name: &str) -> usize {
+    fn count(node: &Value, key: &str) -> usize {
+        let under = node["children"].as_array().into_iter().flatten();
+        usize::from(node["key"] == key) + under.map(|c| count(c, key)).sum::<usize>()
+    }
+    count(&w.rt.tree(), &format!("mascot-{bot}-{name}"))
+}
+
+#[test]
+fn a_mascot_is_saved_and_is_the_bots_face_in_the_sidebar_and_the_chat() {
+    let mut w = settings("b1");
+    press(&mut w, &k("b1", "icon-m-cat"));
+    assert!(on(&mut w, &k("b1", "icon-m-cat")));
+    assert_eq!(mascots(&mut w, "b1", "m-cat"), 0, "nothing before Save");
+    press(&mut w, &k("b1", "save"));
+    assert_eq!(the_request(&w, "set_bot")["avatar"], "m-cat");
+    bot_is(&mut w, |b| b.avatar == "m-cat");
+    // Its row of the sidebar and the header of its chat.
+    assert_eq!(mascots(&mut w, "b1", "m-cat"), 2);
+}
+
+#[test]
+fn a_bot_at_work_is_there_as_its_mascot_and_an_unknown_name_is_none() {
+    let mut w = settings("b2");
+    w.service.change(|d| d.bots[1]["avatar"] = json!("m-ghost"));
+    w.service.send(json!({"type": "bots_changed"}));
+    native::window::rest(&mut w.rt);
+    bot_is(&mut w, |b| b.avatar == "m-ghost");
+    assert!(has_key(&mut w.rt, "working-mascot"));
+    w.service.change(|d| d.bots[1]["avatar"] = json!("m-nope"));
+    w.service.send(json!({"type": "bots_changed"}));
+    native::window::rest(&mut w.rt);
+    bot_is(&mut w, |b| b.avatar == "m-nope");
+    assert_eq!(mascots(&mut w, "b2", "m-nope"), 0);
+    assert!(!has_key(&mut w.rt, "working-mascot"));
+}
+
 #[test]
 fn enter_in_the_name_saves_the_form_too() {
     let mut w = settings("b1");

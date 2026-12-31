@@ -12,7 +12,7 @@
 
 use crate::app::{App, Screen};
 use crate::avatars;
-use crate::controls::{self, Tip, words};
+use crate::controls::{self, words};
 use crate::forms::{self, Kind};
 use crate::nav::{self, Preview};
 use crate::routines::labelled;
@@ -21,9 +21,7 @@ use crate::tokens::*;
 use crate::view::avatar;
 use serde_json::json;
 use std::path::Path;
-use weft::{
-    Align, Cx, El, Justify, OpenOptions, Role, Shadow, Track, col, el, row, text, wrap_row,
-};
+use weft::{Align, Cx, El, Justify, OpenOptions, Role, Track, col, el, row};
 
 type V = El<App>;
 
@@ -216,54 +214,19 @@ fn cards(app: &App, cx: &Cx, k: &Tokens) -> V {
         )
 }
 
-/// `.icon-picker`: the first letter of the name, or one of the icons; the chosen one is ringed.
+/// The new bot's face; no colour is chosen yet, so a mascot is in the muted tint.
 fn picker(app: &App, k: &Tokens) -> V {
-    let current = typed(app, ICON_KEY);
-    let letter = typed(app, NAME)
-        .trim()
-        .chars()
-        .next()
-        .map(|c| c.to_uppercase().to_string())
-        .unwrap_or_else(|| "A".to_owned());
-    let mut cells = wrap_row()
-        .key("newbot-icons")
-        .gap(SPACE_1)
-        .line_gap(SPACE_1)
-        .role(Role::Group)
-        .label("Icon");
-    for choice in std::iter::once("").chain(avatars::names()) {
-        let on = choice == current;
-        let label = if choice.is_empty() {
-            "First letter"
-        } else {
-            choice
-        };
-        let slug = if choice.is_empty() { "letter" } else { choice };
-        let mut cell = controls::button(k, key_of("icon", slug), label, false)
-            .checked(on)
-            .size(CONTROL_H, CONTROL_H)
-            .center()
-            .radius(RADIUS_M)
-            .fill(if on { k.bg_current } else { k.fill() })
-            .hover_fill(if on { k.bg_current } else { k.fill_hover() })
-            .tip(label);
-        if on {
-            cell = cell.shadow(Shadow::inset(0.0, 0.0, 0.0, SPACE_0, k.ink));
-        }
-        let picked = choice.to_owned();
-        cell = cell.on_press(move |app: &mut App| app.forms.set(ICON_KEY, &picked));
-        cells = cells.child(match avatars::sign(choice, ICON, false, k.fg) {
-            Some(sign) => cell.child(sign),
-            None => cell.child(
-                text(letter.clone())
-                    .font_size(SIZE_UI)
-                    .line_height(LEADING)
-                    .weight(WEIGHT_STRONG)
-                    .color(k.fg),
-            ),
-        });
-    }
-    cells
+    let shown = avatars::Picker {
+        current: typed(app, ICON_KEY),
+        name: typed(app, NAME),
+        tint: k.fg_muted,
+    };
+    avatars::picker(
+        k,
+        shown,
+        |name| format!("newbot-{name}"),
+        |app: &mut App, picked| app.forms.set(ICON_KEY, picked),
+    )
 }
 
 fn gap(h: f32) -> V {

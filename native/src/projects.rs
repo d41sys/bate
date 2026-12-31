@@ -82,10 +82,12 @@ pub fn wire(p: &Project) -> Value {
     v
 }
 
-/// A bot as the page's lists name it: its avatar's word, then its name.
+/// A bot as the page's lists name it: its emoji or letters, if it has them, then its name.
 pub fn bot_label(app: &App, id: &str) -> String {
     match app.state.bots.iter().find(|b| b.id == id) {
-        Some(b) if !b.avatar.is_empty() => format!("{} {}", b.avatar, b.name),
+        Some(b) if (1..=2).contains(&b.avatar.chars().count()) => {
+            format!("{} {}", b.avatar, b.name)
+        }
         Some(b) => b.name.clone(),
         None => "(deleted bot)".to_owned(),
     }

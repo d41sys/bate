@@ -122,9 +122,9 @@ generic @0,0,1180,760
        generic #page-menu @362,24,720,32
         heading @362,24,88.9,32 t="New bot"
        text @362,58,720,18 t="Start from a card, or write your own."
-  generic #newbot @264,88,916,672 sc=0,0,0,60
-   generic @362,96,720,716
-    generic @362,96,720,716
+  generic #newbot @264,88,916,672 sc=0,0,0,164
+   generic @362,96,720,820
+    generic @362,96,720,820
      generic @362,96,720,16
      heading @362,112,720,18 t="Start from a card"
      generic @362,130,720,8
@@ -154,7 +154,7 @@ generic @0,0,1180,760
         text @774,252,292,18 t="Organiser"
         text @774,274,292,36 t="Keeps notes and lists in its folder, tidy and easy to find again."
      generic @362,326,720,24
-     generic @362,350,720,330
+     generic @362,350,720,434
       heading @362,350,720,18 t="Or write your own"
       generic @362,368,720,12
       generic @362,380,720,54
@@ -167,72 +167,155 @@ generic @0,0,1180,760
        generic #newbot:purpose:box @362,468,720,70
         textbox #newbot:purpose @372,476,700,54 lb="Purpose" v="" ph="What this bot is for and how it should answer" multi tab sc=0,0,0,0 end
       generic @362,538,720,12
-      generic @362,550,720,86
+      generic @362,550,720,190
        text @362,550,720,18 t="Icon"
-       group #newbot-icons @362,572,720,64 lb="Icon"
-        button #newbot-icon-letter @362,572,30,30 lb="First letter" ck tab tip="First letter"
-         text @372.42,578,9.17,18 t="A"
-        button #newbot-icon-bot @396,572,30,30 lb="bot" ck=false tab tip="bot"
-         image @403,579,16,16 deco
-        button #newbot-icon-search @430,572,30,30 lb="search" ck=false tab tip="search"
-         image @437,579,16,16 deco
-        button #newbot-icon-pen @464,572,30,30 lb="pen" ck=false tab tip="pen"
-         image @471,579,16,16 deco
-        button #newbot-icon-code @498,572,30,30 lb="code" ck=false tab tip="code"
-         image @505,579,16,16 deco
-        button #newbot-icon-terminal @532,572,30,30 lb="terminal" ck=false tab tip="terminal"
-         image @539,579,16,16 deco
-        button #newbot-icon-folder @566,572,30,30 lb="folder" ck=false tab tip="folder"
-         image @573,579,16,16 deco
-        button #newbot-icon-compass @600,572,30,30 lb="compass" ck=false tab tip="compass"
-         image @607,579,16,16 deco
-        button #newbot-icon-brain @634,572,30,30 lb="brain" ck=false tab tip="brain"
-         image @641,579,16,16 deco
-        button #newbot-icon-book @668,572,30,30 lb="book" ck=false tab tip="book"
-         image @675,579,16,16 deco
-        button #newbot-icon-bug @702,572,30,30 lb="bug" ck=false tab tip="bug"
-         image @709,579,16,16 deco
-        button #newbot-icon-chart @736,572,30,30 lb="chart" ck=false tab tip="chart"
-         image @743,579,16,16 deco
-        button #newbot-icon-data @770,572,30,30 lb="data" ck=false tab tip="data"
-         image @777,579,16,16 deco
-        button #newbot-icon-globe @804,572,30,30 lb="globe" ck=false tab tip="globe"
-         image @811,579,16,16 deco
-        button #newbot-icon-shield @838,572,30,30 lb="shield" ck=false tab tip="shield"
-         image @845,579,16,16 deco
-        button #newbot-icon-wrench @872,572,30,30 lb="wrench" ck=false tab tip="wrench"
-         image @879,579,16,16 deco
-        button #newbot-icon-rocket @906,572,30,30 lb="rocket" ck=false tab tip="rocket"
-         image @913,579,16,16 deco
-        button #newbot-icon-flask @940,572,30,30 lb="flask" ck=false tab tip="flask"
-         image @947,579,16,16 deco
-        button #newbot-icon-mail @974,572,30,30 lb="mail" ck=false tab tip="mail"
-         image @981,579,16,16 deco
-        button #newbot-icon-calendar @1008,572,30,30 lb="calendar" ck=false tab tip="calendar"
-         image @1015,579,16,16 deco
-        button #newbot-icon-camera @1042,572,30,30 lb="camera" ck=false tab tip="camera"
-         image @1049,579,16,16 deco
-        button #newbot-icon-music @362,606,30,30 lb="music" ck=false tab tip="music"
-         image @369,613,16,16 deco
-        button #newbot-icon-sprout @396,606,30,30 lb="sprout" ck=false tab tip="sprout"
-         image @403,613,16,16 deco
-        button #newbot-icon-leaf @430,606,30,30 lb="leaf" ck=false tab tip="leaf"
-         image @437,613,16,16 deco
-        button #newbot-icon-zap @464,606,30,30 lb="zap" ck=false tab tip="zap"
-         image @471,613,16,16 deco
-        button #newbot-icon-key @498,606,30,30 lb="key" ck=false tab tip="key"
-         image @505,613,16,16 deco
-      generic @362,636,720,12
-      generic @362,648,720,32
-       button #newbot-create @362,648,65.37,32 lb="Create" dis
-        text @374,656,41.37,16 t="Create" dis
-     generic @362,680,720,24
-     generic @362,704,720,84
-      heading @362,704,720,18 t="Or import a bot from a file"
-      generic @362,722,720,8
-      text @362,730,720,18 t="A file made by Export bot, in a bot's settings."
-      generic @362,748,720,8
-      generic @362,756,720,32
-       button #newbot-choose @362,756,104.68,32 lb="Choose file…" tab
-        text @374,764,80.68,16 t="Choose file…"
-     generic @362,788,720,24
+       generic @362,572,720,168
+        generic @362,572,720,70
+         text @362,572,720,18 t="Mascots"
+         group #newbot-mascots @362,594,720,48 lb="Mascots"
+          button #newbot-icon-m-cat @362,594,48,48 lb="Cat" ck=false tab tip="Cat"
+           generic @362,594,48,48
+            generic @362,594,48,48
+             image #newbot-face-m-cat @362,594,48,48 lb=""
+              generic #newbot-face-m-cat:Idle:scene @362,594,48,48
+               generic #newbot-face-m-cat:Idle:body @362,594,48,48
+                image #newbot-face-m-cat:Idle:grains @362,594,48,48
+          button #newbot-icon-m-ghost @414,594,48,48 lb="Ghost" ck=false tab tip="Ghost"
+           generic @414,594,48,48
+            generic @414,594,48,48
+             image #newbot-face-m-ghost @414,594,48,48 lb=""
+              generic #newbot-face-m-ghost:Idle:scene @414,594,48,48
+               generic #newbot-face-m-ghost:Idle:body @414,594,48,48
+                image #newbot-face-m-ghost:Idle:grains @414,594,48,48
+          button #newbot-icon-m-sprout @466,594,48,48 lb="Sprout" ck=false tab tip="Sprout"
+           generic @466,594,48,48
+            generic @466,594,48,48
+             image #newbot-face-m-sprout @466,594,48,48 lb=""
+              generic #newbot-face-m-sprout:Idle:scene @466,594,48,48
+               generic #newbot-face-m-sprout:Idle:body @466,594,48,48
+                image #newbot-face-m-sprout:Idle:grains @466,594,48,48
+          button #newbot-icon-m-drop @518,594,48,48 lb="Drop" ck=false tab tip="Drop"
+           generic @518,594,48,48
+            generic @518,594,48,48
+             image #newbot-face-m-drop @518,594,48,48 lb=""
+              generic #newbot-face-m-drop:Idle:scene @518,594,48,48
+               generic #newbot-face-m-drop:Idle:body @518,594,48,48
+                image #newbot-face-m-drop:Idle:grains @518,594,48,48
+          button #newbot-icon-m-blob @570,594,48,48 lb="Blob" ck=false tab tip="Blob"
+           generic @570,594,48,48
+            generic @570,593.04,48,48
+             image #newbot-face-m-blob @570,593.04,48,48 lb=""
+              generic #newbot-face-m-blob:Idle:scene @570,593.04,48,48
+               generic #newbot-face-m-blob:Idle:halo @570,593.04,48,48
+                image @570,593.04,48,48 deco trim_end=1 trim_start=0
+               generic #newbot-face-m-blob:Idle:body @570,593.04,48,48
+                image @570,593.04,48,48 deco trim_end=1 trim_start=0
+                generic #newbot-face-m-blob:Idle:eyes @570,593.04,48,48
+                 image @570,593.04,48,48 deco trim_end=1 trim_start=0
+                generic #newbot-face-m-blob:Idle:mouth @590.16,620.88,7.68,5.76
+                 image @590.16,620.88,7.68,5.76 deco trim_end=1 trim_start=0
+          button #newbot-icon-m-orb @622,594,48,48 lb="Orb" ck=false tab tip="Orb"
+           generic @622,594,48,48
+            generic @622,593.04,48,48
+             image #newbot-face-m-orb @622,593.04,48,48 lb=""
+              generic #newbot-face-m-orb:Idle:scene @622,593.04,48,48
+               generic #newbot-face-m-orb:Idle:halo @622,593.04,48,48
+                image @622,593.04,48,48 deco trim_end=1 trim_start=0
+               generic #newbot-face-m-orb:Idle:body @622,593.04,48,48
+                image @622,593.04,48,48 deco trim_end=1 trim_start=0
+                image @622,593.04,48,48 deco trim_end=1 trim_start=0
+                image @622,593.04,48,48 deco trim_end=1 trim_start=0
+          button #newbot-icon-m-bot @674,594,48,48 lb="Robot" ck=false tab tip="Robot"
+           generic @674,594,48,48
+            generic @674,595.92,48,48
+             image #newbot-face-m-bot @674,595.92,48,48 lb=""
+              generic #newbot-face-m-bot:Idle:scene @674,595.92,48,48
+               generic #newbot-face-m-bot:Idle:halo @674,595.92,48,48
+                image @674,595.92,48,48 deco trim_end=1 trim_start=0
+               generic #newbot-face-m-bot:Idle:body @674,595.92,48,48
+                image @674,595.92,48,48 deco trim_end=1 trim_start=0
+                image @674,595.92,48,48 deco trim_end=1 trim_start=0
+                generic @680.72,609.36,34.56,26.88
+                generic @684.87,614.2,26.27,12.9
+                generic #newbot-face-m-bot:Idle:eyes @674,595.92,48,48
+                 image @674,595.92,48,48 deco trim_end=1 trim_start=0
+          button #newbot-icon-m-ring @726,594,48,48 lb="Ring" ck=false tab tip="Ring"
+           generic @726,594,48,48
+            generic @726,594,48,48
+             image #newbot-face-m-ring @726,594,48,48 lb=""
+              generic #newbot-face-m-ring:Idle:scene @726,594,48,48
+               generic #newbot-face-m-ring:Idle:halo @726,594,48,48
+                image @726,594,48,48 deco trim_end=1 trim_start=0
+               generic #newbot-face-m-ring:Idle:body @726,594,48,48
+                image @726,594,48,48 deco trim_end=1 trim_start=0
+                image @726,594,48,48 deco trim_end=1 trim_start=0
+                image @726,594,48,48 deco trim_end=1 trim_start=0
+        generic @362,654,720,86
+         text @362,654,720,18 t="Letter or icon"
+         group #newbot-icons @362,676,720,64 lb="Icon"
+          button #newbot-icon-letter @362,676,30,30 lb="First letter" ck tab tip="First letter"
+           text @372.42,682,9.17,18 t="A"
+          button #newbot-icon-bot @396,676,30,30 lb="bot" ck=false tab tip="bot"
+           image @403,683,16,16 deco
+          button #newbot-icon-search @430,676,30,30 lb="search" ck=false tab tip="search"
+           image @437,683,16,16 deco
+          button #newbot-icon-pen @464,676,30,30 lb="pen" ck=false tab tip="pen"
+           image @471,683,16,16 deco
+          button #newbot-icon-code @498,676,30,30 lb="code" ck=false tab tip="code"
+           image @505,683,16,16 deco
+          button #newbot-icon-terminal @532,676,30,30 lb="terminal" ck=false tab tip="terminal"
+           image @539,683,16,16 deco
+          button #newbot-icon-folder @566,676,30,30 lb="folder" ck=false tab tip="folder"
+           image @573,683,16,16 deco
+          button #newbot-icon-compass @600,676,30,30 lb="compass" ck=false tab tip="compass"
+           image @607,683,16,16 deco
+          button #newbot-icon-brain @634,676,30,30 lb="brain" ck=false tab tip="brain"
+           image @641,683,16,16 deco
+          button #newbot-icon-book @668,676,30,30 lb="book" ck=false tab tip="book"
+           image @675,683,16,16 deco
+          button #newbot-icon-bug @702,676,30,30 lb="bug" ck=false tab tip="bug"
+           image @709,683,16,16 deco
+          button #newbot-icon-chart @736,676,30,30 lb="chart" ck=false tab tip="chart"
+           image @743,683,16,16 deco
+          button #newbot-icon-data @770,676,30,30 lb="data" ck=false tab tip="data"
+           image @777,683,16,16 deco
+          button #newbot-icon-globe @804,676,30,30 lb="globe" ck=false tab tip="globe"
+           image @811,683,16,16 deco
+          button #newbot-icon-shield @838,676,30,30 lb="shield" ck=false tab tip="shield"
+           image @845,683,16,16 deco
+          button #newbot-icon-wrench @872,676,30,30 lb="wrench" ck=false tab tip="wrench"
+           image @879,683,16,16 deco
+          button #newbot-icon-rocket @906,676,30,30 lb="rocket" ck=false tab tip="rocket"
+           image @913,683,16,16 deco
+          button #newbot-icon-flask @940,676,30,30 lb="flask" ck=false tab tip="flask"
+           image @947,683,16,16 deco
+          button #newbot-icon-mail @974,676,30,30 lb="mail" ck=false tab tip="mail"
+           image @981,683,16,16 deco
+          button #newbot-icon-calendar @1008,676,30,30 lb="calendar" ck=false tab tip="calendar"
+           image @1015,683,16,16 deco
+          button #newbot-icon-camera @1042,676,30,30 lb="camera" ck=false tab tip="camera"
+           image @1049,683,16,16 deco
+          button #newbot-icon-music @362,710,30,30 lb="music" ck=false tab tip="music"
+           image @369,717,16,16 deco
+          button #newbot-icon-sprout @396,710,30,30 lb="sprout" ck=false tab tip="sprout"
+           image @403,717,16,16 deco
+          button #newbot-icon-leaf @430,710,30,30 lb="leaf" ck=false tab tip="leaf"
+           image @437,717,16,16 deco
+          button #newbot-icon-zap @464,710,30,30 lb="zap" ck=false tab tip="zap"
+           image @471,717,16,16 deco
+          button #newbot-icon-key @498,710,30,30 lb="key" ck=false tab tip="key"
+           image @505,717,16,16 deco
+      generic @362,740,720,12
+      generic @362,752,720,32
+       button #newbot-create @362,752,65.37,32 lb="Create" dis
+        text @374,760,41.37,16 t="Create" dis
+     generic @362,784,720,24
+     generic @362,808,720,84
+      heading @362,808,720,18 t="Or import a bot from a file"
+      generic @362,826,720,8
+      text @362,834,720,18 t="A file made by Export bot, in a bot's settings."
+      generic @362,852,720,8
+      generic @362,860,720,32
+       button #newbot-choose @362,860,104.68,32 lb="Choose file…" tab
+        text @374,868,80.68,16 t="Choose file…"
+     generic @362,892,720,24
