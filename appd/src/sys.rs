@@ -1,9 +1,10 @@
 //! Thin wrappers over the libc calls the service needs.
 
 use proto::dir::Dir;
+use std::ffi::CStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
-use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
@@ -155,6 +156,28 @@ pub fn peer_is_self(stream: &UnixStream) -> bool {
     let rc = unsafe { libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) };
     // SAFETY: `geteuid` has no preconditions.
     rc == 0 && uid == unsafe { libc::geteuid() }
+}
+
+/// What the descriptor number `fd` stands for at this moment, in words for the log.
+pub fn held_by(fd: RawFd) -> String {
+    let mut path = [0u8; libc::PATH_MAX as usize];
+    // SAFETY: a buffer of the size the call asks for; a number that is not open is only refused.
+    if unsafe { libc::fcntl(fd, libc::F_GETPATH, path.as_mut_ptr()) } == 0
+        && let Ok(path) = CStr::from_bytes_until_nul(&path)
+    {
+        return format!("the file {}", path.to_string_lossy());
+    }
+    // SAFETY: `stat` is plain data, for which all zeroes is a value.
+    let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: a valid out-pointer; a number that is not open is only refused.
+    if unsafe { libc::fstat(fd, &mut stat) } != 0 {
+        return "not open".into();
+    }
+    match stat.st_mode & libc::S_IFMT {
+        libc::S_IFSOCK => "a socket".into(),
+        libc::S_IFIFO => "a pipe".into(),
+        mode => format!("open, with mode {mode:o}"),
+    }
 }
 
 /// Six random digits: a code a person reads off one screen and types on another.
@@ -354,5 +377,17 @@ mod tests {
             fs::metadata(&target).unwrap().permissions().mode() & 0o777,
             0o755
         );
+    }
+
+    #[test]
+    fn a_descriptor_is_said_to_be_what_it_is() {
+        let dir = TempDir::new("held-by");
+        let path = dir.0.join("notes.txt");
+        let file = File::create(&path).unwrap();
+        let said = held_by(file.as_raw_fd());
+        assert!(said.ends_with("/notes.txt"), "{said}");
+        let (one, _other) = UnixStream::pair().unwrap();
+        assert_eq!(held_by(one.as_raw_fd()), "a socket");
+        assert_eq!(held_by(-1), "not open");
     }
 }
