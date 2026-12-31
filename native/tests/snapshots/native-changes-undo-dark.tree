@@ -263,9 +263,10 @@ generic @0,0,900,720
                    generic @328,34,485.11,36
                     generic #call-19:output:line:1 @328,42,485.11,20
                      text @340,44,104.47,16 t="wrote 3 lines"
-            generic @829.11,4,46.89,26
-             button #undo-19 @829.11,4,46.89,26 lb="Undo" tab
-              text @837.11,9.5,30.89,15 t="Undo"
+            generic @829.11,4,46.89,30
+             generic @829.11,6,46.89,26
+              button #undo-19 @829.11,6,46.89,26 lb="Undo" tab
+               text @837.11,11.5,30.89,15 t="Undo"
         generic @280,78,596,26
          button #see-changes-19 @280,78,90.05,26 lb="See changes" tab
           text @288,83.5,74.05,15 t="See changes"
@@ -343,9 +344,10 @@ generic @0,0,900,720
                    generic @328,460,485.11,36
                     generic #call-26:output:line:1 @328,468,485.11,20
                      text @340,470,168.76,16 t="edited notes/index.md"
-            generic @829.11,314,46.89,26
-             button #undo-26 @829.11,314,46.89,26 lb="Undo" tab
-              text @837.11,319.5,30.89,15 t="Undo"
+            generic @829.11,314,46.89,30
+             generic @829.11,316,46.89,26
+              button #undo-26 @829.11,316,46.89,26 lb="Undo" tab
+               text @837.11,321.5,30.89,15 t="Undo"
         generic @280,504,596,26
          button #see-changes-26 @280,504,90.05,26 lb="See changes" tab
           text @288,509.5,74.05,15 t="See changes"

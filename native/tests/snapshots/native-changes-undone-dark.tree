@@ -263,7 +263,8 @@ generic @0,0,900,720
                    generic @328,34,487.83,36
                     generic #call-19:output:line:1 @328,42,487.83,20
                      text @340,44,104.47,16 t="wrote 3 lines"
-            status #undone-19 @831.83,4,44.17,18 t="Undone"
+            generic @831.83,4,44.17,30
+             status #undone-19 @831.83,10,44.17,18 t="Undone"
         generic @280,78,596,26
          button #see-changes-19 @280,78,90.05,26 lb="See changes" tab
           text @288,83.5,74.05,15 t="See changes"
@@ -339,10 +340,11 @@ generic @0,0,900,720
                    generic @328,460,278.96,36
                     generic #call-26:output:line:1 @328,468,278.96,20
                      text @340,470,168.76,16 t="edited notes/index.md"
-            generic @622.96,314,253.04,26
-             alert #undo-changed-26 @622.96,318,151.59,18 t="No longer as the bot left it."
-             button #undo-anyway-26 @782.54,314,93.46,26 lb="Undo anyway" tab
-              text @790.54,319.5,77.46,15 t="Undo anyway"
+            generic @622.96,314,253.04,30
+             generic @622.96,316,253.04,26
+              alert #undo-changed-26 @622.96,320,151.59,18 t="No longer as the bot left it."
+              button #undo-anyway-26 @782.54,316,93.46,26 lb="Undo anyway" tab
+               text @790.54,321.5,77.46,15 t="Undo anyway"
         generic @280,504,596,26
          button #see-changes-26 @280,504,90.05,26 lb="See changes" tab
           text @288,509.5,74.05,15 t="See changes"

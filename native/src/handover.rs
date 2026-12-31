@@ -13,7 +13,7 @@ use crate::forms::{self, Kind};
 use crate::mail::{self, Mail};
 use crate::routines::disclosure;
 use crate::tokens::*;
-use weft::{Align, El, Role, col, wrap_row};
+use weft::{Align, Cx, El, Role, col, wrap_row};
 use weft_kit::Tone;
 
 type V = El<App>;
@@ -460,7 +460,15 @@ pub(crate) fn prompt(app: &App, k: &Tokens, id: i64, nonce: &str) -> Option<V> {
 
 /// A turn's helpers as one group, a line each that opens to what it did and said. What one is
 /// doing now is on the strip over the message box (`crate::helpers`).
-pub(crate) fn helpers(app: &App, k: &Tokens, id: i64, parts: &[Part], live: bool, room: f32) -> V {
+pub(crate) fn helpers(
+    app: &App,
+    cx: &Cx,
+    k: &Tokens,
+    id: i64,
+    parts: &[Part],
+    live: bool,
+    room: f32,
+) -> V {
     let list = chat::helpers(parts);
     let going = |h: &chat::Helper| h.ok.is_none() && live;
     let failed = list.iter().filter(|h| h.ok == Some(false)).count();
@@ -502,7 +510,7 @@ pub(crate) fn helpers(app: &App, k: &Tokens, id: i64, parts: &[Part], live: bool
                 let mut inside: Vec<V> = h
                     .calls
                     .iter()
-                    .map(|c| crate::view::call_row(app, c, false, live, room, k))
+                    .map(|c| crate::view::call_row(app, cx, c, false, live, room, k))
                     .collect();
                 if let Some(said) = &h.answer {
                     inside.push(words(said.clone(), SIZE_UI, LEADING, k.fg));

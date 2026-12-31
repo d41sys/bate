@@ -106,6 +106,7 @@ pub fn view(app: &App, cx: &Cx) -> V {
     window
         .children(crate::rooms::dialog(app, cx, &k))
         .children(lists::open_list(app, cx, &k))
+        .children(crate::call_pictures::large(app, cx, &k))
         .children(crate::palette::view(app, cx, &k))
 }
 
@@ -1442,7 +1443,8 @@ fn conversation(app: &App, cx: &Cx, k: &Tokens) -> V {
                 let guesses: Vec<f32> = app.shown.iter().map(row_estimate).collect();
                 move |i| guesses.get(i).copied().unwrap_or(ROW_GUESS)
             })
-            .row_text(|app: &App, i| row_text(app, i)),
+            .row_text(|app: &App, i| row_text(app, i))
+            .on_visible_rows(crate::call_pictures::built),
         )
         // After the list, not a row of it: a row that is built does not play how it comes in.
         .children(working_row(app, cx, k));
@@ -1613,7 +1615,9 @@ fn message(app: &App, cx: &Cx, i: usize) -> V {
                 .any(|p| matches!(p, Part::Tool(c) if c.output.is_none()));
             let going = live || (waits && turn_runs(app, i));
             let room = column_room(app, cx) - 2.0 * SPACE_3;
-            inner = inner.child(crate::handover::helpers(app, &k, *id, parts, going, room));
+            inner = inner.child(crate::handover::helpers(
+                app, cx, &k, *id, parts, going, room,
+            ));
         }
         Shown::Item(item) => inner = inner.child(line(cx, app, item, latest, &k)),
     }
@@ -2162,7 +2166,7 @@ fn run(
             .children(
                 parts
                     .iter()
-                    .map(|part| part_row(app, part, alone, going, room - SPACE_4, k)),
+                    .map(|part| part_row(app, cx, part, alone, going, room - SPACE_4, k)),
             )
     };
     let fold = controls::fold(
@@ -2171,7 +2175,7 @@ fn run(
         open,
         move |app: &mut App, to| {
             app.runs.insert(id, to);
-            crate::call_pictures::ask_open(app);
+            crate::call_pictures::ask_shown(app);
         },
         body,
     );
@@ -2179,16 +2183,23 @@ fn run(
     // past it.
     let fold = fold.margin_start(-FOLD_IN);
     let chips = crate::turn_files::listed_from(app, at);
-    match changes::changed(app, id, turn_id, parts, chips, open, k) {
-        // Shut, the changes are at the end of the row; open, under the card.
-        Some(changed) if !open => wrap_row()
-            .gap(SPACE_2)
-            .align(Align::Center)
-            .child(fold)
-            .child(changed),
-        Some(changed) => col().child(fold).child(changed),
-        None => col().child(fold),
+    let changed = changes::changed(app, id, turn_id, parts, chips, open, k);
+    if open {
+        return col().child(fold).children(changed);
     }
+    // Shut, its pictures and the changes are at the end of the row; open, the pictures are with
+    // their calls and the changes under the card.
+    let pictures = crate::call_pictures::of_run(app, cx, id, parts, k);
+    if pictures.is_none() && changed.is_none() {
+        return col().child(fold);
+    }
+    wrap_row()
+        .gap(SPACE_2)
+        // On the line of the words, also while what was open under them folds away.
+        .align(Align::Start)
+        .child(fold)
+        .children(pictures)
+        .children(changed.map(|c| c.margin_xy(0.0, (CONTROL_H - CONTROL_H_SMALL) / 2.0)))
 }
 
 /// A run that is counted, the calls that did not come back first, where no cut can hide them.
@@ -2224,7 +2235,7 @@ fn run_words(run: &chat::Described) -> String {
 }
 
 /// `alone`: it is the run's only call, so its arguments and output show with the run.
-fn part_row(app: &App, part: &Part, alone: bool, live: bool, room: f32, k: &Tokens) -> V {
+fn part_row(app: &App, cx: &Cx, part: &Part, alone: bool, live: bool, room: f32, k: &Tokens) -> V {
     match part {
         Part::Thinking { id, text: words } => {
             let (id, open) = (*id, app.calls.get(id).copied().unwrap_or(true));
@@ -2245,7 +2256,7 @@ fn part_row(app: &App, part: &Part, alone: bool, live: bool, room: f32, k: &Toke
                 },
             )
         }
-        Part::Tool(call) => call_row(app, call, alone, live, room, k),
+        Part::Tool(call) => call_row(app, cx, call, alone, live, room, k),
     }
 }
 
@@ -2259,6 +2270,7 @@ const FOLDED: Edges = Edges {
 
 pub(crate) fn call_row(
     app: &App,
+    cx: &Cx,
     call: &Call,
     alone: bool,
     live: bool,
@@ -2299,7 +2311,13 @@ pub(crate) fn call_row(
             .gap(SPACE_1)
             .pad_edges(FOLDED)
             .child(block)
-            .children(crate::call_pictures::shown(app, id, &call.pictures, k))
+            .children(crate::call_pictures::shown(
+                app,
+                cx,
+                call,
+                room - FOLDED.left - FOLDED.right,
+                k,
+            ))
     };
     let out = controls::fold(
         format!("call-{id}"),
@@ -2307,19 +2325,25 @@ pub(crate) fn call_row(
         open,
         move |app: &mut App, to| {
             app.calls.insert(id, to);
-            crate::call_pictures::ask_open(app);
+            crate::call_pictures::ask_shown(app);
         },
         shown,
     );
-    // Undo is at the end of the call's first line, and wraps under it when the line is narrow.
-    match changes::undo(app, call, k) {
-        Some(undo) => wrap_row()
-            .gap(SPACE_2)
-            .align(Align::Start)
-            .child(out.w(POPOVER_W / 3.0).grow(1.0))
-            .child(undo),
-        None => out,
+    // The pictures of a shut call and Undo are at the end of its first line, and wrap under it when
+    // the line is narrow.
+    let pictures = (!open)
+        .then(|| crate::call_pictures::of_call(app, cx, call, k))
+        .flatten();
+    let undo = changes::undo(app, call, k);
+    if pictures.is_none() && undo.is_none() {
+        return out;
     }
+    wrap_row()
+        .gap(SPACE_2)
+        .align(Align::Start)
+        .child(out.w(POPOVER_W / 3.0).grow(1.0))
+        .children(pictures)
+        .children(undo.map(|u| row().align(Align::Center).min_h(CONTROL_H).child(u)))
 }
 
 /// What is not a reply, a run, a plan or the person's: one quiet line, or a card.

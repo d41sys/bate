@@ -1063,6 +1063,7 @@ impl App {
         crate::changes::forget(self);
         crate::turn_files::leave(self);
         crate::filmstrip::forget(self);
+        crate::call_pictures::forget(self);
         crate::later::leave(self);
         crate::later::follow(self);
         crate::mail::follow(self);
