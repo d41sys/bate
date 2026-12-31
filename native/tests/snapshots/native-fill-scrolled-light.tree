@@ -34,6 +34,8 @@ generic @0,0,900,720 hov
          generic @16,202,20,20
           text @20.63,204.5,10.74,15 t="M"
          text @44,203,204,18 t="Maple"
+        button #bot-fold-b1 @8,196,32,32 lb="Conversations of Maple" tab
+         image @20,206,12,12 deco
         generic @227,196,26,32
          button #bot-more-b1 @227,199,26,26 lb="More actions: Maple" tab tip="More actions"
           image @233,205,14,14 deco
@@ -44,7 +46,6 @@ generic @0,0,900,720 hov
          text @44,267,139.86,18 t="Frost on the apple blossoms"
          text @191.86,267,56.14,18 t="Working…"
         button #talk-c-b1 @8,292,248,32 lb="Notes about the orchard" hov tab
-         generic #pointed:talk-c-b1 @8,292,248,32
          text @44,299,204,18 t="Notes about the orchard" hov
         button #talk-c-b1-plums @8,324,248,32 lb="Plum jam, three ways" tab
          text @44,331,204,18 t="Plum jam, three ways"
@@ -56,6 +57,8 @@ generic @0,0,900,720 hov
          text @44,363,123.86,18 t="Quill"
          text @175.86,363,56.14,18 t="Working…"
          generic #pulse-b2 @240,368,8,8
+        button #bot-fold-b2 @8,356,32,32 lb="Conversations of Quill" tab
+         image @20,366,12,12 deco
         generic @227,356,26,32
          button #bot-more-b2 @227,359,26,26 lb="More actions: Quill" tab tip="More actions"
           image @233,365,14,14 deco
@@ -66,6 +69,8 @@ generic @0,0,900,720 hov
           text @21.92,396.5,8.16,15 t="B"
          text @44,395,133.96,18 t="Bram"
          text @185.96,395,62.04,18 t="Needs you"
+        button #bot-fold-b3 @8,388,32,32 lb="Conversations of Bram" tab
+         image @20,398,12,12 deco
         generic @227,388,26,32
          button #bot-more-b3 @227,391,26,26 lb="More actions: Bram" tab tip="More actions"
           image @233,397,14,14 deco
@@ -79,6 +84,8 @@ generic @0,0,900,720 hov
           text @20.63,472.5,10.74,15 t="M"
          text @44,471,154.48,18 t="Moss"
          text @206.48,471,41.52,18 t="Paused"
+        button #bot-fold-b4 @8,464,32,32 lb="Conversations of Moss" tab
+         image @20,474,12,12 deco
         generic @227,464,26,32
          button #bot-more-b4 @227,467,26,26 lb="More actions: Moss" tab tip="More actions"
           image @233,473,14,14 deco
@@ -91,6 +98,8 @@ generic @0,0,900,720 hov
          generic @16,546,20,20
           text @20.04,548.5,11.93,15 t="W"
          text @44,547,204,18 t="Wren"
+        button #bot-fold-b5 @8,540,32,32 lb="Conversations of Wren" tab
+         image @20,550,12,12 deco
         generic @227,540,26,32
          button #bot-more-b5 @227,543,26,26 lb="More actions: Wren" tab tip="More actions"
           image @233,549,14,14 deco
@@ -100,6 +109,8 @@ generic @0,0,900,720 hov
          generic @16,578,20,20
           text @22.03,580.5,7.93,15 t="S"
          text @44,579,204,18 t="Sedge"
+        button #bot-fold-b6 @8,572,32,32 lb="Conversations of Sedge" tab
+         image @20,582,12,12 deco
         generic @227,572,26,32
          button #bot-more-b6 @227,575,26,26 lb="More actions: Sedge" tab tip="More actions"
           image @233,581,14,14 deco
@@ -110,10 +121,11 @@ generic @0,0,900,720 hov
      generic @16,688,20,16
       image @18,688,16,16 deco
      text @44,687,57.82,18 t="Settings"
-    button #resume-all @109.82,680,78.68,32 lb="Resume all" tab
-     text @117.82,688.5,62.68,15 t="Resume all"
-    button #pause-all @188.51,680,67.49,32 lb="Pause all" tab
-     text @196.51,688.5,51.49,15 t="Pause all"
+    generic @109.82,680,146.18,32
+     button #resume-all @109.82,680,78.68,32 lb="Resume all" tab
+      text @117.82,688.5,62.68,15 t="Resume all"
+     button #pause-all @188.51,680,67.49,32 lb="Pause all" tab
+      text @196.51,688.5,51.49,15 t="Pause all"
  generic #sheet @264,0,636,720
   generic #header @264,0,636,56
    generic @288,16,378.95,24

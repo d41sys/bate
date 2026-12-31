@@ -771,111 +771,93 @@ fn a_bot_opened_again_shows_its_conversation_before_the_service_answers() {
     settle(&mut w.rt, |a| a.state.idle());
 }
 
-/// Where the fill under the pointed row is drawn, by where the row itself is.
 fn over(w: &mut World, key: &str) {
     let at = by_key(&mut w.rt, key);
     w.rt.pointer_move(at.x + at.w / 2.0, at.y + at.h / 2.0);
 }
 
-#[test]
-fn the_sidebars_fill_waits_for_the_next_row_and_goes_when_the_pointer_does() {
-    let mut w = opened("b1");
-    over(&mut w, "bot-b2");
-    assert_eq!(w.rt.state().pointed.row(), Some("bot-b2"));
-    // Off the row, in the gap to the next one: it is there still, and soon is not.
-    let at = by_key(&mut w.rt, "bot-b2");
-    w.rt.pointer_move(at.x - 2.0, at.y + at.h / 2.0);
-    assert_eq!(w.rt.state().pointed.row(), Some("bot-b2"));
-    w.rt.advance(0.2);
-    assert_eq!(w.rt.state().pointed.row(), None);
-    over(&mut w, "bot-b3");
-    over(&mut w, "bot-b2");
-    w.rt.advance(0.2);
-    assert_eq!(w.rt.state().pointed.row(), Some("bot-b2"));
-    // Out of the sidebar altogether.
-    w.rt.pointer_move(700.0, 300.0);
-    assert_eq!(w.rt.state().pointed.row(), None);
+/// How far the fill of the row `key` is from the sidebar's own, none where nothing can be drawn.
+fn fill_of(w: &mut World, key: &str) -> Option<i32> {
+    let at = by_key(&mut w.rt, key);
+    let side = by_key(&mut w.rt, "sidebar");
+    // Before the row's first word, or its face, and beside every row.
+    let on = pixel(
+        &mut w.rt,
+        (at.x + 4.0) as usize,
+        (at.y + at.h / 2.0) as usize,
+    )?;
+    let off = pixel(
+        &mut w.rt,
+        (side.x + 3.0) as usize,
+        (at.y + at.h / 2.0) as usize,
+    )?;
+    Some((i32::from(on[0]) - i32::from(off[0])).abs())
 }
 
 #[test]
-fn the_fill_goes_between_the_chosen_row_and_another_without_a_break() {
+fn the_row_under_the_pointer_is_lit_in_the_frame_the_pointer_comes_and_no_other_is() {
     for scheme in [Scheme::Light, Scheme::Dark] {
         let mut w = opened("b1");
         w.rt.set_scheme(scheme);
         w.rt.pointer_move(700.0, 300.0);
         w.rt.advance(0.5);
-        let chosen = by_key(&mut w.rt, "talk-c-b1");
-        // Down the three rows, before their words.
-        let x = (chosen.x + 12.0) as usize;
-        let (from, to) = (chosen.y - 32.0, chosen.y + 64.0);
-        let rows = |w: &mut World| -> Option<Vec<i32>> {
-            let ground = i32::from(pixel(&mut w.rt, 3, chosen.y as usize)?[0]);
-            let image = w.rt.snapshot().expect("a picture");
-            let shade = |y: usize| i32::from(image.data[(y * image.width as usize + x) * 4]);
-            let rows = (from as usize..to as usize).step_by(4);
-            Some(rows.map(|y| (shade(y) - ground).abs()).collect())
-        };
-        let most = |rows: &[i32]| rows.iter().copied().max().unwrap_or(0);
-        let Some(rest) = rows(&mut w) else {
-            return;
-        };
-        let full = most(&rest);
-        over(&mut w, "talk-c-b1");
-        w.rt.advance(0.5);
-        let on = most(&rows(&mut w).expect("a picture"));
-        assert!((on - full).abs() <= 1, "one fill, not two: {on} {full}");
-        over(&mut w, "talk-c-b1-plums");
-        w.rt.advance(0.5);
-        let light = most(&rows(&mut w).expect("a picture"));
-        assert!(light > 4 && light + 3 < full, "{light} {full}");
-        for to in [
+        let rows = [
+            "today",
+            "bot-b1",
             "talk-c-b1",
             "talk-c-b1-plums",
-            "talk-c-b1-frost",
-            "talk-c-b1",
-        ] {
-            over(&mut w, to);
-            for _ in 0..10 {
-                let now = most(&rows(&mut w).expect("a picture"));
-                assert!(
-                    (light - 1..=full + 1).contains(&now),
-                    "{scheme:?} to {to}: {now}, not from {light} to {full}"
-                );
-                w.rt.advance(0.012);
+            "bot-b2",
+            "bot-b3",
+            "settings",
+        ];
+        let Some(chosen) = fill_of(&mut w, "talk-c-b1") else {
+            return;
+        };
+        assert!(chosen > 4, "{chosen}");
+        let lit = |w: &mut World, on: &str| {
+            for row in rows {
+                let fill = fill_of(w, row).expect("a picture");
+                assert_eq!(fill > 1, row == on, "{scheme:?}, on {on}: {row} {fill}");
             }
-            w.rt.advance(0.3);
+        };
+        lit(&mut w, "talk-c-b1");
+        for row in rows {
+            over(&mut w, row);
+            // With no time gone by, and as it is at rest.
+            lit(&mut w, row);
+            w.rt.advance(0.5);
+            lit(&mut w, row);
         }
+        w.rt.pointer_move(700.0, 300.0);
+        lit(&mut w, "talk-c-b1");
     }
 }
 
 #[test]
-fn the_fill_on_its_way_is_not_in_the_way_of_the_pointer() {
+fn the_pointer_on_a_bots_menu_or_arrow_is_on_its_row() {
     let mut w = opened("b1");
-    for (away, back) in [("talk-c-b1-plums", "talk-c-b1"), ("bot-b3", "bot-b2")] {
-        over(&mut w, back);
-        w.rt.advance(0.3);
-        over(&mut w, away);
-        w.rt.advance(0.02);
-        over(&mut w, back);
-        assert_eq!(w.rt.state().pointed.row(), Some(back));
+    for part in ["bot-b2", "bot-more-b2", "bot-fold-b2"] {
+        w.rt.pointer_move(700.0, 300.0);
+        over(&mut w, part);
+        assert_eq!(w.rt.state().pointed.as_deref(), Some("b2"), "{part}");
+        w.rt.advance(0.5);
+        if let Some(fill) = fill_of(&mut w, "bot-b2") {
+            assert!(fill > 1, "{part}: {fill}");
+        }
     }
+    w.rt.pointer_move(700.0, 300.0);
+    assert_eq!(w.rt.state().pointed, None);
 }
 
 #[test]
 fn the_chosen_row_has_the_fill_as_soon_as_settings_opens_and_closes() {
     let mut w = opened("b1");
-    let filled = |w: &mut World| keys_with(&mut w.rt, "pointed:");
-    let press_at = |w: &mut World, key: &str| {
-        over(w, key);
-        w.rt.advance(0.3);
-        press(w, key);
-        w.rt.advance(0.3);
-    };
-    assert_eq!(filled(&mut w), ["pointed:talk-c-b1"]);
-    press_at(&mut w, "settings");
-    assert_eq!(filled(&mut w), ["pointed:settings-nav-general"]);
-    press_at(&mut w, native::settings::BACK);
+    press(&mut w, "settings");
     w.rt.pointer_move(700.0, 300.0);
     w.rt.advance(0.3);
-    assert_eq!(filled(&mut w), ["pointed:talk-c-b1"]);
+    assert!(fill_of(&mut w, "settings-nav-general").is_none_or(|fill| fill > 4));
+    press(&mut w, native::settings::BACK);
+    w.rt.pointer_move(700.0, 300.0);
+    w.rt.advance(0.3);
+    assert!(fill_of(&mut w, "talk-c-b1").is_none_or(|fill| fill > 4));
 }

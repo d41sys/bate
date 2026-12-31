@@ -552,6 +552,8 @@ pub fn theme(scheme: Scheme) -> Theme {
     t.scrollbar.track = Color::TRANSPARENT;
     // A bar is there while a person scrolls, not each time the pointer comes over a list.
     t.scrollbar.on_scroll_only = true;
+    // The fill under the pointer is on the row at once: one that slides there is behind the hand.
+    t.motion.light_slides = false;
 
     let p = &mut t.prose;
     p.gap = SPACE_2;

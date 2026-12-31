@@ -179,6 +179,7 @@ pub(crate) fn popover(k: &Tokens, key: &str, label: &str, anchor: &str, side: Si
         .anchor(anchor)
         .placement(Placement::default().side(side).cross(Cross::End).gap(gap))
         .on_dismiss(|app: &mut App| app.close_popover())
+        .hover_group()
         .w(POPOVER_W)
         .gap(SPACE_2)
         .pad(SPACE_2)

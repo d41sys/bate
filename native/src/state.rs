@@ -288,7 +288,9 @@ pub struct State {
     /// Conversations that were open before, the last left first: one that is opened again shows
     /// at once what it showed, while the service says how it is now.
     kept: VecDeque<Kept>,
-    /// The conversations of the bots that were open, as they were last listed.
+    /// The bots whose conversations the sidebar lists, beside the open one's when it is among them.
+    pub unfolded: BTreeSet<String>,
+    /// The conversations of the bots that were open or are `unfolded`, as they were last listed.
     listed_of: HashMap<String, Vec<Conversation>>,
     bots_came: bool,
     projects_came: bool,
@@ -402,11 +404,12 @@ enum Asked {
 }
 
 /// The requests whose reply replaces what the last one gave.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum Slot {
     Bots,
     Projects,
-    Conversations,
+    /// Of one bot: the sidebar lists those of several.
+    Conversations(String),
     Open,
     Queue,
     ContextReport,
@@ -420,7 +423,7 @@ impl Asked {
         match self {
             Asked::Bots => Some(Slot::Bots),
             Asked::Projects => Some(Slot::Projects),
-            Asked::Conversations { .. } => Some(Slot::Conversations),
+            Asked::Conversations { bot } => Some(Slot::Conversations(bot.clone())),
             Asked::Open => Some(Slot::Open),
             Asked::Queue { .. } => Some(Slot::Queue),
             Asked::ContextReport { .. } => Some(Slot::ContextReport),
@@ -925,6 +928,7 @@ impl State {
             sending_revision: 0,
             files: Vec::new(),
             kept: VecDeque::new(),
+            unfolded: BTreeSet::new(),
             listed_of: HashMap::new(),
             transfers: VecDeque::new(),
             next_file: 0,
@@ -1032,7 +1036,9 @@ impl State {
             Some("bots_changed") => vec![self.ask_bots()],
             Some("projects_changed") => vec![self.ask_bots(), self.ask_projects()],
             Some("conversations_changed") => match bot {
-                Some(bot) if self.is_open(&bot) => vec![self.ask_conversations(&bot)],
+                Some(bot) if self.is_open(&bot) || self.unfolded.contains(&bot) => {
+                    vec![self.ask_conversations(&bot)]
+                }
                 _ => Vec::new(),
             },
             Some("history_changed") => {
@@ -1995,6 +2001,32 @@ impl State {
         Some(self.request(Asked::Attach { id }, "attach", fields))
     }
 
+    /// The conversations of `bot`, as they were last listed.
+    pub fn conversations_of(&self, bot: &str) -> &[Conversation] {
+        if self.is_open(bot) {
+            &self.conversations
+        } else {
+            self.listed_of.get(bot).map_or(&[], Vec::as_slice)
+        }
+    }
+
+    /// The sidebar lists the conversations of `bot`, or no longer does.
+    pub fn unfold(&mut self, bot: &str, on: bool) -> Vec<String> {
+        if !on {
+            self.unfolded.remove(bot);
+            return Vec::new();
+        }
+        // The open bot's are asked for as it opens, and are kept up to date.
+        let ask = self.unfolded.insert(bot.to_owned())
+            && !self.is_open(bot)
+            && self.connection == Connection::Connected;
+        if ask {
+            vec![self.ask_conversations(bot)]
+        } else {
+            Vec::new()
+        }
+    }
+
     fn is_open(&self, bot: &str) -> bool {
         self.open.as_ref().is_some_and(|open| open.bot == bot)
     }
@@ -2359,9 +2391,16 @@ impl State {
                 if let Some(listed) = self.read::<Listed>("list_bots", data) {
                     self.bots = listed.bots;
                 }
-                self.bots_came = true;
+                let first = !std::mem::replace(&mut self.bots_came, true);
                 self.listed = self.bots_came && self.projects_came;
-                Vec::new()
+                let known = |id: &String| self.bots.iter().any(|b| b.id == *id);
+                let unfolded: Vec<String> = (self.unfolded.iter())
+                    .filter(|id| first && known(id) && !self.is_open(id))
+                    .cloned()
+                    .collect();
+                (unfolded.iter())
+                    .map(|id| self.ask_conversations(id))
+                    .collect()
             }
             Asked::Projects => {
                 if let Some(listed) = self.read::<Listed>("list_projects", data) {
@@ -2372,10 +2411,15 @@ impl State {
                 Vec::new()
             }
             Asked::Conversations { bot } => {
-                if self.is_open(&bot)
+                let here = self.is_open(&bot);
+                if (here || self.unfolded.contains(&bot))
                     && let Some(listed) = self.read::<Listed>("list_conversations", data)
                 {
-                    self.conversations = listed.conversations;
+                    if here {
+                        self.conversations = listed.conversations;
+                    } else {
+                        self.listed_of.insert(bot, listed.conversations);
+                    }
                 }
                 Vec::new()
             }
@@ -3265,6 +3309,45 @@ mod tests {
         assert_eq!(commands(&asked), ["list_attention"]);
         let asked = state.line(r#"{"type":"conversations_changed","bot":"b1"}"#);
         assert_eq!(commands(&asked), ["list_conversations", "list_attention"]);
+    }
+
+    #[test]
+    fn the_lists_of_all_unfolded_bots_and_the_open_one_come_when_asked_for_at_once() {
+        let mut state = State::new();
+        state.unfolded = ["b1", "b2", "b3"].map(str::to_owned).into();
+        // The open bot was asked for before the service was there.
+        state.open("b1", None);
+        let hello = state.line(r#"{"type":"hello","app":"appd","protocols":[1],"pid":7}"#);
+        let mut asked = state.line(&ok(&request(&hello[0]), json!({"protocol": 1})));
+        let bots = ["b1", "b2", "b3"]
+            .map(|id| json!({"id": id, "name": id, "provider": "p", "model": "m"}));
+        let bots = ok(&find(&asked, "list_bots"), json!({"bots": bots}));
+        asked.extend(state.line(&bots));
+        let lists: Vec<Value> = (asked.iter().map(|line| request(line)))
+            .filter(|r| r["type"] == "list_conversations")
+            .collect();
+        assert_eq!(lists.len(), 3);
+        let titled = |bot: &str, title: &str| {
+            json!({"conversations": [{"id": format!("c-{bot}"), "bot": bot, "createdAt": 1,
+                "touchedAt": 1, "title": title, "name": "", "pinned": false, "archived": false,
+                "busy": false}]})
+        };
+        let title = |state: &State, bot: &str| state.conversations_of(bot)[0].title.clone();
+        // One bot's list is asked for again before any of them has come.
+        let again = state.line(r#"{"type":"conversations_changed","bot":"b2"}"#);
+        let again = find(&again, "list_conversations");
+        for list in &lists {
+            let bot = list["bot"].as_str().unwrap();
+            state.line(&ok(list, titled(bot, "first")));
+        }
+        assert_eq!(title(&state, "b1"), "first");
+        assert_eq!(title(&state, "b3"), "first");
+        assert!(
+            state.conversations_of("b2").is_empty(),
+            "a newer one is due"
+        );
+        state.line(&ok(&again, titled("b2", "second")));
+        assert_eq!(title(&state, "b2"), "second");
     }
 
     #[test]

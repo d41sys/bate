@@ -10,7 +10,6 @@ generic @0,0,1000,700
     generic @8,100,248,32
      heading @16,107,48.25,18 t="Settings"
     button #settings-nav-general @8,132,248,32 lb="General" ck tab
-     generic #pointed:settings-nav-general @8,132,248,32
      generic @16,140,20,16
       image @18,140,16,16 deco
      text @44,139,204,18 t="General"

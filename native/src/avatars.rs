@@ -54,6 +54,17 @@ pub struct Alive {
     pub state: MascotState,
     /// The person asked for less motion.
     pub reduced: bool,
+    /// It looks at the pointer, wherever in the window that is.
+    pub follows: bool,
+}
+
+impl Alive {
+    /// At rest, but for its eyes.
+    pub const LOOKING: Alive = Alive {
+        state: MascotState::Idle,
+        reduced: false,
+        follows: true,
+    };
 }
 
 /// The mascot `name` in a box of `side` px, in `tint`; none when `name` is not a mascot.
@@ -76,7 +87,7 @@ pub fn mascot<S: 'static>(
     let drawn = match look {
         MascotLook::Stipple(shape) if side < GRAINS_FROM => {
             let tint = if error { k.danger } else { tint };
-            silhouette(shape, side, tint, face, error)
+            silhouette(shape, side, tint, face, alive)
         }
         _ => {
             let mut theme = theme(k.scheme);
@@ -97,6 +108,7 @@ pub fn mascot<S: 'static>(
                 .look(look)
                 .size(side)
                 .state(alive.state)
+                .follows_pointer(alive.follows)
                 .build(&cx);
             el().size(side, side)
                 .child(built.translate(0.0, lift * side))
@@ -108,7 +120,14 @@ pub fn mascot<S: 'static>(
 
 /// A stippled mascot drawn small: its shape filled, with two eyes. The coordinates are the kit's
 /// (`stipple.wgsl`): a box 1 across with its middle at 0.
-fn silhouette<S>(shape: StippleShape, side: f32, tint: Color, face: Color, error: bool) -> El<S> {
+fn silhouette<S: 'static>(
+    shape: StippleShape,
+    side: f32,
+    tint: Color,
+    face: Color,
+    alive: Alive,
+) -> El<S> {
+    let error = alive.state == MascotState::Error;
     let at = |x: f32, y: f32| Point::new((x + 0.5) * side, (y + 0.5) * side);
     let oval = |x: f32, y: f32, rx: f32, ry: f32| {
         let c = at(x, y);
@@ -196,7 +215,7 @@ fn silhouette<S>(shape: StippleShape, side: f32, tint: Color, face: Color, error
         .size(side, side)
         .children(parts.into_iter().map(|p| layer(path(p).path_fill(tint))));
     for x in [-eye_x, eye_x] {
-        figure = figure.child(layer(if error {
+        let eye = layer(if error {
             let d = 0.065;
             let mut cross = Path::new();
             cross
@@ -209,7 +228,13 @@ fn silhouette<S>(shape: StippleShape, side: f32, tint: Color, face: Color, error
                 .stroke_cap(Cap::Round)
         } else {
             path(oval(x, eye_y, 0.065, 0.085)).path_fill(face)
-        }));
+        });
+        figure = figure.child(if alive.follows {
+            eye.toward_pointer(0.1 * side, 0.08 * side)
+                .animate(controls::unfold())
+        } else {
+            eye
+        });
     }
     figure
 }

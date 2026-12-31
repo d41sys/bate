@@ -1288,7 +1288,7 @@ fn the_sidebar_with_a_row_menu_looks_as_its_goldens() {
 }
 
 #[test]
-fn the_fill_under_the_pointed_row_goes_from_row_to_row_as_in_its_goldens() {
+fn the_fill_under_the_pointed_row_looks_as_its_goldens() {
     run_script("nav/fill", &["--snapshots", "tests/snapshots"]);
 }
 
