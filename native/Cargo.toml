@@ -14,12 +14,12 @@ proto = { path = "../proto" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 libc = "0.2"
-weft = { git = "https://github.com/d41sys/weft", rev = "72dc45d885691cb002f2010341d2f0443b9bd7fb", optional = true }
-weft-gfx = { git = "https://github.com/d41sys/weft", rev = "72dc45d885691cb002f2010341d2f0443b9bd7fb", optional = true }
-weft-kit = { git = "https://github.com/d41sys/weft", rev = "72dc45d885691cb002f2010341d2f0443b9bd7fb", optional = true }
-weft-md = { git = "https://github.com/d41sys/weft", rev = "72dc45d885691cb002f2010341d2f0443b9bd7fb", optional = true }
-weft-platform = { git = "https://github.com/d41sys/weft", rev = "72dc45d885691cb002f2010341d2f0443b9bd7fb", optional = true }
-weft-text = { git = "https://github.com/d41sys/weft", rev = "72dc45d885691cb002f2010341d2f0443b9bd7fb", optional = true }
+weft = { git = "https://github.com/d41sys/weft", rev = "89b7a6d1aa888ee64ca77fdc939269d28c3483c2", optional = true }
+weft-gfx = { git = "https://github.com/d41sys/weft", rev = "89b7a6d1aa888ee64ca77fdc939269d28c3483c2", optional = true }
+weft-kit = { git = "https://github.com/d41sys/weft", rev = "89b7a6d1aa888ee64ca77fdc939269d28c3483c2", optional = true }
+weft-md = { git = "https://github.com/d41sys/weft", rev = "89b7a6d1aa888ee64ca77fdc939269d28c3483c2", optional = true }
+weft-platform = { git = "https://github.com/d41sys/weft", rev = "89b7a6d1aa888ee64ca77fdc939269d28c3483c2", optional = true }
+weft-text = { git = "https://github.com/d41sys/weft", rev = "89b7a6d1aa888ee64ca77fdc939269d28c3483c2", optional = true }
 
 # What the window asks of macOS itself: a notification for a bot that needs the person, and the
 # system's Dictation. The Dock's badge, the menus and the window's panel options are weft's.
