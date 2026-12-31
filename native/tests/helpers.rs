@@ -52,6 +52,12 @@ fn say(w: &mut World, entry: Value) {
     w.service.say("b1", entry);
 }
 
+/// Waits until the service has answered everything the window asked.
+fn idle(w: &mut World) {
+    settle(&mut w.rt, |a| a.state.idle());
+    rest(&mut w.rt);
+}
+
 fn helpers_at_work(w: &mut World, count: usize) {
     settle(&mut w.rt, move |a| {
         a.state.idle() && a.at_work().is_some_and(|i| i.agents.len() == count)
@@ -191,12 +197,14 @@ fn a_helper_that_could_not_be_stopped_says_why_and_can_be_stopped_again() {
     w.service
         .refuse("stop_agent", "engine_error", "the engine did not answer");
     press(&mut w, "strip-helper-stop-agent0");
+    idle(&mut w);
     assert!(
         shows(&mut w.rt, "Not stopped: the engine did not answer"),
         "{:?}",
         texts(&mut w.rt)
     );
     press(&mut w, "strip-helper-stop-agent0");
+    idle(&mut w);
     assert_eq!(requests_of(&w.service, "stop_agent").len(), 2);
 
     // Another helper by the same name was never asked to stop.
@@ -377,6 +385,7 @@ fn pictures() {
                 w.service
                     .refuse("stop_agent", "engine_error", "the engine did not answer");
                 press(&mut w, "strip-helper-stop-agent1");
+                idle(&mut w);
                 picture(&mut w, &name("nested-and-refused"));
                 say(
                     &mut w,
