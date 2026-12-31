@@ -18,7 +18,6 @@ generic @0,0,1000,700
       image @18,172,16,16 deco
      text @44,171,204,18 t="Models"
     button #settings-nav-notifications @8,196,248,32 lb="Notifications" ck tab
-     generic #pointed:settings-nav-notifications @8,196,248,32
      generic @16,204,20,16
       image @18,204,16,16 deco
      text @44,203,204,18 t="Notifications"

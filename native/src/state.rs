@@ -288,7 +288,9 @@ pub struct State {
     /// Conversations that were open before, the last left first: one that is opened again shows
     /// at once what it showed, while the service says how it is now.
     kept: VecDeque<Kept>,
-    /// The conversations of the bots that were open, as they were last listed.
+    /// The bots whose conversations the sidebar lists, beside the open one's when it is among them.
+    pub unfolded: BTreeSet<String>,
+    /// The conversations of the bots that were open or are `unfolded`, as they were last listed.
     listed_of: HashMap<String, Vec<Conversation>>,
     bots_came: bool,
     projects_came: bool,
@@ -925,6 +927,7 @@ impl State {
             sending_revision: 0,
             files: Vec::new(),
             kept: VecDeque::new(),
+            unfolded: BTreeSet::new(),
             listed_of: HashMap::new(),
             transfers: VecDeque::new(),
             next_file: 0,
@@ -1032,7 +1035,9 @@ impl State {
             Some("bots_changed") => vec![self.ask_bots()],
             Some("projects_changed") => vec![self.ask_bots(), self.ask_projects()],
             Some("conversations_changed") => match bot {
-                Some(bot) if self.is_open(&bot) => vec![self.ask_conversations(&bot)],
+                Some(bot) if self.is_open(&bot) || self.unfolded.contains(&bot) => {
+                    vec![self.ask_conversations(&bot)]
+                }
                 _ => Vec::new(),
             },
             Some("history_changed") => {
@@ -1995,6 +2000,32 @@ impl State {
         Some(self.request(Asked::Attach { id }, "attach", fields))
     }
 
+    /// The conversations of `bot`, as they were last listed.
+    pub fn conversations_of(&self, bot: &str) -> &[Conversation] {
+        if self.is_open(bot) {
+            &self.conversations
+        } else {
+            self.listed_of.get(bot).map_or(&[], Vec::as_slice)
+        }
+    }
+
+    /// The sidebar lists the conversations of `bot`, or no longer does.
+    pub fn unfold(&mut self, bot: &str, on: bool) -> Vec<String> {
+        if !on {
+            self.unfolded.remove(bot);
+            return Vec::new();
+        }
+        // The open bot's are asked for as it opens, and are kept up to date.
+        let ask = self.unfolded.insert(bot.to_owned())
+            && !self.is_open(bot)
+            && self.connection == Connection::Connected;
+        if ask {
+            vec![self.ask_conversations(bot)]
+        } else {
+            Vec::new()
+        }
+    }
+
     fn is_open(&self, bot: &str) -> bool {
         self.open.as_ref().is_some_and(|open| open.bot == bot)
     }
@@ -2359,9 +2390,16 @@ impl State {
                 if let Some(listed) = self.read::<Listed>("list_bots", data) {
                     self.bots = listed.bots;
                 }
-                self.bots_came = true;
+                let first = !std::mem::replace(&mut self.bots_came, true);
                 self.listed = self.bots_came && self.projects_came;
-                Vec::new()
+                let known = |id: &String| self.bots.iter().any(|b| b.id == *id);
+                let unfolded: Vec<String> = (self.unfolded.iter())
+                    .filter(|id| first && known(id) && !self.is_open(id))
+                    .cloned()
+                    .collect();
+                (unfolded.iter())
+                    .map(|id| self.ask_conversations(id))
+                    .collect()
             }
             Asked::Projects => {
                 if let Some(listed) = self.read::<Listed>("list_projects", data) {
@@ -2372,10 +2410,15 @@ impl State {
                 Vec::new()
             }
             Asked::Conversations { bot } => {
-                if self.is_open(&bot)
+                let here = self.is_open(&bot);
+                if (here || self.unfolded.contains(&bot))
                     && let Some(listed) = self.read::<Listed>("list_conversations", data)
                 {
-                    self.conversations = listed.conversations;
+                    if here {
+                        self.conversations = listed.conversations;
+                    } else {
+                        self.listed_of.insert(bot, listed.conversations);
+                    }
                 }
                 Vec::new()
             }

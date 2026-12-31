@@ -2557,7 +2557,7 @@ fn more_conversations_than_are_listed_have_a_row_that_opens_them_all() {
     let count = keys_with(&mut w.rt, "talk-c-").len();
     assert_eq!(count, 8);
     assert!(shows(&mut w.rt, "All 13 conversations…"));
-    press(&mut w, "talks-all");
+    press(&mut w, "talks-all-b1");
     rest(&mut w.rt);
     assert_eq!(
         w.rt.state().popover,
@@ -2873,23 +2873,65 @@ fn a_field_and_the_button_beside_it_are_one_height() {
 }
 
 #[test]
-fn a_row_that_glides_under_the_resting_pointer_is_not_pointed_at() {
+fn a_bot_that_is_opened_leaves_the_lists_of_the_others_and_every_row_above_it_where_they_are() {
     let mut w = opened("b1");
     rest(&mut w.rt);
-    let quill = by_key(&mut w.rt, "bot-b2");
-    let at = (quill.x + 60.0, quill.y + quill.h / 2.0);
-    w.rt.pointer_move(at.0, at.1);
-    assert_eq!(w.rt.state().pointed.row(), Some("bot-b2"));
-    w.rt.press_at(at.0, at.1);
-    settle(&mut w.rt, |a| a.state.loaded);
+    let first = keys_with(&mut w.rt, "talk-c-b1");
+    assert!(!first.is_empty());
+    let was = by_key(&mut w.rt, "bot-b2");
+    press(&mut w, "bot-b2");
+    settle(&mut w.rt, |a| a.state.loaded && a.state.idle());
     rest(&mut w.rt);
-    // The conversations of the bot before have folded away, so another row is there now.
-    let under = by_key(&mut w.rt, "bot-b2");
-    assert!(under.y + under.h < at.1, "{under:?}");
-    assert_eq!(w.rt.state().pointed.row(), None);
-    w.rt.pointer_move(at.0 + 1.0, at.1);
-    w.rt.pointer_move(at.0 + 2.0, at.1);
-    assert!(w.rt.state().pointed.row().is_some());
+    assert_eq!(keys_with(&mut w.rt, "talk-c-b1"), first);
+    assert!(!keys_with(&mut w.rt, "talk-c-b2").is_empty());
+    assert_eq!(
+        by_key(&mut w.rt, "bot-b2").y,
+        was.y,
+        "it is under the pointer still"
+    );
+    // A conversation of the bot that is not open opens with one press.
+    press(&mut w, "talk-c-b1-plums");
+    settle(&mut w.rt, |a| a.state.loaded && a.state.idle());
+    let open =
+        w.rt.state()
+            .state
+            .open
+            .clone()
+            .expect("an open conversation");
+    assert_eq!(open.bot, "b1");
+    assert_eq!(open.conversation.as_deref(), Some("c-b1-plums"));
+}
+
+#[test]
+fn a_bots_list_folds_and_unfolds_by_its_arrow_and_by_the_keys_and_opens_nothing() {
+    let mut w = opened("b1");
+    rest(&mut w.rt);
+    let listed = |w: &mut World, bot: &str| {
+        rest(&mut w.rt);
+        !keys_with(&mut w.rt, &format!("talk-c-{bot}")).is_empty()
+    };
+    press(&mut w, "bot-fold-b1");
+    assert!(!listed(&mut w, "b1"));
+    press(&mut w, "bot-fold-b2");
+    settle(&mut w.rt, |a| a.state.idle());
+    assert!(listed(&mut w, "b2"));
+    let open = |w: &World| w.rt.state().state.open.as_ref().map(|o| o.bot.clone());
+    assert_eq!(open(&w).as_deref(), Some("b1"));
+    assert!(w.rt.focus("bot-b2"));
+    w.rt.key_down(&KeyEvent::new("ArrowLeft"));
+    assert!(!listed(&mut w, "b2"));
+    w.rt.key_down(&KeyEvent::new("ArrowRight"));
+    assert!(listed(&mut w, "b2"));
+    // What a conversation of a bot that is only listed is called now is in its list.
+    w.service.change(|data| {
+        data.talks.insert("b2".into(), vec![json!({"id": "c-b2", "bot": "b2", "createdAt": 1, "touchedAt": 2, "title": "Pears", "name": "", "pinned": false, "archived": false, "busy": false})]);
+    });
+    w.service
+        .send(json!({"type": "conversations_changed", "bot": "b2"}));
+    settle(&mut w.rt, |a| {
+        (a.state.conversations_of("b2").iter()).any(|c| c.title == "Pears")
+    });
+    assert!(shows(&mut w.rt, "Pears"));
 }
 
 #[test]
@@ -2910,7 +2952,7 @@ fn nothing_in_a_bots_row_moves_when_it_is_pointed_at() {
         let more = by_key(&mut w.rt, &key.replace("bot-", "bot-more-"));
         w.rt.pointer_move(more.x + more.w / 2.0, more.y + more.h / 2.0);
         w.rt.advance(0.3);
-        assert_eq!(w.rt.state().pointed.row(), Some(key));
+        assert_eq!(w.rt.state().pointed.as_deref(), key.strip_prefix("bot-"));
     }
 }
 

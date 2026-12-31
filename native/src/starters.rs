@@ -58,8 +58,9 @@ pub fn fresh(app: &App) -> bool {
 /// hour, at the foot of the room above the box, so that the group of this, the box and the
 /// starters is in the middle of the page.
 pub fn greeting(app: &App, k: &Tokens, bot: &Bot) -> V {
-    // A mascot is shown large. It holds still: a window that is only open draws nothing.
-    let face = view::mascot_tile(bot, MASCOT_GREETING, k, Alive::default())
+    // A mascot is shown large. It moves only after the pointer: a window that is only open draws
+    // nothing.
+    let face = view::mascot_tile(bot, MASCOT_GREETING, k, Alive::LOOKING)
         .unwrap_or_else(|| view::avatar_sized(bot, SIZE_GREETING, SIZE_GREETING / 2.0, k));
     // `.items` reaches past the column by `--space-5` at its start edge only, so the line is that
     // much off the middle of the box.
