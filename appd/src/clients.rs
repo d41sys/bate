@@ -3,6 +3,7 @@
 
 use std::io::{self, BufReader, Write};
 use std::net::Shutdown;
+use std::os::fd::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -142,6 +143,15 @@ fn read_loop(stream: UnixStream, id: u64, tx: Sender<Msg>) {
             // Over the cap (the rest of the line is unread) or a broken socket.
             Err(e) => {
                 log!("client {id}: closing: {e}");
+                if matches!(e.raw_os_error(), Some(libc::EBADF | libc::ENOTSOCK)) {
+                    // The socket is still ours, so something closed a descriptor that was not its
+                    // own (#769). What has the number now is the trace it left.
+                    let fd = reader.get_ref().as_raw_fd();
+                    log!("client {id}: descriptor {fd} is now {}", sys::held_by(fd));
+                    // Not closed again: that would take it from its new owner. The writer's end
+                    // of the connection, closed when the core lets the client go, ends it.
+                    std::mem::forget(reader);
+                }
                 break;
             }
         };
