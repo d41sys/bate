@@ -327,6 +327,7 @@ export const answers = (now) => {
       channels: [
         { kind: "telegram", hasToken: true, pairing: false, chats: [{ chat: "1001", name: "Sam's phone" }], error: null },
         { kind: "discord", hasToken: false, pairing: false, chats: [], error: null },
+        { kind: "slack", hasToken: false, pairing: false, chats: [], error: null },
       ],
     },
     set_channel: {},

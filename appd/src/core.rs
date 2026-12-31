@@ -2091,7 +2091,7 @@ struct Call {
     reply: String,
 }
 
-/// A bot's channel: `telegram` or `discord`.
+/// A bot's channel: one of `channels::KINDS`.
 type Channel = (String, &'static str);
 
 /// An inbound message delivered from a channel reader to `Core::on_chat`.
@@ -2266,8 +2266,9 @@ pub struct Core {
     lan: Arc<crate::lan::Lan>,
     /// The reader of each channel that has a token.
     channels: HashMap<Channel, Arc<AtomicBool>>,
-    /// Why a channel does not work, as its reader last said.
-    channel_errors: HashMap<Channel, String>,
+    /// How each connected or failed channel is: as whom it works, or why it does not. One being
+    /// connected is not in it.
+    channel_states: HashMap<Channel, Result<Option<String>, String>>,
     /// The code that lets one more chat in, while it is good.
     chat_codes: HashMap<Channel, channels::Code>,
     /// Sign-ins the browser has not come back from, by the `state` given to it.
@@ -2459,7 +2460,7 @@ impl Core {
             browser_proxies: HashMap::new(),
             lan,
             channels: HashMap::new(),
-            channel_errors: HashMap::new(),
+            channel_states: HashMap::new(),
             chat_codes: HashMap::new(),
             sign_ins: HashMap::new(),
             chatgpt_waiting: None,
@@ -3515,11 +3516,8 @@ impl Core {
                     return;
                 }
                 match note {
-                    Note::State(error) => {
-                        match error {
-                            Some(e) => self.channel_errors.insert(key.clone(), e),
-                            None => self.channel_errors.remove(&key),
-                        };
+                    Note::State(state) => {
+                        self.channel_states.insert(key.clone(), state);
                         self.broadcast(&json!({"type": "channels_changed", "bot": key.0}));
                     }
                     Note::Stopped => {
@@ -7741,14 +7739,21 @@ impl Core {
                         .collect();
                     let key = (bot.clone(), kind);
                     let pairing = self.chat_codes.get(&key);
+                    let state = self.channel_states.get(&key);
                     let mut entry = json!({
                         "kind": kind,
                         "hasToken": token.is_some(),
                         // Whether the code last given still lets a chat in.
                         "pairing": pairing.is_some_and(|code| Instant::now() < code.until),
                         "chats": chats,
-                        "error": self.channel_errors.get(&key),
+                        "error": state.and_then(|s| s.as_ref().err()),
                     });
+                    if let Some(Ok(account)) = state {
+                        entry["connected"] = json!(true);
+                        if let Some(account) = account {
+                            entry["account"] = json!(account);
+                        }
+                    }
                     if allow_groups {
                         entry["allowGroups"] = json!(true);
                     }
@@ -7764,7 +7769,13 @@ impl Core {
                     Some(Value::Bool(v)) => Some(*v),
                     Some(_) => return Err(bad("`allowGroups` must be true or false")),
                 };
+                let app_token = match f.get("appToken") {
+                    None => None,
+                    Some(Value::String(v)) => Some(v.trim()),
+                    Some(_) => return Err(bad("`appToken` must be a string")),
+                };
                 if f.get("token").is_none()
+                    && app_token.is_none()
                     && let Some(flag) = allow_groups
                 {
                     let Some(existing_token) = self.store.channel(bot, kind).map_err(internal)?
@@ -7774,23 +7785,63 @@ impl Core {
                     self.store
                         .set_channel_allow_groups(bot, kind, flag)
                         .map_err(internal)?;
-                    self.stop_channel(&key);
-                    let reader = channels::start(bot, kind, &existing_token, flag, self.tx.clone());
-                    self.channels.insert(key.clone(), reader);
-                } else {
-                    let token = str_field(f, "token")?.trim();
-                    // It becomes part of an address.
-                    let odd = |c: char| c.is_whitespace() || c.is_control() || "/?#%".contains(c);
-                    if token.contains(odd) {
-                        return Err(bad("`token` is not a bot token"));
+                    // Slack sends the same events either way, so its socket is left as it is: a
+                    // new one would lose what is said while both are open.
+                    if kind != "slack" {
+                        self.stop_channel(&key);
+                        let reader =
+                            channels::start(bot, kind, &existing_token, flag, self.tx.clone());
+                        self.channels.insert(key.clone(), reader);
                     }
+                } else {
+                    // It becomes part of an address, or of a header.
+                    let odd = |c: char| c.is_whitespace() || c.is_control() || "/?#%".contains(c);
+                    // Slack has two, and either may be changed alone once both are there.
+                    let token = if kind == "slack" && f["token"] != "" {
+                        let kept = self.store.channel(bot, kind).map_err(internal)?;
+                        let (old_bot, old_app) =
+                            kept.as_deref().map_or(("", ""), channels::slack_tokens);
+                        let new_bot = match f.get("token") {
+                            None => "",
+                            Some(_) => str_field(f, "token")?.trim(),
+                        };
+                        let new_app = app_token.unwrap_or("");
+                        if (!new_bot.is_empty() && !new_bot.starts_with("xoxb-"))
+                            || new_bot.contains(odd)
+                        {
+                            return Err(bad("`token` is not a Slack bot token (`xoxb-…`)"));
+                        }
+                        if (!new_app.is_empty() && !new_app.starts_with("xapp-"))
+                            || new_app.contains(odd)
+                        {
+                            return Err(bad(
+                                "`appToken` is not a Slack app-level token (`xapp-…`)",
+                            ));
+                        }
+                        let bot_token = if new_bot.is_empty() { old_bot } else { new_bot };
+                        let app = if new_app.is_empty() { old_app } else { new_app };
+                        if bot_token.is_empty() || app.is_empty() {
+                            return Err(bad(
+                                "Slack needs both `token` (`xoxb-…`) and `appToken` (`xapp-…`)",
+                            ));
+                        }
+                        format!("{bot_token} {app}")
+                    } else {
+                        let token = str_field(f, "token")?.trim();
+                        if token.contains(odd) {
+                            return Err(bad("`token` is not a bot token"));
+                        }
+                        token.to_owned()
+                    };
+                    let token = token.as_str();
                     let all = self.store.channels().map_err(internal)?;
                     // Two readers of one token would take each other's messages.
-                    if !token.is_empty()
-                        && all
-                            .iter()
-                            .any(|(b, k, t)| b != bot && k == kind && t == token)
-                    {
+                    if all.iter().any(|(b, k, t)| {
+                        b != bot
+                            && k == kind
+                            && t.split_whitespace()
+                                .any(|old| token.split_whitespace().any(|new| new == old))
+                    }) {
                         return Err(("token_in_use", "another bot uses that token".into()));
                     }
                     // Stored first: should that fail, the reader there is goes on.
@@ -12607,7 +12658,7 @@ impl Core {
         if let Some(reader) = self.channels.remove(key) {
             reader.store(true, Ordering::SeqCst);
         }
-        self.channel_errors.remove(key);
+        self.channel_states.remove(key);
         self.chat_codes.remove(key);
     }
 
@@ -12769,6 +12820,7 @@ impl Core {
         let kind = match routine.deliver_channel.as_deref()? {
             "telegram" => "telegram",
             "discord" => "discord",
+            "slack" => "slack",
             "imessage" => "imessage",
             _ => return None,
         };
@@ -24770,7 +24822,7 @@ pub fn clean_routine(r: &mut Routine) -> Result<(), String> {
         (None, None) => {}
         (Some(ch), Some(_)) if channels::KINDS.contains(&ch.as_str()) => {}
         (Some(_), Some(_)) => {
-            return Err("`deliverChannel` must be `telegram` or `discord`".into());
+            return Err("`deliverChannel` must be `telegram`, `discord` or `slack`".into());
         }
         _ => {
             return Err("`deliverChannel` and `deliverChat` must both be set".into());

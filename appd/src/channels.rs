@@ -1,6 +1,6 @@
-//! Chat channels: a bot is messaged from Telegram or Discord. The service connects out from
-//! this Mac (Telegram is asked what is new; Discord's gateway is held open), so nothing in
-//! between relays the messages. All of it talks to the network, so none of it runs on the
+//! Chat channels: a bot is messaged from Telegram, Discord or Slack. The service connects out from
+//! this Mac (Telegram is asked what is new; Discord's gateway and Slack's socket are held open),
+//! so nothing in between relays the messages. All of it talks to the network, so none of it runs on the
 //! service's one thread.
 
 use crate::browser;
@@ -25,10 +25,17 @@ use std::time::{Duration, Instant};
 use tungstenite::Message;
 use tungstenite::stream::MaybeTlsStream;
 
-pub const KINDS: [&str; 3] = ["telegram", "discord", "imessage"];
+pub const KINDS: [&str; 4] = ["telegram", "discord", "slack", "imessage"];
 
 const TELEGRAM: (&str, &str) = ("BATE_TELEGRAM_API", "https://api.telegram.org");
 const DISCORD: (&str, &str) = ("BATE_DISCORD_API", "https://discord.com/api/v10");
+const SLACK: (&str, &str) = ("BATE_SLACK_API", "https://slack.com/api");
+/// Where Slack keeps the files of messages, and where the press of a button is answered.
+const SLACK_FILES: &str = "https://files.slack.com/";
+const SLACK_HOOKS: &str = "https://hooks.slack.com/";
+/// How often the socket is pinged, and how long it may say nothing at all.
+const SLACK_PING: Duration = Duration::from_secs(30);
+const SLACK_SILENT: Duration = Duration::from_secs(90);
 /// Discord turns away clients that do not say what they are in this form.
 const DISCORD_AGENT: &str = "DiscordBot (https://github.com/d41sys/bate, 0.1)";
 /// Direct messages, and nothing else (default when `allow_groups` is `false`).
@@ -771,6 +778,7 @@ impl Code {
 pub enum AttachmentSource {
     TelegramFile(String),
     DiscordUrl(String),
+    SlackUrl(String),
 }
 
 /// Metadata for an attachment received in a chat message.
@@ -813,8 +821,8 @@ pub enum Note {
         callback_token: String,
         data: String,
     },
-    /// The channel works (`None`), or why it does not.
-    State(Option<String>),
+    /// The channel works, as whom when the app says, or why it does not.
+    State(Result<Option<String>, String>),
     /// The reader exited permanently (for example on a fatal gateway close) and will not reconnect.
     Stopped,
 }
@@ -827,8 +835,10 @@ struct Reader {
     allow_groups: bool,
     tx: Sender<Msg>,
     stop: Arc<AtomicBool>,
+    /// Who the app says the token is, once asked.
+    account: Option<String>,
     /// The state last told to the service.
-    told: Option<Option<String>>,
+    told: Option<Result<Option<String>, String>>,
     failures: u32,
 }
 
@@ -853,12 +863,16 @@ impl Reader {
         } else {
             0
         };
-        if self.told.as_ref() != Some(&error) {
-            if let Some(e) = &error {
+        let now = match error {
+            Some(e) => Err(e),
+            None => Ok(self.account.clone()),
+        };
+        if self.told.as_ref() != Some(&now) {
+            if let Err(e) = &now {
                 log!("bot {}: {}: {e}", self.bot, self.kind);
             }
-            self.note(Note::State(error.clone()));
-            self.told = Some(error);
+            self.note(Note::State(now.clone()));
+            self.told = Some(now);
         }
     }
 
@@ -896,11 +910,13 @@ pub fn start(
         allow_groups,
         tx,
         stop: stop.clone(),
+        account: None,
         told: None,
         failures: 0,
     };
     thread::spawn(move || match kind {
         "telegram" => telegram(reader),
+        "slack" => slack(reader),
         "imessage" => imessage(reader),
         _ => discord(reader),
     });
@@ -940,7 +956,7 @@ fn answer_classed(
     let response =
         result.map_err(|e| DeliveryError::transient(clean(format!("no connection: {e}"))))?;
     let status = response.status();
-    let header_retry = response
+    let header_retry: Option<f64> = response
         .headers()
         .get("retry-after")
         .and_then(|v| v.to_str().ok())
@@ -957,9 +973,22 @@ fn answer_classed(
     if status.is_success() && !json.is_null() && json["ok"] != false {
         return Ok(json);
     }
-    // Telegram says why in `description`, Discord in `message`.
-    let why = json["description"].as_str().or(json["message"].as_str());
+    // Telegram says why in `description`, Discord in `message`, Slack in `error`.
+    let why = json["description"]
+        .as_str()
+        .or(json["message"].as_str())
+        .or(json["error"].as_str());
     let class = match status.as_u16() {
+        // Slack refuses with a 200 and a word for why.
+        _ if status.is_success() && json["error"].is_string() => match json["error"].as_str() {
+            Some("ratelimited") => FailClass::RateLimited(
+                (header_retry.unwrap_or(1.0) * 1000.0).min(OUTBOX_CAP_MS as f64) as u64,
+            ),
+            Some("internal_error" | "fatal_error" | "service_unavailable" | "request_timeout") => {
+                FailClass::Transient
+            }
+            _ => FailClass::Permanent,
+        },
         429 => {
             // Seconds: the header, Telegram's `parameters.retry_after`, Discord's `retry_after`.
             let secs = header_retry
@@ -1101,6 +1130,17 @@ fn telegram(mut r: Reader) {
     let mut bot_id: Option<i64> = None;
     let mut bot_username: Option<String> = None;
     while !r.stopped() {
+        // Asked first: it answers at once, while the first look for news waits `POLL_S`.
+        if !me_fetched {
+            let me_url = format!("{api}/bot{}/getMe", r.token);
+            if let Ok(me) = answer(agent.get(&me_url).call(), &r.token) {
+                me_fetched = true;
+                bot_id = me["result"]["id"].as_i64();
+                bot_username = me["result"]["username"].as_str().map(str::to_owned);
+                r.account = bot_username.as_ref().map(|u| format!("@{u}"));
+                r.state(None);
+            }
+        }
         let url = format!(
             "{api}/bot{}/getUpdates?timeout={POLL_S}&limit={UPDATES}&offset={offset}&allowed_updates=%5B%22message%22%2C%22callback_query%22%5D",
             r.token
@@ -1114,14 +1154,6 @@ fn telegram(mut r: Reader) {
             }
         };
         r.state(None);
-        if !me_fetched {
-            me_fetched = true;
-            let me_url = format!("{api}/bot{}/getMe", r.token);
-            if let Ok(me) = answer(agent.get(&me_url).call(), &r.token) {
-                bot_id = me["result"]["id"].as_i64();
-                bot_username = me["result"]["username"].as_str().map(str::to_owned);
-            }
-        }
         for update in updates["result"].as_array().into_iter().flatten() {
             offset = update["update_id"].as_i64().map_or(offset, |id| id + 1);
             if let Some(note) = parse_telegram_message(
@@ -1224,12 +1256,20 @@ struct DiscordResumeState {
     bot_user_id: Option<String>,
 }
 
-pub fn scrub_token(text: String, token: &str) -> String {
-    if token.is_empty() {
-        text
-    } else {
-        text.replace(token, "[removed]")
+/// `text` without any of the tokens in `token`, which for Slack holds two.
+pub fn scrub_token(mut text: String, token: &str) -> String {
+    for part in token.split_whitespace() {
+        if text.contains(part) {
+            text = text.replace(part, "[removed]");
+        }
     }
+    text
+}
+
+/// Slack's two tokens are kept as one secret: the bot token (`xoxb-`), a space, then the app
+/// token (`xapp-`). No token holds a space.
+pub fn slack_tokens(stored: &str) -> (&str, &str) {
+    stored.split_once(' ').unwrap_or((stored, ""))
 }
 
 fn gateway_broke(e: tungstenite::Error, token: &str) -> String {
@@ -1353,6 +1393,324 @@ fn connect_gateway(
     Ok(socket)
 }
 
+/// Short waits for news, so that beats go out and a stop is noticed.
+fn short_reads(socket: &mut tungstenite::WebSocket<MaybeTlsStream<TcpStream>>) {
+    let wait = Some(Duration::from_secs(1));
+    let _ = match socket.get_mut() {
+        MaybeTlsStream::Plain(stream) => stream.set_read_timeout(wait),
+        MaybeTlsStream::Rustls(stream) => stream.get_mut().set_read_timeout(wait),
+        _ => Ok(()),
+    };
+}
+
+/// Slack's API: its own, or a test's on this Mac.
+fn slack_api() -> String {
+    let asked = api(SLACK);
+    if is_loopback_api(&asked) {
+        asked
+    } else {
+        SLACK.1.to_owned()
+    }
+}
+
+/// Whether `url` is Slack's `home`, or a test's server.
+fn slack_url_allowed(url: &str, home: &str) -> bool {
+    let api = slack_api();
+    url.starts_with(home)
+        || (is_loopback_api(&api) && url.starts_with(&format!("{}/", api.trim_end_matches('/'))))
+}
+
+/// The socket address Slack gave, if it is `wss` to Slack (or `ws` to a test's server).
+fn slack_socket_url(url: &str, loopback: bool) -> Option<String> {
+    let url = validate_resume_gateway_url(url, loopback)?;
+    let uri: tungstenite::http::Uri = url.parse().ok()?;
+    let host = uri.host()?;
+    (host.ends_with(".slack.com") || (loopback && is_loopback_host(host))).then_some(url)
+}
+
+/// One call of Slack's Web API.
+fn slack_call(
+    agent: &ureq::Agent,
+    api: &str,
+    method: &str,
+    token: &str,
+    content_type: &str,
+    body: &[u8],
+) -> Result<Value, DeliveryError> {
+    let sent = agent
+        .post(format!("{api}/{method}"))
+        .header("Authorization", format!("Bearer {token}"))
+        .header("Content-Type", content_type)
+        .send(body);
+    answer_classed(sent, token)
+}
+
+fn slack_post(agent: &ureq::Agent, token: &str, payload: &Value) -> Result<Value, DeliveryError> {
+    slack_call(
+        agent,
+        &slack_api(),
+        "chat.postMessage",
+        token,
+        "application/json; charset=utf-8",
+        payload.to_string().as_bytes(),
+    )
+}
+
+const FORM: &str = "application/x-www-form-urlencoded";
+
+/// Slack reads `<…>` in a text as a mention or a link: what a bot writes is only words.
+fn slack_escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+fn slack_unescape(text: &str) -> String {
+    text.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
+}
+
+fn slack_attachments(event: &Value) -> Vec<Attachment> {
+    let files = event["files"].as_array().into_iter().flatten();
+    files
+        .take(MAX_ATTACHMENTS)
+        .filter_map(|file| {
+            let url = file["url_private_download"]
+                .as_str()
+                .or(file["url_private"].as_str())?;
+            Some(Attachment {
+                source: AttachmentSource::SlackUrl(url.to_owned()),
+                name: file["name"].as_str().unwrap_or("file").to_owned(),
+                size: file["size"].as_u64(),
+                voice: file["mimetype"]
+                    .as_str()
+                    .is_some_and(|m| m.starts_with("audio/")),
+            })
+        })
+        .collect()
+}
+
+/// A person's message to the bot: a direct one, or one that mentions it in a channel. `name` is
+/// left as the sender's id.
+fn parse_slack_event(event: &Value, me: &str, now_s: u64) -> Option<Note> {
+    let chat_kind = match (event["type"].as_str()?, event["channel_type"].as_str()) {
+        ("app_mention", _) => ChatKind::Group,
+        ("message", Some("im")) => ChatKind::Direct,
+        _ => return None,
+    };
+    let subtype = event["subtype"].as_str();
+    if !event["bot_id"].is_null()
+        || subtype.is_some_and(|s| !matches!(s, "file_share" | "thread_broadcast"))
+    {
+        return None;
+    }
+    let sender = event["user"].as_str()?;
+    let ts = event["ts"].as_str()?;
+    let written: u64 = ts.split('.').next()?.parse().ok()?;
+    // Slack sends again what was not taken: what was written long ago is not waited for.
+    if sender == me || now_s.saturating_sub(written) > STALE_S {
+        return None;
+    }
+    let raw = event["text"].as_str().unwrap_or("");
+    let stripped = (chat_kind == ChatKind::Group)
+        .then(|| strip_discord_mention(raw, me))
+        .flatten();
+    // A client trims no space before a `/`, which is how a command gets past Slack's own.
+    let text = slack_unescape(stripped.as_deref().unwrap_or(raw).trim_start());
+    Some(Note::Message {
+        chat: event["channel"].as_str()?.to_owned(),
+        chat_kind,
+        sender_id: sender.to_owned(),
+        name: sender.to_owned(),
+        text,
+        mentioned: chat_kind == ChatKind::Group,
+        reply_to_bot: false,
+        attachments: slack_attachments(event),
+        reply_to: Some(event["thread_ts"].as_str().unwrap_or(ts).to_owned()),
+    })
+}
+
+/// A press of a button of an approval card, in a direct message only.
+fn parse_slack_press(payload: &Value) -> Option<Note> {
+    if payload["type"] != "block_actions" {
+        return None;
+    }
+    let chat = payload["channel"]["id"].as_str()?;
+    if !chat.starts_with('D') {
+        return None;
+    }
+    Some(Note::Callback {
+        chat: chat.to_owned(),
+        callback_id: payload["trigger_id"].as_str().unwrap_or("").to_owned(),
+        callback_token: payload["response_url"].as_str().unwrap_or("").to_owned(),
+        data: payload["actions"][0]["action_id"].as_str()?.to_owned(),
+    })
+}
+
+/// The name a person goes by in their workspace, if the app may read it.
+fn slack_name(agent: &ureq::Agent, api: &str, token: &str, user: &str) -> Option<String> {
+    if !user.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return None;
+    }
+    let body = format!("user={user}");
+    let found = slack_call(agent, api, "users.info", token, FORM, body.as_bytes()).ok()?;
+    let user = &found["user"];
+    [
+        &user["profile"]["display_name"],
+        &user["real_name"],
+        &user["name"],
+    ]
+    .into_iter()
+    .filter_map(Value::as_str)
+    .find(|n| !n.is_empty())
+    .map(str::to_owned)
+}
+
+/// What is known of a workspace across the connections of one reader.
+#[derive(Default)]
+struct SlackMet {
+    /// The bot's own user id.
+    me: Option<String>,
+    names: HashMap<String, String>,
+}
+
+fn slack(mut r: Reader) {
+    let api = slack_api();
+    let agent = agent(Duration::from_secs(30));
+    let mut met = SlackMet::default();
+    while !r.stopped() {
+        if let Err(e) = slack_session(&mut r, &api, &agent, &mut met) {
+            r.state(Some(e));
+            r.pause();
+        }
+    }
+}
+
+/// One connection of Socket Mode, for as long as it holds. `Ok` when the next one is to be
+/// opened at once, as Slack asks every few hours.
+fn slack_session(
+    r: &mut Reader,
+    api: &str,
+    agent: &ureq::Agent,
+    met: &mut SlackMet,
+) -> Result<(), String> {
+    let stored = r.token.clone();
+    let (bot_token, app_token) = slack_tokens(&stored);
+    let me = match &met.me {
+        Some(me) => me.clone(),
+        None => {
+            let who = slack_call(agent, api, "auth.test", bot_token, FORM, b"")
+                .map_err(|e| format!("bot token: {e}"))?;
+            let id = who["user_id"]
+                .as_str()
+                .ok_or("Slack did not say who the bot is")?;
+            r.account = who["user"].as_str().map(|user| match who["team"].as_str() {
+                Some(team) => format!("@{user} in {team}"),
+                None => format!("@{user}"),
+            });
+            met.me = Some(id.to_owned());
+            id.to_owned()
+        }
+    };
+    let opened = slack_call(agent, api, "apps.connections.open", app_token, FORM, b"")
+        .map_err(|e| format!("app-level token: {e}"))?;
+    let url = opened["url"]
+        .as_str()
+        .and_then(|url| slack_socket_url(url, is_loopback_api(api)))
+        .ok_or("Slack named no safe socket")?;
+    let mut socket = connect_gateway(&url, app_token)?;
+    short_reads(&mut socket);
+    let connected = Instant::now();
+    let (mut hello, mut heard, mut pinged) = (false, Instant::now(), Instant::now());
+    loop {
+        if r.stopped() {
+            let _ = socket.close(None);
+            return Ok(());
+        }
+        if !hello && connected.elapsed() >= GATEWAY_WAIT {
+            return Err("Slack did not say hello".into());
+        }
+        if heard.elapsed() >= SLACK_SILENT {
+            return Err("Slack stopped answering".into());
+        }
+        if pinged.elapsed() >= SLACK_PING {
+            socket
+                .send(Message::Ping(Vec::new().into()))
+                .map_err(|e| gateway_broke(e, app_token))?;
+            pinged = Instant::now();
+        }
+        let text = match socket.read() {
+            Ok(Message::Text(text)) => text,
+            Ok(Message::Close(_)) if hello => return Ok(()),
+            Ok(Message::Close(_)) => return Err("Slack closed the connection".into()),
+            Ok(_) => {
+                heard = Instant::now();
+                continue;
+            }
+            Err(tungstenite::Error::Io(e))
+                if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
+            {
+                continue;
+            }
+            Err(e) => return Err(gateway_broke(e, app_token)),
+        };
+        heard = Instant::now();
+        // Not taken by a reader that was told to stop: Slack then gives it to the next one.
+        if r.stopped() {
+            continue;
+        }
+        let envelope: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        // Taken at once: what is not is sent again.
+        if let Some(id) = envelope["envelope_id"].as_str() {
+            socket
+                .send(Message::text(json!({"envelope_id": id}).to_string()))
+                .map_err(|e| gateway_broke(e, app_token))?;
+        }
+        match envelope["type"].as_str() {
+            Some("hello") => {
+                hello = true;
+                r.state(None);
+            }
+            Some("disconnect") => {
+                let _ = socket.close(None);
+                return match envelope["reason"].as_str() {
+                    Some("link_disabled") => {
+                        Err("Socket Mode is switched off in the Slack app's settings".into())
+                    }
+                    _ if hello => Ok(()),
+                    _ => Err("Slack asked to reconnect".into()),
+                };
+            }
+            Some("events_api") => {
+                let event = &envelope["payload"]["event"];
+                if let Some(mut note) = parse_slack_event(event, &me, now_ms() / 1000) {
+                    if let Note::Message {
+                        sender_id, name, ..
+                    } = &mut note
+                    {
+                        if !met.names.contains_key(sender_id.as_str())
+                            && let Some(found) = slack_name(agent, api, bot_token, sender_id)
+                        {
+                            met.names.insert(sender_id.clone(), found);
+                        }
+                        if let Some(known) = met.names.get(sender_id.as_str()) {
+                            name.clone_from(known);
+                        }
+                    }
+                    r.note(note);
+                }
+            }
+            Some("interactive") => {
+                if let Some(note) = parse_slack_press(&envelope["payload"]) {
+                    r.note(note);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 fn discord(r: Reader) {
     discord_with_api(r, api(DISCORD));
 }
@@ -1400,13 +1758,7 @@ fn discord_session(
         }
     };
     let connected = Instant::now();
-    // Short waits for news, so that heartbeats go out and a stop is noticed.
-    let wait = Some(Duration::from_secs(1));
-    let _ = match socket.get_mut() {
-        MaybeTlsStream::Plain(stream) => stream.set_read_timeout(wait),
-        MaybeTlsStream::Rustls(stream) => stream.get_mut().set_read_timeout(wait),
-        _ => Ok(()),
-    };
+    short_reads(&mut socket);
     // How often the gateway wants a heartbeat, when the last went, and whether it was answered.
     let (mut every, mut last, mut answered) = (None, Instant::now(), true);
     let mut last_seq: Option<u64> = resume.as_ref().map(|s| s.seq);
@@ -1520,6 +1872,7 @@ fn discord_session(
             }
             (Some(0), Some("READY")) => {
                 bot_user_id = data["user"]["id"].as_str().map(str::to_owned);
+                r.account = data["user"]["username"].as_str().map(|u| format!("@{u}"));
                 r.state(None);
                 if let Some(s) = event["s"].as_u64() {
                     last_seq = Some(s);
@@ -1746,7 +2099,9 @@ pub fn thread_message_payload(
     let thread = thread_id.map(str::trim).filter(|t| !t.is_empty());
     match kind {
         "slack" => {
-            let mut body = json!({"channel": chat, "text": text});
+            // No preview: fetching one would send what an address carries.
+            let mut body = json!({"channel": chat, "text": slack_escape(text),
+                "unfurl_links": false, "unfurl_media": false});
             if let Some(ts) = thread.filter(|t| valid_slack_thread_ts(t)) {
                 body["thread_ts"] = json!(ts);
             }
@@ -1791,7 +2146,7 @@ pub fn thread_question_payload(
     match kind {
         "slack" => {
             body["blocks"] = json!([
-                {"type": "section", "text": {"type": "mrkdwn", "text": piece}},
+                {"type": "section", "text": {"type": "plain_text", "text": piece}},
                 {
                     "type": "actions",
                     "elements": [
@@ -1893,6 +2248,13 @@ pub fn send_question_in_thread(
             return;
         }
         let agent = agent(Duration::from_secs(30));
+        if kind == "slack" {
+            if let Err(e) = slack_post(&agent, slack_tokens(&token).0, &payload) {
+                log!("slack: an approval card was not sent: {e}");
+            }
+            SENDING.fetch_sub(1, Ordering::SeqCst);
+            return;
+        }
         let sent = if kind == "telegram" {
             agent
                 .post(format!("{}/bot{token}/sendMessage", api(TELEGRAM)))
@@ -1966,7 +2328,22 @@ fn post_callback(
     note: &str,
 ) -> Option<Result<Value, String>> {
     let agent = agent(Duration::from_secs(15));
-    if kind == "telegram" {
+    if kind == "slack" {
+        // Slack gives each press an address of its own to answer at; it answers in bare words.
+        if !slack_url_allowed(callback_token, SLACK_HOOKS) {
+            return None;
+        }
+        let said = json!({"response_type": "ephemeral", "replace_original": false, "text": note});
+        let sent = agent
+            .post(callback_token)
+            .header("Content-Type", "application/json")
+            .send(said.to_string().as_bytes());
+        Some(match sent {
+            Ok(answered) if answered.status().is_success() => Ok(Value::Null),
+            Ok(answered) => Err(format!("refused ({})", answered.status())),
+            Err(e) => Err(scrub_token(format!("no connection: {e}"), callback_token)),
+        })
+    } else if kind == "telegram" {
         let sent = agent
             .post(format!("{base_api}/bot{token}/answerCallbackQuery"))
             .header("Content-Type", "application/json")
@@ -2002,7 +2379,8 @@ fn post_callback(
 /// safety cap elapses). Runs off `Core::run`.
 pub fn start_typing(kind: &'static str, token: &str, chat: &str) -> Arc<AtomicBool> {
     let stop = Arc::new(AtomicBool::new(false));
-    if kind == "imessage" {
+    // Neither has a typing sign a bot can show.
+    if kind == "imessage" || kind == "slack" {
         return stop;
     }
     let flag = stop.clone();
@@ -2209,7 +2587,7 @@ fn download_attachment(
     token: &str,
     source: &AttachmentSource,
 ) -> Result<Vec<u8>, String> {
-    let clean = |text: String| text.replace(token, "[removed]");
+    let clean = |text: String| scrub_token(text, token);
     let url = match source {
         AttachmentSource::TelegramFile(file_id) => {
             if file_id.is_empty() || file_id.contains(['/', '?', '#', '&', '\\']) {
@@ -2240,9 +2618,19 @@ fn download_attachment(
             }
             url.clone()
         }
+        AttachmentSource::SlackUrl(url) => {
+            if !slack_url_allowed(url, SLACK_FILES) {
+                return Err("attachment host not allowed".into());
+            }
+            url.clone()
+        }
     };
-    let response = agent
-        .get(&url)
+    let mut request = agent.get(&url);
+    if matches!(source, AttachmentSource::SlackUrl(_)) {
+        let (bot_token, _) = slack_tokens(token);
+        request = request.header("Authorization", format!("Bearer {bot_token}"));
+    }
+    let response = request
         .call()
         .map_err(|e| clean(format!("download failed: {e}")))?;
     if !response.status().is_success() {
@@ -2391,6 +2779,10 @@ fn deliver(
             continue;
         }
         let payload = thread_message_payload(kind, chat, &piece, reply_to);
+        if kind == "slack" {
+            slack_post(&agent, slack_tokens(token).0, &payload)?;
+            continue;
+        }
         let sent = if kind == "telegram" {
             agent
                 .post(format!("{}/bot{token}/sendMessage", api(TELEGRAM)))
@@ -2573,6 +2965,7 @@ mod tests {
             allow_groups: false,
             tx,
             stop: Arc::new(AtomicBool::new(false)),
+            account: None,
             told: None,
             failures: 0,
         };
@@ -3166,7 +3559,7 @@ mod tests {
         // 2. RESUMED clears prior error state; subsequent close 4007 clears resume state.
         reader.state(Some("prior disconnect".into()));
         let _ = discord_session(&mut reader, api_base, &http, &mut resume).unwrap_err();
-        assert_eq!(reader.told, Some(None));
+        assert!(matches!(reader.told, Some(Ok(_))), "{:?}", reader.told);
         assert_eq!(reader.failures, 0);
         assert_eq!(resume, None);
 
@@ -4065,9 +4458,9 @@ mod tests {
                 _ => None,
             })
             .collect();
-        let state_pos = notes.iter().position(|n| {
-            matches!(n, Note::State(Some(err)) if err.contains("4004") && !err.contains(&token))
-        });
+        let state_pos = notes.iter().position(
+            |n| matches!(n, Note::State(Err(err)) if err.contains("4004") && !err.contains(&token)),
+        );
         let stopped_pos = notes.iter().position(|n| matches!(n, Note::Stopped));
         assert!(
             matches!((state_pos, stopped_pos), (Some(s), Some(e)) if s < e),

@@ -1,4 +1,4 @@
-const CHANNEL_NAMES: Record<string, string> = { telegram: "Telegram", discord: "Discord" };
+const CHANNEL_NAMES: Record<string, string> = { telegram: "Telegram", discord: "Discord", slack: "Slack" };
 
 /** Allows only http: and https: URLs from catalog metadata before rendering an external link. */
 export function safeHomeUrl(home: string): string | undefined {
