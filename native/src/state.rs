@@ -404,11 +404,12 @@ enum Asked {
 }
 
 /// The requests whose reply replaces what the last one gave.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum Slot {
     Bots,
     Projects,
-    Conversations,
+    /// Of one bot: the sidebar lists those of several.
+    Conversations(String),
     Open,
     Queue,
     ContextReport,
@@ -422,7 +423,7 @@ impl Asked {
         match self {
             Asked::Bots => Some(Slot::Bots),
             Asked::Projects => Some(Slot::Projects),
-            Asked::Conversations { .. } => Some(Slot::Conversations),
+            Asked::Conversations { bot } => Some(Slot::Conversations(bot.clone())),
             Asked::Open => Some(Slot::Open),
             Asked::Queue { .. } => Some(Slot::Queue),
             Asked::ContextReport { .. } => Some(Slot::ContextReport),
@@ -3308,6 +3309,45 @@ mod tests {
         assert_eq!(commands(&asked), ["list_attention"]);
         let asked = state.line(r#"{"type":"conversations_changed","bot":"b1"}"#);
         assert_eq!(commands(&asked), ["list_conversations", "list_attention"]);
+    }
+
+    #[test]
+    fn the_lists_of_all_unfolded_bots_and_the_open_one_come_when_asked_for_at_once() {
+        let mut state = State::new();
+        state.unfolded = ["b1", "b2", "b3"].map(str::to_owned).into();
+        // The open bot was asked for before the service was there.
+        state.open("b1", None);
+        let hello = state.line(r#"{"type":"hello","app":"appd","protocols":[1],"pid":7}"#);
+        let mut asked = state.line(&ok(&request(&hello[0]), json!({"protocol": 1})));
+        let bots = ["b1", "b2", "b3"]
+            .map(|id| json!({"id": id, "name": id, "provider": "p", "model": "m"}));
+        let bots = ok(&find(&asked, "list_bots"), json!({"bots": bots}));
+        asked.extend(state.line(&bots));
+        let lists: Vec<Value> = (asked.iter().map(|line| request(line)))
+            .filter(|r| r["type"] == "list_conversations")
+            .collect();
+        assert_eq!(lists.len(), 3);
+        let titled = |bot: &str, title: &str| {
+            json!({"conversations": [{"id": format!("c-{bot}"), "bot": bot, "createdAt": 1,
+                "touchedAt": 1, "title": title, "name": "", "pinned": false, "archived": false,
+                "busy": false}]})
+        };
+        let title = |state: &State, bot: &str| state.conversations_of(bot)[0].title.clone();
+        // One bot's list is asked for again before any of them has come.
+        let again = state.line(r#"{"type":"conversations_changed","bot":"b2"}"#);
+        let again = find(&again, "list_conversations");
+        for list in &lists {
+            let bot = list["bot"].as_str().unwrap();
+            state.line(&ok(list, titled(bot, "first")));
+        }
+        assert_eq!(title(&state, "b1"), "first");
+        assert_eq!(title(&state, "b3"), "first");
+        assert!(
+            state.conversations_of("b2").is_empty(),
+            "a newer one is due"
+        );
+        state.line(&ok(&again, titled("b2", "second")));
+        assert_eq!(title(&state, "b2"), "second");
     }
 
     #[test]
