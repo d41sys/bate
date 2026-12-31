@@ -16,6 +16,7 @@ use crate::chat::{self, Call, Item, Part, Said, Shown, Status};
 use crate::controls::Kind;
 use crate::controls::{self, Tip};
 use crate::conversations;
+use crate::glass;
 use crate::icons::{Glyph, sign, sign_icon};
 use crate::later;
 use crate::lists;
@@ -81,15 +82,17 @@ pub fn view(app: &App, cx: &Cx) -> V {
     // The sidebar, the page and what stands beside it go from the window's top to its bottom: their
     // tones part them, with no gap and no line. A day turns over without the service saying
     // anything: every window looks each minute.
-    let mut window = row().on_interval(60.0, App::tick).fill(k.bg);
+    let mut window = glass::window(row().on_interval(60.0, App::tick), &k);
+    let tint = glass::chosen().tint(&k);
     if !narrow(cx) {
-        window = window.child(sidebar(app, cx, &k).w(SIDE_W).shrink(0.0));
+        let side = glass::side(sidebar(app, cx, &tint));
+        window = window.child(side.w(SIDE_W).shrink(0.0));
     }
     window = window
-        .child(sheet(app, cx, &k))
-        .children(changes::pane(app, cx, &k))
-        .children(crate::pane::pane(app, cx, &k))
-        .children(crate::panel::panel(app, cx, &k));
+        .child(sheet(app, cx, &tint))
+        .children(changes::pane(app, cx, &tint))
+        .children(crate::pane::pane(app, cx, &tint))
+        .children(crate::panel::panel(app, cx, &tint));
     if narrow(cx) && app.drawer {
         window = window.children(drawer(app, cx, &k));
     }
@@ -808,14 +811,19 @@ fn sidebar(app: &App, cx: &Cx, k: &Tokens) -> V {
         .child(parts);
     // A row that is only half in sight fades out: there is more to scroll. At the end the
     // padding under the last row is what the fade lies on.
-    let rows = col().grow(1.0).h(0.0).child(rows).child(
-        el().absolute()
-            .left(0.0)
-            .right(0.0)
-            .bottom(0.0)
-            .h(SPACE_5)
-            .linear_gradient(180.0, [(0.0, k.bg_side.with_alpha(0.0)), (1.0, k.bg_side)]),
-    );
+    let rows = col().grow(1.0).h(0.0).child(rows);
+    let rows = if glass::seen_through(k.bg_side) {
+        glass::dissolve(rows, false, SPACE_5)
+    } else {
+        rows.child(
+            el().absolute()
+                .left(0.0)
+                .right(0.0)
+                .bottom(0.0)
+                .h(SPACE_5)
+                .linear_gradient(180.0, [(0.0, k.bg_side.with_alpha(0.0)), (1.0, k.bg_side)]),
+        )
+    };
     col()
         .fill(k.bg_side)
         .hover_group()
@@ -1432,19 +1440,22 @@ fn conversation(app: &App, cx: &Cx, k: &Tokens) -> V {
     // What is scrolled up dissolves under the header, which has no line of its own: without this
     // the letters are cut in two in the middle of the sheet.
     let above = cx.scroll(LOG).is_some_and(|seen| seen.offset.y > 0.5);
-    col()
+    let log = col()
         .key(format!("log-{key}"))
         // Another conversation comes in as one thing: its rows are there when it is built.
         .enter(controls::arrive())
         .grow(1.0)
         .h(0.0)
-        .child(log)
-        .children(above.then(|| {
-            weft_kit::Fade::new(weft_kit::FadeEdge::Top)
-                .size(SPACE_5)
-                .base(k.bg)
-                .build(cx)
-        }))
+        .child(log);
+    if above && glass::seen_through(k.bg) {
+        return glass::dissolve(log, true, SPACE_5);
+    }
+    log.children(above.then(|| {
+        weft_kit::Fade::new(weft_kit::FadeEdge::Top)
+            .size(SPACE_5)
+            .base(k.bg)
+            .build(cx)
+    }))
 }
 
 /// What a row says as plain text, for a copy that reaches a row that is not built.
