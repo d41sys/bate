@@ -112,8 +112,6 @@ const DUPLICATE_KEYCHAIN: i32 = -25296;
 /// What a delete that did not remove the item reports.
 const NO_ACCESS_FOR_ITEM: i32 = -25243;
 
-/// The keychain in use and, when that is the file in the home, the login keychain: an earlier
-/// version kept the secrets there.
 /// What a code reported by an operation on an item means.
 #[derive(Debug, PartialEq)]
 enum Code {
@@ -152,7 +150,32 @@ pub(crate) fn with_test_keychain<T>(path: PathBuf, f: impl FnOnce() -> T) -> T {
     f()
 }
 
-fn open() -> base::Result<(SecKeychain, Option<SecKeychain>)> {
+/// Held while a keychain is in use: threads at one item at once can wait for each other for good
+/// inside macOS's framework, or be told that the item is there, is gone or is broken (#777).
+static IN_USE: Mutex<()> = Mutex::new(());
+
+struct Keychains {
+    own: SecKeychain,
+    /// The login keychain when `own` is the file in the home: an earlier version kept the
+    /// secrets there.
+    before: Option<SecKeychain>,
+    /// Last, so that the keychains are let go of first.
+    _alone: std::sync::MutexGuard<'static, ()>,
+}
+
+/// The keychains in use, for this thread alone until they are dropped. A second `open` before
+/// that, on the same thread, would wait for itself.
+fn open() -> base::Result<Keychains> {
+    let alone = IN_USE.lock().unwrap_or_else(|e| e.into_inner());
+    let (own, before) = open_files()?;
+    Ok(Keychains {
+        own,
+        before,
+        _alone: alone,
+    })
+}
+
+fn open_files() -> base::Result<(SecKeychain, Option<SecKeychain>)> {
     #[cfg(test)]
     if let Some(file) = TEST_KEYCHAIN.with(|cell| cell.borrow().clone()) {
         let own = match CreateOptions::new().password(FILE_PASSWORD).create(&file) {
@@ -347,8 +370,8 @@ pub fn get(account: &str) -> Result<Option<String>> {
 /// immediately without prompting. Unlike [`get`], an item macOS would ask about returns
 /// [`Error::Waiting`] directly without spawning `appd keychain ask` or updating [`ASKS`].
 pub fn get_silent(account: &str) -> Result<Option<String>> {
-    let (own, before) = open()?;
-    match hook(account).and_then(|()| find_any(&own, before.as_ref(), account)) {
+    let used = open()?;
+    match hook(account).and_then(|()| find_any(&used.own, used.before.as_ref(), account)) {
         Ok(v) => Ok(v),
         Err(e) if classify(e.code()) == Code::WouldAsk => Err(Error::Waiting),
         Err(e) => Err(e.into()),
@@ -362,11 +385,10 @@ fn on_items<T>(
     account: &str,
     op: impl FnOnce(&SecKeychain, Option<&SecKeychain>) -> base::Result<T>,
 ) -> Result<T> {
-    let (own, before) = open()?;
-    settle(
-        account,
-        hook(account).and_then(|()| op(&own, before.as_ref())),
-    )
+    let used = open()?;
+    let done = hook(account).and_then(|()| op(&used.own, used.before.as_ref()));
+    drop(used);
+    settle(account, done)
 }
 
 /// Keeps `secret` under `account`; an empty one forgets it, as `delete` does. A value is never
@@ -377,7 +399,7 @@ pub fn put(account: &str, secret: &str) -> Result<()> {
     }
     hook(account)?;
     open()?
-        .0
+        .own
         .set_generic_password(&crate::launch::label(), account, secret.as_bytes())?;
     Ok(())
 }
@@ -393,9 +415,9 @@ pub fn delete(account: &str) -> Result<()> {
 pub fn ask(account: &str) -> base::Result<()> {
     #[cfg(debug_assertions)]
     person(account)?;
-    let (own, before) = open()?;
+    let used = open()?;
     // A failure here, with a question answered or none shown, ends the child as a refusal.
-    read(&own, before.as_ref(), account).map(drop)
+    read(&used.own, used.before.as_ref(), account).map(drop)
 }
 
 /// For tests, in debug builds only: `APPD_KEYCHAIN_ASK=<folder>` makes an account whose file in
@@ -481,6 +503,31 @@ mod tests {
         for code in [-128, -25243, -25296, 0, -50] {
             assert_eq!(classify(code), Code::Plain, "{code}");
         }
+    }
+
+    /// Without `IN_USE` a call here fails, or two threads wait for each other and this never ends.
+    #[test]
+    fn threads_at_the_same_secrets_do_not_stop_each_other() {
+        let dir = std::env::temp_dir().join(format!("appd-keychain-many-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::thread::scope(|s| {
+            for thread in 0..6 {
+                let file = dir.join("many");
+                s.spawn(move || {
+                    with_test_keychain(file, || {
+                        for round in 0..8 {
+                            let account = format!("a{}", (thread + round) % 5);
+                            put(&account, "secret").unwrap();
+                            let kept = get(&account).unwrap();
+                            assert!(kept.is_none_or(|s| s == "secret"));
+                            get_silent(&account).unwrap();
+                            delete(&account).unwrap();
+                        }
+                    });
+                });
+            }
+        });
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     fn file(dir: &std::path::Path, name: &str) -> SecKeychain {
