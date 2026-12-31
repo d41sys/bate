@@ -566,6 +566,49 @@ mod tests {
         }
     }
 
+    /// Words are read over glass too, in every set, with the worst behind the window: white by
+    /// night, black by day.
+    #[test]
+    fn words_are_read_over_glass_in_every_set() {
+        // `tone` as it is drawn over `under`: the system mixes the two as they are written.
+        fn over(tone: weft::Color, under: weft::Color) -> weft::Color {
+            let mix = |a: f32, b: f32| a * tone.a + b * (1.0 - tone.a);
+            weft::Color {
+                r: mix(tone.r, under.r),
+                g: mix(tone.g, under.g),
+                b: mix(tone.b, under.b),
+                a: 1.0,
+            }
+        }
+        for set in &ALL {
+            for scheme in [Scheme::Light, Scheme::Dark] {
+                let k = crate::glass::Glass::Window.tint(&Tokens::painted(scheme, set));
+                // What the system's material was measured to be there, on macOS 27.
+                let glass = if scheme.is_dark() { 84 } else { 204 };
+                let glass = weft::Color::rgba8(glass, glass, glass, 255);
+                let (page, side) = (over(k.bg, glass), over(k.bg_side, glass));
+                for (what, word, under, least) in [
+                    ("a word on the page", k.fg, page, 4.5),
+                    ("a quiet word on the page", k.fg_muted, page, 4.5),
+                    ("a word in the sidebar", k.fg, side, 4.5),
+                    ("a quiet word in the sidebar", k.fg_muted, side, 4.5),
+                    (
+                        "a quiet word pointed at",
+                        k.fg_muted,
+                        over(k.bg_hover, side),
+                        4.5,
+                    ),
+                    ("a warning in the sidebar", k.warn, side, 4.5),
+                    ("an edge on the page", k.border_field, page, 3.0),
+                    ("an edge beside the page", k.border_field, side, 3.0),
+                ] {
+                    let got = word.contrast(under);
+                    assert!(got >= least, "{} {scheme:?}, {what}: {got}", set.id);
+                }
+            }
+        }
+    }
+
     /// Red is what cannot be undone: the main button of a set keeps away from it.
     #[test]
     fn no_main_button_is_red() {

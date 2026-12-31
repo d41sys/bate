@@ -65,6 +65,8 @@ pub mod fixture;
 #[cfg(feature = "gui")]
 pub mod forms;
 #[cfg(feature = "gui")]
+pub mod glass;
+#[cfg(feature = "gui")]
 pub mod icons;
 #[cfg(feature = "gui")]
 pub mod jobs;
