@@ -87,9 +87,11 @@ copy() {
 done_() { printf '{"id":"%s","state":"done"}' "$1"; }
 held() { : > holding; n=0; while [ ! -e go ] && [ "$n" -lt 200 ]; do sleep 0.05; n=$((n + 1)); done; }
 while IFS= read -r line; do
-  id=$(printf '%s' "$line" | sed 's/^{"id":"\([^"]*\)".*/\1/')
+  # Cut by the shell itself: a program started for each line is thousands of them over all the
+  # tests, and a busy machine then answers too late.
+  id=${line#'{"id":"'}; op=${id#*'","type":"'}; id=${id%%'"'*}
   ok="{\"type\":\"response\",\"id\":\"$id\"}"
-  printf '%s\n' "$line" | sed 's/^{"id":"[^"]*","type":"\([a-z_]*\)".*/\1/' >> ops.log
+  printf '%s\n' "${op%%'"'*}" >> ops.log
   printf '%s\n' "$line" >> input.log
   case "$line" in
     *'"type":"call_tool"'*)
@@ -467,7 +469,9 @@ done
 if [ -e mark-left ]; then : > left; fi
 "#;
 
-const TIMEOUT: Duration = Duration::from_secs(10);
+/// Longer than a busy machine stands still: a runner's have held every engine for 12 s at once.
+/// Only a failure waits this long.
+const TIMEOUT: Duration = Duration::from_secs(30);
 
 /// A private home folder, removed when the test passes; kept after a failure, for a look at what is in it.
 /// The end of what the service wrote is printed with the failure: a runner keeps no folder.
