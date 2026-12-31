@@ -6,6 +6,7 @@
 
 use crate::app::{App, Replies};
 use crate::controls::{self, Tip, words};
+use crate::dots::Dotted;
 use crate::forms;
 use crate::icons::{Glyph, sign};
 use crate::projects::small_line;
@@ -489,8 +490,8 @@ fn composer(app: &App, k: &Tokens, project: &Project, members: &[&Bot]) -> V {
         .min_rows(1)
         .max_rows(8)
         .pad_xy(BOX_WORDS.0, BOX_WORDS.1)
-        .font_size(SIZE_HEAD)
-        .line_height(LEADING_CHAT_HEAD)
+        .font_size(SIZE_CHAT)
+        .line_height(LEADING_CHAT)
         .color(k.fg)
         .focus_ring(weft::Color::TRANSPARENT);
     let send_button = crate::controls::icon_of(
@@ -601,18 +602,12 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens, project: &Project) -> V {
         log = log.child(line(app, cx, k, l));
     }
     if said.is_empty() {
-        log = log.child(
-            col()
-                .key("room-empty")
-                .align(Align::Center)
-                .pad_xy(SPACE_5, SPACE_5)
-                .child(words(
-                    "Nothing said here yet.",
-                    SIZE_UI,
-                    LEADING,
-                    k.fg_muted,
-                )),
-        );
+        log = log.child(controls::empty(
+            k,
+            "room-empty",
+            Dotted::Chat,
+            "Nothing said here yet.",
+        ));
     }
     let mut c = col()
         .key("room")

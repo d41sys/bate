@@ -249,11 +249,12 @@ pub const SIZE_DISPLAY: f32 = 24.0;
 pub const LEADING: f32 = 18.0;
 pub const LEADING_HEAD: f32 = 20.0;
 pub const LEADING_DISPLAY: f32 = 32.0;
-pub const SIZE_CHAT: f32 = 15.0;
+/// What a bot says: as large as what the person said to it (`SIZE_BUBBLE`).
+pub const SIZE_CHAT: f32 = 14.0;
 /// `code, pre`: `max(.92em, var(--size-small))` in a reply's text.
 pub const SIZE_CODE: f32 = 0.92 * SIZE_CHAT;
-pub const LEADING_CHAT: f32 = 24.0;
-pub const SIZE_CHAT_HEAD: f32 = 18.0;
+pub const LEADING_CHAT: f32 = 22.0;
+pub const SIZE_CHAT_HEAD: f32 = 16.0;
 pub const LEADING_CHAT_HEAD: f32 = 24.0;
 pub const LEADING_SMALL: f32 = 18.0;
 pub const WEIGHT_STRONG: u16 = 600;
@@ -549,6 +550,8 @@ pub fn theme(scheme: Scheme) -> Theme {
     t.scrollbar.thumb = k.bg_soft_3;
     t.scrollbar.thumb_active = k.border_field;
     t.scrollbar.track = Color::TRANSPARENT;
+    // A bar is there while a person scrolls, not each time the pointer comes over a list.
+    t.scrollbar.on_scroll_only = true;
 
     let p = &mut t.prose;
     p.gap = SPACE_2;

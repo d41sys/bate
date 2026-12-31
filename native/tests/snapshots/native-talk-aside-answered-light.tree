@@ -48,7 +48,7 @@ generic @0,0,900,720
         generic @227,228,26,32
          button #bot-more-b2 @227,231,26,26 lb="More actions: Quill" tab tip="More actions"
           image @233,237,14,14 deco
-       generic @8,260,248,32
+       generic #talks-b2 @8,260,248,32
         button #talk-c-b2 @8,260,248,32 lb="Notes about the orchard" tab
          generic #pointed:talk-c-b2 @8,260,248,32
          text @44,267,204,18 t="Notes about the orchard"
@@ -113,7 +113,7 @@ generic @0,0,900,720
     generic @288,16,63.43,24
      generic #page-menu @288,16,63.43,24
       generic @288,16,24,24
-       text @295.01,20.5,9.98,15 t="Q"
+       text @294.96,20,10.08,16 t="Q"
       heading @320,18,31.43,20 t="Quill"
     text @359.43,19,56.14,18 t="Working…"
    button #conversation-chip @674.95,15,173.05,26 lb="Conversation: Notes about the orchard. Choose another" tab
@@ -122,9 +122,9 @@ generic @0,0,900,720
    button #panel-toggle @856,12,32,32 lb="Open the panel: routines, memory, channels, settings" tab tip="Open the panel: routines, memory, channels, settings"
     image @865,21,14,14 deco
   generic #find-place @264,56,636,0
-  generic #log-rows-b2-c-b2 @264,56,636,240
-   generic #log @264,56,636,240 sc=0,0,0,0 end
-    list #rows-b2-c-b2 @264,56,636,132 ls=2,0,1
+  generic #log-rows-b2-c-b2 @264,56,636,250
+   generic #log @264,56,636,250 sc=0,0,0,0 end
+    list #rows-b2-c-b2 @264,56,636,130 ls=2,0,1
      generic #1 @264,56,636,92 i=0
       generic @264,56,636,16
       generic @264,72,636,76
@@ -143,82 +143,82 @@ generic @0,0,900,720
           button #fork-1 @775.04,122,26,26 lb="Fork" dis tip="Fork: a new conversation from before this message; this one stays as it is"
            image @781.04,128,14,14 deco dis
          text @805.04,126,70.96,18 t="Today 09:30"
-     generic #3 @264,148,636,40 i=1
-      group @288,148,588,40 lb="Quill"
-       generic #m3 @288,156,588,24
-        text #m3/b1 @288,156,588,24 t="I'll list the crates first, then rename each one."
-       generic @820,158,56,30
-        button #copy-reply-3 @822,160,26,26 lb="Copy the reply" tab tip="Copy the reply"
-         image @828,166,14,14 deco
-        button #read-3 @848,160,26,26 lb="Read aloud" dis tip="Read aloud"
-         image @854,166,14,14 deco dis
-    generic @264,188,636,34
-     generic @288,188,588,34
-      status @288,196,588,18 lb="Working…"
-       generic @288,202.5,23,5
-        generic #working-dot-0 @288,202.5,5,5
-        generic #working-dot-1 @297,202.5,5,5
-        generic #working-dot-2 @306,202.5,5,5
-       text @315,196,60.21,18 t="Working…"
-  generic #asks @264,296,636,312
-   generic #asks-rows-b2-c-b2 @264,296,636,312
-    generic @264,296,636,38
-     group #queue @288,296,588,38 lb="Waiting to be sent"
-      generic #queued-n-q2 @288,300,217.51,30
-       image @300,309,12,12 deco
-       text @316,306,155.51,18 t="And then count what is left."
-       button #unqueue-n-q2 @475.51,302,28,26 lb="Remove from the queue: And then count what is left." tab
-        image @483.51,309,12,12 deco
-      generic #queued-n-q3 @509.51,300,194.19,30
-       image @521.51,309,12,12 deco
-       text @537.51,306,132.19,18 t="Tell me when it is done."
-       button #unqueue-n-q3 @673.71,302,28,26 lb="Remove from the queue: Tell me when it is done." tab
-        image @681.71,309,12,12 deco
-    generic #aside-place @264,338,636,270
-     generic @264,342,636,262
-      group #aside @288,342,588,262 lb="Ask aside"
-       generic @300,354,564,40
-        generic @300,354,492,40
-         text @300,354,492,18 t="Ask aside"
-         generic @300,376,492,18
-          text @300,376,492,18 t="Answered from this conversation, without stopping the bot. Not kept."
-        button #aside-copy @796,354,32,32 lb="Copy the answer" tab tip="Copy the answer"
-         image @805,363,14,14 deco
-        button #aside-close @832,354,32,32 lb="Close" tab tip="Close"
-         image @841,363,14,14 deco
-       generic #aside-19 @300,406,564,142
-        text @300,406,564,18 t="where do the frost dates come from?"
-        status #aside-answer @300,432,564,116 sc=0,0,0,0 end
-         generic #m-9223372036854775789 @300,432,564,116
-          text #m-9223372036854775789/b1 @300,432,564,24 t="The frost dates came from the valley station, read this morning:"
-          list #m-9223372036854775789/b2 @300,464,564,52
-           generic @300,464,8,52
-           generic #m-9223372036854775789/b2/items @308,464,556,52
-            listitem #m-9223372036854775789/b2/i0 @308,464,556,24
-             generic @308,464,22,24
-              text #m-9223372036854775789/b2/i0/m @308,464,22,24 t="•"
-             generic #m-9223372036854775789/b2/i0/body @338,464,526,24
-              text #m-9223372036854775789/b2/i0/0 @338,464,526,24 t="last frost 14 April"
-            listitem #m-9223372036854775789/b2/i1 @308,492,556,24
-             generic @308,492,22,24
-              text #m-9223372036854775789/b2/i1/m @308,492,22,24 t="•"
-             generic #m-9223372036854775789/b2/i1/body @338,492,526,24
-              text #m-9223372036854775789/b2/i1/0 @338,492,526,24 t="first frost 22 October"
-          text #m-9223372036854775789/b3 @300,524,564,24 t="The plum trees are not checked yet."
-       generic #aside-line @300,560,564,32
-        generic @300,560,508.99,32
-         generic #aside-text:box @300,560,508.99,32
-          textbox #aside-text @310,561,488.99,30 lb="Question" v="" ph="Ask something else" foc tab sc=0,0,0,0 end
-        button #aside-ask @816.99,560,47.01,32 lb="Ask" dis
-         text @828.99,568,23.01,16 t="Ask" dis
-  generic @264,608,636,112
-   generic @264,608,636,8
-   generic @264,616,636,104
-    generic @264,616,636,88
-     generic #box @288,616,588,88
-      generic #box-top @296,624,572,0
-      generic @296,624,572,40
-       textbox #composer @296,624,572,40 v="" ph="Enter queues, ⌥Enter steers the turn" multi tab sc=0,0,0,0 end
+     generic #3 @264,148,636,38 i=1
+      group @288,148,588,38 lb="Quill"
+       generic #m3 @288,156,588,22
+        text #m3/b1 @288,156,588,22 t="I'll list the crates first, then rename each one."
+       generic @820,156,56,30
+        button #copy-reply-3 @822,158,26,26 lb="Copy the reply" tab tip="Copy the reply"
+         image @828,164,14,14 deco
+        button #read-3 @848,158,26,26 lb="Read aloud" dis tip="Read aloud"
+         image @854,164,14,14 deco dis
+    generic @264,186,636,34
+     generic @288,186,588,34
+      status @288,194,588,18 lb="Working…"
+       generic @288,200.5,23,5
+        generic #working-dot-0 @288,200.5,5,5
+        generic #working-dot-1 @297,200.5,5,5
+        generic #working-dot-2 @306,200.5,5,5
+       text @315,194,60.21,18 t="Working…"
+  generic #asks @264,306,636,304
+   generic #asks-rows-b2-c-b2 @264,306,636,304
+    generic @264,306,636,38
+     group #queue @288,306,588,38 lb="Waiting to be sent"
+      generic #queued-n-q2 @288,310,217.51,30
+       image @300,319,12,12 deco
+       text @316,316,155.51,18 t="And then count what is left."
+       button #unqueue-n-q2 @475.51,312,28,26 lb="Remove from the queue: And then count what is left." tab
+        image @483.51,319,12,12 deco
+      generic #queued-n-q3 @509.51,310,194.19,30
+       image @521.51,319,12,12 deco
+       text @537.51,316,132.19,18 t="Tell me when it is done."
+       button #unqueue-n-q3 @673.71,312,28,26 lb="Remove from the queue: Tell me when it is done." tab
+        image @681.71,319,12,12 deco
+    generic #aside-place @264,348,636,262
+     generic @264,352,636,254
+      group #aside @288,352,588,254 lb="Ask aside"
+       generic @300,364,564,40
+        generic @300,364,492,40
+         text @300,364,492,18 t="Ask aside"
+         generic @300,386,492,18
+          text @300,386,492,18 t="Answered from this conversation, without stopping the bot. Not kept."
+        button #aside-copy @796,364,32,32 lb="Copy the answer" tab tip="Copy the answer"
+         image @805,373,14,14 deco
+        button #aside-close @832,364,32,32 lb="Close" tab tip="Close"
+         image @841,373,14,14 deco
+       generic #aside-19 @300,416,564,134
+        text @300,416,564,18 t="where do the frost dates come from?"
+        status #aside-answer @300,442,564,108 sc=0,0,0,0 end
+         generic #m-9223372036854775789 @300,442,564,108
+          text #m-9223372036854775789/b1 @300,442,564,22 t="The frost dates came from the valley station, read this morning:"
+          list #m-9223372036854775789/b2 @300,472,564,48
+           generic @300,472,8,48
+           generic #m-9223372036854775789/b2/items @308,472,556,48
+            listitem #m-9223372036854775789/b2/i0 @308,472,556,22
+             generic @308,472,22,22
+              text #m-9223372036854775789/b2/i0/m @308,472,22,22 t="•"
+             generic #m-9223372036854775789/b2/i0/body @338,472,526,22
+              text #m-9223372036854775789/b2/i0/0 @338,472,526,22 t="last frost 14 April"
+            listitem #m-9223372036854775789/b2/i1 @308,498,556,22
+             generic @308,498,22,22
+              text #m-9223372036854775789/b2/i1/m @308,498,22,22 t="•"
+             generic #m-9223372036854775789/b2/i1/body @338,498,526,22
+              text #m-9223372036854775789/b2/i1/0 @338,498,526,22 t="first frost 22 October"
+          text #m-9223372036854775789/b3 @300,528,564,22 t="The plum trees are not checked yet."
+       generic #aside-line @300,562,564,32
+        generic @300,562,508.99,32
+         generic #aside-text:box @300,562,508.99,32
+          textbox #aside-text @310,563,488.99,30 lb="Question" v="" ph="Ask something else" foc tab sc=0,0,0,0 end
+        button #aside-ask @816.99,562,47.01,32 lb="Ask" dis
+         text @828.99,570,23.01,16 t="Ask" dis
+  generic @264,610,636,110
+   generic @264,610,636,8
+   generic @264,618,636,102
+    generic @264,618,636,86
+     generic #box @288,618,588,86
+      generic #box-top @296,626,572,0
+      generic @296,626,572,38
+       textbox #composer @296,626,572,38 v="" ph="Enter queues, ⌥Enter steers the turn" multi tab sc=0,0,0,0 end
       generic @296,664,572,32
        button #attach @296,664,32,32 lb="Attach files or a picture, teach a task, plan first or ask aside" tab tip="Attach text, code, PDF, Office files or pictures, up to 25 MiB each, or teach a task"
         image @305,673,14,14 deco

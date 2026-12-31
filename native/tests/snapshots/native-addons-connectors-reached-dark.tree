@@ -38,7 +38,7 @@ generic @0,0,1000,760
         generic @227,196,26,32
          button #bot-more-b1 @227,199,26,26 lb="More actions: Maple" tab tip="More actions"
           image @233,205,14,14 deco
-       generic @8,228,248,128
+       generic #talks-b1 @8,228,248,128
         button #talk-c-b1-pears @8,228,248,32 lb="Pruning the pear trees" tab
          text @44,235,204,18 t="Pruning the pear trees"
         button #talk-c-b1-frost @8,260,248,32 lb="Frost on the apple blossoms, working" tab
@@ -372,7 +372,7 @@ generic @0,0,1000,760
      button #sheet-go @786.25,679.5,48.75,32 lb="Add" dis
       text @798.25,687.5,24.75,16 t="Add" dis
  listbox #addons:sheet:type:list @165,217.5,670,64 ovl side="bottom"
-  generic @169,221.5,662,56
+  generic @169,221.5,662,56 sc=0,0,0,0 end
    option #addons:sheet:type:list:0 @169,221.5,662,28 lb="over the web" foc tab
     generic @179,227.5,16,16
      image @180,228.5,14,14 deco

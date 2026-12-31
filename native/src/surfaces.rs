@@ -622,13 +622,13 @@ pub fn body(app: &App, _cx: &Cx, k: &Tokens, project: &Project) -> V {
     } else if let Some(listed) = listed {
         let surfaces = listed["surfaces"].as_array().cloned().unwrap_or_default();
         if surfaces.is_empty() {
-            empty(
-                vec![words(
-                    "No surfaces yet. A workplace's program fills them.",
-                    SIZE_UI,
-                    LEADING,
-                    k.fg,
-                )],
+            crate::controls::empty(
+                k,
+                "surfaces-empty",
+                crate::dots::Dotted::Blocks,
+                "No surfaces yet. A workplace's program fills them.",
+            )
+            .child(
                 forms::action(
                     k,
                     "surfaces-workplaces",

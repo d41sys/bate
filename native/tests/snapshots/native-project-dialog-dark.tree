@@ -37,7 +37,7 @@ generic @0,0,1000,760
         generic @227,196,26,32
          button #bot-more-b1 @227,199,26,26 lb="More actions: Maple" tab tip="More actions"
           image @233,205,14,14 deco
-       generic @8,228,248,128
+       generic #talks-b1 @8,228,248,128
         button #talk-c-b1-pears @8,228,248,32 lb="Pruning the pear trees" tab
          text @44,235,204,18 t="Pruning the pear trees"
         button #talk-c-b1-frost @8,260,248,32 lb="Frost on the apple blossoms, working" tab

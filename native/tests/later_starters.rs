@@ -572,7 +572,7 @@ fn the_box_of_the_empty_conversation_is_made_for_two_lines_and_the_other_for_one
     let one = by_key(&mut said.rt, "box").h;
     // `.chat.fresh .composer textarea`: two lines of the chat head's leading, not one.
     assert!(
-        (two - one - native::tokens::LEADING_CHAT_HEAD).abs() < 0.5,
+        (two - one - native::tokens::LEADING_CHAT).abs() < 0.5,
         "{two} {one}"
     );
 }

@@ -37,7 +37,7 @@ generic @0,0,900,720
         generic @227,196,26,32
          button #bot-more-b1 @227,199,26,26 lb="More actions: Maple" tab tip="More actions"
           image @233,205,14,14 deco
-       generic @8,228,248,128
+       generic #talks-b1 @8,228,248,128
         button #talk-c-b1-pears @8,228,248,32 lb="Pruning the pear trees" tab
          text @44,235,204,18 t="Pruning the pear trees"
         button #talk-c-b1-frost @8,260,248,32 lb="Frost on the apple blossoms, working" tab
@@ -120,7 +120,7 @@ generic @0,0,900,720
     generic @288,16,74.68,24
      generic #page-menu @288,16,74.68,24
       generic @288,16,24,24
-       text @294.28,20.5,11.44,15 t="M"
+       text @294.22,20,11.55,16 t="M"
       heading @320,18,42.68,20 t="Maple"
     text @370.68,19,35.03,18 t="Ready"
    button #conversation-chip @693.34,15,154.66,26 lb="Conversation: Plum jam, three ways. Choose another" tab
@@ -129,9 +129,9 @@ generic @0,0,900,720
    button #panel-toggle @856,12,32,32 lb="Open the panel: routines, memory, channels, settings" tab tip="Open the panel: routines, memory, channels, settings"
     image @865,21,14,14 deco
   generic #find-place @264,56,636,0
-  generic #log-rows-b1-c-b1-plums @264,56,636,480
-   generic #log @264,56,636,480 sc=0,0,0,0 end
-    list #rows-b1-c-b1-plums @264,56,636,188 ls=2,0,1
+  generic #log-rows-b1-c-b1-plums @264,56,636,482
+   generic #log @264,56,636,482 sc=0,0,0,0 end
+    list #rows-b1-c-b1-plums @264,56,636,186 ls=2,0,1
      generic #1 @264,56,636,92 i=0
       generic @264,56,636,16
       generic @264,72,636,76
@@ -150,41 +150,41 @@ generic @0,0,900,720
           button #fork-1 @753.38,122,26,26 lb="Fork" tab tip="Fork: a new conversation from before this message; this one stays as it is"
            image @759.38,128,14,14 deco
          text @783.38,126,92.62,18 t="Yesterday 20:45"
-     generic #3 @264,148,636,96 i=1
-      group @288,148,588,96 lb="Maple"
+     generic #3 @264,148,636,94 i=1
+      group @288,148,588,94 lb="Maple"
        text @288,156,588,18 t="Took 8 s"
-       generic #m3 @288,178,588,24
-        text #m3/b1 @288,178,588,24 t="The late blue plums: they hold their shape."
-       generic @281,206,56,30
-        button #copy-reply-3 @283,208,26,26 lb="Copy the reply" tab tip="Copy the reply"
-         image @289,214,14,14 deco
-        button #read-3 @309,208,26,26 lb="Read aloud" tab tip="Read aloud"
-         image @315,214,14,14 deco
-  generic #asks @264,536,636,72
-   generic #asks-rows-b1-c-b1-plums @264,536,636,72
-    generic @264,536,636,72
-     generic @288,536,588,72
-      group #later @288,536,588,72 lb="Later turns"
-       generic #later-1 @288,540,331.1,30
-        image @300,549,12,12 deco
-        text @316,546,98.09,18 t="Tomorrow 08:00"
-        text @418.09,546,163.01,18 t="Ask whether the jam has set."
-        button #later-cancel-1 @585.1,542,32,26 lb="Cancel the later turn: Ask whether the jam has set." tab
-         image @593.1,547,16,16 deco
-       generic #later-2 @288,574,348.53,30
-        image @300,583,12,12 deco
-        text @316,580,58.33,18 t="Thu 17:30"
-        text @378.33,580,220.2,18 t="Ask what to do with the leftover plums."
-        button #later-cancel-2 @602.53,576,32,26 lb="Cancel the later turn: Ask what to do with the leftover plums." tab
-         image @610.53,581,16,16 deco
-  generic @264,608,636,112
-   generic @264,608,636,8
-   generic @264,616,636,104
-    generic @264,616,636,88
-     generic #box @288,616,588,88
-      generic #box-top @296,624,572,0
-      generic @296,624,572,40
-       textbox #composer @296,624,572,40 v="" ph="Message Maple" multi foc tab sc=0,0,0,0 end
+       generic #m3 @288,178,588,22
+        text #m3/b1 @288,178,588,22 t="The late blue plums: they hold their shape."
+       generic @281,204,56,30
+        button #copy-reply-3 @283,206,26,26 lb="Copy the reply" tab tip="Copy the reply"
+         image @289,212,14,14 deco
+        button #read-3 @309,206,26,26 lb="Read aloud" tab tip="Read aloud"
+         image @315,212,14,14 deco
+  generic #asks @264,538,636,72
+   generic #asks-rows-b1-c-b1-plums @264,538,636,72
+    generic @264,538,636,72
+     generic @288,538,588,72
+      group #later @288,538,588,72 lb="Later turns"
+       generic #later-1 @288,542,331.1,30
+        image @300,551,12,12 deco
+        text @316,548,98.09,18 t="Tomorrow 08:00"
+        text @418.09,548,163.01,18 t="Ask whether the jam has set."
+        button #later-cancel-1 @585.1,544,32,26 lb="Cancel the later turn: Ask whether the jam has set." tab
+         image @593.1,549,16,16 deco
+       generic #later-2 @288,576,348.53,30
+        image @300,585,12,12 deco
+        text @316,582,58.33,18 t="Thu 17:30"
+        text @378.33,582,220.2,18 t="Ask what to do with the leftover plums."
+        button #later-cancel-2 @602.53,578,32,26 lb="Cancel the later turn: Ask what to do with the leftover plums." tab
+         image @610.53,583,16,16 deco
+  generic @264,610,636,110
+   generic @264,610,636,8
+   generic @264,618,636,102
+    generic @264,618,636,86
+     generic #box @288,618,588,86
+      generic #box-top @296,626,572,0
+      generic @296,626,572,38
+       textbox #composer @296,626,572,38 v="" ph="Message Maple" multi foc tab sc=0,0,0,0 end
       generic @296,664,572,32
        button #attach @296,664,32,32 lb="Attach files or a picture, teach a task, plan first or ask aside" tab tip="Attach text, code, PDF, Office files or pictures, up to 25 MiB each, or teach a task"
         image @305,673,14,14 deco

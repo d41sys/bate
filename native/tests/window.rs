@@ -2873,17 +2873,38 @@ fn a_field_and_the_button_beside_it_are_one_height() {
 }
 
 #[test]
+fn a_row_that_glides_under_the_resting_pointer_is_not_pointed_at() {
+    let mut w = opened("b1");
+    rest(&mut w.rt);
+    let quill = by_key(&mut w.rt, "bot-b2");
+    let at = (quill.x + 60.0, quill.y + quill.h / 2.0);
+    w.rt.pointer_move(at.0, at.1);
+    assert_eq!(w.rt.state().pointed.row(), Some("bot-b2"));
+    w.rt.press_at(at.0, at.1);
+    settle(&mut w.rt, |a| a.state.loaded);
+    rest(&mut w.rt);
+    // The conversations of the bot before have folded away, so another row is there now.
+    let under = by_key(&mut w.rt, "bot-b2");
+    assert!(under.y + under.h < at.1, "{under:?}");
+    assert_eq!(w.rt.state().pointed.row(), None);
+    w.rt.pointer_move(at.0 + 1.0, at.1);
+    w.rt.pointer_move(at.0 + 2.0, at.1);
+    assert!(w.rt.state().pointed.row().is_some());
+}
+
+#[test]
 fn nothing_in_a_bots_row_moves_when_it_is_pointed_at() {
     let mut w = opened("b1");
+    rest(&mut w.rt);
     for (key, name, says) in [
         ("bot-b2", "Quill", "Working…"),
         ("bot-b3", "Bram", "Needs you"),
     ] {
-        let was = [name, says].map(|t| by_text_under(&mut w.rt, key, t));
+        let was = [name, says].map(|t| by_text_under(&mut w.rt, key, t).x);
         let at = by_key(&mut w.rt, key);
         w.rt.pointer_move(at.x + at.w / 2.0, at.y + at.h / 2.0);
         w.rt.advance(0.3);
-        let is = [name, says].map(|t| by_text_under(&mut w.rt, key, t));
+        let is = [name, says].map(|t| by_text_under(&mut w.rt, key, t).x);
         assert_eq!(was, is, "{key}");
         // On the row's own menu the pointer is on the row still.
         let more = by_key(&mut w.rt, &key.replace("bot-", "bot-more-"));

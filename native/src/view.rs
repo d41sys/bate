@@ -151,11 +151,7 @@ fn drawer(app: &App, cx: &Cx, k: &Tokens) -> [V; 2] {
 
 /// `.avatar`: the bot's sign on a wash of its colour.
 pub(crate) fn avatar(bot: &Bot, size: f32, k: &Tokens) -> V {
-    let font = if size > AVATAR {
-        SIZE_CHAT_HEAD / 1.4
-    } else {
-        SIZE_SMALL
-    };
+    let font = if size > AVATAR { SIZE_UI } else { SIZE_SMALL };
     avatar_sized(bot, size, font, k)
 }
 
@@ -348,9 +344,12 @@ fn bot_row(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, order: &Reorder<App>, inde
         .child(order.item(cx, index, row_key.clone(), r))
         .child(more(app, cx, k, bot, &row_key));
     let chosen = app.state.open.as_ref().is_some_and(|o| o.bot == bot.id);
+    // The conversations of the bot that is opened unfold as those of the one before fold away, so
+    // the bots under them glide to where they go.
     col()
         .key(format!("li-{}", bot.id))
         .shrink(0.0)
+        .ease_height(controls::unfold())
         .child(line)
         // The drawer keeps to what a window has no other way to: the header of the chat already
         // offers the conversations, and listed here they pushed the other bots out of sight.
@@ -409,7 +408,11 @@ fn more(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, row_key: &str) -> V {
         .align(Align::Center)
         .child(trigger);
     if !shown {
-        place = place.show_on_hover();
+        place = if app.pointed.held() {
+            place.opacity(0.0)
+        } else {
+            place.show_on_hover()
+        };
     }
     if open {
         let (id, paused) = (bot.id.clone(), bot.paused);
@@ -498,7 +501,11 @@ fn talks(app: &App, k: &Tokens) -> Option<V> {
     if state.conversations.is_empty() {
         return None;
     }
-    let mut list = col().shrink(0.0);
+    let mut list = col()
+        .key(format!("talks-{}", open.bot))
+        .shrink(0.0)
+        .enter(controls::arrive())
+        .exit(controls::arrive());
     for c in conversations::recent(&state.conversations, LISTED) {
         let current = app.screen.of_bot() && open.conversation.as_deref() == Some(c.id.as_str());
         let (bot, id) = (open.bot.clone(), c.id.clone());
@@ -1349,6 +1356,8 @@ fn conversation(app: &App, cx: &Cx, k: &Tokens) -> V {
     let above = cx.scroll(LOG).is_some_and(|seen| seen.offset.y > 0.5);
     col()
         .key(format!("log-{key}"))
+        // Another conversation comes in as one thing: its rows are there when it is built.
+        .enter(controls::arrive())
         .grow(1.0)
         .h(0.0)
         .child(log)
@@ -2454,8 +2463,8 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
         .min_rows(if starters::fresh(app) { 2 } else { 1 })
         .max_rows(8)
         .pad_xy(BOX_WORDS.0, BOX_WORDS.1)
-        .font_size(SIZE_HEAD)
-        .line_height(LEADING_CHAT_HEAD)
+        .font_size(SIZE_CHAT)
+        .line_height(LEADING_CHAT)
         .color(k.fg)
         .focus_ring(Color::TRANSPARENT);
     let ready = !app.message().is_empty()
@@ -2566,15 +2575,10 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
     let voice_status = voice_status_badge(app, cx, k);
     // What is heard while the person speaks, dimmed: it is not the message until it is text.
     let heard = (!app.voice_partial().is_empty()).then(|| {
-        controls::words(
-            app.voice_partial(),
-            SIZE_HEAD,
-            LEADING_CHAT_HEAD,
-            k.fg_muted,
-        )
-        .key(voice::VOICE_PARTIAL)
-        // Under what is typed, whose caret has a room of its own before it.
-        .pad_xy(BOX_WORDS.0 + settings::CARET_ROOM, 0.0)
+        controls::words(app.voice_partial(), SIZE_CHAT, LEADING_CHAT, k.fg_muted)
+            .key(voice::VOICE_PARTIAL)
+            // Under what is typed, whose caret has a room of its own before it.
+            .pad_xy(BOX_WORDS.0 + settings::CARET_ROOM, 0.0)
     });
     // With no way to reach a model there is the sign-in instead of the model.
     let model = (!crate::first_run::signs_in(app, bot))

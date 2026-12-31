@@ -100,14 +100,14 @@ pub fn past_briefs(cx: &Cx, app: &App, k: &Tokens) -> V {
     let mut list = col().gap(SPACE_3);
     if let Some(why) = &error {
         list = list.child(forms::error(k, why));
+    } else if cards.is_empty() && loading {
+        list = list.child(forms::note(k, "Loading briefs…"));
     } else if cards.is_empty() {
-        list = list.child(forms::note(
+        list = list.child(crate::controls::empty(
             k,
-            if loading {
-                "Loading briefs…"
-            } else {
-                "No briefs yet. Briefs emitted by bots and routines appear here."
-            },
+            "briefs-empty",
+            crate::dots::Dotted::Note,
+            "No briefs yet. Briefs emitted by bots and routines appear here.",
         ));
     }
     list.children(

@@ -92,7 +92,7 @@ generic @0,0,900,720
         generic @227,444,26,32
          button #bot-more-b6 @227,447,26,26 lb="More actions: Sedge" tab tip="More actions"
           image @233,453,14,14 deco
-       generic @8,476,248,32
+       generic #talks-b6 @8,476,248,32
         button #talk-c-b6 @8,476,248,32 lb="Notes about the orchard" tab
          generic #pointed:talk-c-b6 @8,476,248,32
          text @44,483,204,18 t="Notes about the orchard"
@@ -113,7 +113,7 @@ generic @0,0,900,720
     generic @288,16,76.74,24
      generic #page-menu @288,16,76.74,24
       generic @288,16,24,24
-       text @295.78,20.5,8.44,15 t="S"
+       text @295.74,20,8.52,16 t="S"
       heading @320,18,44.74,20 t="Sedge"
     text @372.74,19,35.03,18 t="Ready"
    button #conversation-chip @674.95,15,173.05,26 lb="Conversation: Notes about the orchard. Choose another" tab
@@ -122,9 +122,9 @@ generic @0,0,900,720
    button #panel-toggle @856,12,32,32 lb="Open the panel: routines, memory, channels, settings" tab tip="Open the panel: routines, memory, channels, settings"
     image @865,21,14,14 deco
   generic #find-place @264,56,636,0
-  generic #log-rows-b6-c-b6 @264,56,636,552
-   generic #log @264,56,636,552 sc=0,0,0,0 end
-    list #rows-b6-c-b6 @264,56,636,230 ls=3,0,2
+  generic #log-rows-b6-c-b6 @264,56,636,554
+   generic #log @264,56,636,554 sc=0,0,0,0 end
+    list #rows-b6-c-b6 @264,56,636,228 ls=3,0,2
      generic #1 @264,56,636,92 i=0
       generic @264,56,636,16
       generic @264,72,636,76
@@ -143,32 +143,32 @@ generic @0,0,900,720
           button #fork-1 @775.04,122,26,26 lb="Fork" tab tip="Fork: a new conversation from before this message; this one stays as it is"
            image @781.04,128,14,14 deco
          text @805.04,126,70.96,18 t="Today 09:30"
-     generic #3 @264,148,636,96 i=1
-      group @288,148,588,96 lb="Sedge"
+     generic #3 @264,148,636,94 i=1
+      group @288,148,588,94 lb="Sedge"
        text @288,156,588,18 t="Took 8 s"
-       generic #m3 @288,178,588,24
-        text #m3/b1 @288,178,588,24 t="I have the first two sections done."
-       generic @281,206,56,30
-        button #copy-reply-3 @283,208,26,26 lb="Copy the reply" tab tip="Copy the reply"
-         image @289,214,14,14 deco
-        button #read-3 @309,208,26,26 lb="Read aloud" tab tip="Read aloud"
-         image @315,214,14,14 deco
-     generic #4 @264,244,636,42 i=2
-      generic @288,244,588,42
-       generic @288,252,588,26
-        text @288,256,253.3,18 t="The turn stopped: it reached its step limit."
-        button #continue-turn @549.3,252,68.2,26 lb="Continue" tab
-         text @557.3,257.5,52.2,15 t="Continue"
-  generic #asks @264,608,636,0
-   generic #asks-rows-b6-c-b6 @264,608,636,0
-  generic @264,608,636,112
-   generic @264,608,636,8
-   generic @264,616,636,104
-    generic @264,616,636,88
-     generic #box @288,616,588,88
-      generic #box-top @296,624,572,0
-      generic @296,624,572,40
-       textbox #composer @296,624,572,40 v="" ph="Message Sedge" multi foc tab sc=0,0,0,0 end
+       generic #m3 @288,178,588,22
+        text #m3/b1 @288,178,588,22 t="I have the first two sections done."
+       generic @281,204,56,30
+        button #copy-reply-3 @283,206,26,26 lb="Copy the reply" tab tip="Copy the reply"
+         image @289,212,14,14 deco
+        button #read-3 @309,206,26,26 lb="Read aloud" tab tip="Read aloud"
+         image @315,212,14,14 deco
+     generic #4 @264,242,636,42 i=2
+      generic @288,242,588,42
+       generic @288,250,588,26
+        text @288,254,253.3,18 t="The turn stopped: it reached its step limit."
+        button #continue-turn @549.3,250,68.2,26 lb="Continue" tab
+         text @557.3,255.5,52.2,15 t="Continue"
+  generic #asks @264,610,636,0
+   generic #asks-rows-b6-c-b6 @264,610,636,0
+  generic @264,610,636,110
+   generic @264,610,636,8
+   generic @264,618,636,102
+    generic @264,618,636,86
+     generic #box @288,618,588,86
+      generic #box-top @296,626,572,0
+      generic @296,626,572,38
+       textbox #composer @296,626,572,38 v="" ph="Message Sedge" multi foc tab sc=0,0,0,0 end
       generic @296,664,572,32
        button #attach @296,664,32,32 lb="Attach files or a picture, teach a task, plan first or ask aside" tab tip="Attach text, code, PDF, Office files or pictures, up to 25 MiB each, or teach a task"
         image @305,673,14,14 deco

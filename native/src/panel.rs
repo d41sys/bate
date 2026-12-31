@@ -352,7 +352,9 @@ pub(crate) fn grip(
     want: Slot,
     start: Slot,
 ) -> V {
-    let handle = el()
+    let handle = col()
+        .center()
+        .child(crate::dots::grip(k))
         .key(key)
         .role(Role::Generic)
         .label(label)

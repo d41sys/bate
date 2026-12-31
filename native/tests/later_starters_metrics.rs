@@ -258,14 +258,14 @@ fn the_column_of_an_empty_conversation_is_as_wide_as_a_page() {
 fn the_box_of_an_empty_conversation_has_room_for_two_lines() {
     let mut w = fresh(PAGE);
     // The box has the room round the words; the field adds `--space-2` above and below them.
-    let least = 2.0 * px("var(--leading-chat-head)") + 2.0 * native::tokens::SPACE_2;
+    let least = 2.0 * px("var(--leading-chat)") + 2.0 * native::tokens::SPACE_2;
     let field = node_bounds(&mut w, COMPOSER);
     close(field.h, least, ".chat.fresh .composer textarea min-height");
     let mut said = page_sized(PAGE);
     let one = node_bounds(&mut said, COMPOSER).h;
     close(
         one,
-        px("var(--leading-chat-head)") + 2.0 * native::tokens::SPACE_2,
+        px("var(--leading-chat)") + 2.0 * native::tokens::SPACE_2,
         "one line",
     );
 }

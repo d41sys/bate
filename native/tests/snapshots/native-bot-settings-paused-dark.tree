@@ -71,7 +71,7 @@ generic @0,0,900,760
         generic @227,336,26,32
          button #bot-more-b4 @227,339,26,26 lb="More actions: Moss" tab tip="More actions"
           image @233,345,14,14 deco
-       generic @8,368,248,32
+       generic #talks-b4 @8,368,248,32
         button #talk-c-b4 @8,368,248,32 lb="Notes about the orchard" tab
          generic #pointed:talk-c-b4 @8,368,248,32
          text @44,375,204,18 t="Notes about the orchard"
@@ -122,69 +122,75 @@ generic @0,0,900,760
    button #panel-toggle @856,12,32,32 lb="Close the panel" tab tip="Close the panel"
     image @865,21,14,14 deco
   generic #find-place @264,56,636,0
-  generic #log @264,56,636,207
-   generic #greeting @264,195,636,68
-    generic @456.48,199,36,36
-     image @460.08,202.6,28.8,28.8 deco
-    text @508.48,195,223.04,44 t="Good evening."
-  generic #asks @264,263,636,128
-   generic #asks-rows-b4-c-b4 @264,263,636,128
-    generic #paused-box @264,263,636,66
-     generic @264,271,636,50
-      status #paused @288,271,588,50 lb="Moss is paused."
-       text @300,287,493.82,18 t="Moss is paused."
-       button #resume @801.82,283,62.18,26 lb="Resume" tab
-        text @809.82,288.5,46.18,15 t="Resume"
-    generic #browser-banner-box @264,333,636,58
-     generic @264,337,636,50
-      status #browser-banner @288,337,588,50 lb="You have Moss's browser."
-       text @300,353,361.43,18 t="You have Moss's browser."
-       button #show-browser @669.43,349,97.77,26 lb="Show browser" tab
-        text @677.43,354.5,81.77,15 t="Show browser"
-       button #hand-back-browser @775.2,349,88.8,26 lb="Hand it back" tab
-        text @783.2,354.5,72.8,15 t="Hand it back"
-  generic @264,391,636,120
-   generic @264,391,636,8
-   generic @264,399,636,112
-    generic @264,399,636,112
-     generic #box @288,399,588,112
-      generic #box-top @296,407,572,0
-      generic @296,407,572,64
-       textbox #composer @296,407,572,64 v="" ph="Resume the bot to send a message" multi tab sc=0,0,0,0 end
-      generic @296,471,572,32
-       button #attach @296,471,32,32 lb="Attach files or a picture, teach a task, plan first or ask aside" tab tip="Attach text, code, PDF, Office files or pictures, up to 25 MiB each, or teach a task"
-        image @305,480,14,14 deco
-       generic @332,487,329.22,0
-       button #context-button @665.22,471,32,32 lb="Inspect context window" tab tip="Inspect context window"
-        generic @673.22,479,16,16
-       button #model-chip @701.22,471,94.78,32 lb="Model: model-one. This bot" tab tip="This bot uses model-one. Other bots keep their own."
-        text @709.22,478,62.78,18 t="model-one"
-        image @776,481,12,12 deco
-       button #dictate @800,471,32,32 lb="Dictate" tab tip="Dictate with the system's Dictation (on this Mac)"
-        image @809,480,14,14 deco
-       button #send @836,471,32,32 lb="Send" dis tip="Send (Enter)"
-        image @845,480,14,14 deco dis
-    generic @264,511,636,0
-  generic #starters-foot @264,511,636,249 sc=0,0,0,0 end
-   generic @264,511,636,46
-    generic #starters @288,511,588,46
-     button #starter-brief-me @298.38,527,99.38,30 lb="Brief me" tab
-      image @310.38,534,16,16 deco
-      text @330.38,533,55.38,18 t="Brief me"
-     button #starter-set-up-a-routine @409.76,527,148.47,30 lb="Set up a routine" tab
-      image @421.76,534,16,16 deco
-      text @441.76,533,104.47,18 t="Set up a routine"
-     button #starter-read-a-web-page @570.23,527,156.5,30 lb="Read a web page" tab
-      image @582.23,534,16,16 deco
-      text @602.23,533,112.5,18 t="Read a web page"
-     button #starter-explain-a-file @738.73,527,126.89,30 lb="Explain a file" tab
-      image @750.73,534,16,16 deco
-      text @770.73,533,82.89,18 t="Explain a file"
+  generic #log @264,56,636,209
+   generic #greeting @264,197,636,68
+    generic @456.48,201,36,36
+     image @460.08,204.6,28.8,28.8 deco
+    text @508.48,197,223.04,44 t="Good evening."
+  generic #asks @264,265,636,128
+   generic #asks-rows-b4-c-b4 @264,265,636,128
+    generic #paused-box @264,265,636,66
+     generic @264,273,636,50
+      status #paused @288,273,588,50 lb="Moss is paused."
+       text @300,289,493.82,18 t="Moss is paused."
+       button #resume @801.82,285,62.18,26 lb="Resume" tab
+        text @809.82,290.5,46.18,15 t="Resume"
+    generic #browser-banner-box @264,335,636,58
+     generic @264,339,636,50
+      status #browser-banner @288,339,588,50 lb="You have Moss's browser."
+       text @300,355,361.43,18 t="You have Moss's browser."
+       button #show-browser @669.43,351,97.77,26 lb="Show browser" tab
+        text @677.43,356.5,81.77,15 t="Show browser"
+       button #hand-back-browser @775.2,351,88.8,26 lb="Hand it back" tab
+        text @783.2,356.5,72.8,15 t="Hand it back"
+  generic @264,393,636,116
+   generic @264,393,636,8
+   generic @264,401,636,108
+    generic @264,401,636,108
+     generic #box @288,401,588,108
+      generic #box-top @296,409,572,0
+      generic @296,409,572,60
+       textbox #composer @296,409,572,60 v="" ph="Resume the bot to send a message" multi tab sc=0,0,0,0 end
+      generic @296,469,572,32
+       button #attach @296,469,32,32 lb="Attach files or a picture, teach a task, plan first or ask aside" tab tip="Attach text, code, PDF, Office files or pictures, up to 25 MiB each, or teach a task"
+        image @305,478,14,14 deco
+       generic @332,485,329.22,0
+       button #context-button @665.22,469,32,32 lb="Inspect context window" tab tip="Inspect context window"
+        generic @673.22,477,16,16
+       button #model-chip @701.22,469,94.78,32 lb="Model: model-one. This bot" tab tip="This bot uses model-one. Other bots keep their own."
+        text @709.22,476,62.78,18 t="model-one"
+        image @776,479,12,12 deco
+       button #dictate @800,469,32,32 lb="Dictate" tab tip="Dictate with the system's Dictation (on this Mac)"
+        image @809,478,14,14 deco
+       button #send @836,469,32,32 lb="Send" dis tip="Send (Enter)"
+        image @845,478,14,14 deco dis
+    generic @264,509,636,0
+  generic #starters-foot @264,509,636,251 sc=0,0,0,0 end
+   generic @264,509,636,46
+    generic #starters @288,509,588,46
+     button #starter-brief-me @298.38,525,99.38,30 lb="Brief me" tab
+      image @310.38,532,16,16 deco
+      text @330.38,531,55.38,18 t="Brief me"
+     button #starter-set-up-a-routine @409.76,525,148.47,30 lb="Set up a routine" tab
+      image @421.76,532,16,16 deco
+      text @441.76,531,104.47,18 t="Set up a routine"
+     button #starter-read-a-web-page @570.23,525,156.5,30 lb="Read a web page" tab
+      image @582.23,532,16,16 deco
+      text @602.23,531,112.5,18 t="Read a web page"
+     button #starter-explain-a-file @738.73,525,126.89,30 lb="Explain a file" tab
+      image @750.73,532,16,16 deco
+      text @770.73,531,82.89,18 t="Explain a file"
  button #panel-scrim @0,0,900,760 lb="Close the panel"
  generic #panel-place @412,0,488,760 ovl side="left"
   generic @412,0,488,760
    generic @412,0,8,760
     generic #panel-grip @412,16,8,728 lb="Resize the panel" tab
+     generic @415,371,2,18
+      generic @415,371,2,2
+      generic @415,375,2,2
+      generic @415,379,2,2
+      generic @415,383,2,2
+      generic @415,387,2,2
    group #panel @420,0,480,760 lb="Panel"
     generic #panel-head @420,0,480,56
      radiogroup #page-menu-list @428,12,353.4,32 lb="Pages of the bot"

@@ -532,9 +532,9 @@ ul.plan { list-style: none; padding: 0; margin: var(--space-1) 0; display: grid;
 .chat.fresh > .items { flex: none; overflow: visible; }
 .chat.fresh > :not(.items) { max-width: var(--thread-w); margin-inline: auto; }
 .items > .empty { display: flex; align-items: center; justify-content: center; gap: var(--space-4); margin: 0 0 var(--space-5); }
-.items > .empty .avatar { width: var(--size-greeting); height: var(--size-greeting); font-size: var(--size-chat-head); }
+.items > .empty .avatar { width: var(--size-greeting); height: var(--size-greeting); font-size: calc(0.5 * var(--size-greeting)); }
 .items > .empty strong { color: var(--fg); font-family: var(--font-greeting); font-size: var(--size-greeting); line-height: var(--leading-greeting); font-weight: 500; letter-spacing: var(--tracking-head); }
-.chat.fresh .composer textarea { min-height: calc(2 * var(--leading-chat-head) + 2 * var(--space-2)); }
+.chat.fresh .composer textarea { min-height: calc(2 * var(--leading-chat) + 2 * var(--space-2)); }
 /* What an empty conversation offers: quiet tabs, an icon and a few words each; a click puts the words in the box. */
 .prompts { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-1) var(--space-3); margin-top: var(--space-4); }
 .prompts button { min-height: var(--control-h); padding-inline: var(--space-3); border-radius: var(--radius-pill); background: none; color: var(--fg-muted); font-size: var(--size-title); }
@@ -553,7 +553,7 @@ ul.plan { list-style: none; padding: 0; margin: var(--space-1) 0; display: grid;
 .composer { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); margin-top: var(--space-2); padding: var(--space-2) var(--space-3); border-radius: var(--radius-box); background: var(--bg-raised); box-shadow: var(--shadow-box); transition: box-shadow var(--slow) var(--ease); }
 /* While the words are being written its ring is stronger, in the page's own ink. */
 .composer:focus-within { box-shadow: var(--shadow-box-focus); }
-.composer textarea { flex: 1; min-width: 0; max-height: 40vh; border: 0; background: none; padding: var(--space-2) var(--space-1); resize: none; outline: none; font-size: var(--size-head); line-height: var(--leading-chat-head); }
+.composer textarea { flex: 1; min-width: 0; max-height: 40vh; border: 0; background: none; padding: var(--space-2) var(--space-1); resize: none; outline: none; font-size: var(--size-chat); line-height: var(--leading-chat); }
 /* A bot's conversation: the words have the first row to themselves; under it, Attach and Dictate at the start, and at the end the context ring, the model and the one round button (Send, or Stop while the bot works). */
 .composer:has(> .end) > textarea { flex: 1 0 100%; }
 .composer .end { display: flex; align-items: center; gap: var(--space-1); min-width: 0; margin-left: auto; }

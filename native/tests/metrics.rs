@@ -468,15 +468,25 @@ fn a_list_is_as_wide_and_its_rows_as_tall_as_the_stylesheet_says() {
     press(&mut w, "conversation-chip");
     let list = by_key(&mut w.rt, "conversations-popover");
     close(list.w, px(&rule(".popover", "width")), "the popover");
-    // A row is the control and the room the stylesheet adds to it, the foot's rows the control.
-    let control = words(&rule(".popover li > .row", "min-height"));
-    assert_eq!(control.len(), 1);
-    assert!(control[0].contains("--control-h") && control[0].contains("--space-2"));
+    // A conversation is one line, as high as a row of the foot.
     let row = by_key(&mut w.rt, "talk-pick-c-b1-plums");
+    close(
+        row.h,
+        native::tokens::CONTROL_H,
+        "the row of a conversation",
+    );
+    let name = by_text_under(&mut w.rt, "talk-pick-c-b1", "Notes about the orchard");
+    let time = by_text_under(&mut w.rt, "talk-pick-c-b1", "Today, 09:30");
     assert!(
-        row.h >= native::tokens::CONTROL_H + native::tokens::SPACE_2 - 0.5,
-        "a row of the list is {} tall",
-        row.h
+        name.x + name.w + native::tokens::SPACE_2 <= time.x + 0.5,
+        "{name:?} runs into {time:?}"
+    );
+    let more = by_key(&mut w.rt, "talk-more-c-b1-plums");
+    let end = list.x + list.w - native::tokens::SPACE_2;
+    close(
+        end - (more.x + more.w),
+        more.y - row.y,
+        "its button is as far from its end as from its top",
     );
     let foot = by_key(&mut w.rt, "foot-export");
     close(
