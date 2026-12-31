@@ -1,4 +1,5 @@
-//! The text of a PDF, Word, Excel or PowerPoint file, for the `read` tool (see "Documents" in
+//! The text of a PDF, Word, Excel or PowerPoint file, and the words of a recording
+//! (`recording`), for the `read` tool (see "Documents" in
 //! `PROTOCOL.md`). The file is whoever sent it, so it is parsed in a process of its own, this
 //! program run as `__document <kind>` with the file on its stdin: a crash or a hang there is a
 //! sentence the model sees, and the engine goes on. The process has a time limit, a CPU limit and
@@ -8,14 +9,16 @@
 //! here; an Office file is a zip of XML, of which only the parts that hold text are opened by
 //! name, no document type definition is accepted and no external target is looked at.
 
-use crate::tools::{Control, LINE};
+use crate::tools::{Control, LINE, lock};
 use quick_xml::events::{BytesStart, Event};
 use std::fmt::Write as _;
 use std::fs::File;
 use std::io::{self, BufReader, Cursor, Read, Write};
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -36,6 +39,10 @@ const MAX_PAGES: usize = 5_000;
 const MAX_MEMORY: u64 = 512 << 20;
 /// How long the reading of one document may take.
 const WAIT: Duration = Duration::from_secs(30);
+/// How long the listening to one recording may take: hours of speech on a busy Mac.
+const WAIT_RECORDING: Duration = Duration::from_secs(1200);
+/// The most memory it may hold: it comes near half of this, however long the recording is.
+const MEMORY_RECORDING: u64 = 1 << 30;
 /// The exit code of a reader that printed why it refuses the file.
 const REFUSED: i32 = 3;
 /// The most a reader prints that is taken: the text, its head line and the breaks of long lines.
@@ -52,6 +59,8 @@ pub enum Kind {
     Pptx,
     /// Word, Excel or PowerPoint of before 2007, which is not read.
     Old,
+    /// Sound, or a film with sound: the words that are said in it.
+    Recording,
 }
 
 impl Kind {
@@ -62,13 +71,33 @@ impl Kind {
             Kind::Xlsx => "xlsx",
             Kind::Pptx => "pptx",
             Kind::Old => "old",
+            Kind::Recording => "recording",
         }
     }
 
     fn of_arg(arg: &str) -> Option<Kind> {
-        [Kind::Pdf, Kind::Docx, Kind::Xlsx, Kind::Pptx, Kind::Old]
-            .into_iter()
-            .find(|k| k.arg() == arg)
+        [
+            Kind::Pdf,
+            Kind::Docx,
+            Kind::Xlsx,
+            Kind::Pptx,
+            Kind::Old,
+            Kind::Recording,
+        ]
+        .into_iter()
+        .find(|k| k.arg() == arg)
+    }
+
+    /// The largest file, and the longest time and the most memory its reading may take.
+    fn limits(self) -> (u64, Duration, u64) {
+        match self {
+            Kind::Recording => (
+                proto::recording::MAX_BYTES,
+                WAIT_RECORDING,
+                MEMORY_RECORDING,
+            ),
+            _ => (MAX_FILE, WAIT, MAX_MEMORY),
+        }
     }
 
     fn name(self) -> &'static str {
@@ -78,6 +107,7 @@ impl Kind {
             Kind::Xlsx => "Excel workbook",
             Kind::Pptx => "PowerPoint presentation",
             Kind::Old => "old Office file",
+            Kind::Recording => "recording",
         }
     }
 }
@@ -95,6 +125,9 @@ pub fn kind(path: &Path, head: &[u8]) -> Option<Kind> {
         "pptx" => Some(Kind::Pptx),
         "doc" | "xls" | "ppt" if head.starts_with(&OLE) => Some(Kind::Old),
         "pdf" => Some(Kind::Pdf),
+        // It cannot be listened to, which the reader says with a way out.
+        "mov" => Some(Kind::Recording),
+        ending if proto::recording::KINDS.contains(&ending) => Some(Kind::Recording),
         _ => head.starts_with(b"%PDF-").then_some(Kind::Pdf),
     }
 }
@@ -104,14 +137,41 @@ const OLE: [u8; 8] = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
 
 /// Reads the document `file` (open at any place) in a process of its own. The text starts with
 /// a line that begins with [`HEAD`]. `Err` is a sentence about the file, without its path.
-pub fn read(mut file: File, kind: Kind, control: &Control) -> Result<String, String> {
+pub fn read(file: File, kind: Kind, control: &Control) -> Result<String, String> {
+    if kind != Kind::Recording {
+        return read_anew(file, kind, control);
+    }
+    // Listening takes a while, and the words are read in parts: those of the last recording are
+    // kept. The lock is held meanwhile, so that two parts asked for at once are one listening.
+    static LAST: Mutex<Option<(FileId, String)>> = Mutex::new(None);
+    let id = file
+        .metadata()
+        .map(|m| (m.dev(), m.ino(), m.len(), m.mtime(), m.mtime_nsec()))
+        .map_err(|e| format!("the document could not be read: {e}"))?;
+    let mut last = lock(&LAST);
+    if let Some((of, text)) = last.as_ref()
+        && *of == id
+    {
+        return Ok(text.clone());
+    }
+    let text = read_anew(file, kind, control)?;
+    *last = Some((id, text.clone()));
+    Ok(text)
+}
+
+/// A file as it is now: device, number, size, and the time of its last change.
+type FileId = (u64, u64, u64, i64, i64);
+
+fn read_anew(mut file: File, kind: Kind, control: &Control) -> Result<String, String> {
     let failed = |e: io::Error| format!("the document could not be read: {e}");
     let bytes = file.metadata().map_err(failed)?.len();
-    if bytes > MAX_FILE {
+    let (most, wait, memory) = kind.limits();
+    if bytes > most {
         return Err(format!(
-            "the file is {} MiB; Bate reads documents up to {} MiB",
+            "the file is {} MiB; Bate reads a {} up to {} MiB",
             bytes.div_ceil(1 << 20),
-            MAX_FILE >> 20
+            kind.name(),
+            most >> 20
         ));
     }
     io::Seek::rewind(&mut file).map_err(failed)?;
@@ -122,7 +182,7 @@ pub fn read(mut file: File, kind: Kind, control: &Control) -> Result<String, Str
         .env_clear()
         .current_dir("/")
         .stdin(Stdio::from(file));
-    supervise(&mut reader, WAIT, MAX_MEMORY, control)
+    supervise(&mut reader, wait, memory, control)
 }
 
 /// Runs the reading process to its end, stopping it at an abort, after `wait` or when it holds
@@ -229,12 +289,20 @@ fn footprint(_pid: i32) -> u64 {
 /// The reading process: the file on stdin, the text (or why there is none) on stdout.
 pub fn child(arg: Option<&str>) -> i32 {
     leave_with_the_engine();
-    limit(libc::RLIMIT_CPU, WAIT.as_secs());
-    #[cfg(not(target_os = "macos"))]
-    limit(libc::RLIMIT_AS, MAX_MEMORY * 2);
     let Some(kind) = arg.and_then(Kind::of_arg) else {
         return 2;
     };
+    // A recording is listened to by several threads, whose time adds up.
+    let threads = if kind == Kind::Recording { 4 } else { 1 };
+    limit(libc::RLIMIT_CPU, kind.limits().1.as_secs() * threads);
+    #[cfg(not(target_os = "macos"))]
+    limit(libc::RLIMIT_AS, MAX_MEMORY * 2);
+    if kind == Kind::Recording {
+        return match recording() {
+            Ok(text) => printed(0, &text),
+            Err(why) => printed(REFUSED, &why),
+        };
+    }
     let mut bytes = Vec::new();
     let read = io::stdin()
         .lock()
@@ -249,11 +317,39 @@ pub fn child(arg: Option<&str>) -> i32 {
         (Err(e), _) => (REFUSED, format!("the file could not be read: {e}")),
         (_, Err(why)) => (REFUSED, why),
     };
+    printed(code, &text)
+}
+
+/// Prints `text`, and gives the exit code `code` when that worked.
+fn printed(code: i32, text: &str) -> i32 {
     let mut out = io::stdout().lock();
     match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
         Ok(()) => code,
         Err(_) => 2,
     }
+}
+
+/// The words of the recording on stdin, which is a file: its parts are read as they are needed.
+#[cfg(target_os = "macos")]
+fn recording() -> Result<String, String> {
+    use crate::recording;
+    use std::os::fd::AsFd;
+    let folder = recording::models()
+        .ok_or("this build of Bate has no speech models, so it cannot listen to recordings")?;
+    let models = recording::Models::open(&folder)?;
+    let file = io::stdin()
+        .as_fd()
+        .try_clone_to_owned()
+        .map(File::from)
+        .map_err(|e| format!("the file could not be read: {e}"))?;
+    // The models and the file are open: from here on nothing else is needed.
+    confine()?;
+    recording::extract(&file, &models)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn recording() -> Result<String, String> {
+    Err("Bate listens to recordings only on a Mac".to_owned())
 }
 
 /// Ends this process when the engine that started it is gone: nothing else would stop it then.
@@ -297,9 +393,10 @@ fn confine() -> Result<(), String> {
 }
 
 /// Nothing but the system's own frameworks and fonts can be opened: PDFKit ends without seeing
-/// what is there (metadata), and finds no text in a PDF with no font of its own without them.
+/// what is there (metadata), and finds no text in a PDF with no font of its own without them. The
+/// one service that is asked names the system's decoders of sound: without it only a WAV is heard.
 #[cfg(target_os = "macos")]
-const PROFILE: &std::ffi::CStr = c"(version 1)(deny default)(allow file-read-metadata)(allow file-read* (subpath \"/System/Library\") (subpath \"/Library/Fonts\"))";
+const PROFILE: &std::ffi::CStr = c"(version 1)(deny default)(allow file-read-metadata)(allow file-read* (subpath \"/System/Library\") (subpath \"/Library/Fonts\"))(allow mach-lookup (global-name \"com.apple.audio.AudioComponentRegistrar\"))";
 
 /// Elsewhere there is no such sandbox to enter.
 #[cfg(not(target_os = "macos"))]
@@ -330,6 +427,9 @@ pub fn extract(kind: Kind, bytes: &[u8]) -> Result<String, String> {
             "a Word, Excel or PowerPoint file of before 2007, which Bate cannot read: it reads .docx, .xlsx and .pptx"
                 .to_owned(),
         );
+    }
+    if kind == Kind::Recording {
+        return Err("a recording is listened to, not read".to_owned());
     }
     if bytes.len() as u64 > MAX_FILE {
         return Err(format!("Bate reads documents up to {} MiB", MAX_FILE >> 20));
@@ -389,17 +489,17 @@ fn folded(text: String) -> String {
     out
 }
 
-enum Stop {
+pub(crate) enum Stop {
     /// The text is as long as it may be.
     Full,
     Why(String),
 }
 
 /// The text so far, held to [`MAX_TEXT`].
-struct Text(String);
+pub(crate) struct Text(pub(crate) String);
 
 impl Text {
-    fn push(&mut self, words: &str) -> Result<(), Stop> {
+    pub(crate) fn push(&mut self, words: &str) -> Result<(), Stop> {
         let room = MAX_TEXT.saturating_sub(self.0.len());
         if words.len() > room {
             self.0.push_str(&words[..words.floor_char_boundary(room)]);
@@ -1494,6 +1594,7 @@ pub(crate) mod tests {
             ("a.doc", &OLE, Some(Kind::Old)),
             ("a.doc", b"plain words", None),
             ("a.txt", b"PK\x03\x04", None),
+            ("Meeting.M4A", b"\0\0\0\x20ftyp", Some(Kind::Recording)),
         ] {
             assert_eq!(kind(Path::new(name), head), is, "{name}");
         }

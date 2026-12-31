@@ -164,9 +164,9 @@ fn the_chat_says_which_files_bots_can_read_while_files_are_held_over_it() {
     rest(&mut w.rt);
     let said = texts(&mut w.rt)
         .into_iter()
-        .find(|t| t.starts_with("Attach files, up to 25 MiB each."))
+        .find(|t| t.starts_with("Attach files, up to 25 MiB each"))
         .expect("the kinds are said");
-    for kind in ["PDF", ".docx", ".xlsx", ".pptx", "PNG"] {
+    for kind in ["PDF", ".docx", ".xlsx", ".pptx", "PNG", ".m4a"] {
         assert!(said.contains(kind), "{said}");
     }
 }

@@ -6562,6 +6562,7 @@ impl Core {
                 let data = proto::base64::decode(str_field(f, "data")?)
                     .ok_or_else(|| bad("`data` must be base64"))?;
                 let last = f.get("last").and_then(Value::as_bool).unwrap_or(false);
+                let device = self.is_device(client);
                 let uploads = &mut self
                     .clients
                     .get_mut(&client)
@@ -6594,12 +6595,10 @@ impl Core {
                     }
                 };
                 let upload = uploads.get_mut(&upload_id).expect("just found or made");
-                if upload.bytes.len() + data.len() > attach::MAX_BYTES {
+                let most = attach::most(&upload.name, device);
+                if upload.bytes.len() + data.len() > most {
                     uploads.remove(&upload_id);
-                    return Err(bad(format!(
-                        "a file may be at most {} MiB",
-                        attach::MAX_BYTES >> 20
-                    )));
+                    return Err(bad(format!("a file may be at most {} MiB", most >> 20)));
                 }
                 upload.bytes.extend_from_slice(&data);
                 if !last {

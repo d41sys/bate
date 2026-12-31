@@ -1,10 +1,16 @@
 [workspace]
 resolver = "3"
 members = ["proto", "appd", "agentcore", "helper", "native"]
+# Someone else's source, kept as it came: this repo's lints and format do not apply to it.
+exclude = ["vendor"]
 
 [workspace.package]
 edition = "2024"
 version = "0.1.0"
+
+# It is arithmetic all through: without this a debug build listens slower than people speak.
+[profile.dev.package.tinyasr]
+opt-level = 3
 
 [workspace.lints.clippy]
 disallowed_methods = "deny"

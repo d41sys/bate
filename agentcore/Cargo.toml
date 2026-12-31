@@ -16,6 +16,8 @@ flate2 = "1"
 
 # A PDF's text comes from the system's PDFKit.
 [target.'cfg(target_os = "macos")'.dependencies]
+# The words of a recording. Its source is in this repo: see vendor/tinyasr/BATE.md.
+tinyasr = { path = "../vendor/tinyasr" }
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData", "NSString"] }
 objc2-pdf-kit = { version = "0.3", default-features = false, features = ["std", "PDFDocument", "PDFPage"] }

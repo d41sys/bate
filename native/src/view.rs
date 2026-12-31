@@ -2433,7 +2433,7 @@ const WINDOWS: &str = "composer:windows";
 /// The most windows the list offers, and the most characters it shows of one.
 const MOST_WINDOWS: usize = 12;
 const WINDOW_NAME: usize = 48;
-const ATTACH_KINDS: &str = "Attach files, up to 25 MiB each. Bots read text and code, PDF, .docx, .xlsx, .pptx, and PNG, JPEG, GIF or WebP pictures up to 5 MiB.";
+const ATTACH_KINDS: &str = "Attach files, up to 25 MiB each, a recording up to 200. Bots read text and code, PDF, .docx, .xlsx, .pptx, and PNG, JPEG, GIF or WebP pictures up to 5 MiB, and write down what is said in .m4a, .mp3, .wav and .mp4.";
 
 /// The box a message is written in, in a chat, a Room and Quick Ask: a fill with a round corner,
 /// what goes with the message (`top`), the words, and one row of round buttons under them. The
@@ -2709,6 +2709,8 @@ fn add_menu(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> (V, Option<V>) {
                 app.forms.set_open(PICTURE_MENU, true);
                 app.read_now(WINDOWS, "list_windows", serde_json::json!({}));
             }),
+            weft::MenuItem::new("Notes from a recording…")
+                .on_press_with(|app: &mut App, act| app.choose_recording(act)),
             weft::MenuItem::new(teach)
                 .disabled(off)
                 .on_press(move |app: &mut App| crate::skills::teach(app, &id)),

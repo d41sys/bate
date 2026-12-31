@@ -1736,6 +1736,39 @@ fn a_file_that_is_too_big_or_not_a_file_says_so_and_sends_nothing() {
 }
 
 #[test]
+fn a_recording_for_notes_may_be_large_and_brings_the_request_with_it() {
+    let scratch = Scratch::new("notes");
+    let long = scratch.0.join("Weekly.M4A");
+    let handle = std::fs::File::create(&long).expect("a file");
+    handle
+        .set_len(native::attach::MAX + 1)
+        .expect("a sparse file");
+    let endless = scratch.0.join("endless.mp3");
+    let handle = std::fs::File::create(&endless).expect("a file");
+    handle
+        .set_len(proto::recording::MAX_BYTES + 1)
+        .expect("a sparse file");
+    let choice = |path: &PathBuf| weft::FileChoice {
+        tag: native::app::RECORDING_PANEL.to_owned(),
+        kind: weft::PanelKind::Open,
+        paths: vec![path.clone()],
+    };
+    let mut w = opened("b1");
+    w.rt.update(|app, _| app.file_chosen(&choice(&long)));
+    settle(&mut w.rt, |a| {
+        a.state.files.iter().any(|f| f.path.is_some())
+    });
+    assert_eq!(w.rt.state().text, native::app::NOTES_REQUEST);
+    // What the person wrote is kept.
+    w.rt.update(|app, _| app.type_composer("Only the decisions"));
+    w.rt.update(|app, _| app.file_chosen(&choice(&endless)));
+    settle(&mut w.rt, |a| a.state.files.len() == 2);
+    native::window::rest(&mut w.rt);
+    assert_eq!(w.rt.state().text, "Only the decisions");
+    assert!(shows(&mut w.rt, "a file may be at most 200 MiB"));
+}
+
+#[test]
 fn a_message_waits_while_a_file_goes_up() {
     let scratch = Scratch::new("wait");
     let path = scratch.file("a.txt", b"x");

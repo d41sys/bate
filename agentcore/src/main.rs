@@ -21,6 +21,8 @@ mod memory;
 mod model;
 mod outline;
 mod processes;
+#[cfg(target_os = "macos")]
+mod recording;
 mod router;
 mod safety;
 mod session;

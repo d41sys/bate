@@ -10,11 +10,11 @@
     },
     {
       "name": "meeting-notes",
-      "description": "Extract structured decisions, action items, owners, dates, and open questions from meeting transcripts or raw notes read-only.",
+      "description": "Extract structured decisions, action items, owners, dates, and open questions from a meeting recording, transcript or raw notes read-only.",
       "author": "Bate",
       "url": "https://raw.githubusercontent.com/d41sys/bate/main/catalog/skills/meeting-notes.tar.gz",
       "size": 10263,
-      "sha256": "4b5ddfc007d77450030f2d284a620b63cacbac6947cd5b6c2b9f10d1e7a130f8"
+      "sha256": "5886a543bf8a9216d7c82fcbad7ab258f370b398c47fe19b62e2158e689ae046"
     },
     {
       "name": "git-diff-review",
