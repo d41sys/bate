@@ -627,6 +627,7 @@ fn every_ai_is_told_of_bates_tools_in_the_same_words() {
         "memory_list",
         "memory_read",
         "memory_write",
+        "read_recording",
         "list_surfaces",
         "read_surface",
         "list_peers",

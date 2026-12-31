@@ -191,6 +191,7 @@ fn bundle_script_validates_plist_cleans_temps_and_verifies_nested_code() {
         r#""$app/Contents/MacOS/appd""#,
         r#""$app/Contents/MacOS/agentcore""#,
         r#"cp -R recipes "$app/Contents/Resources/recipes""#,
+        r#"cp -R "$target/Resources/speech" "$app/Contents/Resources/speech""#,
         r#"--entitlements window/bundle/appd.entitlements --identifier com.oursnever.bate.appd "$app/Contents/MacOS/appd""#,
         r#"--entitlements window/bundle/app.entitlements "$app""#,
         r#"window/voice-helper/build.sh "$app/Contents/MacOS/bate-voice""#,

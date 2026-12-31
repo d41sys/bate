@@ -331,7 +331,7 @@ generic @0,0,900,720
   generic #asks @264,566,636,44
    generic #asks-rows-b1-c-b1 @264,566,636,44
     generic @264,566,636,44
-     status #drop-kinds @288,566,588,44 t="Attach files, up to 25 MiB each. Bots read text and code, PDF, .docx, .xlsx, .pptx, and PNG, JPEG, GIF or WebP pictures up to 5 MiB."
+     status #drop-kinds @288,566,588,44 t="Attach files, up to 25 MiB each, a recording up to 200. Bots read text and code, PDF, .docx, .xlsx, .pptx, PNG, JPEG, GIF or WebP pictures up to 5 MiB, and the words of .m4a, .mp3, .wav and .mp4."
   generic @264,610,636,110
    generic @264,610,636,8
    generic @264,618,636,102

@@ -136,6 +136,10 @@ for helper in appd agentcore; do
 done
 # The starter recipes: a release build reads them here and nowhere in the source tree.
 cp -R recipes "$app/Contents/Resources/recipes"
+# The speech models the engine listens to recordings with, from the ones fetched for this target.
+window/speech-models.sh "$target/Resources/speech"
+cp -R "$target/Resources/speech" "$app/Contents/Resources/speech"
+cp LICENSE NOTICE "$app/Contents/Resources/"
 window/voice-helper/build.sh "$app/Contents/MacOS/bate-voice"
 sed -e "s/__VERSION__/$version/g" -e "s/__BUILD__/$build/g" window/bundle/Info.plist > "$app/Contents/Info.plist"
 if [ -n "$trial" ]; then

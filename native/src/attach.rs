@@ -8,6 +8,15 @@ pub const PART: usize = 512 * 1024;
 /// The service's limit for one file; a larger one is not even read.
 pub const MAX: u64 = 25 * 1024 * 1024;
 
+/// The service's limit for the file `name`: a recording may be larger.
+pub fn most(name: &str) -> u64 {
+    if proto::recording::named(name) {
+        proto::recording::MAX_BYTES
+    } else {
+        MAX
+    }
+}
+
 /// Standard base64, padded.
 pub fn base64(bytes: &[u8]) -> String {
     const SET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";

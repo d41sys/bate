@@ -130,7 +130,7 @@ fn teach_this_in_the_plus_menu_records_from_the_chat_and_saves_only_after_a_revi
     press(&mut w, "attach");
     assert!(shows(&mut w.rt, "Attach files…"));
     assert!(shows(&mut w.rt, "Teach Maple a task…"));
-    press(&mut w, "add-menu:2");
+    press(&mut w, "add-menu:3");
     assert!(shows(&mut w.rt, "Teach Maple a task"));
     assert!(shows(&mut w.rt, "Recorded: the pages you open"));
     assert!(shows(
@@ -220,7 +220,7 @@ fn teaching_is_not_offered_while_the_bot_records_or_works() {
         rest(&mut w.rt);
         press(&mut w, "attach");
         // The item is there, and off.
-        let _ = w.rt.press_key("add-menu:2");
+        let _ = w.rt.press_key("add-menu:3");
         w.rt.finish_rows();
         assert!(!shows(&mut w.rt, "Start recording"), "the item is off");
     }
