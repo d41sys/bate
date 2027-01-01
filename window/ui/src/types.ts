@@ -21,8 +21,16 @@ export type Bot = {
   instructions: string;
   /** Tool rounds a turn may take before it stops and asks to continue. */
   stepLimit: number;
-  /** Whether the model provider's own web search is offered (it exists only on the ChatGPT plan). */
+  /** Neither it nor its server names a model: the first one picked is the bot's. */
+  needsModel?: boolean;
+  /** The model server of its own that it runs on. */
+  providerId?: string;
+  /** Who searches the web for the bot while `webSearch` is on: ChatGPT, or Bate; nobody for an installed agent. */
+  searcher: "nobody" | "provider" | "bate";
+  /** The switch for the search of `searcher`. */
   webSearch: boolean;
+  /** Whether the bot may make pictures: at ChatGPT, or with the model server's picture model. */
+  makePictures: boolean;
   /** What checks the bot's answers to you before the turn ends: `off`; `own`, its own model; `model`, the one in `checkModel`; `bot`, the bot `checkBot` of its project (`check`). */
   check: "off" | "own" | "model" | "bot";
   checkModel: string;
@@ -269,6 +277,9 @@ export type Conversation = {
   archived: boolean;
   /** The bot works in it now. */
   busy: boolean;
+  /** Its own model and thinking effort; without, it runs on the bot's. */
+  model?: string;
+  effort?: string;
 };
 
 export type SurfaceKind = "table" | "tree" | "code" | "notice" | "frame";

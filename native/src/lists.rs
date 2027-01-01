@@ -75,27 +75,18 @@ pub fn conversation_chip(app: &App, k: &Tokens) -> Option<V> {
     ))
 }
 
-/// The chip of the message box: the model the bot uses, and, pressed, the list of them.
+/// The chip of the message box: the model the conversation runs on, and, pressed, the list of them.
 pub fn model_chip(app: &App, k: &Tokens) -> V {
-    let model = app
-        .bot()
-        .map(crate::state::Bot::chosen_model)
-        .unwrap_or_default();
-    let effort = app.bot().and_then(|b| b.effort.as_deref()).unwrap_or("");
+    let on = app.shown_model();
     let offered = app.bot().and_then(crate::state::Bot::offered);
     // An installed agent's model and level by its own names.
-    let model = offered.map_or(model, |o| named(&o.models, model));
-    let effort = offered.map_or(effort, |o| {
-        named(
-            &o.efforts,
-            app.bot()
-                .map(crate::state::Bot::chosen_effort)
-                .unwrap_or_default(),
-        )
-    });
-    let lacks = |what: &str| {
-        app.bot()
-            .is_some_and(|b| b.model_lacks.iter().any(|l| l == what))
+    let model = offered.map_or(on.model, |o| named(&o.models, on.model));
+    let effort = offered.map_or(on.effort, |o| named(&o.efforts, on.effort));
+    let lacks = |what: &str| on.lacks.iter().any(|l| l == what);
+    let (whose, others) = if on.own {
+        ("This conversation", "The bot's other conversations")
+    } else {
+        ("This bot", "Other bots")
     };
     // A bot whose model takes no tools only talks; say so where the model is chosen.
     let (mark, why) = if lacks("tools") {
@@ -119,9 +110,9 @@ pub fn model_chip(app: &App, k: &Tokens) -> V {
         // Whether the agent takes the name is not known here.
         format!("Bate asks this bot's agent for {model}. Other bots keep their own.")
     } else if effort.is_empty() {
-        format!("This bot uses {model}. Other bots keep their own.")
+        format!("{whose} uses {model}. {others} keep their own.")
     } else {
-        format!("This bot uses {model}, thinking {effort}. Other bots keep their own.")
+        format!("{whose} uses {model}, thinking {effort}. {others} keep their own.")
     };
     let which = if model.is_empty() {
         "app default"
@@ -133,7 +124,7 @@ pub fn model_chip(app: &App, k: &Tokens) -> V {
         if model.is_empty() {
             "App default"
         } else {
-            "This bot"
+            whose
         }
     );
     let mut shown = if model.is_empty() {
@@ -205,10 +196,8 @@ pub(crate) fn pick_row(k: &Tokens, key: String, label: &str) -> V {
 
 fn model_list(app: &App, cx: &Cx, k: &Tokens, tall: f32) -> V {
     let bot = app.bot();
-    let model = bot.map(|b| b.chosen_model().to_owned()).unwrap_or_default();
-    let effort = bot
-        .map(|b| b.chosen_effort().to_owned())
-        .unwrap_or_default();
+    let on = app.shown_model();
+    let (model, effort) = (on.model.to_owned(), on.effort.to_owned());
     let offered = bot.and_then(crate::state::Bot::offered);
     let choices = app.model_choices();
     let query = app.model_query.trim().to_owned();
@@ -247,7 +236,7 @@ fn model_list(app: &App, cx: &Cx, k: &Tokens, tall: f32) -> V {
         );
     }
     // An agent's list has its own default.
-    if query.is_empty() && offered.is_none() {
+    if query.is_empty() && offered.is_none() && model.is_empty() {
         rows = rows.child(line("", "App default".to_owned()));
     }
     for m in &choices.models {
@@ -260,7 +249,7 @@ fn model_list(app: &App, cx: &Cx, k: &Tokens, tall: f32) -> V {
     let mut list = popover(
         k,
         "model-popover",
-        "Model and thinking for this bot",
+        "Model and thinking for this conversation",
         "model-chip",
         Side::Top,
         SPACE_2,
@@ -287,6 +276,7 @@ fn model_list(app: &App, cx: &Cx, k: &Tokens, tall: f32) -> V {
             // A search field says it is written in by its caret.
             .focus_ring(weft::Color::TRANSPARENT),
     )
+    .child(words(whose_model(on.own), SIZE_SMALL, LEADING_SMALL, k.fg_muted).pad_xy(SPACE_3, 0.0))
     .child(col().scroll_y().max_h(tall).shrink(0.0).child(rows));
     if !query.is_empty() && choices.models.is_empty() && choices.typed.is_none() {
         list = list.child(words("No model matches.", SIZE_UI, LEADING, k.fg_muted));
@@ -357,7 +347,46 @@ fn model_list(app: &App, cx: &Cx, k: &Tokens, tall: f32) -> V {
                 ),
         );
     }
+    // What is picked above is for this conversation; these lines are about the bot's.
+    if on.own {
+        let bots = bot.map(crate::state::Bot::chosen_model).unwrap_or_default();
+        let bots = match offered.map_or(bots, |o| named(&o.models, bots)) {
+            "" => "App default",
+            model => model,
+        };
+        list = list.child(
+            col()
+                .child(
+                    foot_row(k, "model-bots", "Use the bot's model", bots, false)
+                        .on_press(|app: &mut App| app.pick_model("")),
+                )
+                .child(
+                    foot_row(k, "model-to-bot", "Make it the bot's model", "", false)
+                        .describe("Every conversation without a model of its own uses it then")
+                        .on_press(App::make_bots_model),
+                ),
+        );
+    } else if offered.is_none() && !model.is_empty() {
+        list = list.child(
+            foot_row(
+                k,
+                "model-default",
+                "Back to the app default",
+                "For the bot",
+                false,
+            )
+            .on_press(App::clear_bots_model),
+        );
+    }
     list
+}
+
+fn whose_model(own: bool) -> &'static str {
+    if own {
+        "This conversation's model"
+    } else {
+        "The bot's model"
+    }
 }
 
 // ---- The conversations ----
@@ -390,8 +419,12 @@ fn conversations_list(app: &App, k: &Tokens, tall: f32) -> V {
     )
     .on_key(|app: &mut App, ev| ev.key == "Escape" && app.acting.take().is_some())
     .child(rows);
+    let mut archive = crate::archive::lines(app, k);
     if state.conversations.iter().any(|c| c.archived) {
-        list = list.child(archived_switch(app, k));
+        archive.insert(0, archived_switch(app, k));
+    }
+    if !archive.is_empty() {
+        list = list.child(col().shrink(0.0).children(archive));
     }
     // Lines part what starts a conversation, what is done with the one shown, and what it holds.
     let mut foot = col()
@@ -535,7 +568,7 @@ fn export_popover(app: &App, k: &Tokens) -> V {
 
 /// A line of the list's foot. What it is for is a `hint` of two or three quiet words at its end:
 /// a tooltip would lie over the rows next to it.
-fn foot_row(k: &Tokens, key: &str, says: &str, hint: &str, disabled: bool) -> V {
+pub(crate) fn foot_row(k: &Tokens, key: &str, says: &str, hint: &str, disabled: bool) -> V {
     let mut b = controls::button(k, key.to_owned(), says, disabled)
         .w_full()
         .h(CONTROL_H)

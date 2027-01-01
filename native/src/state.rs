@@ -9,7 +9,7 @@
 use crate::attach::Transfer;
 use crate::attention::{AttentionItem, changes_attention};
 use crate::chat::{self, Entry, Item, Question, Row};
-use crate::conversations::Conversation;
+use crate::conversations::{self, Conversation};
 use crate::resource::{Failure, Pages, Resource};
 use serde::Deserialize;
 use serde::de::{DeserializeOwned, Deserializer, SeqAccess, Visitor};
@@ -104,7 +104,10 @@ pub struct Bot {
     /// What it does, as the person wrote it for the other bots.
     pub about: String,
     pub step_limit: u32,
+    /// Who searches the web for it while `web_search` is on; an installed agent: nobody.
+    pub searcher: proto::sources::Searcher,
     pub web_search: bool,
+    pub make_pictures: bool,
     /// `off`, `own`, `model` or `bot`.
     pub check: String,
     pub check_model: String,
@@ -123,6 +126,8 @@ pub struct Bot {
     pub provider_id: Option<String>,
     /// `tools`, `images`: what the bot's model was found not to take.
     pub model_lacks: Vec<String>,
+    /// Neither it nor its server names a model: the first one picked is the bot's.
+    pub needs_model: bool,
     pub project: Option<BotProject>,
 }
 
@@ -214,6 +219,8 @@ pub struct State {
     pub context: Option<chat::Fullness>,
     /// The open bot's conversations, as `list_conversations` gave them.
     pub conversations: Vec<Conversation>,
+    /// What was archived last, for Undo.
+    pub put_away: Option<PutAway>,
     /// The open conversation has a turn that runs.
     pub running: bool,
     /// Older entries than `items` come from exist.
@@ -322,6 +329,11 @@ pub struct State {
 #[derive(Debug)]
 enum Asked {
     Hello,
+    /// Conversations of `bot` are archived: `one`, or those the reply names.
+    Archive {
+        bot: String,
+        one: Option<String>,
+    },
     Bots,
     Projects,
     Conversations {
@@ -434,6 +446,7 @@ impl Asked {
             Asked::Attention => Some(Slot::Attention),
             Asked::Models => Some(Slot::Models),
             Asked::Hello
+            | Asked::Archive { .. }
             | Asked::Older { .. }
             | Asked::NewConversation { .. }
             | Asked::ResumeQueue { .. }
@@ -464,6 +477,13 @@ impl Asked {
             Asked::Rewind { .. } | Asked::Prompt(_) | Asked::Fork { .. } | Asked::Compact
         )
     }
+}
+
+/// Conversations of `bot` that were archived together.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PutAway {
+    pub bot: String,
+    pub conversations: Vec<String>,
 }
 
 /// A message on its way to the service: it is shown in its place, and the entry the service makes
@@ -834,6 +854,11 @@ struct DraftReply {
 }
 
 #[derive(Deserialize)]
+struct Archived {
+    conversations: Vec<String>,
+}
+
+#[derive(Deserialize)]
 struct Listed {
     #[serde(default)]
     bots: Vec<Bot>,
@@ -928,6 +953,7 @@ impl State {
             compose: None,
             forked: None,
             gone: None,
+            put_away: None,
             made: false,
             drafts: HashMap::new(),
             unsaved: BTreeSet::new(),
@@ -1718,6 +1744,11 @@ impl State {
         self.asked.is_empty()
     }
 
+    /// What the requests without an answer were for, for a test that waited in vain.
+    pub fn unanswered(&self) -> Vec<&impl std::fmt::Debug> {
+        self.asked.values().collect()
+    }
+
     /// The `(window_version, service_version)` pair when both are non-empty and differ.
     pub fn version_mismatch(&self) -> Option<(&'static str, &str)> {
         let svc = self.service_version.as_deref()?;
@@ -1866,7 +1897,44 @@ impl State {
             Change::Archived(on) => fields["archived"] = json!(on),
             Change::Name(name) => fields["name"] = json!(name),
         }
-        vec![self.request(Asked::Other, "set_conversation", fields)]
+        let asked = match change {
+            Change::Archived(true) => Asked::Archive {
+                bot: open.bot,
+                one: Some(conversation.to_owned()),
+            },
+            _ => Asked::Other,
+        };
+        vec![self.request(asked, "set_conversation", fields)]
+    }
+
+    /// Archives every conversation of the open bot that [`conversations::archivable`] names.
+    pub fn archive_all(&mut self) -> Vec<String> {
+        let Some(open) = self.connected_open() else {
+            return Vec::new();
+        };
+        let shown = open.conversation.as_deref().unwrap_or_default();
+        let ids: Vec<&str> = conversations::archivable(&self.conversations, shown)
+            .map(|c| c.id.as_str())
+            .collect();
+        let fields = json!({"bot": open.bot, "conversations": ids, "archived": true});
+        let asked = Asked::Archive {
+            bot: open.bot,
+            one: None,
+        };
+        vec![self.request(asked, "archive_conversations", fields)]
+    }
+
+    /// Brings back what was archived last.
+    pub fn undo_archive(&mut self) -> Vec<String> {
+        if self.connected_open().is_none() {
+            return Vec::new();
+        }
+        let Some(away) = self.put_away.take() else {
+            return Vec::new();
+        };
+        let fields =
+            json!({"bot": away.bot, "conversations": away.conversations, "archived": false});
+        vec![self.request(Asked::Other, "archive_conversations", fields)]
     }
 
     /// The person saves the open conversation as a file; where it went comes in `saved`.
@@ -1920,13 +1988,22 @@ impl State {
         self.request(Asked::Models, "list_models", json!({}))
     }
 
-    /// The person chooses the open bot's model and thinking effort: an empty `model` goes back to
-    /// the engine's default, and an effort goes only with a model.
-    pub fn set_model(&mut self, model: &str, effort: &str) -> Vec<String> {
+    /// The person chooses the model and thinking effort of `conversation`, or of the open bot: an
+    /// empty `model` goes back to the bot's, or to the engine's default, and an effort goes only
+    /// with a model.
+    pub fn set_model(
+        &mut self,
+        conversation: Option<&str>,
+        model: &str,
+        effort: &str,
+    ) -> Vec<String> {
         let Some(open) = self.connected_open() else {
             return Vec::new();
         };
         let mut fields = json!({"bot": open.bot, "model": model});
+        if let Some(conversation) = conversation {
+            fields["conversation"] = json!(conversation);
+        }
         if !model.is_empty() && !effort.is_empty() {
             fields["effort"] = json!(effort);
         }
@@ -2474,11 +2551,32 @@ impl State {
                 self.listed = self.bots_came && self.projects_came;
                 Vec::new()
             }
+            Asked::Archive { bot, one } => {
+                let conversations = match one {
+                    Some(one) => vec![one],
+                    None => self
+                        .read::<Archived>("archive_conversations", data)
+                        .map_or_else(Vec::new, |a| a.conversations),
+                };
+                if !conversations.is_empty() {
+                    self.put_away = Some(PutAway { bot, conversations });
+                }
+                Vec::new()
+            }
             Asked::Conversations { bot } => {
                 let here = self.is_open(&bot);
                 if (here || self.unfolded.contains(&bot))
                     && let Some(listed) = self.read::<Listed>("list_conversations", data)
                 {
+                    // What came back or was deleted since is no longer there to undo.
+                    if let Some(away) = self.put_away.as_mut().filter(|a| a.bot == bot) {
+                        let all = &listed.conversations;
+                        (away.conversations)
+                            .retain(|id| all.iter().any(|c| c.id == *id && c.archived));
+                        if away.conversations.is_empty() {
+                            self.put_away = None;
+                        }
+                    }
                     if here {
                         let open = self.open.as_ref().and_then(|o| o.conversation.as_ref());
                         if let (Some(open), Some(current)) = (open, listed.current)
