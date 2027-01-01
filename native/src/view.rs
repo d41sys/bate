@@ -1896,8 +1896,7 @@ pub(crate) fn reply(app: &App, cx: &Cx, id: i64, words: &str) -> V {
             .reveal(true)
             .on_link(|app: &mut App, act, url| {
                 match (crate::pane::in_folder(url), app.bot().map(|b| b.id.clone())) {
-                    // A link to a file in the bot's folder opens in the pane.
-                    (Some(path), Some(bot)) => crate::pane::show_file(app, &bot, &path),
+                    (Some(path), Some(bot)) => crate::pane::open_file(app, &bot, &path),
                     _ => open_link(act, url),
                 }
             })

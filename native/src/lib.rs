@@ -170,6 +170,8 @@ pub mod nav_fixture;
 pub mod newbot;
 #[cfg(feature = "gui")]
 pub mod notify;
+#[cfg(all(feature = "gui", target_os = "macos"))]
+pub mod page_view;
 #[cfg(feature = "gui")]
 pub mod palette;
 #[cfg(feature = "gui")]

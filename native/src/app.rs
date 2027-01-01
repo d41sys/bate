@@ -476,6 +476,9 @@ impl App {
             app.voice_ptt.set_backend(backend);
         }
         app.settings.look = self.settings.look;
+        if let Some(viewer) = self.projects.pane.viewer() {
+            app.projects.pane.view_with(viewer);
+        }
         app.windows = self.windows.clone();
         app
     }
@@ -517,6 +520,12 @@ impl App {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(proxy);
+    }
+
+    /// The window the app began with, which opens again when it was closed.
+    pub fn first_window(&self) -> Option<Proxy<App>> {
+        let windows = self.windows.lock().unwrap_or_else(PoisonError::into_inner);
+        windows.first().cloned()
     }
 
     /// Does `what` in every window that joined, each on its own turn.
