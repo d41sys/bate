@@ -1753,7 +1753,7 @@ impl App {
         });
     }
 
-    fn file_read(&mut self, id: u64, bytes: Result<Vec<u8>, String>) {
+    pub(crate) fn file_read(&mut self, id: u64, bytes: Result<Vec<u8>, String>) {
         match bytes {
             Ok(bytes) => {
                 let requests = self.state.upload(id, bytes);

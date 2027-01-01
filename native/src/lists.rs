@@ -980,7 +980,10 @@ pub(crate) fn files(app: &App, k: &Tokens) -> Vec<V> {
             .child(sign(Glyph::X, SIZE_SMALL, k.fg)),
         )
     };
-    app.state.files.iter().map(file).collect()
+    let files = app.state.files.iter();
+    (files.filter(|f| !crate::quick_ask::is_part(app, f.id)))
+        .map(file)
+        .collect()
 }
 
 /// `.note`, with a path in it: where an export went.

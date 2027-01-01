@@ -694,6 +694,96 @@ fn a_question_on_its_way_arrives_when_another_app_is_clicked_and_esc_stops_its_f
     assert!(!p.is_open(), "nothing is lost with it now");
 }
 
+/// A PNG of one point, as the service gives it.
+const PART: &str =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+
+/// "Part of the screen…" is chosen: the panel makes way for the box.
+fn draw_a_part(s: &mut Shell, p: &Window<App>) {
+    choose_in(p, "quick-window", "Part of the screen…");
+    s.w.rt.run_proxied();
+    assert!(!p.is_open(), "it is not in the way");
+}
+
+#[test]
+fn a_part_of_the_screen_is_shown_and_that_very_picture_goes_with_the_question() {
+    let mut s = shell();
+    s.w.service.answer("quick_area", json!({"picture": PART}));
+    s.w.service
+        .answer("attach", json!({"path": "attachments/part-of-screen.png"}));
+    s.w.service.hold("quick_area");
+    let p = open_panel(&mut s);
+    panel_type(&p, "What does this error mean?");
+    draw_a_part(&mut s, &p);
+    hand(&mut s, text_from_app("Blue plums"));
+    assert!(!p.is_open(), "what another app hands over waits");
+    s.w.service.release("quick_area");
+    settle(&mut s.w.rt, |a| a.shell.quick.is_open());
+    assert!(Rc::ptr_eq(&p, &panel_of(&s)));
+    s.w.rt.run_proxied();
+    p.runtime().run_proxied();
+    p.runtime().finish_rows();
+    assert!(panel_shows(&p, "Part of the screen"));
+    assert!(panel_shows(&p, "Blue plums"));
+    assert!(requests_of(&s.w.service, "attach").is_empty());
+
+    // Another one takes its place, and only that one goes.
+    panel_press(&p, "quick-part-again");
+    s.w.rt.run_proxied();
+    settle(&mut s.w.rt, |a| a.shell.quick.is_open());
+    panel_press(&p, "quick-quote-off");
+    panel_press(&p, "quick-send");
+    settle(&mut p.runtime(), |a| {
+        a.state.idle() && quick_ask::is_asked(a)
+    });
+    let sent = requests_of(&s.w.service, "attach");
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["data"], PART);
+    assert!(requests_of(&s.w.service, "quick_shot").is_empty());
+    assert_eq!(
+        requests_of(&s.w.service, "prompt")[0]["text"],
+        "What does this error mean?\n\nAttached:\n- attachments/part-of-screen.png"
+    );
+}
+
+#[test]
+fn escape_or_a_protected_app_leaves_the_question_without_a_part_of_the_screen() {
+    let mut s = shell();
+    s.w.service.answer("quick_area", json!({"picture": null}));
+    s.w.service.answer("quick_area_stop", json!({}));
+    let p = open_panel(&mut s);
+    panel_type(&p, "What is this?");
+    for key in ["escape", SPACE] {
+        s.w.service.hold("quick_area");
+        draw_a_part(&mut s, &p);
+        let before = requests_of(&s.w.service, "quick_area_stop").len();
+        s.keys.press(key);
+        s.w.rt.run_proxied();
+        settle(&mut s.w.rt, |_| {
+            requests_of(&s.w.service, "quick_area_stop").len() > before
+        });
+        s.w.service.release("quick_area");
+        settle(&mut s.w.rt, |a| a.shell.quick.is_open());
+        assert!(!s.keys.held().contains(&"escape".to_owned()), "{key}");
+    }
+    s.w.service.refuse(
+        "quick_area",
+        "helper_failed",
+        "No picture was taken: 1Password is in that part of the screen, and it is protected.",
+    );
+    draw_a_part(&mut s, &p);
+    settle(&mut s.w.rt, |a| a.shell.quick.is_open());
+    p.runtime().finish_rows();
+    assert!(panel_shows(&p, "1Password is in that part"));
+    assert_eq!(
+        node_of(&mut p.runtime(), "quick-text").expect("the box")["value"],
+        "What is this?"
+    );
+    for command in ["new_conversation", "attach", "quick_shot", "prompt"] {
+        assert!(requests_of(&s.w.service, command).is_empty(), "{command}");
+    }
+}
+
 #[test]
 fn what_comes_before_a_bot_can_answer_is_kept_until_one_can() {
     // Before the service is there: a call that started Bate.
