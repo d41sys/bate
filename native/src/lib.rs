@@ -8,6 +8,7 @@ pub mod bridge;
 pub mod brief;
 pub mod call_words;
 pub mod chat;
+pub mod chat_model;
 pub mod conversations;
 pub mod live_strip;
 pub mod models;

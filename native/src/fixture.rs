@@ -1300,6 +1300,22 @@ fn answer(shared: &Shared, request: &Value) -> (String, Vec<Value>) {
             json!({})
         }
         "list_models" => json!({"models": inner.data.models}),
+        "set_model" if request["conversation"].is_string() => {
+            let clock = inner.clock;
+            let all = talks_of(&mut inner.data, bot_id, clock);
+            if let Some(talk) = all.iter_mut().find(|c| c["id"] == request["conversation"]) {
+                let own = request["model"].as_str().is_some_and(|m| !m.is_empty());
+                for key in ["model", "effort"] {
+                    talk[key] = if own {
+                        request[key].clone()
+                    } else {
+                        Value::Null
+                    };
+                }
+            }
+            frames.push(json!({"type": "conversations_changed", "bot": bot_id}));
+            json!({})
+        }
         "set_model" => {
             if let Some(bot) = inner.data.bots.iter_mut().find(|b| b["id"] == bot_id)
                 && let Some(fields) = bot.as_object_mut()

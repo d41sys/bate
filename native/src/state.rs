@@ -1911,13 +1911,22 @@ impl State {
         self.request(Asked::Models, "list_models", json!({}))
     }
 
-    /// The person chooses the open bot's model and thinking effort: an empty `model` goes back to
-    /// the engine's default, and an effort goes only with a model.
-    pub fn set_model(&mut self, model: &str, effort: &str) -> Vec<String> {
+    /// The person chooses the model and thinking effort of `conversation`, or of the open bot: an
+    /// empty `model` goes back to the bot's, or to the engine's default, and an effort goes only
+    /// with a model.
+    pub fn set_model(
+        &mut self,
+        conversation: Option<&str>,
+        model: &str,
+        effort: &str,
+    ) -> Vec<String> {
         let Some(open) = self.connected_open() else {
             return Vec::new();
         };
         let mut fields = json!({"bot": open.bot, "model": model});
+        if let Some(conversation) = conversation {
+            fields["conversation"] = json!(conversation);
+        }
         if !model.is_empty() && !effort.is_empty() {
             fields["effort"] = json!(effort);
         }
