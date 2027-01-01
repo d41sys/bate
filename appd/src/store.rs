@@ -2545,6 +2545,48 @@ pub struct Spent {
     pub unpriced: u64,
 }
 
+/// What model requests used and cost, added up.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UsageSum {
+    pub input: u64,
+    pub cached: u64,
+    pub output: u64,
+    pub spent: Spent,
+}
+
+impl UsageSum {
+    pub fn add(&mut self, other: &UsageSum) {
+        self.input += other.input;
+        self.cached += other.cached;
+        self.output += other.output;
+        self.spent.micros += other.spent.micros;
+        self.spent.unpriced += other.spent.unpriced;
+    }
+
+    pub fn value(&self) -> Value {
+        json!({"input": self.input, "cached": self.cached, "output": self.output,
+            "micros": self.spent.micros, "unpriced": self.spent.unpriced})
+    }
+
+    /// The same with the thing it is the sum of.
+    pub fn named(&self, name: &str, what: Value) -> Value {
+        let mut value = self.value();
+        value[name] = what;
+        value
+    }
+}
+
+/// What the requests are added up by.
+#[derive(Clone, Copy)]
+pub enum UsageBy {
+    Bot,
+    Model,
+    /// `chat`, `routine`, `channel`, `compact` or `check`.
+    Start,
+    /// The number of the quarter of an hour since 1970.
+    QuarterHour,
+}
+
 /// Something the person is told when quiet hours or a snooze end, if it still holds then.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HeldNotice {
@@ -3584,6 +3626,43 @@ impl Store {
                 unpriced: r.get(5)?,
             };
             Ok((r.get(0)?, used, spent))
+        })?
+        .collect()
+    }
+
+    /// What the requests from `from_ms` up to `to_ms` used and cost, of `bot` or of every bot, for
+    /// each thing they are added up `by`: what cost most first.
+    pub fn usage_by(
+        &self,
+        by: UsageBy,
+        bot: Option<&str>,
+        from_ms: u64,
+        to_ms: u64,
+    ) -> Result<Vec<(String, UsageSum)>> {
+        let key = match by {
+            UsageBy::Bot => "bot".to_owned(),
+            UsageBy::Model => "model".to_owned(),
+            UsageBy::Start => "substr(source, 1, instr(source || ':', ':') - 1)".to_owned(),
+            UsageBy::QuarterHour => {
+                format!("CAST(at / {} AS TEXT)", crate::usage::QUARTER_HOUR_MS)
+            }
+        };
+        let mut stmt = self.0.prepare_cached(&format!(
+            "SELECT {key} AS what, SUM(input), SUM(cached), SUM(output), COALESCE(SUM(cost), 0), SUM(cost IS NULL) \
+             FROM token_events WHERE at >= ?1 AND at < ?2 AND (?3 IS NULL OR bot = ?3) \
+             GROUP BY what ORDER BY 5 DESC, SUM(input) + SUM(output) DESC, what"
+        ))?;
+        stmt.query_map(params![from_ms, to_ms, bot], |r| {
+            let sum = UsageSum {
+                input: r.get(1)?,
+                cached: r.get(2)?,
+                output: r.get(3)?,
+                spent: Spent {
+                    micros: r.get(4)?,
+                    unpriced: r.get(5)?,
+                },
+            };
+            Ok((r.get(0)?, sum))
         })?
         .collect()
     }

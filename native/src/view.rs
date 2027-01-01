@@ -1008,6 +1008,7 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> V {
             return s.child(crate::first_run::body(cx, app, k));
         }
         Screen::Today => return s.child(today::view(app, cx, k)),
+        Screen::Usage => return s.child(crate::usage::view(app, cx, k)),
         Screen::Settings => {
             let topic = app.settings.current.topic();
             return s

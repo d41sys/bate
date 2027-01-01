@@ -8142,6 +8142,19 @@ impl Core {
                 };
                 self.today(at("sinceMs")?, at("dayStartMs")?).map(Some)
             }
+            "list_usage" => {
+                let days = (f.get("days").and_then(Value::as_u64))
+                    .filter(|days| crate::usage::DAYS.contains(days))
+                    .ok_or_else(|| bad("`days` must be 7, 30 or 90"))?;
+                let bot = match f.get("bot") {
+                    None | Some(Value::Null) => None,
+                    Some(_) => Some(self.bot_of(f)?),
+                };
+                let zone = TimeZone::system();
+                crate::usage::page(&self.store, days, bot.as_deref(), now_ms(), &zone)
+                    .map(Some)
+                    .map_err(internal)
+            }
             "list_briefs" => {
                 let bot = self.bot_of(f)?;
                 let briefs = self.store.list_briefs(&bot).map_err(internal)?;

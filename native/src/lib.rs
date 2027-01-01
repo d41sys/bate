@@ -128,6 +128,7 @@ pub mod talk;
 pub mod tokens;
 #[cfg(feature = "gui")]
 pub mod turn_files;
+pub mod usage;
 #[cfg(feature = "gui")]
 pub mod view;
 #[cfg(feature = "gui")]
