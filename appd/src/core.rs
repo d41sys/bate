@@ -25408,7 +25408,7 @@ pub fn clean_routine(r: &mut Routine) -> Result<(), String> {
 /// A watch's connector, tool, arguments and interval, checked: what `set_routine` requires.
 fn clean_watch(w: &mut Watch) -> Result<(), String> {
     if w.connector == proto::routines::PAGE_CONNECTOR {
-        if !w.page().is_some_and(crate::recipes::whole_address) {
+        if !w.page().is_some_and(proto::routines::whole_address) {
             return Err("to watch a web page, `watch` has the tool `web_fetch` and the argument `url`, a whole address that starts with https://".into());
         }
     } else {

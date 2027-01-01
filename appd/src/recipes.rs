@@ -77,23 +77,12 @@ pub fn engine_can(agent: Option<&[String]>, recipe: &Recipe) -> bool {
     recipe.needs.iter().all(|tool| has(tool))
 }
 
-/// Whether `url` is a whole address of a web page.
-pub fn whole_address(url: &str) -> bool {
-    let host = (url.strip_prefix("https://"))
-        .or_else(|| url.strip_prefix("http://"))
-        .unwrap_or_default();
-    !host.is_empty()
-        && !host.starts_with('/')
-        && !url.contains(|c: char| c.is_whitespace() || c.is_control())
-        && url.len() <= 2000
-}
-
 /// Puts the person's answer to what `recipe` asks into the routine it makes.
 pub fn answer(recipe: &Recipe, routine: &mut Routine, answer: &str) -> Result<(), String> {
     let answer = answer.trim();
     match recipe.asks {
         None => Ok(()),
-        Some(Asks::Url) => match (&mut routine.watch, whole_address(answer)) {
+        Some(Asks::Url) => match (&mut routine.watch, proto::routines::whole_address(answer)) {
             (Some(watch), true) => {
                 watch.arguments.insert("url".into(), answer.into());
                 Ok(())

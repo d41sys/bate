@@ -23,7 +23,7 @@ use crate::tokens::*;
 use proto::routines::{
     Frequency as ProtoFrequency, MissWhy, PAGE_CONNECTOR, PAGE_TOOL, REASON_ROUTINE_LIMIT,
     RoutineCost, Schedule, SchedulePreview, Weekday, leading_schedule, parse_natural_schedule,
-    schedule_words,
+    schedule_words, whole_address,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -1196,7 +1196,15 @@ fn routine_of(app: &App, d: &Dialog) -> Result<Value, String> {
     }
     if d.watching {
         let (tool, arguments) = if d.page() {
-            (PAGE_TOOL, json!({"url": typed(app, "page").trim()}))
+            let typed = typed(app, "page").trim();
+            let url = match typed.contains("://") {
+                true => typed.to_owned(),
+                false => format!("https://{typed}"),
+            };
+            if !whole_address(&url) {
+                return Err("That is not the address of a web page. Copy it from the browser's address bar.".to_owned());
+            }
+            (PAGE_TOOL, json!({ "url": url }))
         } else {
             let arguments = watch_arguments(typed(app, "args"))?;
             (typed(app, "tool").trim(), Value::Object(arguments))
@@ -2790,7 +2798,7 @@ fn dialog(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &Dialog) -> [V; 2] {
             |_| {},
         ),
     );
-    let mut flow = common;
+    let flow = common;
     let error = if d.error.is_empty() {
         app.state
             .pages
@@ -2800,9 +2808,7 @@ fn dialog(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &Dialog) -> [V; 2] {
     } else {
         Some(d.error.clone())
     };
-    if let Some(why) = error {
-        flow.p(addons::error_line(k, &why).key("routines-dialog-error"));
-    }
+    let error = error.map(|why| addons::error_line(k, &why).key("routines-dialog-error"));
     let can = ready(app, d) && !d.saving;
     let label = if d.editing() { "Save" } else { "Add" };
     let go = go_button(k, "routines-go", label, can, save);
@@ -2823,6 +2829,7 @@ fn dialog(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &Dialog) -> [V; 2] {
             "New routine"
         },
         flow,
+        error,
         actions,
         Some(field_key("name")),
         close_dialog,
@@ -3139,7 +3146,8 @@ fn watch_fields(flow: &mut Flow, app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &
             labelled(
                 k,
                 "Address",
-                forms::field(app, k, &field_key("page"), "Address", "https://")
+                forms::field(app, k, &field_key("page"), "Address", "")
+                    .placeholder("https://example.com/prices")
                     .max_len(2000)
                     .build(cx),
             ),

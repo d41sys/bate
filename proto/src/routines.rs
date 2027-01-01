@@ -271,6 +271,17 @@ pub struct After {
 pub const PAGE_CONNECTOR: &str = "bate";
 pub const PAGE_TOOL: &str = "web_fetch";
 
+/// Whether `url` is a whole address of a web page.
+pub fn whole_address(url: &str) -> bool {
+    let host = (url.strip_prefix("https://"))
+        .or_else(|| url.strip_prefix("http://"))
+        .unwrap_or_default();
+    !host.is_empty()
+        && !host.starts_with('/')
+        && !url.contains(|c: char| c.is_whitespace() || c.is_control())
+        && url.len() <= 2000
+}
+
 /// The service itself calls a tool of one of the bot's connectors, with no model, every `every`
 /// minutes; the routine starts when the answer is not the one before, and the run it makes has
 /// `by` `watch`.

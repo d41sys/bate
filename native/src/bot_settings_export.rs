@@ -174,14 +174,13 @@ pub fn delete(cx: Ctx<'_>) -> V {
             LEADING,
             k.fg,
         ));
-        if let Some(why) = cx.failure("delete") {
-            flow.p(forms::error(k, &why));
-        }
+        let error = cx.failure("delete").map(|why| forms::error(k, &why));
         rows.extend(sheet(
             cx,
             cx.key("confirm"),
             "Delete this bot?",
             flow,
+            error,
             forms::actions(vec![cancel, go]),
             Some(cx.key("delete-cancel")),
             leave,
