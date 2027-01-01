@@ -8,7 +8,7 @@ use std::fs;
 use std::io::{self, BufRead, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, PoisonError};
 use std::thread;
@@ -1441,6 +1441,15 @@ struct Client {
     watching: Option<(String, Option<String>)>,
     /// Files this window is sending, by upload id; they go with the window.
     uploads: HashMap<String, attach::Upload>,
+    listing: Arc<Listing>,
+}
+
+/// The listing of a bot's files for one window: one at a time, as each reads every file it lists.
+#[derive(Default)]
+struct Listing {
+    /// The number of the newest; an older one ends before its next file.
+    newest: AtomicU64,
+    runs: std::sync::Mutex<()>,
 }
 
 /// A prompt on its way to the engine: in the ledger as `sending`, not yet in
@@ -2735,6 +2744,7 @@ impl Core {
                         tool: false,
                         watching: None,
                         uploads: HashMap::new(),
+                        listing: Arc::default(),
                     },
                 );
             }
@@ -5921,6 +5931,35 @@ impl Core {
                 let (files, rights) = self.files_of_turn(&bot, str_field(f, "turnId")?)?;
                 self.reply_later(client, id, "turn_files", move || {
                     Ok(turn_files::list(&files, &rights))
+                });
+                Ok(None)
+            }
+            "bot_files" => {
+                let bot = self.bot_of(f)?;
+                let text = match f.get("text") {
+                    None | Some(Value::Null) => String::new(),
+                    Some(_) => str_field(f, "text")?.to_owned(),
+                };
+                if text.chars().count() > 200 {
+                    return Err(bad("`text` must be at most 200 characters"));
+                }
+                let limit = f.get("limit").and_then(Value::as_u64).unwrap_or(50);
+                let limit = limit.clamp(1, 200) as usize;
+                let rights = self.file_rights(&bot)?;
+                let db = paths::db();
+                let listing = (self.clients.get(&client))
+                    .map(|c| c.listing.clone())
+                    .unwrap_or_default();
+                let number = listing.newest.fetch_add(1, Ordering::Relaxed) + 1;
+                self.reply_later(client, id, "bot_files", move || {
+                    let _one = listing.runs.lock().unwrap_or_else(|e| e.into_inner());
+                    let newest = || listing.newest.load(Ordering::Relaxed) == number;
+                    Store::open_readonly(&db)
+                        .and_then(|store| {
+                            turn_files::list_of_bot(&store, &bot, &text, limit, &rights, &newest)
+                        })
+                        .map_err(internal)?
+                        .ok_or(("replaced", "a newer list was asked for".to_owned()))
                 });
                 Ok(None)
             }
@@ -10682,7 +10721,12 @@ impl Core {
                 });
             }
         }
-        let rights = turn_files::Rights {
+        Ok((files, self.file_rights(bot)?))
+    }
+
+    /// Where the files of `bot` may be opened from.
+    fn file_rights(&self, bot: &str) -> Result<turn_files::Rights, Refusal> {
+        Ok(turn_files::Rights {
             roots: self.undo_roots(bot),
             whole_disk: self.store.whole_disk(bot).map_err(internal)?,
             vault: self
@@ -10692,8 +10736,7 @@ impl Core {
                 .map(|v| proto::dir::real_path(&v.path).unwrap_or(v.path)),
             work: self.changes_root(bot).ok(),
             made: Vec::new(),
-        };
-        Ok((files, rights))
+        })
     }
 
     fn turn_error_refusal(e: undo::TurnError) -> Refusal {

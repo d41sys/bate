@@ -136,6 +136,16 @@ pub struct Kept {
     pub state: CopyState,
 }
 
+/// A file a bot's own change left, by the newest change of it (`Store::files_left`).
+pub struct Left {
+    pub path: String,
+    /// None for a change made before the turn was kept.
+    pub turn_id: Option<String>,
+    pub at: u64,
+    /// The conversation the change was made in, while there is one.
+    pub conversation: Option<String>,
+}
+
 /// How far the change that a copy was made for has come (`file_copies.state`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CopyState {
@@ -8743,6 +8753,30 @@ impl Store {
              AND state != 'not_done' AND after_sum IS NOT NULL",
         )?;
         stmt.query_map([bot, path], |r| r.get(0))?.collect()
+    }
+
+    /// The files `bot`'s own changes left and that it did not remove or undo since, each once, by
+    /// the newest change of it, the newest first. Of a deleted conversation some changes are kept
+    /// (`forget`); they are not told here.
+    pub fn files_left(&self, bot: &str) -> Result<Vec<Left>> {
+        let mut stmt = self.0.prepare_cached(
+            "SELECT path, turn_id, at, \
+             (SELECT id FROM conversations c WHERE c.id = f.conversation AND c.bot = f.bot) \
+             FROM file_copies f WHERE n IN (SELECT MAX(n) FROM file_copies \
+             WHERE bot = ?1 AND who = 'bot' AND state = 'done' AND undone_at IS NULL \
+             AND conversation IN (SELECT id FROM conversations) \
+             GROUP BY path) \
+             AND after_sum IS NOT NULL ORDER BY n DESC",
+        )?;
+        stmt.query_map([bot], |r| {
+            Ok(Left {
+                path: r.get(0)?,
+                turn_id: r.get(1)?,
+                at: r.get(2)?,
+                conversation: r.get(3)?,
+            })
+        })?
+        .collect()
     }
 
     /// The files any bot's own changes have left inside an app.

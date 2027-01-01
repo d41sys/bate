@@ -320,7 +320,7 @@ struct Asked {
     queue_paused: bool,
     /// A made-up world for a bot's Settings: what it reads and changes is answered.
     bot_settings: bool,
-    /// A made-up world for a bot's Routines, Memory, Channels and Mail.
+    /// A made-up world for a bot's Routines, Memory, Files, Channels and Mail.
     bot_pages: bool,
     /// A made-up world in which a bot wrote files that can be undone, and changes to look at.
     changes: bool,

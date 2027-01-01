@@ -1610,6 +1610,7 @@ fn answer(shared: &Shared, request: &Value) -> (String, Vec<Value>) {
         "get_vault" => json!({"vault": null}),
         "list_changes" => sample_changes(),
         "turn_files" => json!({"files": []}),
+        "bot_files" => json!({"files": [], "more": false}),
         "list_recordings" => {
             let all: Vec<Value> = (inner.data.recordings.iter())
                 .map(|name| json!({"name": name, "bytes": 24_431_000}))

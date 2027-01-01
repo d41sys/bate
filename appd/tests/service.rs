@@ -20818,6 +20818,7 @@ const ANSWERS_LATER: &[&str] = &[
     "list_changes",
     "read_change",
     "turn_files",
+    "bot_files",
     "turn_file",
     "quick_context",
     "quick_shot",
@@ -42186,6 +42187,48 @@ fn a_turns_files_are_listed_and_opened_only_while_they_are_what_the_bot_left() {
     );
     fs::write(&opener, works).unwrap();
 
+    // All of the bot's: a file two turns changed is there once, as the later one left it.
+    let all = |w: &mut Window, more: Value| {
+        let mut ask = json!({"bot": bot});
+        ask.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        let said = w.ok("bot_files", ask);
+        let files = said["files"].as_array().unwrap().clone();
+        (files, said["more"] == true)
+    };
+    let names = |files: &[Value]| -> Vec<String> {
+        (files.iter())
+            .map(|f| f["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let (every, more) = all(&mut w, json!({}));
+    assert_eq!(
+        names(&every),
+        [
+            "report.md",
+            "chart.pdf",
+            "deep.txt",
+            "edited.txt",
+            "gone.txt",
+            "linked.txt",
+            "run.sh"
+        ]
+    );
+    assert!(!more);
+    assert_eq!(every[0]["turnId"], "turn-2", "{}", every[0]);
+    assert!(every[0]["atMs"].as_i64() >= every[1]["atMs"].as_i64());
+    let current = w.ok("list_conversations", json!({"bot": bot}))["current"].clone();
+    assert_eq!(every[0]["conversation"], current);
+    let (found, _) = all(&mut w, json!({"text": "PORT"}));
+    assert_eq!(names(&found), ["report.md"]);
+    let (first, more) = all(&mut w, json!({"limit": 1}));
+    assert_eq!((names(&first), more), (vec!["report.md".to_owned()], true));
+    // Another bot is told of none of them.
+    let other = w.create_bot();
+    let theirs = w.ok("bot_files", json!({"bot": other}));
+    assert_eq!(theirs["files"], json!([]));
+
     // Only what that turn changed, named as it was given.
     for other in [
         "/etc/passwd".to_owned(),
@@ -42218,6 +42261,9 @@ fn a_turns_files_are_listed_and_opened_only_while_they_are_what_the_bot_left() {
     assert!(why(&mut w, "edited.txt").contains("changed"));
     assert!(why(&mut w, "sub/deep.txt").contains("folder"));
     assert_eq!(listed(&mut w)[2]["opens"], false);
+    let gone = &all(&mut w, json!({"text": "gone"})).0[0];
+    assert_eq!(gone["opens"], false, "{gone}");
+    assert_eq!(gone["refused"], "It was moved or removed.", "{gone}");
 
     // The bot is out of the folder's project: the folder is not its to open from any more.
     w.ok("delete_project", json!({"projectId": project}));
@@ -42231,6 +42277,20 @@ fn a_turns_files_are_listed_and_opened_only_while_they_are_what_the_bot_left() {
     );
     assert!(why(&mut w, "report.md").contains("vault"));
     assert_eq!(text_of(&opened), log, "nothing refused was opened");
+
+    // What a deleted conversation made is told no more, also where a record of it is kept.
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    db.execute(
+        "UPDATE file_copies SET path = '/Applications/Plum.app/run.sh' WHERE path LIKE '%/run.sh'",
+        [],
+    )
+    .unwrap();
+    drop(db);
+    w.ok(
+        "delete_conversation",
+        json!({"bot": bot, "conversation": current}),
+    );
+    assert_eq!(all(&mut w, json!({})).0, [] as [Value; 0]);
 }
 
 // ---- A routine a bot proposes: the person's card ----

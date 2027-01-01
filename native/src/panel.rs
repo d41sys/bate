@@ -1,4 +1,4 @@
-//! The panel at the right of a chat: the pages of the open bot (Routines, Memory, Channels,
+//! The panel at the right of a chat: the pages of the open bot (Routines, Memory, Files, Channels,
 //! Settings) or of the open project (Bots, Surfaces, Memory, Settings), one at a time, opened and
 //! shut by one button at the end of the chat's header. Which page is shown is the window's
 //! [`Screen`]: a page of a bot or a project is always beside its conversation.
@@ -31,13 +31,14 @@ pub const MIN_PANEL: f32 = 400.0;
 /// How far the arrow keys move the edge of what stands beside a chat, in px.
 const GRIP_STEP: f32 = 24.0;
 
-const BOT: [(&str, Screen); 4] = [
+const BOT: &[(&str, Screen)] = &[
     ("Routines", Screen::Routines),
     ("Memory", Screen::Memory),
+    ("Files", Screen::Files),
     ("Channels", Screen::Channels),
     ("Settings", Screen::BotSettings),
 ];
-const PROJECT: [(&str, Screen); 4] = [
+const PROJECT: &[(&str, Screen)] = &[
     ("Bots", Screen::ProjectBots),
     ("Surfaces", Screen::Surfaces),
     ("Memory", Screen::ProjectMemory),
@@ -68,12 +69,12 @@ impl Panel {
 
 /// The pages there are to show beside what the sheet shows. A room of chosen bots has none: it
 /// is set in its own dialog.
-fn pages(app: &App) -> Option<&'static [(&'static str, Screen); 4]> {
+fn pages(app: &App) -> Option<&'static [(&'static str, Screen)]> {
     match app.screen {
-        s if s.of_bot() => app.bot().map(|_| &BOT),
+        s if s.of_bot() => app.bot().map(|_| BOT),
         s if s.of_project() => {
             let project = app.project()?;
-            (!crate::rooms::is_room(&project.id)).then_some(&PROJECT)
+            (!crate::rooms::is_room(&project.id)).then_some(PROJECT)
         }
         _ => None,
     }
@@ -232,12 +233,18 @@ fn handle(k: &Tokens, width: f32) -> V {
 fn aside(app: &App, cx: &Cx, k: &Tokens, width: f32) -> V {
     let k = &k.on_ground();
     let (label, pages) = match app.screen {
-        s if s.of_bot() => ("Pages of the bot", &BOT),
-        _ => ("Pages of the project", &PROJECT),
+        s if s.of_bot() => ("Pages of the bot", BOT),
+        _ => ("Pages of the project", PROJECT),
     };
-    let choose = controls::segments(
+    // In less than the panel's first width the five pages of a bot are cut when all are as wide.
+    let segments = if pages.len() > 4 && width < PANEL_W {
+        controls::snug_segments
+    } else {
+        controls::segments
+    };
+    let choose = segments(
         k,
-        weft_kit::Segmented::new(LIST, label, pages.map(|(name, _)| name))
+        weft_kit::Segmented::new(LIST, label, pages.iter().map(|&(name, _)| name))
             .selected(pages.iter().position(|&(_, s)| s == app.screen))
             .on_select(move |app: &mut App, _, at| app.go(pages[at].1)),
     );
@@ -248,6 +255,7 @@ fn aside(app: &App, cx: &Cx, k: &Tokens, width: f32) -> V {
         .shrink(0.0)
         .gap(SPACE_2)
         .align(Align::Center)
+        .justify(weft::Justify::SpaceBetween)
         .pad_edges(weft::Edges {
             top: 0.0,
             right: SPACE_3,
@@ -255,7 +263,6 @@ fn aside(app: &App, cx: &Cx, k: &Tokens, width: f32) -> V {
             left: SPACE_4 - SPACE_2,
         })
         .child(choose)
-        .child(el().grow(1.0))
         .child(
             controls::close(k, CLOSE, "Close the panel")
                 .tip("Close (Esc)")
@@ -267,6 +274,7 @@ fn aside(app: &App, cx: &Cx, k: &Tokens, width: f32) -> V {
     let body = match (app.screen, app.bot(), app.project()) {
         (Screen::Routines, Some(bot), _) => crate::routines::body(app, cx, k, bot),
         (Screen::Memory, Some(bot), _) => crate::memory::body(app, cx, k, bot),
+        (Screen::Files, Some(bot), _) => crate::files::body(app, cx, k, bot),
         (Screen::Channels, Some(bot), _) => crate::channels::body(app, cx, k, bot),
         (Screen::BotSettings, Some(bot), _) => crate::bot_settings::screen(app, cx, k, bot),
         (Screen::ProjectBots, _, Some(p)) => crate::project_bots::body(app, cx, k, p),

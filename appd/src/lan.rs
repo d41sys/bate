@@ -1625,6 +1625,7 @@ mod tests {
         "delete_conversation",
         // They open files on this Mac and say where they are.
         "turn_files",
+        "bot_files",
         "turn_file",
         "set_network",
         "set_project",

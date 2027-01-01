@@ -67,6 +67,8 @@ pub mod dictate;
 #[cfg(feature = "gui")]
 pub mod dots;
 #[cfg(feature = "gui")]
+pub mod files;
+#[cfg(feature = "gui")]
 pub mod filmstrip;
 #[cfg(feature = "gui")]
 pub mod fixture;

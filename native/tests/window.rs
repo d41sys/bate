@@ -945,7 +945,7 @@ fn what_is_typed_in_a_bots_settings_and_not_saved_is_there_when_the_panel_opens_
     assert!(has(&mut w));
     // Another page of the panel keeps it too; another bot does not.
     press(&mut w, "page-menu-list:0");
-    press(&mut w, "page-menu-list:3");
+    press(&mut w, "page-menu-list:4");
     idle(&mut w);
     assert!(has(&mut w));
     press(&mut w, "bot-b2");
