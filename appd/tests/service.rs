@@ -4575,11 +4575,11 @@ fn an_always_answer_is_remembered_for_exactly_that_action_until_it_is_removed() 
     );
     // Approve is for once: nothing new is remembered.
     assert_eq!(
-        act(&mut w, &bot, "n4b", "run date", Some("Approve")),
+        act(&mut w, &bot, "n4b", "run pwd", Some("Approve")),
         "chose Approve"
     );
     assert_eq!(
-        act(&mut w, &bot, "n4c", "run date", Some("Deny")),
+        act(&mut w, &bot, "n4c", "run pwd", Some("Deny")),
         "chose Deny"
     );
     assert_eq!(permissions(&mut w)["grants"].as_array().unwrap().len(), 1);
@@ -8690,7 +8690,7 @@ fn a_bot_scrolls_presses_keys_chooses_from_a_dropdown_goes_forward_reloads_and_w
     let bot = w.create_bot();
     w.ok(
         "set_permission",
-        json!({"bot": bot, "kind": "connector", "level": "always"}),
+        json!({"bot": bot, "kind": "browser_act", "level": "always"}),
     );
     let (site, seen) = web_site();
     let tools = format!("{site}/tools");
@@ -9880,7 +9880,7 @@ fn a_fill_while_macos_asks_about_the_secret_says_so_and_is_not_no_such_secret() 
     let bot = w.create_bot();
     w.ok(
         "set_permission",
-        json!({"bot": bot, "kind": "connector", "level": "always"}),
+        json!({"bot": bot, "kind": "browser_act", "level": "always"}),
     );
     let account = format!("secret:{bot}:shop");
     say_yes(&home, &account);
