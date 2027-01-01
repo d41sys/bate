@@ -304,12 +304,19 @@ pub struct Conversation {
     pub ephemeral: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<u64>,
+    /// The model and thinking effort chosen for it alone; without, the bot's are used.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 
 /// What begins the permission target of a site an installed agent opens.
 pub const SITE: &str = "site:";
 
-const CONVERSATION: &str = "SELECT id, bot, created_at, touched_at, title, name, pinned, archived, ephemeral, expires_at FROM conversations";
+const CONVERSATION: &str = "SELECT id, bot, created_at, touched_at, title, name, pinned, archived, ephemeral, expires_at, \
+     (SELECT model FROM conversation_models WHERE conversation = conversations.id), \
+     (SELECT effort FROM conversation_models WHERE conversation = conversations.id) FROM conversations";
 
 fn conversation_row(r: &rusqlite::Row) -> Result<Conversation> {
     Ok(Conversation {
@@ -323,6 +330,8 @@ fn conversation_row(r: &rusqlite::Row) -> Result<Conversation> {
         archived: r.get(7)?,
         ephemeral: r.get(8)?,
         expires_at: r.get(9)?,
+        model: r.get(10)?,
+        effort: r.get(11)?,
     })
 }
 
@@ -767,6 +776,7 @@ CREATE INDEX IF NOT EXISTS delivery_outbox_due ON delivery_outbox(dead_lettered,
 CREATE INDEX IF NOT EXISTS delivery_outbox_bot ON delivery_outbox(bot, dead_lettered, id);
 CREATE TABLE IF NOT EXISTS memory_provenance(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, name TEXT NOT NULL, sha256 TEXT NOT NULL, origin TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY(bot, name));
 CREATE TABLE IF NOT EXISTS conversation_drafts(conversation TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, text TEXT NOT NULL, updated_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS conversation_models(conversation TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE, model TEXT NOT NULL, effort TEXT);
 CREATE TABLE IF NOT EXISTS vaults(id TEXT PRIMARY KEY, path TEXT NOT NULL, ino INTEGER NOT NULL, active INTEGER NOT NULL DEFAULT 0, UNIQUE(path, ino));
 CREATE TABLE IF NOT EXISTS vault_bots(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS note_proposals(id TEXT PRIMARY KEY, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, conversation TEXT NOT NULL, vault TEXT NOT NULL REFERENCES vaults(id), path TEXT NOT NULL, base BLOB, content BLOB NOT NULL, folder INTEGER, made TEXT NOT NULL, status TEXT NOT NULL, reason TEXT NOT NULL, unreadable INTEGER NOT NULL, revision INTEGER NOT NULL, at INTEGER NOT NULL, changed_at INTEGER NOT NULL);
@@ -3051,6 +3061,45 @@ impl Store {
             .map(drop)
     }
 
+    /// The model and thinking effort chosen for `conversation` alone; `None`: the bot's.
+    pub fn conversation_model(
+        &self,
+        conversation: &str,
+    ) -> Result<Option<(String, Option<String>)>> {
+        self.0
+            .query_row(
+                "SELECT model, effort FROM conversation_models WHERE conversation = ?1",
+                [conversation],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+    }
+
+    /// An empty `model`: back to the bot's.
+    pub fn set_conversation_model(
+        &self,
+        conversation: &str,
+        model: &str,
+        effort: Option<&str>,
+    ) -> Result<()> {
+        if model.is_empty() {
+            return self
+                .0
+                .execute(
+                    "DELETE FROM conversation_models WHERE conversation = ?1",
+                    [conversation],
+                )
+                .map(drop);
+        }
+        self.0
+            .execute(
+                "INSERT OR REPLACE INTO conversation_models(conversation, model, effort) \
+                 VALUES (?1, ?2, ?3)",
+                params![conversation, model, effort],
+            )
+            .map(drop)
+    }
+
     /// The fallback model chosen for `bot`; `None`: no fallback.
     pub fn fallback_model(&self, bot: &str) -> Result<Option<String>> {
         self.0
@@ -4767,6 +4816,11 @@ impl Store {
         tx.execute(
             "INSERT INTO study_handoffs SELECT ?1, bot, source, card, source_name, card_at, \
              topic, path, at FROM study_handoffs WHERE conversation = ?2",
+            params![id, from],
+        )?;
+        tx.execute(
+            "INSERT INTO conversation_models SELECT ?1, model, effort FROM conversation_models \
+             WHERE conversation = ?2",
             params![id, from],
         )?;
         give_title(&tx, &id)?;

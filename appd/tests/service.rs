@@ -5,6 +5,8 @@
 mod ai_tools;
 #[path = "support/chat_files.rs"]
 mod chat_files;
+#[path = "support/chat_model.rs"]
+mod chat_model;
 #[path = "support/stand_ins.rs"]
 mod stand_ins;
 
@@ -20485,7 +20487,8 @@ const FRAMES_PER_BATCH: usize = 16;
 
 /// The fields of `set_model` and `rewind`, which serde reads from the whole frame (the source
 /// of the service names them nowhere else).
-const OP_FIELDS: [(&str, Want); 5] = [
+const OP_FIELDS: [(&str, Want); 6] = [
+    ("conversation", Want::Text),
     ("model", Want::Text),
     ("effort", Want::Text),
     ("entry", Want::Text),
