@@ -599,6 +599,8 @@ const ASK_FOR_FOLDER: &str = "ask_for_folder";
 const NOT_PERMITTED: &str = "Operation not permitted";
 /// Said after it, where the bot may ask.
 const ASK_FOR_IT: &str = "\n[Bate keeps you to your own folders, and this is outside them. If the user's task needs it, call `ask_for_folder` with its path.]";
+/// The tool that shows the later turns that wait in this conversation, and cancels one.
+const LATER_TURNS: &str = "later_turns";
 /// The person's notes, which the service reads and, after they approve, writes.
 const VAULT: &str = "vault";
 /// Deferred MCP tool-schema loader: keeps only 1-line tool summaries in prompt until needed.
@@ -917,7 +919,7 @@ fn function(definition: Value) -> Value {
 }
 
 /// The engine's own tools, then the connectors' (full or hydrated deferred), then `agent`,
-/// `fan_out`, `load_tool_schema`, `emit_brief_card`, `nothing_to_report`, `message_bot`, and `check_back`.
+/// `fan_out`, `load_tool_schema`, `emit_brief_card`, `nothing_to_report`, `message_bot`, `check_back`, and `later_turns`.
 fn tool_list(
     mcp: &Servers,
     blocked: &[String],
@@ -961,12 +963,16 @@ fn tool_list(
         }
         if check_back {
             list.push(json!({"type": "function", "function": {"name": CHECK_BACK,
-                "description": "Set yourself one later turn in this conversation, to look at something again. It starts with your `note`, which tells your later self what to check and why. Say when with `minutes` (1 to 129600, which is 90 days) or `at` (a full date and time with its UTC offset, like 2026-11-23T09:00:00+01:00; run `date` to learn the time now), not both. It runs once, when you are free; the user sees it waiting and can cancel it. At most 10 wait in this conversation and 50 for you. A turn that began from your own note can set at most 3 in a row before the user writes again.",
+                "description": "Set yourself one later turn in this conversation, to look at something again. Use it when the user asks to be reminded of something. It starts with your `note`, which tells your later self what to check or say and why. Say when with `minutes` (1 to 129600, which is 90 days) or `at`, not both: `17:00` is the next time the user's clock shows it, `2026-11-23T09:00` a day and time on that clock, and `2026-11-23T09:00:00+01:00` one with its UTC offset (`later_turns` tells the day and time now). Tell the user the time you are answered with. It runs once, when you are free; the user sees it waiting and can cancel it. At most 10 wait in this conversation and 50 for you. A turn that began from your own note can set at most 3 in a row before the user writes again.",
                 "parameters": {"type": "object", "properties": {
                     "minutes": {"type": "integer", "minimum": 1, "maximum": 129600},
                     "at": {"type": "string"},
                     "note": {"type": "string", "description": "What your later self should do"}},
                     "required": ["note"]}}}));
+            list.push(json!({"type": "function", "function": {"name": LATER_TURNS,
+                "description": "The day and time now on the user's clock, and the later turns that wait in this conversation, each with its number. Give `cancel` to cancel the one with that number first.",
+                "parameters": {"type": "object", "properties": {
+                    "cancel": {"type": "integer"}}}}}));
         }
         if depth < MAX_DEPTH {
             list.push(json!({"type": "function", "function": {"name": FAN_OUT,
@@ -3647,7 +3653,14 @@ impl Run<'_> {
             return self.message(args);
         }
         if tool == CHECK_BACK && self.check_back {
-            return self.set_later(args);
+            return self.ask_later(args.clone());
+        }
+        if tool == LATER_TURNS && self.check_back {
+            let ask = match args.get("cancel") {
+                Some(id) => ("cancel".to_owned(), id.clone()),
+                None => ("list".to_owned(), Value::Bool(true)),
+            };
+            return self.ask_later(Map::from_iter([ask]));
         }
         if tool == ASK_FOR_FOLDER && self.may_ask_for_folder() {
             return self.ask_for_folder(args);
@@ -4271,13 +4284,13 @@ impl Run<'_> {
         }
     }
 
-    /// Has the service store a later turn. Nothing is asked: it is only a note to the bot
-    /// itself, which the person sees waiting and can cancel.
-    fn set_later(&self, args: &Map<String, Value>) -> Result<String, String> {
+    /// Has the service store, show or cancel later turns. Nothing is asked: they are only notes
+    /// to the bot itself, which the person sees waiting and can cancel.
+    fn ask_later(&self, args: Map<String, Value>) -> Result<String, String> {
         let wait = self.wait_on("c");
         self.out.send(&Event::CheckBack {
             request: wait.id.clone(),
-            args: args.clone(),
+            args,
         });
         match self.reply_of(&wait) {
             Some(result) => result,
