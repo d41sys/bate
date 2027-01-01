@@ -619,6 +619,7 @@ CREATE TABLE IF NOT EXISTS bots(id TEXT PRIMARY KEY, name TEXT NOT NULL, created
 CREATE INDEX IF NOT EXISTS bots_project ON bots(project);
 CREATE TABLE IF NOT EXISTS conversations(id TEXT PRIMARY KEY, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, created_at INTEGER NOT NULL, touched_at INTEGER NOT NULL, session TEXT, title TEXT NOT NULL DEFAULT '', name TEXT NOT NULL DEFAULT '', pinned INTEGER NOT NULL DEFAULT 0, archived INTEGER NOT NULL DEFAULT 0, ephemeral INTEGER NOT NULL DEFAULT 0, expires_at INTEGER);
 CREATE INDEX IF NOT EXISTS conversations_bot ON conversations(bot, touched_at);
+CREATE TABLE IF NOT EXISTS earlier_sessions(conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, session TEXT NOT NULL, PRIMARY KEY(conversation, session));
 CREATE TABLE IF NOT EXISTS transcript(seq INTEGER PRIMARY KEY AUTOINCREMENT, conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, at INTEGER NOT NULL, entry TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS transcript_conversation ON transcript(conversation, seq);
 CREATE TABLE IF NOT EXISTS ledger(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, nonce TEXT NOT NULL, state TEXT NOT NULL, at INTEGER NOT NULL, text_hash TEXT, PRIMARY KEY(bot, nonce));
@@ -1047,6 +1048,93 @@ fn update_card_entries(
         )?;
     }
     Ok(())
+}
+
+/// A deleted conversation: what it leaves on disk, for the caller to remove.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Gone {
+    pub bot: String,
+    pub conversation: String,
+    /// The engine's sessions of it, by id.
+    pub sessions: Vec<String>,
+    /// The files of its step pictures, in the bot's `filmstrip` folder.
+    pub frames: Vec<String>,
+}
+
+/// Deletes `conversation` of `bot` with every row that holds its words: see
+/// `Store::delete_conversation`.
+fn forget(tx: &Connection, bot: &str, conversation: &str, notes: &[String]) -> Result<Gone> {
+    let listed = |sql: &str| -> Result<Vec<String>> {
+        (tx.prepare(sql)?)
+            .query_map([conversation], |r| r.get(0))?
+            .collect()
+    };
+    let sessions = listed(
+        "SELECT session FROM conversations WHERE id = ?1 AND session IS NOT NULL \
+         UNION SELECT session FROM earlier_sessions WHERE conversation = ?1",
+    )?;
+    let frames = listed("DELETE FROM step_frames WHERE conversation = ?1 RETURNING filename")?;
+    tx.execute(
+        "DELETE FROM note_proposals WHERE conversation = ?1",
+        [conversation],
+    )?;
+    tx.execute(
+        "DELETE FROM held_notices WHERE conversation = ?1",
+        [conversation],
+    )?;
+    // The row stays: a request's messages and their cost are counted by it.
+    tx.execute(
+        "UPDATE mail SET text = '', answer = NULL, error = NULL, why = NULL, check_cmd = NULL, \
+         check_note = '', check_out = '', untold = 0 \
+         WHERE from_conversation = ?1 OR to_conversation = ?1",
+        [conversation],
+    )?;
+    let copies: Vec<(String, String)> = (tx.prepare(
+        "SELECT id, path FROM file_copies WHERE conversation = ?1 AND state != 'undoing'",
+    )?)
+    .query_map([conversation], |r| Ok((r.get(0)?, r.get(1)?)))?
+    .collect::<Result<_>>()?;
+    for (id, path) in copies {
+        if notes.iter().any(|folder| path.starts_with(folder.as_str())) {
+            continue;
+        }
+        // That a bot wrote inside an app is kept in mind (`written_in_apps`), without what was
+        // there; `copies` of 0 is never the number found, so it is not undone.
+        let sql = match path.contains(".app/") {
+            true => {
+                "UPDATE file_copies SET earlier = NULL, copies = 0, turn_id = NULL, told = 1 \
+                 WHERE id = ?1"
+            }
+            false => "DELETE FROM file_copies WHERE id = ?1",
+        };
+        tx.execute(sql, [&id])?;
+    }
+    // Its cards hold its words, so they go with it, unless another conversation still shows one.
+    let mut cards = Vec::new();
+    for (table, kind) in [
+        ("routine_cards", "routine_card"),
+        ("brief_cards", "brief_card"),
+    ] {
+        let of = cards_in(tx, table, kind, conversation)?;
+        cards.extend(of.into_iter().map(|card| (table, kind, card)));
+    }
+    tx.execute("DELETE FROM conversations WHERE id = ?1", [conversation])?;
+    for (table, kind, card) in cards {
+        tx.execute(
+            &format!(
+                "DELETE FROM {table} WHERE id = ?1 AND bot = ?2 AND NOT EXISTS \
+                 (SELECT 1 FROM transcript WHERE json_extract(entry, '$.type') = ?3 \
+                 AND json_extract(entry, '$.id') = ?1)"
+            ),
+            params![card, bot, kind],
+        )?;
+    }
+    Ok(Gone {
+        bot: bot.to_owned(),
+        conversation: conversation.to_owned(),
+        sessions,
+        frames,
+    })
 }
 
 /// The cards that `conversation` made or shows, of the kind `kind` kept in `table`.
@@ -4557,21 +4645,28 @@ impl Store {
     }
 
     pub fn set_session(&self, conversation: &str, session: &str) -> Result<()> {
-        self.0
-            .execute(
-                "UPDATE conversations SET session = ?2 WHERE id = ?1",
-                params![conversation, session],
-            )
-            .map(drop)
+        self.replace_session(conversation, Some(session))
     }
 
     pub fn clear_session(&self, conversation: &str) -> Result<()> {
-        self.0
-            .execute(
-                "UPDATE conversations SET session = NULL WHERE id = ?1",
-                [conversation],
-            )
-            .map(drop)
+        self.replace_session(conversation, None)
+    }
+
+    /// The session before is kept in mind: its file holds the conversation's words, and is to go
+    /// with it.
+    fn replace_session(&self, conversation: &str, session: Option<&str>) -> Result<()> {
+        let tx = self.0.unchecked_transaction()?;
+        tx.execute(
+            "INSERT OR IGNORE INTO earlier_sessions(conversation, session) \
+             SELECT id, session FROM conversations \
+             WHERE id = ?1 AND session IS NOT NULL AND session IS NOT ?2",
+            params![conversation, session],
+        )?;
+        tx.execute(
+            "UPDATE conversations SET session = ?2 WHERE id = ?1",
+            params![conversation, session],
+        )?;
+        tx.commit()
     }
 
     /// The bot's conversations: pinned first, then the most recently used.
@@ -4735,27 +4830,27 @@ impl Store {
     }
 
     /// Deletes expired off-the-record conversations (`ephemeral != 0`, `expires_at <= now`) that
-    /// are not listed in `skip`, while never deleting a bot's last remaining conversation.
-    /// Returns the deleted `(bot, conversation_id, session)` tuples.
+    /// are not in `skip`, and never a bot's last one. `notes` is as in `delete_conversation`.
     pub fn sweep_expired_conversations(
         &self,
         now: u64,
         skip: &[&str],
-    ) -> Result<Vec<(String, String, Option<String>)>> {
+        notes: &dyn Fn(&str) -> Vec<String>,
+    ) -> Result<Vec<Gone>> {
         let tx = self.0.unchecked_transaction()?;
-        let candidates: Vec<(String, String, Option<String>)> = {
+        let candidates: Vec<(String, String)> = {
             let mut stmt = tx.prepare(
-                "SELECT bot, id, session FROM conversations \
+                "SELECT bot, id FROM conversations \
                  WHERE ephemeral != 0 AND expires_at IS NOT NULL AND expires_at <= ?1 \
                  AND id NOT IN (SELECT conversation FROM note_proposals \
                  WHERE status IN ('applying', 'undoing')) \
                  ORDER BY expires_at ASC, rowid ASC",
             )?;
-            stmt.query_map([now], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            stmt.query_map([now], |r| Ok((r.get(0)?, r.get(1)?)))?
                 .collect::<Result<_>>()?
         };
         let mut deleted = Vec::new();
-        for (bot, id, session) in candidates {
+        for (bot, id) in candidates {
             if skip.contains(&id.as_str()) {
                 continue;
             }
@@ -4767,32 +4862,65 @@ impl Store {
             if remaining <= 1 {
                 continue;
             }
-            tx.execute("DELETE FROM note_proposals WHERE conversation = ?1", [&id])?;
-            // Its cards hold its words, so they go with it, unless another conversation still
-            // shows one.
-            let mut gone = Vec::new();
-            for (table, kind) in [
-                ("routine_cards", "routine_card"),
-                ("brief_cards", "brief_card"),
-            ] {
-                let cards = cards_in(&tx, table, kind, &id)?;
-                gone.extend(cards.into_iter().map(|card| (table, kind, card)));
-            }
-            tx.execute("DELETE FROM conversations WHERE id = ?1", [&id])?;
-            for (table, kind, card) in gone {
-                tx.execute(
-                    &format!(
-                        "DELETE FROM {table} WHERE id = ?1 AND bot = ?2 AND NOT EXISTS \
-                         (SELECT 1 FROM transcript WHERE json_extract(entry, '$.type') = ?3 \
-                         AND json_extract(entry, '$.id') = ?1)"
-                    ),
-                    params![card, bot, kind],
-                )?;
-            }
-            deleted.push((bot, id, session));
+            deleted.push(forget(&tx, &bot, &id, &notes(&bot))?);
         }
         tx.commit()?;
         Ok(deleted)
+    }
+
+    /// Why `conversation` cannot be deleted now: something begun in it is not over.
+    pub fn holds_open(&self, conversation: &str) -> Result<Option<&'static str>> {
+        let one = |sql: &str| (self.0).query_row(sql, [conversation], |r| r.get::<_, bool>(0));
+        if one(
+            "SELECT EXISTS(SELECT 1 FROM mail WHERE state IN ('waiting', 'working') \
+                AND (from_conversation = ?1 OR to_conversation = ?1))",
+        )? {
+            return Ok(Some(
+                "a message between it and another bot is not answered yet",
+            ));
+        }
+        if one(
+            "SELECT EXISTS(SELECT 1 FROM note_proposals WHERE conversation = ?1 \
+                AND status IN ('applying', 'undoing'))",
+        )? {
+            return Ok(Some("a note change from it is being written"));
+        }
+        Ok(None)
+    }
+
+    /// Forgets what was said in `conversation` of `bot`. Kept: what it used, the log of
+    /// approvals, and the earlier versions of the notes in the folders `notes`. The caller
+    /// removes the files it returns, and then calls `clear_deleted_words`.
+    pub fn delete_conversation(
+        &self,
+        bot: &str,
+        conversation: &str,
+        notes: &[String],
+    ) -> Result<Gone> {
+        let tx = self.0.unchecked_transaction()?;
+        let gone = forget(&tx, bot, conversation, notes)?;
+        tx.commit()?;
+        Ok(gone)
+    }
+
+    /// Takes the words of deleted rows out of the files too. The search index only marks a row
+    /// as deleted until its parts are merged, and the write-ahead log holds pages as they were.
+    /// In small steps, so that the writer on `Core::run` never waits long for its turn.
+    pub fn clear_deleted_words(&self) -> Result<()> {
+        // Negative: begins a merge of all of the index; then it is gone on with.
+        let mut pages = -64;
+        loop {
+            let before = self.0.total_changes();
+            self.0.execute(
+                "INSERT INTO search_fts(search_fts, rank) VALUES('merge', ?1)",
+                [pages],
+            )?;
+            if self.0.total_changes() - before < 2 {
+                break;
+            }
+            pages = 64;
+        }
+        (self.0).query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
     }
 
     /// Earliest future `expires_at` strictly after `now` among off-the-record conversations.
@@ -6045,10 +6173,12 @@ impl Store {
 
     /// The last 50 messages the bot sent or got, and however old those it sent with one of
     /// `calls` and those numbered in `seqs`: what a conversation on screen shows. Oldest first.
+    /// Without the newest that lost their words with a deleted conversation.
     pub fn mail_of(&self, bot: &str, calls: &[String], seqs: &[i64]) -> Result<Vec<Mail>> {
         let mut stmt = self.0.prepare_cached(&format!(
             "{MAIL} WHERE seq IN (\
-                 SELECT seq FROM mail WHERE from_bot = ?1 OR to_bot = ?1 ORDER BY seq DESC LIMIT 50) \
+                 SELECT seq FROM mail WHERE (from_bot = ?1 OR to_bot = ?1) AND text != '' \
+                 ORDER BY seq DESC LIMIT 50) \
              OR (from_bot = ?1 AND call IN (SELECT value FROM json_each(?2))) \
              OR ((from_bot = ?1 OR to_bot = ?1) AND seq IN (SELECT value FROM json_each(?3))) \
              ORDER BY seq"
@@ -10351,7 +10481,7 @@ mod tests {
         }
         store.put_brief(&card("two", &passing)).unwrap();
         store
-            .sweep_expired_conversations(u64::MAX / 4, &[])
+            .sweep_expired_conversations(u64::MAX / 4, &[], &|_| Vec::new())
             .unwrap();
         assert!(store.brief("a", "two").unwrap().is_none());
         assert!(store.brief("a", "one").unwrap().is_some());
@@ -10545,33 +10675,39 @@ mod tests {
 
         // Sweeping at `eph2_exp` with `eph2` skipped deletes nothing.
         let skipped = store
-            .sweep_expired_conversations(eph2_exp, &[eph2.id.as_str()])
+            .sweep_expired_conversations(eph2_exp, &[eph2.id.as_str()], &|_| Vec::new())
             .unwrap();
         assert!(skipped.is_empty());
         assert!(store.conversation(&eph2.id).unwrap().is_some());
 
         // Sweeping at `eph2_exp` without skipping deletes `eph2` (and returns its session), leaving `forked` (expires later).
-        let swept = store.sweep_expired_conversations(eph2_exp, &[]).unwrap();
+        let swept = store
+            .sweep_expired_conversations(eph2_exp, &[], &|_| Vec::new())
+            .unwrap();
         assert_eq!(
             swept,
-            vec![(
-                "a".to_owned(),
-                eph2.id.clone(),
-                Some("sess-eph2".to_owned())
-            )]
+            vec![Gone {
+                bot: "a".to_owned(),
+                conversation: eph2.id.clone(),
+                sessions: vec!["sess-eph2".to_owned()],
+                frames: Vec::new(),
+            }]
         );
         assert!(store.conversation(&eph2.id).unwrap().is_none());
         assert!(store.conversation(&forked.id).unwrap().is_some());
 
         // Sweeping at `forked_exp` deletes `forked` too, keeping `normal` and promoted `eph1`.
-        let swept2 = store.sweep_expired_conversations(forked_exp, &[]).unwrap();
+        let swept2 = store
+            .sweep_expired_conversations(forked_exp, &[], &|_| Vec::new())
+            .unwrap();
         assert_eq!(
             swept2,
-            vec![(
-                "a".to_owned(),
-                forked.id.clone(),
-                Some("sess-forked".to_owned())
-            )]
+            vec![Gone {
+                bot: "a".to_owned(),
+                conversation: forked.id.clone(),
+                sessions: vec!["sess-forked".to_owned()],
+                frames: Vec::new(),
+            }]
         );
         assert!(store.conversation(&normal_id).unwrap().is_some());
         assert!(store.conversation(&eph1.id).unwrap().is_some());
@@ -10587,13 +10723,13 @@ mod tests {
             )
             .unwrap();
         let b_swept = store
-            .sweep_expired_conversations(100 + DEFAULT_EPHEMERAL_TTL_MS, &[])
+            .sweep_expired_conversations(100 + DEFAULT_EPHEMERAL_TTL_MS, &[], &|_| Vec::new())
             .unwrap();
         assert_eq!(b_swept.len(), 1);
         assert_eq!(store.conversations("b").unwrap().len(), 1);
         // Sweeping again never deletes bot `b`'s last remaining conversation.
         let b_swept_again = store
-            .sweep_expired_conversations(100 + DEFAULT_EPHEMERAL_TTL_MS, &[])
+            .sweep_expired_conversations(100 + DEFAULT_EPHEMERAL_TTL_MS, &[], &|_| Vec::new())
             .unwrap();
         assert!(b_swept_again.is_empty());
         assert_eq!(store.conversations("b").unwrap().len(), 1);

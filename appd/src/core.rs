@@ -71,6 +71,7 @@ use crate::{
 };
 
 mod awake;
+mod forget;
 mod missed;
 use missed::often;
 mod notes;
@@ -4957,6 +4958,15 @@ impl Core {
                     .map_err(internal)?;
                 self.broadcast(&json!({"type": "conversations_changed", "bot": bot}));
                 Ok(Some(json!({})))
+            }
+            "delete_conversation" => {
+                let bot = self.bot_of(f)?;
+                if f.get("conversation").is_none_or(Value::is_null) {
+                    return Err(bad("`conversation` must be a conversation's id"));
+                }
+                let conversation = self.conversation_of(f, &bot)?;
+                self.delete_conversation(client, id, &bot, &conversation)?;
+                Ok(None)
             }
             "list_routines" => {
                 let bot = self.bot_of(f)?;
@@ -23906,7 +23916,8 @@ impl Core {
             .map(|r| r.conversation.clone())
             .collect();
         let skip: Vec<&str> = active.iter().map(String::as_str).collect();
-        let swept = match self.store.sweep_expired_conversations(now, &skip) {
+        let notes = |bot: &str| self.note_folders(bot);
+        let swept = match self.store.sweep_expired_conversations(now, &skip, &notes) {
             Ok(rows) => rows,
             Err(e) => {
                 log!("expired off-the-record conversations not swept: {e}");
@@ -23914,58 +23925,19 @@ impl Core {
                 return TICK;
             }
         };
-        let mut stale_files: Vec<PathBuf> = Vec::new();
-        let mut stale_folders: Vec<PathBuf> = Vec::new();
         let mut changed_bots: HashSet<String> = HashSet::new();
-        for (bot, conv_id, session) in swept {
-            if let Some(r) = self.engines.get_mut(&bot)
-                && r.conversation == conv_id
-                && !r.busy
-                && r.compacting == 0
-            {
-                r.conversation.clear();
-                self.stop_engine(&bot);
-            }
-            if let Some(sess) = session.filter(|s| {
-                !s.is_empty()
-                    && s.len() <= 64
-                    && s.bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-            }) {
-                let bot_dir = paths::bot_dir(&bot);
-                let name = format!("{sess}.jsonl");
-                stale_files.push(bot_dir.join(".agentcore").join("sessions").join(&name));
-                stale_files.push(bot_dir.join("sessions").join(&name));
-                // Those of `cli pi` and `cli omp`.
-                stale_files.push(bot_dir.join(&name));
-                stale_folders.push(bot_dir.join(".omp-sessions").join(&sess));
-            }
-            changed_bots.insert(bot);
+        for gone in &swept {
+            self.forgotten(&gone.bot, &gone.conversation);
+            changed_bots.insert(gone.bot.clone());
         }
-        if !stale_files.is_empty() {
-            thread::spawn(move || {
-                for path in stale_files {
-                    if let Err(e) = fs::remove_file(&path)
-                        && e.kind() != std::io::ErrorKind::NotFound
-                    {
-                        log!("stale session file {} not removed: {e}", path.display());
-                    }
-                }
-                for path in stale_folders {
-                    if let Err(e) = fs::remove_dir_all(&path)
-                        && e.kind() != std::io::ErrorKind::NotFound
-                    {
-                        log!("stale session folder {} not removed: {e}", path.display());
-                    }
-                }
-            });
+        if !swept.is_empty() {
+            thread::spawn(move || _ = forget::remove_words(&swept));
         }
         if !changed_bots.is_empty() {
             // Their note changes went with them.
             self.broadcast(&json!({"type": "notes_changed"}));
         }
         for bot in changed_bots {
-            self.shrunk.insert(bot.clone());
             self.broadcast(&json!({"type": "conversations_changed", "bot": bot}));
         }
         self.next_ephemeral_due = if !active.is_empty() {

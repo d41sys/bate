@@ -289,6 +289,8 @@ pub struct App {
     pub side: crate::panel::Panel,
     /// The rooms of chosen bots, and the dialog that makes one.
     pub rooms: crate::rooms::Page,
+    /// The conversation the person is asked about before it is deleted.
+    pub deleting: Option<crate::conversation_delete::Asked>,
     pub talk: crate::talk::Page,
     pub later: crate::later::Page,
     pub routines: crate::routines::Page,
@@ -430,6 +432,7 @@ impl App {
             projects: Default::default(),
             side: Default::default(),
             rooms: Default::default(),
+            deleting: None,
             talk: Default::default(),
             later: Default::default(),
             routines: Default::default(),
@@ -604,6 +607,16 @@ impl App {
         crate::call_pictures::after_lines(self);
         crate::palette::after_lines(self);
         crate::newbot::after(self);
+        crate::conversation_delete::follow(self);
+        if let Some((bot, current)) = self.state.gone.take()
+            && self.state.open.as_ref().is_some_and(|o| o.bot == bot)
+        {
+            // What was being written there goes with it: nothing is left to save it to.
+            self.editing = None;
+            self.saved.clone_from(&self.text);
+            self.dropped = false;
+            self.switch(&bot, &current);
+        }
         if self.anew && !self.state.making() {
             if std::mem::take(&mut self.state.made) {
                 self.anew = false;
