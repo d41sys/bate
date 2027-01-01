@@ -126,7 +126,8 @@ pub fn install(service: &Fixture, signed_in: bool) -> Machine {
         "level": "approvals_only",
         "quietStart": "22:00",
         "quietEnd": "08:00",
-        "snoozeUntilMs": 0
+        "snoozeUntilMs": 0,
+        "done": "long"
     })));
     let read_notify = Arc::clone(&notify_policy);
     service.answer_with("get_notifications", move |_, _| {
@@ -137,7 +138,7 @@ pub fn install(service: &Fixture, signed_in: bool) -> Machine {
     });
     service.answer_with("set_notifications", move |_, request| {
         let mut now = notify_policy.lock().unwrap_or_else(|e| e.into_inner());
-        for field in ["level", "quietStart", "quietEnd", "snoozeUntilMs"] {
+        for field in ["level", "quietStart", "quietEnd", "snoozeUntilMs", "done"] {
             if let Some(value) = request.get(field) {
                 now[field] = value.clone();
             }

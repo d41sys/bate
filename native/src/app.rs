@@ -1345,6 +1345,11 @@ impl App {
         self.saved_in = self.open_conversation_id().map(str::to_owned);
     }
 
+    /// The draft of the open conversation is still to come: what is typed now goes after it.
+    pub fn draft_unread(&self) -> bool {
+        self.unread
+    }
+
     /// The draft of the open conversation was read. It replaces what the box holds only if nothing
     /// was written there since that was saved.
     fn read_draft(&mut self) {

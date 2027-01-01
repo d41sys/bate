@@ -40,6 +40,45 @@ impl NotificationLevel {
     }
 }
 
+/// Whether the person is told that a turn they asked for is over.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TellDone {
+    Never,
+    /// Of a turn that took a minute or more.
+    #[default]
+    Long,
+    Always,
+}
+
+impl TellDone {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TellDone::Never => "never",
+            TellDone::Long => "long",
+            TellDone::Always => "always",
+        }
+    }
+
+    pub fn parse(s: &str) -> Result<Self, String> {
+        match s {
+            "never" => Ok(TellDone::Never),
+            "long" => Ok(TellDone::Long),
+            "always" => Ok(TellDone::Always),
+            _ => Err("`done` must be `never`, `long` or `always`".into()),
+        }
+    }
+
+    /// Whether the end of a turn that took `ms` is told.
+    pub fn wants(self, ms: u64) -> bool {
+        match self {
+            TellDone::Never => false,
+            TellDone::Long => ms >= 60_000,
+            TellDone::Always => true,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EventKind {
     Approval,
@@ -59,6 +98,8 @@ pub struct Policy {
     /// Unix milliseconds until which notifications are temporarily snoozed (`0` means not snoozed).
     #[serde(default)]
     pub snooze_until_ms: u64,
+    #[serde(default)]
+    pub done: TellDone,
 }
 
 impl Default for Policy {
@@ -68,6 +109,7 @@ impl Default for Policy {
             quiet_start: DEFAULT_QUIET_START.to_owned(),
             quiet_end: DEFAULT_QUIET_END.to_owned(),
             snooze_until_ms: 0,
+            done: TellDone::default(),
         }
     }
 }

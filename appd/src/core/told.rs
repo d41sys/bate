@@ -55,6 +55,36 @@ impl Core {
         }
     }
 
+    /// Tells the window that the turn the person asked for at `began` is over, and the first of
+    /// what it says. Not kept for later: by then they have seen it.
+    pub(super) fn tell_done(
+        &self,
+        bot: &str,
+        conversation: &str,
+        reason: proto::TurnEnd,
+        words: &str,
+        began: u64,
+    ) {
+        let policy = self.store.notification_policy().unwrap_or_default();
+        if !policy.done.wants(now_ms().saturating_sub(began))
+            || self.when_told(EventKind::Trouble) != When::Now
+        {
+            return;
+        }
+        let how = match reason {
+            proto::TurnEnd::Done => "is done",
+            proto::TurnEnd::Limit => "stopped at a limit",
+            proto::TurnEnd::Error => "could not finish",
+            proto::TurnEnd::Aborted => return,
+        };
+        let words = self.scrub_outbound_for_bot(bot, words);
+        self.broadcast(
+            &json!({"type": "notice", "bot": bot, "conversation": conversation,
+            "kind": "done", "title": format!("{} {how}", self.name_of(bot)),
+            "message": crate::push::first_words(words.as_str())}),
+        );
+    }
+
     /// Pushes that `bot` asks the person something. The window sees the question itself.
     pub(super) fn push_question(
         &mut self,

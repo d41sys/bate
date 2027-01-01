@@ -1793,6 +1793,10 @@ struct Running {
     stop_apps: Arc<AtomicBool>,
     /// The active turn's nonce (`Event::TurnStart { nonce }`), cleared on `TurnEnd` or engine exit.
     turn_id: Option<String>,
+    /// When it began.
+    turn_began: u64,
+    /// The nonce of the last prompt whose words the person wrote at the window.
+    own_prompt: Option<String>,
     /// `compact` and `rewind { keepLesson: true }` requests the engine has not answered yet.
     compacting: u32,
     /// Scrubbed branch summary received from `Event::RewindLesson`, waiting for the rewind's
@@ -8611,6 +8615,10 @@ impl Core {
                     }
                     policy.snooze_until_ms = snooze;
                 }
+                if f.get("done").is_some() {
+                    let done = str_field(f, "done")?;
+                    policy.done = crate::notify::TellDone::parse(done).map_err(bad)?;
+                }
                 self.store
                     .set_notification_policy(&policy)
                     .map_err(internal)?;
@@ -9759,6 +9767,9 @@ impl Core {
             r.busy |= admitted;
             if admitted {
                 r.mode = p.mode;
+                if own {
+                    r.own_prompt = Some(p.nonce.clone());
+                }
             }
             r.conversation.clone()
         }) else {
@@ -10109,6 +10120,8 @@ impl Core {
                 busy: false,
                 mode: TurnMode::Act,
                 turn_id: None,
+                turn_began: 0,
+                own_prompt: None,
                 compacting: 0,
                 rewind_lesson: None,
                 call: None,
@@ -20324,6 +20337,11 @@ impl Core {
             }
             _ => (None, None),
         };
+        // Since when the person waits for the turn that ends, if it is one they asked for.
+        let asked_at = (self.engines.get(bot))
+            .filter(|r| matches!(ev, Event::TurnEnd { .. }) && r.turn_id.is_some())
+            .filter(|r| r.turn_id == r.own_prompt)
+            .map(|r| r.turn_began);
         // Before anything else of the turn's end: nothing it left open acts after it.
         if matches!(ev, Event::TurnEnd { .. }) {
             self.revoke_turn(bot, "the turn ended");
@@ -20339,6 +20357,7 @@ impl Core {
             Event::TurnStart { .. } | Event::TurnEnd { .. } => {
                 if matches!(ev, Event::TurnStart { .. }) {
                     r.said.clear();
+                    r.turn_began = now_ms();
                 }
                 r.step = None;
                 r.agents.clear();
@@ -21082,6 +21101,13 @@ impl Core {
         {
             self.broadcast(&json!({"type": "bots_changed"}));
             self.push_question(bot, &conversation, question, title, secret.is_some());
+        }
+        if let (Event::TurnEnd { reason, error }, Some(at)) = (&ev, asked_at) {
+            let words = match reason {
+                proto::TurnEnd::Done => ended.as_ref().map(|(said, ..)| said.as_str()),
+                _ => error.as_deref(),
+            };
+            self.tell_done(bot, &conversation, *reason, words.unwrap_or(""), at);
         }
         // The bot has replied: the conversation is titled, if it has no title yet.
         if let Event::TurnEnd {
@@ -22452,6 +22478,10 @@ impl Core {
                 &r.conversation,
                 serde_json::to_value(&end).expect("serializable"),
             );
+            if r.turn_id.is_some() && r.turn_id == r.own_prompt && !r.aborted {
+                let (error, why) = (proto::TurnEnd::Error, "Its engine stopped.");
+                self.tell_done(bot, &r.conversation, error, why, r.turn_began);
+            }
         }
         for e in [
             self.store.ledger_engine_stopped(bot),
