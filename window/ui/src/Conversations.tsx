@@ -55,8 +55,8 @@ export function Conversations({ bot, want, slot, showChanges, shownAs, children 
           if (gone || mine !== latest) return;
           setAll(d.conversations);
           setCurrent(d.current);
-          // What is shown stays, whatever another device does, until the person switches.
-          setChosen((shown) => shown ?? d.current);
+          // What is shown stays, whatever another device does, until the person switches or it is deleted.
+          setChosen((shown) => (d.conversations.some((c) => c.id === shown) ? shown : d.current));
         },
         (e: Error) => {
           if (gone || mine !== latest) return;

@@ -21,6 +21,7 @@ pub struct Place {
     group: bool,
     /// The turn that sends it.
     turn: Option<String>,
+    conversation: Option<String>,
 }
 
 /// What came of looking at a file: the one to send, or why it is not sent.
@@ -55,6 +56,7 @@ impl Core {
                     .unwrap_or_default(),
                 group: *group,
                 turn: r.turn_id.clone(),
+                conversation: Some(r.conversation.clone()),
             },
             Some(_) => return None,
             None => {
@@ -67,6 +69,7 @@ impl Core {
                     routine,
                     group: false,
                     turn: r.turn_id.clone(),
+                    conversation: Some(r.conversation.clone()),
                 }
             }
         };
@@ -242,6 +245,7 @@ impl Core {
             reply_to: place.reply_to.as_deref(),
             text,
             file,
+            conversation: place.conversation.as_deref(),
         };
         self.store.deliver(&delivery, now_ms())?;
         self.outbox_due = 0;
@@ -365,6 +369,7 @@ impl Core {
             kind,
             group: file.group,
             turn: None,
+            conversation: row.conversation,
             chat: row.chat,
             reply_to: row.reply_to,
             routine: row.routine_id,

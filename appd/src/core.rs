@@ -75,6 +75,7 @@ mod awake;
 mod brief_chat;
 mod chat_files;
 mod chat_later;
+mod forget;
 mod missed;
 use missed::often;
 mod notes;
@@ -2624,6 +2625,10 @@ impl Core {
         self.tell_of_lost_runs();
         // Sweep expired off-the-record conversations once on startup before draining queues.
         let _ = self.sweep_expired_ephemeral();
+        // A delete that a stop of the service cut off.
+        if self.store.deleting().is_ok_and(|left| !left.is_empty()) {
+            thread::spawn(|| _ = forget::remove_words(None));
+        }
         let mut bots = self.store.queued_bots().unwrap_or_default();
         let inboxes = self.store.mail_in("waiting", None).unwrap_or_default();
         bots.extend(inboxes.into_iter().map(|m| m.to));
@@ -5042,6 +5047,15 @@ impl Core {
                     .map_err(internal)?;
                 self.broadcast(&json!({"type": "conversations_changed", "bot": bot}));
                 Ok(Some(json!({})))
+            }
+            "delete_conversation" => {
+                let bot = self.bot_of(f)?;
+                if f.get("conversation").is_none_or(Value::is_null) {
+                    return Err(bad("`conversation` must be a conversation's id"));
+                }
+                let conversation = self.conversation_of(f, &bot)?;
+                self.delete_conversation(client, id, &bot, &conversation)?;
+                Ok(None)
             }
             "list_routines" => {
                 let bot = self.bot_of(f)?;
@@ -12993,11 +13007,21 @@ impl Core {
         if marked.chars().count() > channels::MAX_STATUS_SUMMARY_CHARS {
             out.push('…');
         }
-        self.queue_for_chat(bot, routine_id, (kind, &chat), &out, reads_only);
+        // The engine is in the conversation whose turn has just ended.
+        let conversation = self.engines.get(bot).map(|r| r.conversation.clone());
+        let to = (kind, &*chat);
+        self.queue_for_chat(
+            bot,
+            routine_id,
+            to,
+            &out,
+            reads_only,
+            conversation.as_deref(),
+        );
     }
 
-    /// Puts `text` in the durable `delivery_outbox` for a routine's chat, without the bot's
-    /// secrets and, with `plain`, without addresses.
+    /// Puts `text`, said in `conversation` if it is a bot's, in the durable `delivery_outbox` for
+    /// a routine's chat, without the bot's secrets and, with `plain`, without addresses.
     fn queue_for_chat(
         &mut self,
         bot: &str,
@@ -13005,6 +13029,7 @@ impl Core {
         (kind, chat): (&'static str, &str),
         text: &str,
         plain: bool,
+        conversation: Option<&str>,
     ) {
         let mut out = self.scrub_bot_secrets(bot, text);
         if let Ok(Some(token)) = self.store.channel(bot, kind) {
@@ -13013,10 +13038,17 @@ impl Core {
         if plain {
             out = channels::without_addresses(&out);
         }
-        if let Err(e) = self
-            .store
-            .enqueue_outbox(bot, routine_id, kind, chat, &out, now_ms())
-        {
+        let delivery = crate::store::NewDelivery {
+            bot,
+            routine_id,
+            kind,
+            chat,
+            reply_to: None,
+            text: &out,
+            file: None,
+            conversation,
+        };
+        if let Err(e) = self.store.deliver(&delivery, now_ms()) {
             log!("bot {bot}: delivery outbox not stored: {e}");
             return;
         }
@@ -20038,7 +20070,16 @@ impl Core {
                         if let Some((kind, chat)) = self.routine_delivery(bot, id)
                             && already_sent_to != Some((kind, chat.clone()))
                         {
-                            self.queue_for_chat(bot, id, (kind, &chat), &brief, reads_only);
+                            let said_in = self.engines.get(bot).map(|r| r.conversation.clone());
+                            let to = (kind, &*chat);
+                            self.queue_for_chat(
+                                bot,
+                                id,
+                                to,
+                                &brief,
+                                reads_only,
+                                said_in.as_deref(),
+                            );
                         }
                     } else if routine_webhook {
                         if silent.is_none() {
@@ -24405,7 +24446,8 @@ impl Core {
             .map(|r| r.conversation.clone())
             .collect();
         let skip: Vec<&str> = active.iter().map(String::as_str).collect();
-        let swept = match self.store.sweep_expired_conversations(now, &skip) {
+        let notes = |bot: &str| self.note_folders(bot);
+        let (swept, held) = match self.store.sweep_expired_conversations(now, &skip, &notes) {
             Ok(rows) => rows,
             Err(e) => {
                 log!("expired off-the-record conversations not swept: {e}");
@@ -24413,61 +24455,22 @@ impl Core {
                 return TICK;
             }
         };
-        let mut stale_files: Vec<PathBuf> = Vec::new();
-        let mut stale_folders: Vec<PathBuf> = Vec::new();
         let mut changed_bots: HashSet<String> = HashSet::new();
-        for (bot, conv_id, session) in swept {
-            if let Some(r) = self.engines.get_mut(&bot)
-                && r.conversation == conv_id
-                && !r.busy
-                && r.compacting == 0
-            {
-                r.conversation.clear();
-                self.stop_engine(&bot);
-            }
-            if let Some(sess) = session.filter(|s| {
-                !s.is_empty()
-                    && s.len() <= 64
-                    && s.bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-            }) {
-                let bot_dir = paths::bot_dir(&bot);
-                let name = format!("{sess}.jsonl");
-                stale_files.push(bot_dir.join(".agentcore").join("sessions").join(&name));
-                stale_files.push(bot_dir.join("sessions").join(&name));
-                // Those of `cli pi` and `cli omp`.
-                stale_files.push(bot_dir.join(&name));
-                stale_folders.push(bot_dir.join(".omp-sessions").join(&sess));
-            }
-            changed_bots.insert(bot);
+        for gone in &swept {
+            self.forgotten(&gone.bot, &gone.conversation);
+            changed_bots.insert(gone.bot.clone());
         }
-        if !stale_files.is_empty() {
-            thread::spawn(move || {
-                for path in stale_files {
-                    if let Err(e) = fs::remove_file(&path)
-                        && e.kind() != std::io::ErrorKind::NotFound
-                    {
-                        log!("stale session file {} not removed: {e}", path.display());
-                    }
-                }
-                for path in stale_folders {
-                    if let Err(e) = fs::remove_dir_all(&path)
-                        && e.kind() != std::io::ErrorKind::NotFound
-                    {
-                        log!("stale session folder {} not removed: {e}", path.display());
-                    }
-                }
-            });
+        if !swept.is_empty() {
+            thread::spawn(|| _ = forget::remove_words(None));
         }
         if !changed_bots.is_empty() {
             // Their note changes went with them.
             self.broadcast(&json!({"type": "notes_changed"}));
         }
         for bot in changed_bots {
-            self.shrunk.insert(bot.clone());
             self.broadcast(&json!({"type": "conversations_changed", "bot": bot}));
         }
-        self.next_ephemeral_due = if !active.is_empty() {
+        self.next_ephemeral_due = if held || !active.is_empty() {
             now.saturating_add(TICK.as_millis() as u64)
         } else {
             self.store

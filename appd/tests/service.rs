@@ -5,6 +5,8 @@
 mod ai_tools;
 #[path = "support/chat_files.rs"]
 mod chat_files;
+#[path = "support/delete_conversation.rs"]
+mod delete_conversation;
 #[path = "support/stand_ins.rs"]
 mod stand_ins;
 
@@ -20409,6 +20411,7 @@ const NOT_WALKED: &[(&str, &str)] = &[(
 /// The walk holds their frames to "answered at last", and to the order of answers only for
 /// what the service refuses at once.
 const ANSWERS_LATER: &[&str] = &[
+    "delete_conversation",
     "ask_aside",
     "prompt",
     "take_over_browser",
