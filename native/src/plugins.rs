@@ -12,7 +12,7 @@ use crate::sheet;
 use crate::tokens::*;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use weft::{Cx, El, MenuItem, Role, col, row};
+use weft::{Cx, El, MenuItem, Role, col, row, wrap_row};
 
 type V = El<App>;
 
@@ -131,6 +131,8 @@ pub struct Recipe {
     pub plugins: Vec<String>,
     /// The Apple apps it reads without asking once installed.
     pub reads: Vec<String>,
+    /// The person picks which of `reads` it gets.
+    pub pick: bool,
     pub read_only: bool,
     /// The bots whose engine cannot do it.
     pub unable: Vec<String>,
@@ -160,8 +162,9 @@ impl Recipe {
     pub(crate) fn uses(&self) -> Vec<String> {
         let read: Vec<String> = self.reads.iter().map(|app| label(app)).collect();
         let mut said = Vec::new();
-        if !read.is_empty() {
-            said.push(format!("Reads {}", read.join(" and ")));
+        // Where the person picks, the ticks say it.
+        if !read.is_empty() && !self.pick {
+            said.push(format!("Reads {}", listed_names(&read)));
         }
         for id in &self.plugins {
             match id.as_str() {
@@ -179,9 +182,20 @@ impl Recipe {
     pub(crate) fn question(&self) -> Option<(&'static str, &'static str)> {
         match self.asks.as_deref() {
             Some("url") => Some(("The web page to watch", "https://")),
+            Some("question") if self.pick => Some((
+                "What should it look for?",
+                "Bills due, replies I owe, changed meetings",
+            )),
             Some("question") => Some(("Your question", "What should it find out?")),
             _ => None,
         }
+    }
+
+    /// What is said under that field.
+    pub(crate) fn question_note(&self) -> Option<&'static str> {
+        self.pick.then_some(
+            "To have it look in a folder, first add the folder in the bot's settings, under Files and network.",
+        )
     }
 
     /// What installing it allows, said before the person does: `None` for one that asks for
@@ -192,16 +206,59 @@ impl Recipe {
         }
         let apps: Vec<String> = self.reads.iter().map(|app| label(app)).collect();
         let runs = match self.read_only {
-            true => {
-                " When it runs on its own, Bate lets nothing act or reach the web through it. An installed agent's own tool servers, and what it does without asking, are not stopped by Bate."
-            }
+            true => " When it runs on its own, it cannot act or reach the web.",
             false => "",
         };
         Some(format!(
             "Installing lets this bot read {} without asking.{runs}",
-            apps.join(" and ")
+            listed_names(&apps)
         ))
     }
+}
+
+/// "A", "A and B", "A, B and C".
+pub(crate) fn listed_names(names: &[impl AsRef<str>]) -> String {
+    let names: Vec<&str> = names.iter().map(AsRef::as_ref).collect();
+    match names.split_last() {
+        Some((last, [])) => (*last).to_owned(),
+        Some((last, before)) => format!("{} and {last}", before.join(", ")),
+        None => String::new(),
+    }
+}
+
+fn pick_key(field: &str, app: &str) -> String {
+    format!("{field}:{app}")
+}
+
+/// `recipe` with only the apps ticked under `field`, where the person picks them.
+pub(crate) fn picked(app: &App, field: &str, recipe: &Recipe) -> Recipe {
+    let mut recipe = recipe.clone();
+    if recipe.pick {
+        (recipe.reads).retain(|read| app.forms.value(&pick_key(field, read), "") == "on");
+    }
+    recipe
+}
+
+/// The apps the person may let the job read, each with a tick; `None` where there is no choice.
+pub(crate) fn pick_choice(app: &App, k: &Tokens, field: &str, recipe: &Recipe) -> Option<V> {
+    recipe.pick.then(|| {
+        let ticks = recipe.reads.iter().map(|read| {
+            let key = pick_key(field, read);
+            let on = app.forms.value(&key, "") == "on";
+            crate::routines::check(k, &key.clone(), &label(read), on, true, move |app| {
+                app.forms.set(&key, if on { "" } else { "on" });
+            })
+        });
+        col()
+            .gap(NAME_GAP)
+            .child(words("What may it read?", SIZE_UI, LEADING, k.fg))
+            .child(
+                wrap_row()
+                    .gap(SPACE_4)
+                    .line_gap(SPACE_2)
+                    .children(ticks.collect::<Vec<V>>()),
+            )
+    })
 }
 
 fn label(app: &str) -> String {
@@ -933,6 +990,9 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
                 .recipes
                 .iter()
                 .map(|r| {
+                    let picks = format!("addons:recipe:read:{}", r.id);
+                    let pick = pick_choice(app, k, &picks, r);
+                    let r = &picked(app, &picks, r);
                     let mut lines = Vec::new();
                     if !r.description.trim().is_empty() {
                         lines.push(addons::small(k, &r.description));
@@ -986,6 +1046,7 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
                                     .max_len(2000)
                                     .build(cx),
                             )
+                            .children(r.question_note().map(|note| addons::small(k, note)))
                     });
                     let asked = r.question().map(|_| field);
                     let send = asks_chat(r, &target_bot).then(|| chat_field(&r.id));
@@ -993,14 +1054,22 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
                         (send.as_deref()).map(|field| chat_choice(app, cx, k, field, &target_bot));
                     let known = send.is_none() || chats_known(app, &target_bot);
                     let allows = r.allows();
+                    // Under the ticks where there are any, so that a tick does not move them.
+                    let mut under = None;
                     if let Some(said) = &allows {
-                        lines.push(addons::small(k, said));
+                        let said = addons::small(k, said);
+                        match r.pick {
+                            true => under = Some(said),
+                            false => lines.push(said),
+                        }
                     }
                     let install = match &allows {
                         _ if replaces(app, &effective_recipe_bot(app), &r.id) => {
                             "Replace and Install"
                         }
                         Some(_) => "Allow and Install",
+                        // As wide as with a tick, so that the first one moves nothing.
+                        None if r.pick => "Allow and Install",
                         None => "Install",
                     };
                     let (rid, grant) = (r.id.clone(), r.reads.clone());
@@ -1026,7 +1095,7 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
                         k,
                         format!("addons-recipe-{}", r.id),
                         addons::tile_line(addons::what(k, &r.name, lines), vec![btn]),
-                        question.into_iter().chain(choice).collect(),
+                        (pick.into_iter().chain(under).chain(question).chain(choice)).collect(),
                     )
                 })
                 .collect();

@@ -724,7 +724,7 @@ fn read_text_file_in(
     let head = reader.fill_buf().map_err(&at)?;
     let first = line.unwrap_or(1).max(1);
     if let Some(kind) = crate::document::kind(&resolved, head) {
-        let text = crate::document::read(reader.into_inner(), kind, control)
+        let text = crate::document::read(reader.into_inner(), &resolved, kind, control)
             .map_err(|why| format!("{}: {why}", resolved.display()))?;
         let (head, body) = text.split_once('\n').unwrap_or((&text, ""));
         let mut out = format!("{head}\n");
@@ -1992,6 +1992,11 @@ impl Bridge {
             | Op::SendFileResult { request, .. } => {
                 respond(id, Err(format!("request {request} is not open")))
             }
+            Op::RecogniseResult {
+                request,
+                output,
+                error,
+            } => respond(id, crate::scan::answered(&request, output, error)),
             Op::Token { .. } => respond(
                 id,
                 Err("this agent manages its own models and tokens".into()),
@@ -3541,6 +3546,7 @@ fn spawn_agent(
 }
 
 fn start(program: &str, args: &[String]) -> io::Result<(Child, Bridge, mpsc::Receiver<Input>)> {
+    crate::scan::ask_through(out);
     let (tx, rx) = mpsc::sync_channel(256);
     let (child, agent) = spawn_agent(program, args, 0, tx.clone(), &[])?;
     let bridge_tx: SyncSender<Input> = tx.clone();

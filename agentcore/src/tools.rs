@@ -149,7 +149,7 @@ pub fn definitions() -> Value {
     json!([
         tool(
             "read",
-            "Read a text file (lines come numbered), read the text of a PDF, .docx, .xlsx or .pptx file (pages, sheets and slides are named), write down what is said in an audio or video recording such as .m4a, .mp3, .wav or .mp4 (each line starts with its time; a long one takes minutes), inspect an image (PNG/JPEG/GIF/WebP), or list a folder's entries. `offset` and `limit` count lines of the text.",
+            "Read a text file (lines come numbered), read the text of a PDF, .docx, .xlsx or .pptx file (pages, sheets and slides are named; the words of a scanned page are recognised), write down what is said in an audio or video recording such as .m4a, .mp3, .wav or .mp4 (each line starts with its time; a long one takes minutes), inspect an image (PNG/JPEG/GIF/WebP), or list a folder's entries. `offset` and `limit` count lines of the text.",
             json!({"path": path,
             "offset": {"type": "integer", "description": "First line, from 1"},
             "limit": {"type": "integer", "description": "Most lines to return (default 2000)"}}),
@@ -323,7 +323,7 @@ pub fn run(
             let first = number("offset").unwrap_or(1).max(1) as usize;
             let limit = number("limit").map_or(READ_LINES, |n| n as usize);
             if let Some(kind) = document::kind(&p, head) {
-                let text = document::read(file.into_inner(), kind, control)
+                let text = document::read(file.into_inner(), &p, kind, control)
                     .map_err(|why| format!("{}: {why}", p.display()))?;
                 // The line that says what the text is of stays first, whatever the range.
                 let (head, body) = text.split_once('\n').unwrap_or((&text, ""));
@@ -1824,9 +1824,20 @@ struct FindWalker<'a> {
     /// Entries looked at before the walk stops.
     visit_cap: usize,
     stop: Option<Stop>,
+    /// Folders below the root that could not be read, and why the first could not.
+    unread: usize,
+    first_unread: String,
 }
 
 impl FindWalker<'_> {
+    fn not_read(&mut self, folder: &str, e: io::Error) {
+        if self.unread == 0 {
+            let end = folder.floor_char_boundary(MATCH_LINE);
+            self.first_unread = format!("{}: {e}", &folder[..end]);
+        }
+        self.unread += 1;
+    }
+
     fn walk(&mut self, current: &Path, prefix: &str, depth: usize) -> Result<(), String> {
         if self.control.aborted() {
             return Err("Aborted by the user".into());
@@ -1834,19 +1845,28 @@ impl FindWalker<'_> {
         if self.stop.is_some() {
             return Ok(());
         }
-        let Ok(read_dir) = fs::read_dir(current) else {
-            return Ok(());
+        let read_dir = match fs::read_dir(current) {
+            Ok(read_dir) => read_dir,
+            // A folder that cannot be read must not look like an empty one.
+            Err(e) if depth == 0 => return Err(at(current)(e)),
+            Err(e) => {
+                self.not_read(prefix, e);
+                return Ok(());
+            }
         };
         let mut entries: Vec<(String, PathBuf, fs::FileType)> = Vec::new();
         for entry in read_dir {
             if self.control.aborted() {
                 return Err("Aborted by the user".into());
             }
-            let Ok(entry) = entry else {
-                continue;
-            };
-            let Ok(ft) = entry.file_type() else {
-                continue;
+            let (entry, ft) = match entry.and_then(|e| e.file_type().map(|ft| (e, ft))) {
+                Ok(found) => found,
+                // It was deleted meanwhile.
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => {
+                    self.not_read(if prefix.is_empty() { "." } else { prefix }, e);
+                    break;
+                }
             };
             let name = entry.file_name().to_string_lossy().into_owned();
             entries.push((name, entry.path(), ft));
@@ -1955,24 +1975,35 @@ fn find_files(
         visited: 0,
         visit_cap,
         stop: None,
+        unread: 0,
+        first_unread: String::new(),
     };
     walker.walk(&root, "", 0)?;
     let visit_note =
         format!("[stopped after looking at {visit_cap} entries; narrow path or pattern]");
+    let unread_note = match walker.unread {
+        0 => String::new(),
+        n => format!(
+            "\n[this list is not complete; folders that could not be read: {n}, first {}]",
+            walker.first_unread
+        ),
+    };
     if walker.results.is_empty() {
         return Ok(if walker.stop == Some(Stop::Visits) {
-            visit_note
+            visit_note + &unread_note
         } else {
-            "no files found".into()
+            "no files found".to_owned() + &unread_note
         });
     }
     walker.results.sort();
     let limited = walker.stop == Some(Stop::Collected) || walker.results.len() > max_results;
     walker.results.truncate(max_results);
     // Room for the longest note that may follow.
-    let reserve = 1 + visit_note
-        .len()
-        .max(format!("[output cut at {max_results} files]").len());
+    let reserve = 1
+        + visit_note
+            .len()
+            .max(format!("[output cut at {max_results} files]").len())
+        + unread_note.len();
     let mut out = String::new();
     let mut shown = 0;
     for rel in &walker.results {
@@ -1993,11 +2024,11 @@ fn find_files(
     } else if limited {
         format!("[truncated at {max_results} files]")
     } else {
-        return Ok(out);
+        return Ok(out + &unread_note);
     };
     out.push('\n');
     out.push_str(&note);
-    Ok(out)
+    Ok(out + &unread_note)
 }
 
 enum PatchOp {
@@ -4115,6 +4146,37 @@ mod tests {
         assert_eq!(of("read", "notes/~/a.csv"), "notes/~/a.csv");
         // A connector's tool means its own by it.
         assert_eq!(of("files__read", "~/a.csv"), "~/a.csv");
+    }
+
+    #[test]
+    fn find_files_never_takes_a_folder_it_cannot_read_for_an_empty_one() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = dir("find-unreadable");
+        fs::create_dir_all(d.join("shut/deep")).unwrap();
+        fs::write(d.join("a.txt"), "").unwrap();
+        fs::write(d.join("shut/b.txt"), "").unwrap();
+        let mode = |bits| {
+            fs::set_permissions(d.join("shut"), fs::Permissions::from_mode(bits)).unwrap();
+        };
+        mode(0o000);
+        let root = call("find_files", json!({"path": "shut"}), &d);
+        let above = call("find_files", json!({}), &d);
+        let none = call("find_files", json!({"pattern": "*.pdf"}), &d);
+        let searched = call("search", json!({"pattern": "x", "path": "shut"}), &d);
+        let listed = call("read", json!({"path": "shut"}), &d);
+        mode(0o755);
+        assert!(root.as_ref().unwrap_err().contains("denied"), "{root:?}");
+        let above = above.unwrap();
+        assert!(
+            above.starts_with(
+                "a.txt\n[this list is not complete; folders that could not be read: 1, first shut"
+            ),
+            "{above}"
+        );
+        assert!(none.unwrap().contains("not complete"));
+        assert!(searched.is_err(), "{searched:?}");
+        assert!(listed.is_err(), "{listed:?}");
+        fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

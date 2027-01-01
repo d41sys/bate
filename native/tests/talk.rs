@@ -10,7 +10,8 @@ mod support;
 use native::app::{App, COMPOSER, SEND, STOP, picture_now};
 use native::bridge::Bridge;
 use native::fixture::{Data, Fixture, Reply};
-use native::talk::{ASIDE, ASIDE_INPUT, ASK};
+use native::state::MAX_DRAFT_BYTES;
+use native::talk::{ASIDE, ASIDE_INPUT, ASK, passage::TOO_LONG, passage::comment};
 use native::window::{rest, runtime, settle};
 use native::zone::Zone;
 use serde_json::{Value, json};
@@ -243,6 +244,135 @@ fn a_question_aside_that_is_refused_or_lost_says_why_and_is_in_the_box_again() {
     });
     rest(&mut w.rt);
     assert!(shows(&mut w.rt, "The connection to the service was lost"));
+}
+
+// ---- Comment on a passage ----
+
+/// Selects from the start of the text that begins with `from` to the end of the one that begins
+/// with `to`, as the pointer does, and asks for the menu of what is selected.
+fn select(w: &mut World, from: &str, to: &str) {
+    let tree = w.rt.tree();
+    let at = |words: &str| {
+        let is = |n: &Value| n["text"].as_str().is_some_and(|t| t.starts_with(words));
+        bounds_of(find(&tree, &is).unwrap_or_else(|| panic!("`{words}` is drawn")))
+    };
+    let (a, b) = (at(from), at(to));
+    w.rt.pointer_down(a.x + 1.0, a.y + 4.0);
+    w.rt.pointer_move(b.x + b.w - 1.0, b.y + b.h - 4.0);
+    w.rt.pointer_up(b.x + b.w - 1.0, b.y + b.h - 4.0);
+    assert!(w.rt.context_click(a.x + 4.0, a.y + 8.0));
+}
+
+/// The item of weft's menu that Bate adds, after Copy.
+const COMMENT: &str = "weft-context-menu:1";
+
+#[test]
+fn a_passage_goes_under_what_is_typed_as_a_quote_and_only_send_sends_it() {
+    let mut w = opened_on(Data::sample(), "b1");
+    w.rt.resize((1180.0, 1800.0), 1.0);
+    w.rt.finish_rows();
+    type_into(&mut w, COMPOSER, "Two things.");
+    select(&mut w, "The index is small:", "fn ripe");
+    assert_eq!(
+        node(&mut w.rt, COMMENT).expect("the item")["label"],
+        "Comment"
+    );
+    press(&mut w, COMMENT);
+    assert_eq!(focused_key(&mut w).as_deref(), Some(COMPOSER));
+    assert!(w.rt.type_text("Count them."));
+    select(&mut w, "Started the plum note", "Started the plum note");
+    press(&mut w, COMMENT);
+    assert!(w.rt.type_text("Which facts?"));
+    rest(&mut w.rt);
+    assert!(requests_of(&w.service, "prompt").is_empty());
+
+    press(&mut w, SEND);
+    let sent = w.service.wait_request(|r| r["type"] == "prompt");
+    assert_eq!(
+        sent["text"],
+        "Two things.\n\n\
+         > The index is small:\n>\n> fn ripe(kind: &str) -> bool {\n\
+         >     // Two of the three kinds are ready.\n\
+         >     matches!(kind, \"pear\" | \"apple\")\n> }\nCount them.\n\n\
+         > Started the plum note; it needs a few more facts, so I stopped here.\nWhich facts?"
+    );
+}
+
+/// What is drawn is not what is written where there is a formula: what comes after one is still
+/// what was selected.
+#[test]
+fn a_passage_after_a_formula_is_the_one_that_was_selected() {
+    let mut data = Data::sample();
+    let rows = [
+        json!({"type": "prompt", "nonce": "n-f", "text": "What is left?"}),
+        json!({"type": "turn_start", "nonce": "n-f"}),
+        json!({"type": "text", "delta": "The rate $\\alpha$ is small. Delete the old folder.\n\n\
+            - Keep $n \\le 5$ trees\n- Move the pears\n- Delete the plums\n- Done"}),
+        json!({"type": "turn_end", "reason": "done"}),
+    ];
+    let rows = (1..).zip(rows);
+    let rows = rows.map(|(seq, entry)| json!({"seq": seq, "at": picture_now(), "entry": entry}));
+    data.transcripts.insert("b5".into(), rows.collect());
+    let mut w = opened_on(data, "b5");
+
+    select(&mut w, "Move the pears", "Delete the plums");
+    press(&mut w, COMMENT);
+    let items = "> - Move the pears\n> - Delete the plums\n";
+    assert_eq!(w.rt.state().text, items);
+
+    let tree = w.rt.tree();
+    let line = find(&tree, &|n| {
+        n["text"]
+            .as_str()
+            .is_some_and(|t| t.starts_with("The rate"))
+    });
+    let at = bounds_of(line.expect("the line is drawn"));
+    let (x, y) = (at.x + 150.0, at.y + 8.0);
+    w.rt.pointer_down(x, y);
+    w.rt.pointer_move(at.x + at.w - 1.0, y);
+    w.rt.pointer_up(at.x + at.w - 1.0, y);
+    let lit = w.rt.selected_text().expect("words are selected");
+    assert!(
+        lit.ends_with("the old folder.") && !lit.contains("rate"),
+        "{lit}"
+    );
+    assert!(w.rt.context_click(x + 10.0, y));
+    press(&mut w, COMMENT);
+    assert_eq!(
+        w.rt.state().text,
+        format!("{items}\n> {}\n", lit.trim_end())
+    );
+}
+
+/// The service keeps no draft that long, so the quote would be gone with the conversation left.
+#[test]
+fn a_passage_that_makes_the_draft_too_long_is_refused_in_words() {
+    let mut w = opened_on(Data::sample(), "b1");
+    let typed = "x".repeat(MAX_DRAFT_BYTES - 10);
+    // The box is emptied before it is drawn: to lay out that many words takes many seconds.
+    w.rt.update(|app, act| {
+        app.type_composer(&typed);
+        comment(app, act, "Started the plum note");
+        assert!(app.text == typed, "what was typed stays as it was");
+        app.type_composer("");
+    });
+    rest(&mut w.rt);
+    assert!(shows(&mut w.rt, TOO_LONG));
+}
+
+#[test]
+fn a_passage_of_a_conversation_that_was_left_goes_into_no_box() {
+    let mut w = opened_on(Data::sample(), "b1");
+    select(&mut w, "Started the plum note", "Started the plum note");
+    assert!(has_key(&mut w.rt, COMMENT));
+    w.rt.update(|app, _| app.nth(5));
+    w.rt.press_key(COMMENT);
+    settled(&mut w);
+    assert_ne!(
+        w.rt.state().state.open.as_ref().map(|o| o.bot.as_str()),
+        Some("b1")
+    );
+    assert_eq!(w.rt.state().text, "");
 }
 
 // ---- The pictures ----

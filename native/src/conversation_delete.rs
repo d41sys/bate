@@ -69,7 +69,8 @@ pub fn dialog(app: &App, cx: &Cx, k: &Tokens) -> Vec<El<App>> {
     let name = bot.map_or("The bot", |b| b.name.as_str());
     let mut stays = format!(
         "{name} keeps its memory notes and the files in its folder. What it told another bot stays \
-         with that bot. The approval log and the usage stay too."
+         with that bot. The approval log and the usage stay too. A copy of its data \
+         that Bate made before an update may still hold this conversation."
     );
     if bot.is_some_and(|b| b.agent.is_some()) {
         stays.push_str(" The agent it runs on may keep a record of its own.");

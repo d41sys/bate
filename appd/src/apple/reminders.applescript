@@ -9,13 +9,16 @@ on run argv
 				if theList is "" or name of aList is theList then
 					repeat with r in (reminders of aList whose completed is false)
 						set n to n + 1
-						if n > 100 then exit repeat
+						if n > 100 then
+							set out to out & my cutNote(100)
+							exit repeat
+						end if
 						set due to ""
 						if due date of r is not missing value then set due to my isoDate(due date of r)
 						set out to out & my row({id of r, name of aList, name of r, due, body of r})
 					end repeat
 				end if
-				if n ≥ 100 then exit repeat
+				if n > 100 then exit repeat
 			end repeat
 			return out
 		end if

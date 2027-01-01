@@ -506,6 +506,8 @@ pub fn markdown_with(
                 flush_reply(&mut out, &mut reply);
                 let what = if entry["reason"] == "aborted" {
                     "was stopped"
+                } else if entry["interrupted"].is_object() {
+                    "was interrupted"
                 } else {
                     "failed"
                 };
