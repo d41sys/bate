@@ -367,3 +367,26 @@ pub fn install(service: &Fixture) {
         json!({})
     });
 }
+
+/// The bots hold meetings recorded with Bate: one in a message that waits, one in a conversation,
+/// and one whose conversation is gone.
+pub fn recordings(service: &Fixture) {
+    service.change(|data| {
+        data.recordings = vec![
+            "meeting-2026-06-02-090000.aac".to_owned(),
+            "meeting-2026-11-27-140530.aac".to_owned(),
+            "meeting-2026-11-30-101500.aac".to_owned(),
+        ];
+    });
+    service.answer_with("list_recordings", |data, _| {
+        let all: Vec<Value> = (data.recordings.iter())
+            .map(|name| {
+                let waits = name.contains("-11-30-");
+                let conversation = name.contains("-11-27-").then_some("c-b1-plums");
+                json!({"name": name, "bytes": 24_431_000, "conversation": conversation,
+                    "waits": waits})
+            })
+            .collect();
+        json!({"recordings": all})
+    });
+}

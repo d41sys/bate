@@ -94,6 +94,27 @@ fn completed_mock_transcription_populates_composer_visibly_and_resets_to_idle() 
 }
 
 #[test]
+fn dictated_words_do_not_take_enter_from_the_box_that_asks_about_a_recording() {
+    let mut w = opened("b1");
+    let mock = MockVoiceBackend::default();
+    w.rt.update(|app, _| app.set_voice_backend(Arc::new(mock.clone())));
+    let home = w.service.socket().with_file_name("window");
+    let recorder = Arc::new(native::meeting::MadeUp::default());
+    w.rt.update(|app, _| native::meeting::install(app, Some(recorder), &home));
+    press(&mut w, shell::DICTATE);
+    press(&mut w, shell::DICTATE);
+    w.rt.update(|app, _| native::meeting::ask(app));
+    native::window::rest(&mut w.rt);
+    mock.deliver(VoiceEvent::Transcript("Not yet".to_owned()));
+    settle(&mut w.rt, |a| *a.voice_state() == VoiceState::Idle);
+    assert_eq!(w.rt.state().text, "Not yet");
+    w.rt.key_down(&weft::KeyEvent::new("Enter"));
+    settle(&mut w.rt, |a| a.state.idle());
+    assert!(requests_of(&w.service, "prompt").is_empty());
+    assert_eq!(w.rt.state().text, "Not yet");
+}
+
+#[test]
 fn dictated_words_are_saved_with_the_draft_they_were_added_to() {
     // Read, not typed: no save of it is on its way that would take the dictated words along.
     let mut w = opened("b1");

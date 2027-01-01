@@ -463,6 +463,9 @@ pub fn main(args: impl IntoIterator<Item = String>) -> Result<(), String> {
         }
         if asked.bot_settings {
             crate::bot_settings_made_up::install(&service);
+            if asked.meeting {
+                crate::bot_settings_made_up::recordings(&service);
+            }
         }
         if asked.bot_pages {
             crate::botpages_made_up::install(&service);

@@ -311,6 +311,7 @@ pub fn page(key: &str, content: V) -> V {
             left: SPACE_4 - SPACE_2,
         })
         .child(content)
+        .child(crate::forms::page_end(key))
 }
 
 /// The line over a page of the panel that stays while it scrolls: what the page is, and at its
