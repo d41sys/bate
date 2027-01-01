@@ -580,7 +580,7 @@ fn words_too_long_to_be_saved_stay_in_the_box_when_another_conversation_is_curre
     );
     w.service.hold("open_bot");
     // In lines: an answer that comes late lets the box be drawn, and a paragraph of this length
-    // takes minutes to lay out.
+    // takes half a minute to lay out.
     let long = "word word word word\n".repeat(5_000);
     let kept = long.clone();
     w.rt.update(|app, _| {
