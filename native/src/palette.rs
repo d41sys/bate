@@ -331,6 +331,15 @@ pub fn run_it(app: &mut App, act: &mut Act, run: Do) {
                 act.focus(COMPOSER);
             }
         }
+        Do::SkillFromChat => {
+            // With nothing said yet there is no job in it: what to say first is the chat's.
+            if crate::talk::aside_refused(app).is_some() {
+                app.go(Screen::Chat);
+                act.focus(COMPOSER);
+            } else {
+                crate::skill_draft::begin(app);
+            }
+        }
         Do::NewBot => new_bot(app, act),
         Do::NewProject => crate::projects::ask_new(app),
         Do::NewWindow => crate::window::new_window(app, act),

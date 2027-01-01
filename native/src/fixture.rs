@@ -1403,6 +1403,11 @@ fn answer(shared: &Shared, request: &Value) -> (String, Vec<Value>) {
         "ask_aside" => {
             json!({"text": "The frost dates came from the **valley station**, read this morning:\n\n- last frost 14 April\n- first frost 22 October\n\nThe plum trees are not checked yet."})
         }
+        "draft_skill" => json!({
+            "name": "frost-dates",
+            "description": "Look up the last and first frost of a place and note what they mean for the orchard. Use when someone asks when to plant or cover trees.",
+            "text": "## When to use it\n\nSomeone asks about frost dates, or plans work that frost can spoil.\n\n## Steps\n\n1. Ask for the place and the year if they are not given.\n2. Read the dates from the weather station nearest to it.\n3. Write both dates in `notes/frost.md`, with the source.\n4. List the trees that flower before the last frost.\n\n## Check\n\n- Both dates are of the year that was asked for.\n- The source is named.",
+        }),
         "stop_aside" => json!({}),
         "compact" => json!({}),
         "rewind" => {

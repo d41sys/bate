@@ -284,6 +284,7 @@ pub struct App {
     pub addons: crate::addons::Page,
     pub connectors: crate::connectors::Page,
     pub skills: crate::skills::Page,
+    pub skill_draft: crate::skill_draft::Draft,
     pub workplaces: crate::workplaces::Page,
     pub plugins: crate::plugins::Page,
     pub changes: crate::changes::Page,
@@ -447,6 +448,7 @@ impl App {
             addons: Default::default(),
             connectors: Default::default(),
             skills: Default::default(),
+            skill_draft: Default::default(),
             workplaces: Default::default(),
             plugins: Default::default(),
             changes: Default::default(),
@@ -650,6 +652,7 @@ impl App {
         self.land();
         crate::settings::after_lines(self);
         crate::addons::after_lines(self);
+        crate::skill_draft::took_in(self, act);
         crate::projects::after_lines(self);
         crate::later::follow(self);
         crate::routines::sync(self);

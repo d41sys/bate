@@ -55,6 +55,7 @@ mod report;
 mod roles;
 mod run_diff;
 mod schedule;
+mod skill_draft;
 mod skills;
 mod store;
 mod surfaces;

@@ -65,7 +65,7 @@ use crate::tokens;
 use crate::turn_files;
 use crate::{
     adapters, apple, backup, botfile, browser, catalog, changes, claude_code, desktop, egress,
-    filmstrip, from_claude, oauth, project_server, surfaces, workplaces,
+    filmstrip, from_claude, oauth, project_server, skill_draft, surfaces, workplaces,
 };
 use crate::{
     limit, listen, login_path, memory, paths, precheck, roles, schedule, skills, store, undo,
@@ -1555,6 +1555,8 @@ enum Waiter {
 enum Asker {
     /// A window, with `ask_aside`.
     Window { client: u64, id: Value },
+    /// A window, with `draft_skill`.
+    Skill { client: u64, id: Value },
     /// A paired chat, with `/btw`.
     Chat {
         kind: &'static str,
@@ -4868,7 +4870,7 @@ impl Core {
                 let asked = (f.get("request")).ok_or(bad("`request` is missing"))?;
                 self.stop_asides(
                     &bot,
-                    |a| matches!(a, Asker::Window { client: c, id } if *c == client && id == asked),
+                    |a| matches!(a, Asker::Window { client: c, id } | Asker::Skill { client: c, id } if *c == client && id == asked),
                 );
                 Ok(Some(json!({})))
             }
@@ -6222,31 +6224,48 @@ impl Core {
             "save_recorded_skill" => {
                 let bot = self.bot_of(f)?;
                 let markdown = str_field(f, "markdown")?;
-                // Also those of a bot that was recorded: the draft may be saved to another.
-                for of in self.drafted.clone().iter().chain([&bot]) {
-                    let secrets = self.secrets_of(of).map_err(|e| ("keychain_failed", e))?;
-                    // Whose it is and its name are said, never its value.
-                    if let Some(found) = secrets
-                        .iter()
-                        .find(|s| browser::redact(markdown, std::slice::from_ref(*s)) != markdown)
-                    {
-                        return Err((
-                            "invalid_skill",
-                            format!(
-                                "the draft holds the value of {}'s saved secret \"{}\"; take it out, a bot uses a saved secret by its name",
-                                self.name_of(of),
-                                found.name
-                            ),
-                        ));
-                    }
+                self.no_saved_secret(&bot, markdown)?;
+                self.install_written(&bot, markdown)
+            }
+            "draft_skill" => {
+                let bot = self.bot_of(f)?;
+                if self.is_paused(&bot) {
+                    return Err(refuse_paused());
                 }
-                let skill =
-                    skills::install_markdown(&bot, markdown).map_err(|e| ("invalid_skill", e))?;
-                self.store
-                    .set_skill_off(&bot, &skill.name, false)
-                    .map_err(internal)?;
-                self.skills_changed(&bot);
-                Ok(Some(json!({"skill": skill})))
+                let conversation = self.conversation_of(f, &bot)?;
+                let said = self.store.session(&conversation).map_err(internal)?;
+                if said.is_none() {
+                    return Err(("no_draft", "nothing is said in this chat yet".into()));
+                }
+                let asker = Asker::Skill {
+                    client,
+                    id: id.clone(),
+                };
+                self.ask_aside(&bot, &conversation, skill_draft::ASK.to_owned(), asker)?;
+                // It may be saved to another bot, which does not know this one's secrets.
+                self.drafted.insert(bot);
+                Ok(None)
+            }
+            "save_skill" => {
+                let bot = self.bot_of(f)?;
+                let name = str_field(f, "name")?.trim();
+                let (description, text) = (str_field(f, "description")?, str_field(f, "text")?);
+                let invalid = |why: String| ("invalid_skill", why);
+                let file = skill_draft::file(name, description, text).map_err(invalid)?;
+                self.no_saved_secret(&bot, &file)?;
+                if !proto::safety::redact_tool_secrets(&file).1.is_empty() {
+                    return Err(invalid(
+                        "something in it looks like a key or a password; take it out, a bot uses a saved secret by its name".into(),
+                    ));
+                }
+                let has = skills::list(&bot).map_err(|e| ("internal", e.to_string()))?;
+                if has.iter().any(|skill| skill.name == name) {
+                    return Err(invalid(format!(
+                        "{} has a skill named {name}; choose another name",
+                        self.name_of(&bot)
+                    )));
+                }
+                self.install_written(&bot, &file)
             }
             "get_helper" => Ok(Some(self.desktop.info())),
             "open_helper_settings" => {
@@ -9531,6 +9550,37 @@ impl Core {
         self.send_op(bot, op, waiter)
     }
 
+    /// Refuses `text` for a skill of `bot` when a saved secret is in it: one of that bot, or of a
+    /// bot whose recording or chat was drafted from, as the draft may be saved to another.
+    fn no_saved_secret(&mut self, bot: &str, text: &str) -> Result<(), Refusal> {
+        for of in self.drafted.clone().iter().map(String::as_str).chain([bot]) {
+            let secrets = self.secrets_of(of).map_err(|e| ("keychain_failed", e))?;
+            // Whose it is and its name are said, never its value.
+            if let Some(found) = secrets
+                .iter()
+                .find(|s| browser::redact(text, std::slice::from_ref(*s)) != text)
+            {
+                return Err((
+                    "invalid_skill",
+                    format!(
+                        "the draft holds the value of {}'s saved secret \"{}\"; take it out, a bot uses a saved secret by its name",
+                        self.name_of(of),
+                        found.name
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// A skill the person read and saved is added to `bot`, turned on.
+    fn install_written(&mut self, bot: &str, file: &str) -> Result<Option<Value>, Refusal> {
+        let skill = skills::install_markdown(bot, file).map_err(|e| ("invalid_skill", e))?;
+        (self.store.set_skill_off(bot, &skill.name, false)).map_err(internal)?;
+        self.skills_changed(bot);
+        Ok(Some(json!({"skill": skill})))
+    }
+
     /// Ends the questions asked aside by whom `of` says; the engine then answers each `aborted`.
     fn stop_asides(&mut self, bot: &str, of: impl Fn(&Asker) -> bool) {
         let asked: Vec<String> = (self.engines.get(bot).iter())
@@ -9553,6 +9603,15 @@ impl Core {
                     Err(e) => Err(("engine_error", self.scrub_text_for_bot(bot, &e))),
                 };
                 self.reply(client, &id, "ask_aside", answer);
+            }
+            Asker::Skill { client, id } => {
+                let draft = match answer {
+                    Ok(text) => skill_draft::read(&self.scrub_text_for_bot(bot, &text))
+                        .map(|draft| serde_json::to_value(draft).expect("serializable"))
+                        .map_err(|why| ("no_draft", why)),
+                    Err(e) => Err(("engine_error", self.scrub_text_for_bot(bot, &e))),
+                };
+                self.reply(client, &id, "draft_skill", draft);
             }
             Asker::Chat { kind, chat, typing } => {
                 if let Some(t) = typing {
