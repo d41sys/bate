@@ -9,7 +9,7 @@ use proto::apple::App;
 use proto::permissions::Kind;
 use serde_json::{Map, Value};
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
@@ -18,7 +18,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 /// Most output returned to the model, in bytes.
@@ -32,6 +32,9 @@ const SHORTCUTS_LIST_TIMEOUT: Duration = Duration::from_secs(30);
 /// Maximum time allowed for `/usr/bin/shortcuts run`.
 const SHORTCUTS_RUN_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// The Apple apps a turn read: `None` once a read went well, else why the last one did not.
+pub type Seen = Arc<Mutex<HashMap<String, Option<String>>>>;
+
 /// The system binaries that run Apple app actions. Debug builds take `BATE_OSASCRIPT` and
 /// `BATE_SHORTCUTS`, so tests record calls or run fake binaries without touching real apps.
 pub struct Tools {
@@ -42,6 +45,8 @@ pub struct Tools {
     /// Set once a message was not read whole. A running turn shares one, and from then on it
     /// drafts only what names a message that can be read whole.
     pub cut_read: Arc<AtomicBool>,
+    /// What the running turn read, so that a quiet run is known to have looked.
+    pub seen: Seen,
     /// Set when the turn that asked is stopped: what still runs for it is ended.
     pub stop: Arc<AtomicBool>,
 }
@@ -59,6 +64,7 @@ impl Tools {
                 .unwrap_or("/usr/bin/shortcuts".into()),
             shortcuts_folder,
             cut_read: Arc::default(),
+            seen: Arc::default(),
             stop: Arc::default(),
         }
     }
@@ -98,6 +104,21 @@ pub fn history(
 /// `Err` is what the model is told.
 pub fn run(tools: &Tools, tool: &str, args: &Map<String, Value>) -> Result<String, String> {
     let app: &App = proto::apple::app(tool).ok_or(format!("there is no app `{tool}`"))?;
+    let result = act(tools, app, args);
+    let action = args.get("action").and_then(Value::as_str);
+    if action.is_some_and(|action| app.reads.contains(&action)) {
+        let mut seen = tools.seen.lock().unwrap_or_else(PoisonError::into_inner);
+        match &result {
+            Ok(_) => seen.insert(tool.to_owned(), None),
+            Err(_) if seen.get(tool) == Some(&None) => None,
+            Err(e) => seen.insert(tool.to_owned(), Some(e.clone())),
+        };
+    }
+    result
+}
+
+fn act(tools: &Tools, app: &App, args: &Map<String, Value>) -> Result<String, String> {
+    let tool = app.tool;
     let call = app.parse(args)?;
     if tool == "shortcuts" {
         return run_shortcuts(
@@ -851,6 +872,7 @@ mod tests {
             shortcuts: dir.join("shortcuts"),
             shortcuts_folder: None,
             cut_read: Arc::default(),
+            seen: Arc::default(),
             stop: Arc::default(),
         };
         for (tool, action, field) in [
@@ -910,6 +932,7 @@ mod tests {
             shortcuts: dir.join("shortcuts"),
             shortcuts_folder: None,
             cut_read: Arc::default(),
+            seen: Arc::default(),
             stop: Arc::default(),
         };
         assert!(run(&tools, "notes", &args(json!({"action": "wipe"}))).is_err());
@@ -1010,6 +1033,7 @@ exit 1
             shortcuts: fake.clone(),
             shortcuts_folder: None,
             cut_read: Arc::default(),
+            seen: Arc::default(),
             stop: Arc::default(),
         };
 

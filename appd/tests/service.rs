@@ -36347,18 +36347,16 @@ fn nothing_left_of_a_plan_turn_acts_in_the_next_turn() {
 #[test]
 fn nothing_left_of_a_run_that_only_reads_acts_in_the_next_turn() {
     let mut s = Working::new("acp-after-reads-only", &[]);
-    // A recipe's consent reads Mail and Calendar: the stand-ins answer.
-    let (osascript, shortcuts) = apple_standins(&s.home);
-    s.service = None;
-    s.service = Some(Service::start_with(&s.home, |c| {
-        c.env_remove("APPD_ENGINE")
-            .env("BATE_OSASCRIPT", osascript)
-            .env("BATE_SHORTCUTS", shortcuts);
-    }));
-    s.w = Window::connect(&s.home);
     let bot = s.bot.clone();
-    let routine =
-        install_markdown(&mut s.w, &bot, &reading_recipe("START-BG", &[]))["routine"].clone();
+    // A job that reads the Apple apps is for Bate's own engine.
+    let reads = reading_recipe("START-BG", &[]);
+    let refused = s.w.err(
+        "install_recipe",
+        json!({"bot": bot, "markdown": reads,
+        "grant": ["mail", "calendar"]}),
+    );
+    assert_eq!(refused["code"], "unsupported_engine", "{refused}");
+    let routine = install_markdown(&mut s.w, &bot, &no_reads(&reads))["routine"].clone();
     let url = hook_of(&mut s.w, &bot, &routine);
     assert_eq!(post(&url), 202);
     assert_eq!(s.entry("turn_end")["reason"], "done");
@@ -36574,6 +36572,7 @@ case "$src" in
   *'application "Mail"'*) app=mail ;;
   *'application "Calendar"'*) app=calendar ;;
   *'application "Contacts"'*) app=contacts ;;
+  *'application "Reminders"'*) app=reminders ;;
   *) app=other ;;
 esac
 printf '%s %s id=%s\n' "$app" "$1" "$3" >> "$dir/osascript.log"
@@ -36636,6 +36635,11 @@ fn reading_recipe(body: &str, plugins: &[&str]) -> String {
     format!(
         "---\nid: probe-brief\nname: Probe Brief\ndescription: d\nreads:\n  - mail\n  - calendar\nreadOnly: true\nschedule:\n  frequency: daily\n  time: \"07:30\"\n{plugins}---\n{body}\n"
     )
+}
+
+/// `recipe` with no Apple app to read, which an installed agent may have.
+fn no_reads(recipe: &str) -> String {
+    recipe.replace("reads:\n  - mail\n  - calendar\n", "")
 }
 
 fn install_markdown(w: &mut Window, bot: &str, markdown: &str) -> Value {
@@ -37054,7 +37058,12 @@ fn an_installed_agents_apple_tool_sends_nothing_in_a_run_nobody_started() {
     installed_agent_bridge(&mut w, &home, &bot);
     w.ok("abort", json!({"bot": bot}));
     w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
-    let routine = install_markdown(&mut w, &bot, &reading_recipe("work", &[]))["routine"].clone();
+    let routine =
+        install_markdown(&mut w, &bot, &no_reads(&reading_recipe("work", &[])))["routine"].clone();
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "apple_read", "level": "always"}),
+    );
     let url = hook_of(&mut w, &bot, &routine);
     let _ = fs::remove_file(home.join("osascript.log"));
     assert_eq!(post(&url), 202);
@@ -37940,6 +37949,207 @@ fn the_brief_reaches_the_chat_chosen_at_install_as_one_message() {
     assert_eq!(refused(&mut w, "install_recipe", wrong), "bad_request");
 }
 
+/// The three ends of a check-in, with the shipped job: news is said and not told twice, nothing
+/// new is silent, and a source that failed is never silence.
+#[test]
+fn a_check_in_is_silent_only_after_it_read_all_that_was_picked() {
+    build_engine();
+    let home = home("check-in");
+    let (osascript, shortcuts) = apple_standins(&home);
+    let calendar = || tool_call_chunk("c1", "calendar", json!({"action": "list"}));
+    let reminders = || tool_call_chunk("c2", "reminders", json!({"action": "list"}));
+    let note = |note: &str| tool_call_chunk("c3", "note_for_next_run", json!({"note": note}));
+    let quiet = || tool_call_chunk("c4", "nothing_to_report", json!({}));
+    let say = |said: &str| json!({"choices": [{"index": 0, "delta": {"content": said}}]});
+    let (url, requests) = scripted_model(vec![
+        // News.
+        calendar(),
+        reminders(),
+        note("told: dentist, 3 March 10:00"),
+        say("Dentist at 10:00."),
+        // Nothing new.
+        calendar(),
+        reminders(),
+        quiet(),
+        say("Done."),
+        // The calendar fails, and the bot is quiet about it.
+        calendar(),
+        reminders(),
+        note("told: nothing at all"),
+        quiet(),
+        say("Done."),
+        // It fails again, and the bot says so.
+        calendar(),
+        reminders(),
+        say("Calendar could not be read."),
+        // A source is not looked at.
+        reminders(),
+        quiet(),
+        say("Done."),
+    ]);
+    let asked = std::thread::spawn(move || requests.iter().collect::<Vec<Value>>());
+    let _service = Service::start_with(&home, |c| {
+        c.env_remove("APPD_ENGINE")
+            .env_remove("BATE_MODEL_API_KEY")
+            .env("BATE_MODEL_BASE_URL", &url)
+            .env("BATE_OSASCRIPT", osascript)
+            .env("BATE_SHORTCUTS", shortcuts);
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok("set_model", json!({"bot": bot, "model": "m1"}));
+    // Mail is not picked: it is not read, and the bot gets no permission for it.
+    let installed = w.ok(
+        "install_recipe",
+        json!({"bot": bot, "recipeId": "daily-check-in", "grant": ["calendar", "reminders"],
+            "answer": "What is due?"}),
+    );
+    let routine = installed["routine"].clone();
+    assert_eq!(routine["readOnly"], true, "{routine}");
+    let allowed = ["calendar", "reminders"].map(|app| ("apple_read".to_owned(), app.to_owned()));
+    assert_eq!(grants_of(&mut w, &bot), allowed);
+    assert_eq!(
+        apple_calls(&home),
+        ["calendar list id=", "reminders list id="]
+    );
+    let hook = hook_of(&mut w, &bot, &routine);
+    let id = routine["id"].as_str().unwrap();
+    let mut run = |nth: usize, outcome: &str| {
+        assert_eq!(post(&hook), 202);
+        eventually(&format!("run {nth} to end {outcome}"), || {
+            let runs = runs_of(&mut w, &bot, id);
+            runs.len() == nth && runs[0]["outcome"] == outcome
+        });
+        runs_of(&mut w, &bot, id)[0]["error"].to_string()
+    };
+    run(1, "done");
+    run(2, "silent");
+    fs::write(home.join("flood-calendar"), "").unwrap();
+    let why = run(3, "failed");
+    assert!(why.contains("could not read Calendar"), "{why}");
+    run(4, "done");
+    fs::remove_file(home.join("flood-calendar")).unwrap();
+    let why = run(5, "failed");
+    assert!(why.contains("did not read Calendar"), "{why}");
+
+    let asked = asked.join().unwrap();
+    let start = |at: usize| {
+        let messages = asked[at]["messages"].as_array().unwrap();
+        messages.last().unwrap()["content"].to_string()
+    };
+    assert!(start(0).contains("Apps you may read: calendar, reminders."));
+    assert!(!start(0).contains("told: dentist"), "{}", start(0));
+    assert!(start(4).contains("told: dentist"), "{}", start(4));
+    // The note of the run that failed is not kept: what it left out comes again.
+    assert!(start(13).contains("told: dentist"), "{}", start(13));
+    assert!(!start(13).contains("nothing at all"), "{}", start(13));
+}
+
+/// News beside a source that cannot be read, a folder the bot may not read and a run cut short
+/// by a limit: nothing the check-in found or could not see is lost.
+#[test]
+#[cfg(target_os = "macos")]
+fn a_check_in_tells_what_it_found_beside_a_source_it_could_not_read() {
+    let (home, telegram) = (home("check-in-part"), Telegram::start());
+    set_clock(&home, BEFORE_DST);
+    let outside = self::home("check-in-folder");
+    let outside = outside.canonicalize().unwrap();
+    fs::write(outside.join("invoice.pdf"), "").unwrap();
+    let calendar = || tool_call_chunk("c1", "calendar", json!({"action": "list"}));
+    let mail = || tool_call_chunk("c2", "mail", json!({"action": "search"}));
+    let find = || tool_call_chunk("c3", "find_files", json!({"path": outside}));
+    let note = |note: &str| tool_call_chunk("c4", "note_for_next_run", json!({"note": note}));
+    let say = |said: &str| json!({"choices": [{"index": 0, "delta": {"content": said}}]});
+    build_engine();
+    let (osascript, shortcuts) = apple_standins(&home);
+    let (url, requests) = scripted_model(vec![
+        // Mail is refused, and so is the folder.
+        mail(),
+        calendar(),
+        find(),
+        note("told: dentist"),
+        say("Dentist at ten. Mail could not be read."),
+        // The same the day after.
+        mail(),
+        calendar(),
+        note("told: dentist, school"),
+        say("School is closed."),
+        // All can be read, but the limit comes before the answer.
+        find(),
+        note("told: rent"),
+        say("I got as far as the rent."),
+        say("Rent is due."),
+    ]);
+    let asked = std::thread::spawn(move || requests.iter().collect::<Vec<Value>>());
+    let _service = Service::start_with(&home, |c| {
+        c.env_remove("APPD_ENGINE")
+            .env_remove("BATE_MODEL_API_KEY")
+            .env("BATE_MODEL_BASE_URL", &url)
+            .env("BATE_OSASCRIPT", osascript)
+            .env("BATE_SHORTCUTS", shortcuts)
+            .env("BATE_TELEGRAM_API", &telegram.base);
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok("set_model", json!({"bot": bot, "model": "m1"}));
+    w.ok(
+        "set_channel",
+        json!({"bot": bot, "kind": "telegram", "token": Telegram::TOKEN}),
+    );
+    pair_telegram(&mut w, &telegram, &bot, 7);
+    let mut routine = w.ok(
+        "install_recipe",
+        json!({"bot": bot, "recipeId": "daily-check-in", "grant": ["calendar", "mail"],
+            "answer": "What is due?"}),
+    )["routine"]
+        .clone();
+    let id = routine["id"].as_str().unwrap().to_owned();
+    routine["schedule"] = daily_at_nine();
+    routine["deliverChannel"] = json!("telegram");
+    routine["deliverChat"] = json!("7");
+    w.ok("set_routine", json!({"bot": bot, "routine": routine}));
+    fs::write(home.join("deny-mail"), "").unwrap();
+    let run = |w: &mut Window, nth: usize, outcome: &str| {
+        let day = nth as u64 - 1;
+        set_clock(&home, BEFORE_DST + (day * 24 + 9) * HOUR + 1000);
+        eventually(&format!("run {nth} to end {outcome}"), || {
+            let runs = runs_of(w, &bot, &id);
+            runs.len() == nth && runs[0]["outcome"] == outcome
+        });
+    };
+    let heard = |what: &str| {
+        eventually(what, || {
+            (telegram.sent.lock().unwrap().iter()).any(|(_, said)| said.contains(what))
+        });
+    };
+    run(&mut w, 1, "failed");
+    heard("Dentist at ten.");
+    run(&mut w, 2, "failed");
+    heard("School is closed.");
+    fs::remove_file(home.join("deny-mail")).unwrap();
+    let folders = json!([{"path": outside, "readOnly": true}]);
+    w.ok(
+        "set_bot",
+        json!({"bot": bot, "extraFolders": folders, "stepLimit": 2}),
+    );
+    run(&mut w, 3, "limit");
+    w.ok("set_bot", json!({"bot": bot, "stepLimit": 50}));
+    run(&mut w, 4, "done");
+
+    let asked = asked.join().unwrap();
+    let last = |at: usize| {
+        let messages = asked[at]["messages"].as_array().unwrap();
+        messages.last().unwrap()["content"].to_string()
+    };
+    assert!(last(3).contains("Operation not permitted"), "{}", last(3));
+    // What was told beside the failure is not told again.
+    assert!(last(5).contains("told: dentist"), "{}", last(5));
+    assert!(last(10).contains("invoice.pdf"), "{}", last(10));
+    // What the limit kept from being told comes again.
+    assert!(last(12).contains("dentist, school"), "{}", last(12));
+    assert!(!last(12).contains("told: rent"), "{}", last(12));
+}
+
 #[test]
 fn a_brief_tells_what_failed_and_did_not_run_and_a_quiet_one_is_one_line() {
     let (home, telegram) = (home("brief-bots"), Telegram::start());
@@ -37953,7 +38163,9 @@ fn a_brief_tells_what_failed_and_did_not_run_and_a_quiet_one_is_one_line() {
             json!({"error": {"message": "the model is gone"}}),
             tool_call_chunk("c1", "emit_brief_card", card),
             done.clone(),
-            tool_call_chunk("c2", "nothing_to_report", json!({"reason": "quiet"})),
+            tool_call_chunk("c2", "mail", json!({"action": "search"})),
+            tool_call_chunk("c3", "calendar", json!({"action": "list"})),
+            tool_call_chunk("c4", "nothing_to_report", json!({"reason": "quiet"})),
             done,
         ],
     );
