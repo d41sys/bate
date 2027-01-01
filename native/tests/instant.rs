@@ -7,7 +7,7 @@
 mod support;
 
 use native::app::{App, COMPOSER};
-use native::window::{rest, settle};
+use native::window::{rest, settle, wait_within};
 use serde_json::{Value, json};
 use support::*;
 
@@ -591,6 +591,18 @@ fn words_too_long_to_be_saved_stay_in_the_box_when_another_conversation_is_curre
     settle(&mut w.rt, |a| a.state.loaded && a.state.idle());
     assert!(w.rt.state().text == kept);
     w.rt.update(|app, _| app.type_composer(""));
+}
+
+#[test]
+fn a_wait_for_an_answer_that_never_comes_ends_though_a_bot_is_at_work() {
+    let mut w = opened("b2");
+    w.service.hold("list_bots");
+    w.service.send(json!({"type": "bots_changed"}));
+    let limit = std::time::Duration::from_secs(2);
+    let began = std::time::Instant::now();
+    let error = wait_within(&mut w.rt, limit, |_| false).unwrap_err();
+    assert!(error.ends_with("no answer yet to [Bots]"), "{error}");
+    assert!(began.elapsed() >= limit);
 }
 
 #[test]

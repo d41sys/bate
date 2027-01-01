@@ -1716,6 +1716,11 @@ impl State {
         self.asked.is_empty()
     }
 
+    /// What the requests without an answer were for, for a test that waited in vain.
+    pub fn unanswered(&self) -> Vec<&impl std::fmt::Debug> {
+        self.asked.values().collect()
+    }
+
     /// The `(window_version, service_version)` pair when both are non-empty and differ.
     pub fn version_mismatch(&self) -> Option<(&'static str, &str)> {
         let svc = self.service_version.as_deref()?;
