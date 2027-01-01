@@ -445,7 +445,7 @@ Every prompt has a `nonce`. The service writes the nonce and the SHA-256 `text_h
 
 A nonce the engine refused (`engine_error`), or that could not be sent because the engine did not start (`engine_failed`), is forgotten, so it may be sent again.
 
-Continue, after a turn that was interrupted or reached its step limit, has the nonce `continue-<conversation>-<seq>`, with the `seq` of that turn's `turn_end`: pressed in two windows, it starts one turn. As a window has no other nonce for it, one that starts with `continue-` is forgotten too, instead of `uncertain`, when the engine or the service stopped while it was `sending`, and when a `rewind` in place removes its prompt.
+Continue, after a turn that was interrupted or reached its step limit, has the nonce `continue-<conversation>-<seq>`, with the `seq` of that turn's `turn_end`: pressed in two windows, it starts one turn. As a window has no other nonce for it, one that starts with `continue-` is forgotten too, instead of `uncertain`, when the engine or the service stopped while it was `sending`, and when a `rewind` in place removes its prompt. One that was sent from the queue is `uncertain` until it leaves the queue, so that it is not sent again by itself.
 
 ### Queue and steer
 
