@@ -1479,6 +1479,9 @@ fn web_fetch(url: &str, max_bytes: usize, control: &Control) -> Result<String, S
     let config = ureq::Agent::config_builder()
         .http_status_as_error(false)
         .max_redirects(0)
+        // A page that does not answer holds up the pages read beside it, and there are others.
+        .timeout_connect(Some(Duration::from_secs(5)))
+        .timeout_recv_response(Some(Duration::from_secs(12)))
         .timeout_global(Some(Duration::from_secs(30)))
         .build();
     let allow_local = std::env::var("BATE_WEB_FETCH_ALLOW_LOCAL").as_deref() == Ok("1");
@@ -1507,7 +1510,12 @@ fn web_fetch(url: &str, max_bytes: usize, control: &Control) -> Result<String, S
                 "text/markdown, text/plain, text/html;q=0.9, application/json;q=0.9, */*;q=0.1",
             )
             .call()
-            .map_err(|e| format!("fetch failed for {current}: {e}"))?;
+            .map_err(|e| match e {
+                ureq::Error::Timeout(_) => {
+                    format!("{current} does not answer; another page may have the same")
+                }
+                e => format!("fetch failed for {current}: {e}"),
+            })?;
         let status = resp.status().as_u16();
         if matches!(status, 301 | 302 | 303 | 307 | 308)
             && let Some(loc) = resp.headers().get("location").and_then(|v| v.to_str().ok())
