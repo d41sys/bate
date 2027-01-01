@@ -18739,7 +18739,11 @@ fn a_quick_prompt_with_a_quote_and_a_picture_goes_through_the_helper_and_starts_
         .iter()
         .map(|c| {
             let mut c = c.clone();
-            c.as_object_mut().unwrap().remove("id");
+            let fields = c.as_object_mut().unwrap();
+            fields.remove("id");
+            // A text that waits too long for the helper is not put in after all.
+            let until = fields.remove("until").and_then(|until| until.as_u64());
+            assert_eq!(until.is_some_and(|ms| ms > 0), fields["action"] == "put_in");
             c
         })
         .collect();

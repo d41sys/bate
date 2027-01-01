@@ -222,13 +222,13 @@ fn run(
             seen.keep_field(field);
             return Ok((text, None));
         }
-        Call::PutIn { text } => {
+        Call::PutIn { text, until } => {
             if !ax::trusted() {
                 ax::ask_accessibility();
                 return Err(NO_ACCESSIBILITY.into());
             }
             let field = seen.field(reading)?;
-            ax::put_in(field, &text, &ax::raw_windows(), &denylist)?;
+            ax::put_in(field, &text, until, &ax::raw_windows(), &denylist)?;
             return Ok(("Done.".into(), None));
         }
         Call::Screen { window } => {

@@ -251,6 +251,36 @@ fn replace_puts_in_what_the_panel_shows_and_a_refusal_keeps_the_answer_to_copy()
 }
 
 #[test]
+fn an_answer_to_a_question_that_went_before_the_selected_text_was_read_cannot_replace_it() {
+    let mut s = shell();
+    shell_made_up::reply_to_prompts(&s.w.service, "Blue plums hold.");
+    s.w.service.hold("quick_context");
+    press_shortcut(&mut s);
+    let p = panel_of(&s);
+    settle(&mut p.runtime(), |a| {
+        a.connected() && !a.state.bots.is_empty()
+    });
+    p.runtime().finish_rows();
+    panel_type(&p, "Which plums?");
+    panel_press(&p, "quick-send");
+    settle(&mut p.runtime(), |a| {
+        a.state
+            .open
+            .as_ref()
+            .is_some_and(|o| o.conversation.is_some())
+    });
+    let sent = s.w.service.wait_request(|r| r["type"] == "prompt");
+    assert_eq!(sent["text"], "Which plums?");
+    s.w.service.release("quick_context");
+    settle(&mut p.runtime(), |a| {
+        quick_ask::is_asked(a) && quick_ask::ready(a)
+    });
+    p.runtime().finish_rows();
+    assert!(panel_shows(&p, "Blue plums hold."));
+    assert!(!has_key(&mut p.runtime(), "quick-replace"));
+}
+
+#[test]
 fn a_chosen_window_is_the_one_the_picture_is_of_and_a_pill_taken_off_sends_nothing_of_it() {
     let mut s = shell();
     let p = open_panel(&mut s);

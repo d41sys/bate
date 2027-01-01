@@ -791,8 +791,9 @@ pub enum Call {
     Selection,
     /// Puts `text` into the field of the request's `reading`: in place of the text that a
     /// `selection` read there, if it is still what is selected in the same field of the app in
-    /// front. Not a `desktop` action. Needs Accessibility.
-    PutIn { text: String },
+    /// front. Not begun after `until` (milliseconds of the Unix clock): by then the person was told
+    /// that it did not go. Not a `desktop` action. Needs Accessibility.
+    PutIn { text: String, until: u64 },
     /// The windows on screen, one line each: id, app and title, separated by tabs, for Quick Ask's
     /// picker. Not a
     /// `desktop` action.
@@ -1422,6 +1423,10 @@ pub fn is_service(exe: &Path) -> bool {
     exe.file_name() == Some(OsStr::new("appd"))
 }
 
+/// Said of a `put_in` whose end nobody saw.
+pub const MAYBE_PUT_IN: &str =
+    "The text may still have been put in: look there before you paste it.";
+
 /// Why the helper does nothing for an action on an element: its number is not of the helper's
 /// latest reading, or that reading is of another window. Said before anything is touched, so the
 /// service knows from this very text that the action was not done.
@@ -1501,7 +1506,7 @@ mod tests {
             json!({"action": "messages", "limit": 5}),
             // Nor Quick Ask's own: the selected text, the screen, the list of windows.
             json!({"action": "selection"}),
-            json!({"action": "put_in", "text": "hi"}),
+            json!({"action": "put_in", "text": "hi", "until": 1}),
             json!({"action": "windows"}),
             json!({"action": "screen"}),
         ] {

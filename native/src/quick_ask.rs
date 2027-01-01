@@ -24,6 +24,7 @@ use crate::controls::{self, Tip, words};
 use crate::forms::{self, Kind};
 use crate::icons::Glyph;
 use crate::resource::{Failure, Resource};
+use crate::reveal;
 use crate::settings::{Section, run_key};
 use crate::settings_quick::display;
 use crate::state::{Bot, Open};
@@ -608,6 +609,9 @@ pub struct Panel {
     /// The bot the person chose; none, and the first of the bots, until they have.
     picked: Option<String>,
     quote: Option<String>,
+    /// The selected text the question went with, and the field it can be replaced in: the context
+    /// can come after the question has gone without it.
+    about: Option<(String, Option<u64>)>,
     /// A screenshot goes with the question: of the screen (empty) or of a window (its id).
     shot: Option<String>,
     context_asked: bool,
@@ -634,6 +638,7 @@ impl Panel {
             used,
             picked: None,
             quote: None,
+            about: None,
             shot: None,
             context_asked: false,
             context_applied: false,
@@ -721,6 +726,9 @@ pub fn used(ids: &[String], id: &str) -> Vec<String> {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Answer {
     pub text: String,
+    /// The last of the replies: what came before it in the turn is a word about a tool, or an
+    /// answer the bot's own check turned down.
+    pub last: String,
     /// `(reason, error)` of the turn's end.
     pub ended: Option<(String, Option<String>)>,
 }
@@ -744,6 +752,7 @@ pub fn answer_of(items: &[Item]) -> Answer {
     });
     Answer {
         text: replies.join("\n\n"),
+        last: replies.last().copied().unwrap_or_default().to_owned(),
         ended,
     }
 }
@@ -763,13 +772,13 @@ pub fn plain<'a>(answer: &'a str, quote: &str) -> &'a str {
         .unwrap_or(answer)
 }
 
-/// What the panel shows, copies and puts in: the answer to a question about selected text as plain
-/// text, any other as the bot wrote it.
+/// What the panel shows, copies and puts in: the last reply to a question about selected text, as
+/// plain text; to any other, all of them as the bot wrote them.
 fn shown_answer(app: &App) -> String {
-    let text = answer_of(&app.state.items).text;
-    match &panel_of(app).quote {
-        Some(quote) => plain(&text, quote).to_owned(),
-        None => text,
+    let answer = answer_of(&app.state.items);
+    match &panel_of(app).about {
+        Some((quote, _)) => plain(&answer.last, quote).to_owned(),
+        None => answer.text,
     }
 }
 
@@ -1160,7 +1169,7 @@ fn refine(app: &mut App, prompt: &str) {
     panel.nonce = nonce.clone();
     panel.sent_text = prompt.to_owned();
     panel.pending_followup = true;
-    let text = match &panel.quote {
+    let text = match &panel.about {
         Some(_) => format!("{prompt}\n\n{TEXT_ALONE}"),
         None => prompt.to_owned(),
     };
@@ -1170,8 +1179,7 @@ fn refine(app: &mut App, prompt: &str) {
 
 /// The number of the field the answer may go into: the question was asked with its text.
 fn field_of(app: &App) -> Option<u64> {
-    panel_of(app).quote.as_ref()?;
-    context(app)?.field
+    panel_of(app).about.as_ref()?.1
 }
 
 /// "Replace": the answer goes where the selected text is.
@@ -1192,7 +1200,9 @@ fn replace(app: &mut App) {
 fn ask(app: &mut App) {
     let nonce = app.nonce();
     let typed = app.text.trim().to_owned();
+    let field = context(app).and_then(|found| found.field);
     let panel = panel_mut(app);
+    panel.about = panel.quote.clone().map(|quote| (quote, field));
     let text = message(&typed, panel.quote.as_deref(), &panel.paths);
     panel.nonce = nonce.clone();
     panel.sent_text = typed;
@@ -1491,7 +1501,7 @@ fn answering(app: &App, cx: &Cx, k: &Tokens, panel: &Panel, root: V) -> V {
             || (reply.ended.is_none() && app.state.questions.is_empty() && !over));
     let over = over && !queued && app.state.questions.is_empty();
     // Half an answer takes no text's place.
-    let whole = over && reply.ended.is_none() && panel.quote.is_some();
+    let whole = over && reply.ended.is_none() && panel.about.is_some();
     let (bot_id, conversation) = panel.asked.clone().unwrap_or_default();
     let holder = app.state.bots.iter().find(|b| b.id == bot_id);
     let mut head = row().gap(SPACE_2).align(Align::Center).shrink(0.0);
@@ -1537,10 +1547,13 @@ fn answering(app: &App, cx: &Cx, k: &Tokens, panel: &Panel, root: V) -> V {
         .h(0.0)
         .gap(SPACE_2)
         .scroll_y();
+    let shown = shown_answer(app);
     if !reply.text.is_empty() {
         // On the panel itself, as the chat has it; what may be put in, letter for letter.
-        let said = match panel.quote {
-            Some(_) => words(shown_answer(app), SIZE_CHAT, LEADING_CHAT, k.fg).selectable(),
+        let said = match panel.about {
+            Some(_) => {
+                words(reveal::mark_plain(&shown), SIZE_CHAT, LEADING_CHAT, k.fg).selectable()
+            }
             None => crate::view::reply(app, cx, 0, &reply.text),
         };
         answer = answer.child(col().shrink(0.0).child(said));
@@ -1579,6 +1592,12 @@ fn answering(app: &App, cx: &Cx, k: &Tokens, panel: &Panel, root: V) -> V {
                 .shrink(0.0),
         )
         .child(answer);
+    if whole && reveal::has_hidden([shown.as_str()]) {
+        body = body.child(note(
+            k,
+            "Some characters here cannot be seen or change the order of the text. They are marked, like U+200B, and go along with the text.",
+        ));
+    }
     if whole && field_of(app).is_none() {
         body = body.child(note(
             k,
@@ -1639,6 +1658,24 @@ mod tests {
                 ..Bot::default()
             })
             .collect()
+    }
+
+    #[test]
+    fn of_a_turn_with_more_than_one_reply_the_last_is_what_takes_the_texts_place() {
+        let mut app = App::new(
+            crate::bridge::Bridge::start("/none".into()),
+            crate::zone::Zone::Fixed(0),
+            Some(0),
+            None,
+        );
+        let mut panel = Panel::new(None, None);
+        panel.about = Some(("old".to_owned(), Some(7)));
+        app.panel = Some(panel);
+        for (id, text) in [(1, "Let me look."), (2, "```\nThe text.\n```")] {
+            let text = text.to_owned();
+            app.state.items.push(Item::Reply { id, text });
+        }
+        assert_eq!(shown_answer(&app), "The text.");
     }
 
     #[test]

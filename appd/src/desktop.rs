@@ -7,8 +7,8 @@ use crate::core::Msg;
 use crate::sys::{self, log, now_ms};
 use crate::{attach, filmstrip, paths};
 use proto::desktop::{
-    ActiveContext, Call, Denylist, Frame, MAX_CONTEXT_BYTES, MAX_FRAME, MAX_TREE_BYTES, Request,
-    SENSITIVE_APP_ERROR, truncate_utf8_bytes,
+    ActiveContext, Call, Denylist, Frame, MAX_CONTEXT_BYTES, MAX_FRAME, MAX_TREE_BYTES,
+    MAYBE_PUT_IN, Request, SENSITIVE_APP_ERROR, truncate_utf8_bytes,
 };
 use proto::{read_frame, write_frame};
 use serde_json::{Value, json};
@@ -29,6 +29,9 @@ use std::time::Duration;
 const START: Duration = Duration::from_secs(10);
 /// How long it may take over one call.
 const CALL: Duration = Duration::from_secs(30);
+/// How long a text to put in may wait for the helper to get to it: well within `CALL`, so that it
+/// never goes in after the person was told that it did not.
+const PUT_IN: Duration = Duration::from_secs(10);
 
 /// The helper program: `$APPD_HELPER`, else inside `Bate Helper.app` in `Bate.app`'s
 /// `Contents/Helpers` when the service runs from the app, else in the user's Applications folder.
@@ -303,7 +306,9 @@ impl Link {
 
     /// Puts `text` into the field the helper keeps under `field`. Blocks: not for the core's thread.
     pub fn put_in(&self, field: u64, text: String) -> Result<(), String> {
-        self.exchange(Call::PutIn { text }, Some(field)).map(|_| ())
+        let until = now_ms() + PUT_IN.as_millis() as u64;
+        self.exchange(Call::PutIn { text, until }, Some(field))
+            .map(|_| ())
     }
 
     /// A call of Quick Ask that gives a picture: it is saved in the bot's folder as a
@@ -357,6 +362,10 @@ impl Link {
             }
             return Err(format!("Bate Helper did not take the request: {e}"));
         }
+        let unseen = |why: String| match reply_kind {
+            ReplyKind::PutIn => format!("{why} {MAYBE_PUT_IN}"),
+            _ => why,
+        };
         match answer.recv_timeout(CALL) {
             Ok(Frame::Reply {
                 error: Some(error), ..
@@ -387,13 +396,13 @@ impl Link {
                 if state.connection == connection {
                     state.waiting.remove(&id);
                 }
-                Err(format!(
+                Err(unseen(format!(
                     "Bate Helper did not answer within {} s.",
                     CALL.as_secs()
-                ))
+                )))
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
-                Err("Bate Helper quit before it answered.".into())
+                Err(unseen("Bate Helper quit before it answered.".into()))
             }
         }
     }
@@ -493,6 +502,7 @@ enum ReplyKind {
     ActiveContext,
     Windows,
     Selection,
+    PutIn,
     Other,
 }
 
@@ -503,6 +513,7 @@ impl ReplyKind {
             Call::ActiveContext => ReplyKind::ActiveContext,
             Call::Windows => ReplyKind::Windows,
             Call::Selection => ReplyKind::Selection,
+            Call::PutIn { .. } => ReplyKind::PutIn,
             _ => ReplyKind::Other,
         }
     }
@@ -580,7 +591,7 @@ fn sanitize_reply(kind: ReplyKind, output: String, denylist: &Denylist) -> Resul
             }
             Ok(kept)
         }
-        ReplyKind::Selection | ReplyKind::Other => Ok(output),
+        ReplyKind::Selection | ReplyKind::PutIn | ReplyKind::Other => Ok(output),
     }
 }
 

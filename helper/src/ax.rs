@@ -20,8 +20,8 @@ use core_foundation_sys::data::{
 };
 use core_foundation_sys::dictionary::CFDictionaryGetValue;
 use proto::desktop::{
-    ActiveContext, Denylist, LOOK_AGAIN, MAX_CONTEXT_BYTES, MAX_TREE_BYTES, Modifier, Permissions,
-    SENSITIVE_APP_ERROR, TRUNCATED_MARKER, pid_exe, truncate_utf8_bytes,
+    ActiveContext, Denylist, LOOK_AGAIN, MAX_CONTEXT_BYTES, MAX_TREE_BYTES, MAYBE_PUT_IN, Modifier,
+    Permissions, SENSITIVE_APP_ERROR, TRUNCATED_MARKER, pid_exe, truncate_utf8_bytes,
 };
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString, c_void};
@@ -582,11 +582,14 @@ fn children(element: &CFType, name: &str) -> Vec<CFType> {
     }
 }
 
+/// `kAXErrorCannotComplete`: an app that did not answer in time.
+const CANNOT_COMPLETE: i32 = -25204;
+
 fn why(error: i32) -> String {
     match error {
         -25211 => "Accessibility is not allowed for Bate Helper.".into(),
         -25202 | -25201 => "The element is gone: look again.".into(),
-        -25204 => "The app did not answer.".into(),
+        CANNOT_COMPLETE => "The app did not answer.".into(),
         -25205 => "The element has no such attribute.".into(),
         -25206 => "The element cannot do that.".into(),
         n => format!("macOS refused (accessibility error {n})."),
@@ -2242,7 +2245,14 @@ impl Field for CFType {
     }
 
     fn put(&self, text: &str) -> Result<(), String> {
-        set(self, "AXSelectedText", &CFString::new(text).as_CFType())
+        set(self, "AXSelectedText", &CFString::new(text).as_CFType()).map_err(|e| {
+            // It was asked, and may do it once it gets to it.
+            if e == why(CANNOT_COMPLETE) {
+                format!("{e} {MAYBE_PUT_IN}")
+            } else {
+                e
+            }
+        })
     }
 }
 
@@ -2299,6 +2309,8 @@ fn focused_element(win: &Win) -> (Option<String>, Option<CFType>) {
 pub struct Kept<F = CFType> {
     focus: Focus<F>,
     selected: String,
+    /// Where it is: the same words can be selected in another place of the field.
+    range: Option<(isize, isize)>,
 }
 
 /// The text selected in the app in front of Bate's windows, or none (empty), and the field it is
@@ -2318,24 +2330,40 @@ fn selection_of<F: Field>(focus: Option<Focus<F>>) -> (String, Option<Kept<F>>) 
     let selected = focus.field.selected().unwrap_or_default();
     let shown: String = selected.chars().take(proto::desktop::MAX_TEXT).collect();
     // What was cut is not known to who answers: to replace it all would lose the rest.
-    let whole = !selected.is_empty() && shown.len() == selected.len();
-    let kept = (whole && focus.field.takes_text()).then_some(Kept { focus, selected });
+    // Nor is a picture or an attachment, which stands in the text as this one character.
+    let whole =
+        !selected.is_empty() && shown.len() == selected.len() && !selected.contains('\u{FFFC}');
+    let kept = (whole && focus.field.takes_text()).then(|| Kept {
+        range: focus.field.place().0,
+        focus,
+        selected,
+    });
     (shown, kept)
 }
 
 /// Puts `text` in the place of the selected text `kept` was read from, if the same field of the
-/// same app still has the keys and the same text is still selected.
+/// same app still has the keys and the same text is still selected. Not begun after `until`.
 pub fn put_in(
     kept: &Kept,
     text: &str,
+    until: u64,
     raw_wins: &[Win],
     denylist: &Denylist,
 ) -> Result<(), String> {
     let now = focus_with(raw_wins, denylist, focused_element)?;
-    put_in_with(kept, text, now)
+    put_in_with(kept, text, now, || {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .is_ok_and(|now| now.as_millis() as u64 <= until)
+    })
 }
 
-fn put_in_with<F: Field>(kept: &Kept<F>, text: &str, now: Option<Focus<F>>) -> Result<(), String> {
+fn put_in_with<F: Field>(
+    kept: &Kept<F>,
+    text: &str,
+    now: Option<Focus<F>>,
+    in_time: impl FnOnce() -> bool,
+) -> Result<(), String> {
     let app = clip(&kept.focus.app);
     let Some(now) = now.filter(|now| now.pid == kept.focus.pid) else {
         return Err(format!(
@@ -2351,7 +2379,8 @@ fn put_in_with<F: Field>(kept: &Kept<F>, text: &str, now: Option<Focus<F>>) -> R
         return Err("Nothing is put into a password field.".into());
     }
     let old = &kept.selected;
-    if now.field.selected().as_ref() != Some(old) {
+    let place = now.field.place();
+    if now.field.selected().as_ref() != Some(old) || place.0 != kept.range {
         return Err(format!(
             "Other text is selected in {app} now: nothing was changed."
         ));
@@ -2366,13 +2395,25 @@ fn put_in_with<F: Field>(kept: &Kept<F>, text: &str, now: Option<Focus<F>>) -> R
     if text == *old {
         return Ok(());
     }
-    let place = now.field.place();
+    if !in_time() {
+        return Err("Bate Helper was busy for too long: nothing was changed.".into());
+    }
     now.field.put(&text)?;
-    // Some apps answer that they did it, and do nothing.
-    if settled(|| now.field.selected().as_ref() != Some(old) || now.field.place() != place) {
+    // Some apps answer that they did it, and do nothing. Only what was read and is another says
+    // that it went in: a read that failed says nothing.
+    if settled(|| {
+        let (range, length) = now.field.place();
+        differs(&now.field.selected(), &Some(old.clone()))
+            || differs(&range, &place.0)
+            || differs(&length, &place.1)
+    }) {
         return Ok(());
     }
-    Err(format!("{app} did not take the text: nothing was changed."))
+    Err(format!("{app} shows no change. {MAYBE_PUT_IN}"))
+}
+
+fn differs<T: PartialEq>(now: &Option<T>, before: &Option<T>) -> bool {
+    matches!((now, before), (Some(now), Some(before)) if now != before)
 }
 
 /// Takes `image` (which it releases) as a PNG.
@@ -3003,8 +3044,10 @@ mod tests {
         selected: std::rc::Rc<std::cell::RefCell<String>>,
         password: bool,
         settable: bool,
-        /// It answers that it took the text, and does nothing.
+        /// It answers that it took the text, and does nothing; then nothing in it can be read.
         deaf: bool,
+        gone: std::rc::Rc<std::cell::Cell<bool>>,
+        start: isize,
     }
 
     impl MadeUp {
@@ -3015,6 +3058,8 @@ mod tests {
                 password: false,
                 settable: true,
                 deaf: false,
+                gone: Default::default(),
+                start: 0,
             }
         }
 
@@ -3042,15 +3087,17 @@ mod tests {
             self.settable
         }
         fn selected(&self) -> Option<String> {
-            Some(self.now())
+            (!self.gone.get()).then(|| self.now())
         }
         fn place(&self) -> Place {
-            (Some((0, self.now().len() as isize)), None)
+            let range = (self.start, self.now().len() as isize);
+            ((!self.gone.get()).then_some(range), None)
         }
         fn put(&self, text: &str) -> Result<(), String> {
             if !self.deaf {
                 *self.selected.borrow_mut() = text.into();
             }
+            self.gone.set(self.deaf);
             Ok(())
         }
     }
@@ -3071,25 +3118,40 @@ mod tests {
             password: true,
             ..field.clone()
         };
-        for now in [None, field.focused(2), other.focused(1), secret.focused(1)] {
-            assert!(put_in_with(&kept, "new", now).is_err());
+        // The same words, further on.
+        let elsewhere = MadeUp {
+            start: 40,
+            ..field.clone()
+        };
+        for now in [
+            None,
+            field.focused(2),
+            other.focused(1),
+            secret.focused(1),
+            elsewhere.focused(1),
+        ] {
+            assert!(put_in_with(&kept, "new", now, || true).is_err());
         }
         *field.selected.borrow_mut() = "other words".into();
-        assert!(put_in_with(&kept, "new", field.focused(1)).is_err());
+        assert!(put_in_with(&kept, "new", field.focused(1), || true).is_err());
         assert_eq!(field.now(), "other words");
 
-        // The same text again: the white space round it stays.
+        // The service gave up before it was this call's turn.
         *field.selected.borrow_mut() = "  old words\n".into();
-        put_in_with(&kept, "new words", field.focused(1)).unwrap();
+        assert!(put_in_with(&kept, "new", field.focused(1), || false).is_err());
+        assert_eq!(field.now(), "  old words\n");
+
+        // In time: the white space round it stays.
+        put_in_with(&kept, "new words", field.focused(1), || true).unwrap();
         assert_eq!(field.now(), "  new words\n");
 
-        // An app that says yes and does nothing is found out.
+        // An app that says yes, does nothing and then cannot be read is not taken at its word.
         let deaf = MadeUp {
             deaf: true,
             ..MadeUp::holding("old")
         };
         let (_, kept) = selection_of(deaf.focused(1));
-        assert!(put_in_with(&kept.unwrap(), "new", deaf.focused(1)).is_err());
+        assert!(put_in_with(&kept.unwrap(), "new", deaf.focused(1), || true).is_err());
     }
 
     #[test]
@@ -3107,6 +3169,10 @@ mod tests {
             assert_eq!(read.chars().count(), most);
             assert_eq!(kept.is_some(), whole);
         }
+
+        // A picture in the text would be lost.
+        let (_, kept) = selection_of(MadeUp::holding("a \u{FFFC} b").focused(1));
+        assert!(kept.is_none());
 
         let fixed = MadeUp {
             settable: false,
