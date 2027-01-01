@@ -104,6 +104,8 @@ pub struct Bot {
     /// What it does, as the person wrote it for the other bots.
     pub about: String,
     pub step_limit: u32,
+    /// Who searches the web for it while `web_search` is on; an installed agent: nobody.
+    pub searcher: proto::sources::Searcher,
     pub web_search: bool,
     pub make_pictures: bool,
     /// `off`, `own`, `model` or `bot`.
@@ -124,6 +126,8 @@ pub struct Bot {
     pub provider_id: Option<String>,
     /// `tools`, `images`: what the bot's model was found not to take.
     pub model_lacks: Vec<String>,
+    /// Neither it nor its server names a model: the first one picked is the bot's.
+    pub needs_model: bool,
     pub project: Option<BotProject>,
 }
 
@@ -2390,8 +2394,13 @@ impl State {
                     self.pages.take(key, id, Err(failure));
                     return Vec::new();
                 }
-                Asked::Run { key, .. } => {
+                Asked::Run { key, then, .. } => {
+                    // What it was about is gone: the screen shows an old list.
+                    let gone = failure.code == "no_such_outbox";
                     self.pages.saves.failed(key, failure);
+                    if gone {
+                        return then.iter().filter_map(|key| self.refetch(key)).collect();
+                    }
                     return Vec::new();
                 }
                 // The page that was not read can be asked for again; the words are the window's.
@@ -2520,6 +2529,15 @@ impl State {
                 if (here || self.unfolded.contains(&bot))
                     && let Some(listed) = self.read::<Listed>("list_conversations", data)
                 {
+                    // What came back or was deleted since is no longer there to undo.
+                    if let Some(away) = self.put_away.as_mut().filter(|a| a.bot == bot) {
+                        let all = &listed.conversations;
+                        (away.conversations)
+                            .retain(|id| all.iter().any(|c| c.id == *id && c.archived));
+                        if away.conversations.is_empty() {
+                            self.put_away = None;
+                        }
+                    }
                     if here {
                         let open = self.open.as_ref().and_then(|o| o.conversation.as_ref());
                         if let (Some(open), Some(current)) = (open, listed.current)
@@ -2589,8 +2607,8 @@ impl State {
                     None => self.steer_taken((bot, conversation)),
                     Some(_) => None,
                 };
-                let queued =
-                    serde_json::from_str::<Value>(data).is_ok_and(|reply| reply["queued"] == true);
+                let reply = serde_json::from_str::<Value>(data).unwrap_or_default();
+                let queued = reply["queued"] == true;
                 let shown = self.sending.iter().any(|s| s.id == id);
                 if queued && shown {
                     self.keep_sending(|s| s.id != id);
@@ -2603,6 +2621,9 @@ impl State {
                             mode: None,
                         });
                     }
+                } else if reply["duplicate"] == true {
+                    // Another window sent it: its entry comes, or its refusal went there.
+                    self.keep_sending(|s| s.id != id);
                 } else if nonce.is_none() && !self.running {
                     // The turn it was put into is over: the service queued it, or it is in.
                     self.keep_sending(|s| s.id != id);

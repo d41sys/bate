@@ -53,6 +53,7 @@ mod recipes;
 mod report;
 mod roles;
 mod run_diff;
+mod scan;
 mod schedule;
 mod skill_link;
 mod skills;

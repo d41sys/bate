@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { inShell, listen, request, startDictation, type Failure } from "./service.ts";
-import { add, aim, build, canApproveChord, caused, changedFiles, checkText, dayStarts, describe, fold, fullness, fullnessText, given, isLong, lastOwn, mergeOpenQuestions, queuedWords, siteOf, upsertQuestion, WORKING, type Entry, type Fullness, type Item, type Part, type Question, type Row, type Shown } from "./chat.ts";
+import { add, aim, build, canApproveChord, caused, changedFiles, checkText, dayStarts, describe, fold, fullness, fullnessText, given, GO_ON, goesOn, isLong, lastOwn, mergeOpenQuestions, queuedWords, siteOf, upsertQuestion, WORKING, type Entry, type Fullness, type Interrupted, type Item, type Part, type Question, type Row, type Shown } from "./chat.ts";
 import { Avatar } from "./Avatar.tsx";
 import { CarriedPrompt, useCarried } from "./Mail.tsx";
 import { KeychainNotice } from "./Keychain.tsx";
@@ -152,6 +152,8 @@ export function Chat({ bot, bots, go, conversation, onFork, jump, find = false, 
   // The bot is at work: a mark closes the chat, unless a question is what it waits for.
   const shown = useMemo(() => (bot.busy && questions.length === 0 ? [...fold(items), WORKING] : fold(items)), [items, bot.busy, questions.length]);
   const lastIndex = shown.length - (shown[shown.length - 1] === WORKING ? 2 : 1);
+  // The newest line but for what the service says after it: a turn's end there can still be mended.
+  const lastSaid = shown.map((i) => i.kind !== "notice" && i.kind !== "working").lastIndexOf(true);
   // The conversation whose first page has come: until then an empty chat is not said to be empty.
   const [loaded, setLoaded] = useState<string>();
   // Nothing said yet: the page is a greeting with the box under it, in the middle.
@@ -482,7 +484,7 @@ export function Chat({ bot, bots, go, conversation, onFork, jump, find = false, 
       setSending(false);
     }
   };
-  const prompt = (words: string) => request("prompt", { bot: bot.id, conversation, nonce: crypto.randomUUID(), text: words });
+  const prompt = (words: string, nonce: string = crypto.randomUUID(), mode?: Interrupted["mode"]) => request("prompt", { bot: bot.id, conversation, nonce, text: words, mode });
   const retry = (item: { nonce: string; text: string }) =>
     once(async () => {
       await request("rewind", { bot: bot.id, conversation, entry: item.nonce, fork: false });
@@ -499,7 +501,8 @@ export function Chat({ bot, bots, go, conversation, onFork, jump, find = false, 
       setText(item.text);
       if (made.conversation) onFork(made.conversation);
     });
-  const proceed = () => once(() => prompt("Continue."));
+  // The nonce is of the turn's end: pressed in two windows, it is one prompt.
+  const proceed = (end: number, interrupted?: Interrupted) => once(() => prompt(interrupted ? GO_ON : "Continue.", `continue-${conversation}-${end}`, interrupted?.mode));
   const compact = () =>
     once(async () => {
       await request("compact", { bot: bot.id, conversation });
@@ -641,7 +644,7 @@ export function Chat({ bot, bots, go, conversation, onFork, jump, find = false, 
                     retry={retry}
                     again={lastPrompt && !bot.agent?.length ? () => retry(lastPrompt) : undefined}
                     proceed={proceed}
-                    latest={row.index === lastIndex}
+                    latest={row.index === lastSaid}
                     fork={fork}
                     reading={reading === item.id}
                     read={canRead ? read : undefined}
@@ -813,9 +816,9 @@ type Actions = {
   retry: (p: Prompt) => void;
   /** Sends the person's newest message again; absent when there is none the bot still has, or no going back. */
   again?: () => void;
-  /** Goes on after a turn that stopped at its step limit. */
-  proceed: () => void;
-  /** Whether this is the newest line of the chat. */
+  /** Goes on after a turn that stopped at its step limit, or that was interrupted. */
+  proceed: (end: number, interrupted?: Interrupted) => void;
+  /** Whether this is the newest line of the chat, but for what the service said after it. */
   latest: boolean;
   edit: (p: Prompt) => void;
   fork: (p: Prompt) => void;
@@ -885,11 +888,11 @@ function Row({ item, busy, working, since, firstOfDay, chosen, setFold, fixed, r
     case "ended": {
       // The newest line only: an older turn's end is past mending from here.
       const retryIt = latest && again && <button className="small" disabled={busy} onClick={again}>Retry</button>;
-      if (item.reason === "limit") {
+      if (item.interrupted || item.reason === "limit") {
         return (
           <p>
-            The turn stopped: {item.error ?? "it reached its step limit"}.
-            {latest && <button className="small" disabled={busy} onClick={proceed}>Continue</button>}
+            {item.interrupted ? "This was interrupted." : `The turn stopped: ${item.error ?? "it reached its step limit"}.`}
+            {latest && goesOn(item.interrupted) && <button className="small" disabled={busy} onClick={() => proceed(item.id, item.interrupted)}>Continue</button>}
           </p>
         );
       }

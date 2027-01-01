@@ -10,6 +10,12 @@ use serde_json::{Value, json};
 /// of them, so a conversation cannot be taken back to one.
 pub const NONCE: &str = "imported-";
 
+/// The order in which a bot's conversations are its current one: an imported conversation that
+/// nobody has written in yet is no place for a prompt that names none.
+pub(super) const CURRENT_FIRST: &str = "ORDER BY ephemeral, archived, \
+     (archived AND id IN (SELECT conversation FROM imported WHERE told = '')), \
+     touched_at DESC, rowid DESC LIMIT 1";
+
 /// One message: the person's, or the other app's answer.
 pub struct Said {
     pub at: u64,
@@ -41,6 +47,17 @@ pub enum Known {
 }
 
 impl Store {
+    /// Whether `bot` has a conversation besides `but` that a prompt which names none may go to:
+    /// neither off the record nor an imported one that nobody has written in.
+    pub fn has_other_to_write_in(&self, bot: &str, but: &str) -> Result<bool> {
+        self.0.query_row(
+            "SELECT EXISTS(SELECT 1 FROM conversations WHERE bot = ?1 AND id != ?2 AND ephemeral = 0 \
+             AND NOT (archived AND id IN (SELECT conversation FROM imported WHERE told = '')))",
+            [bot, but],
+            |r| r.get(0),
+        )
+    }
+
     /// Whether any bot has the conversation `id` of `source`.
     pub fn imported_before(&self, source: &str, id: &str, messages: u64) -> Result<Known> {
         let had: Option<u64> = self

@@ -1,0 +1,84 @@
+# Comment on passages of Maple's answer: text over a paragraph, a heading and a list, then two lines
+# of code, each from the menu of the selected text into the message box as a quote, and the message
+# sent. Then what has no Comment: an answer being written (Quill) and a selection over two answers.
+# Last, a long passage in the narrow window.
+# Run it with `--scale 1 --snapshots tests/snapshots`.
+# `wait` is this window's own line: the script goes on when the service has answered everything.
+size 900 1000
+settle
+focus composer
+type Two things.
+settle
+scroll log -260
+settle
+drag 288 362 440 432
+secondary-press-at 400 362
+settle
+expect weft-context-menu:1 label = Comment
+snapshot native-talk-comment-menu-light
+press weft-context-menu:1
+settle
+expect composer focused = true
+expect composer value contains > I grouped the notes by tree and wrote an index. Here is what changed:
+expect composer value contains > - Moved pears and
+type Keep the old folders too.
+settle
+snapshot native-talk-comment-one-light
+drag 304 635 592 657
+secondary-press-at 420 635
+settle
+key ArrowDown
+settle
+snapshot native-talk-comment-menu-key-light
+key Enter
+settle
+expect composer value contains Keep the old folders too.
+expect composer value contains >     matches!(kind, "pear" | "apple")
+type What of the plums?
+settle
+snapshot native-talk-comment-two-light
+dark on
+settle
+snapshot native-talk-comment-two-dark
+size 480 720
+settle
+snapshot native-talk-comment-two-narrow-dark
+size 900 1000
+dark off
+press send
+wait
+settle
+expect composer value = ""
+snapshot native-talk-comment-sent-light
+press bot-b2
+wait
+settle
+drag 288 167 578 167
+secondary-press-at 400 167
+settle
+expect-missing weft-context-menu:1
+snapshot native-talk-comment-none-writing
+key Escape
+size 900 1000
+press bot-b1
+wait
+settle
+drag 288 377 600 553
+secondary-press-at 400 377
+settle
+expect-missing weft-context-menu:1
+snapshot native-talk-comment-none-over-two
+key Escape
+# From the code to the end of the answer, a table in it.
+dark on
+drag 304 111 572 377
+secondary-press-at 400 347
+settle
+snapshot native-talk-comment-menu-dark
+press weft-context-menu:1
+settle
+expect composer value contains > Nothing was deleted; every note is still where it was, one folder down.
+dark off
+size 480 720
+settle
+snapshot native-talk-comment-long-narrow-light

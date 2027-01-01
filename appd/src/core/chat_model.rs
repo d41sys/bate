@@ -89,6 +89,11 @@ impl Core {
             return Ok(true);
         }
         let conversation = self.conversation_of(f, bot)?;
+        if model.is_empty() {
+            self.remember_agents_own(bot, &conversation);
+        } else {
+            self.agents_own.remove(&conversation);
+        }
         self.store
             .set_conversation_model(&conversation, model, effort)
             .map_err(internal)?;
@@ -122,7 +127,7 @@ impl Core {
     fn tell_model(&mut self, bot: &str, conversation: Option<&str>) -> Result<(), Refusal> {
         let bots = match self.store.model(bot).map_err(internal)? {
             Some(bots) => bots,
-            None => self.agents_own(bot).unwrap_or_default(),
+            None => self.agents_own_here(bot).unwrap_or_default(),
         };
         let own = match conversation {
             Some(c) => self.store.conversation_model(c).map_err(internal)?,
@@ -222,6 +227,7 @@ impl Core {
     /// The models chosen for conversations of `bot` were another server's or agent's.
     pub(super) fn drop_chat_models(&mut self, bot: &str) -> rusqlite::Result<()> {
         for c in self.store.conversations(bot)? {
+            self.agents_own.remove(&c.id);
             if let Some(model) = c.model {
                 self.back_to_bots(bot, &c.id, &model);
             }
@@ -231,6 +237,7 @@ impl Core {
 
     /// Forgets the model of `conversation`, and says so there; what is forgotten is said once.
     fn back_to_bots(&mut self, bot: &str, conversation: &str, model: &str) {
+        self.remember_agents_own(bot, conversation);
         if let Err(e) = self.store.set_conversation_model(conversation, "", None) {
             return log!("bot {bot}: a conversation's model not forgotten: {e}");
         }
@@ -258,21 +265,69 @@ impl Core {
         at.is_some_and(|at| matches!(self.store.conversation_model(at), Ok(Some(_))))
     }
 
-    /// What an installed agent was on by itself, for a bot with no choice of its own, when the
-    /// open conversation has one: the agent may have kept that one over a restart.
-    fn agents_own(&self, bot: &str) -> Option<Choice> {
-        if !self.has_own_model(bot) {
-            return None;
+    /// Before the model of `conversation` is forgotten: what the agent is on without it, which it
+    /// is then told by name. Its session may have kept the conversation's over a restart.
+    fn remember_agents_own(&mut self, bot: &str, conversation: &str) {
+        let had = matches!(self.store.conversation_model(conversation), Ok(Some(_)));
+        if had && let Some(own) = self.agents_own(bot) {
+            self.agents_own.insert(conversation.to_owned(), own);
         }
+    }
+
+    /// What the agent is to be on in the open conversation, for a bot with no choice of its own,
+    /// when that conversation has a model of its own or had one.
+    fn agents_own_here(&self, bot: &str) -> Option<Choice> {
+        if self.has_own_model(bot) {
+            return self.agents_own(bot);
+        }
+        (self.agents_own)
+            .get(&self.engines.get(bot)?.conversation)
+            .cloned()
+    }
+
+    /// What an installed agent was on by itself, as the bot's row says it.
+    fn agents_own(&self, bot: &str) -> Option<Choice> {
         let choices = self.store.agent_choices(bot).ok()??;
         let on = |key: &str| choices[key].as_str().filter(|s| !s.is_empty());
         Some((on("model")?.to_owned(), on("effort").map(str::to_owned)))
     }
 
-    /// While the open conversation has a model of its own, what the agent says it is on is not
+    /// Whether no model is named for `bot` anywhere, so that its turns fail until the person picks
+    /// one: not for it, nor by its server. The ChatGPT plan and an installed agent have their own.
+    pub(super) fn needs_model(&self, bot: &str) -> bool {
+        if !matches!(self.store.agent(bot), Ok(None)) || self.own_model(bot).is_some() {
+            return false;
+        }
+        match self.bound_url(bot) {
+            Ok(Some(_)) => true,
+            Ok(None) => {
+                matches!(self.store.chatgpt(), Ok(saved) if !saved.as_ref().is_some_and(|s| s.signed_in()))
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// What `bot` runs on, as `provider_of_bots` says it: the host of its own provider profile,
+    /// else what all bots run on.
+    pub(super) fn server_of(&self, bot: &str) -> rusqlite::Result<Option<String>> {
+        match self.bound_url(bot)? {
+            Some(url) => Ok(host_of(&url)),
+            None => self.provider_of_bots(),
+        }
+    }
+
+    /// The address of the provider profile that `bot` is bound to.
+    fn bound_url(&self, bot: &str) -> rusqlite::Result<Option<String>> {
+        let Some(id) = self.store.bot_provider(bot)? else {
+            return Ok(None);
+        };
+        Ok(self.store.provider_profile(&id)?.map(|profile| profile.url))
+    }
+
+    /// While the open conversation has a model of its own, or had one, what the agent says it is on is not
     /// taken for the bot's: the bot's row keeps what it said before.
     pub(super) fn keep_agents_own(&self, bot: &str, choices: &mut Value) {
-        if !self.has_own_model(bot) {
+        if !self.has_own_model(bot) && self.agents_own_here(bot).is_none() {
             return;
         }
         let before = self.store.agent_choices(bot).ok().flatten();

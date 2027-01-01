@@ -13,11 +13,18 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use zip::ZipArchive;
 
 /// The JSON of one conversation. A longer one counts as broken.
 const MAX_ONE: usize = 64 << 20;
+/// What one conversation may take in memory once it is read, by the two costs below, which are
+/// about what `Value` takes for a list or an object and for what follows a comma. A file of a few
+/// bytes an object takes a hundred times its size; an export has far fewer than this allows.
+const MAX_TREE: usize = 512 << 20;
+const BRACKET_COST: usize = 640;
+const COMMA_COST: usize = 120;
 /// The words that are kept of one conversation. One with more counts as broken: it is not cut.
 const MAX_WORDS: usize = 8 << 20;
 /// What is unpacked of a zip in all.
@@ -60,6 +67,8 @@ pub struct Export {
     file: File,
     /// The places in the zip of the files with conversations, in order; `None`: not a zip.
     parts: Option<(ZipArchive<File>, Vec<usize>)>,
+    /// Once set, whatever reads the file ends with an error.
+    stop: Arc<AtomicBool>,
 }
 
 fn said(e: impl std::fmt::Display) -> String {
@@ -78,7 +87,7 @@ fn part(name: &str) -> Option<u64> {
 }
 
 impl Export {
-    pub fn open(path: &Path) -> Result<Export, String> {
+    pub fn open(path: &Path, stop: Arc<AtomicBool>) -> Result<Export, String> {
         let mut file = OpenOptions::new()
             .read(true)
             // Not a link, and not a pipe that would wait.
@@ -94,7 +103,11 @@ impl Export {
         let mut magic = Vec::with_capacity(4);
         (&mut file).take(4).read_to_end(&mut magic).map_err(said)?;
         if magic != b"PK\x03\x04" {
-            return Ok(Export { file, parts: None });
+            return Ok(Export {
+                file,
+                parts: None,
+                stop,
+            });
         }
         let zip = ZipArchive::new(file.try_clone().map_err(said)?).map_err(said)?;
         let mut parts: Vec<(u64, usize)> = (0..zip.len())
@@ -117,16 +130,17 @@ impl Export {
         Ok(Export {
             file,
             parts: Some((zip, parts)),
+            stop,
         })
     }
 
     /// The SHA-256 of the whole file (hex).
-    pub fn sha256(&mut self, stop: &AtomicBool) -> Result<String, String> {
+    pub fn sha256(&mut self) -> Result<String, String> {
         self.file.seek(SeekFrom::Start(0)).map_err(said)?;
         let mut sum = digest::Context::new(&digest::SHA256);
         let mut piece = vec![0; 1 << 20];
         loop {
-            if stop.load(Ordering::Relaxed) {
+            if self.stop.load(Ordering::Relaxed) {
                 return Err(STOPPED.into());
             }
             match self.file.read(&mut piece).map_err(said)? {
@@ -141,8 +155,9 @@ impl Export {
     fn each(&mut self, mut take: impl FnMut(Option<&[u8]>) -> bool) -> Result<(), String> {
         let mut one = Vec::new();
         let mut count = 0;
+        let stop = &*self.stop;
         let mut list = |from: &mut dyn Read| -> Result<bool, String> {
-            let mut list = List::begin(from)?;
+            let mut list = List::begin(from, stop)?;
             loop {
                 let found = list.next(&mut one).map_err(said)?;
                 if found == Found::End {
@@ -187,11 +202,11 @@ impl Export {
     }
 
     /// How many entries the list has.
-    pub fn count(&mut self, stop: &AtomicBool) -> Result<u64, String> {
+    pub fn count(&mut self) -> Result<u64, String> {
         let mut count = 0;
         self.each(|_| {
             count += 1;
-            !stop.load(Ordering::Relaxed)
+            true
         })?;
         Ok(count)
     }
@@ -234,12 +249,13 @@ enum Found {
 }
 
 /// The entries of a JSON list, cut out of a stream without reading what is in them.
-struct List<R> {
+struct List<'a, R> {
     from: BufReader<R>,
+    stop: &'a AtomicBool,
 }
 
-impl<R: Read> List<R> {
-    fn begin(from: R) -> Result<List<R>, String> {
+impl<'a, R: Read> List<'a, R> {
+    fn begin(from: R, stop: &'a AtomicBool) -> Result<List<'a, R>, String> {
         let mut from = BufReader::with_capacity(1 << 16, from);
         loop {
             let bytes = from.fill_buf().map_err(said)?;
@@ -248,7 +264,7 @@ impl<R: Read> List<R> {
             };
             from.consume(1);
             match first {
-                b'[' => return Ok(List { from }),
+                b'[' => return Ok(List { from, stop }),
                 // White space, or the mark some programs put before UTF-8.
                 b' ' | b'\t' | b'\r' | b'\n' | 0xEF | 0xBB | 0xBF => {}
                 _ => return Err(NOT_ONE.into()),
@@ -260,8 +276,11 @@ impl<R: Read> List<R> {
     fn next(&mut self, one: &mut Vec<u8>) -> io::Result<Found> {
         one.clear();
         let (mut begun, mut in_string, mut escaped, mut long) = (false, false, false, false);
-        let mut depth = 0u64;
+        let (mut depth, mut tree) = (0u64, 0usize);
         loop {
+            if self.stop.load(Ordering::Relaxed) {
+                return Err(io::Error::other(STOPPED));
+            }
             let bytes = self.from.fill_buf()?;
             if bytes.is_empty() {
                 return Ok(Found::Cut);
@@ -293,7 +312,10 @@ impl<R: Read> List<R> {
                 } else {
                     match b {
                         b'"' => in_string = true,
-                        b'{' | b'[' => depth += 1,
+                        b'{' | b'[' => {
+                            depth += 1;
+                            tree = tree.saturating_add(BRACKET_COST);
+                        }
                         // What is no object or list ends where the next entry begins.
                         b',' | b']' | b'}' if depth == 0 => over = true,
                         b'}' | b']' => {
@@ -301,6 +323,7 @@ impl<R: Read> List<R> {
                             over = depth == 0;
                             used += usize::from(over);
                         }
+                        b',' => tree = tree.saturating_add(COMMA_COST),
                         _ => {}
                     }
                     if over {
@@ -309,7 +332,7 @@ impl<R: Read> List<R> {
                 }
                 used += 1;
             }
-            long |= one.len() + used - first > MAX_ONE;
+            long |= one.len() + used - first > MAX_ONE || tree > MAX_TREE;
             if !long {
                 one.extend_from_slice(&bytes[first..used]);
             }
@@ -474,13 +497,18 @@ impl Reading {
 fn clean(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
+    // Where the last source ends: after it none is looked for, or each mark without an end would
+    // have the rest of the text read again.
+    let last_end = text.rfind('\u{e201}').unwrap_or(0);
     while let Some(at) = rest.find(['\u{e200}', '\u{e203}', '\u{e204}', '\0']) {
         out.push_str(&rest[..at]);
         let mark = rest[at..].chars().next().expect("found");
         let after = &rest[at + mark.len_utf8()..];
-        rest = match after.find('\u{e201}') {
-            Some(end) if mark == '\u{e200}' => &after[end + '\u{e201}'.len_utf8()..],
-            _ => after,
+        let closes = mark == '\u{e200}' && text.len() - after.len() <= last_end;
+        let end = if closes { after.find('\u{e201}') } else { None };
+        rest = match end {
+            Some(end) => &after[end + '\u{e201}'.len_utf8()..],
+            None => after,
         };
     }
     out.push_str(rest);
@@ -680,8 +708,10 @@ mod tests {
     use serde_json::json;
     use std::io::Cursor;
 
+    static STOP: AtomicBool = AtomicBool::new(false);
+
     fn entries(json: &str) -> Vec<Option<String>> {
-        let mut list = List::begin(Cursor::new(json.as_bytes())).unwrap();
+        let mut list = List::begin(Cursor::new(json.as_bytes()), &STOP).unwrap();
         let (mut one, mut all) = (Vec::new(), Vec::new());
         loop {
             match list.next(&mut one).unwrap() {
@@ -704,6 +734,23 @@ mod tests {
         }
         assert_eq!(all.last().unwrap().as_deref(), Some(r#"{"b":1}"#));
         assert_eq!(entries(r#"[{"a":1},{"b":"#)[1], None);
+    }
+
+    #[test]
+    fn a_small_hostile_file_takes_neither_hours_nor_gigabytes() {
+        // Without the last end kept, this reads 2 million times what is left of 6 MB.
+        let marks = "\u{e200}".repeat(2_000_000);
+        assert_eq!(clean(&format!("a{marks}b")), "ab");
+        assert_eq!(clean("a\u{e200}x\u{e201}b\u{e200}c"), "abc");
+
+        // 7 MB that would be read into most of a gigabyte; the conversation after it comes in.
+        let many = r#"{"":0},"#.repeat(1_000_000);
+        let json = format!(r#"[{{"mapping":[{many}0]}},{{"b":1}}]"#);
+        let mut list = List::begin(Cursor::new(json.as_bytes()), &STOP).unwrap();
+        let mut one = Vec::new();
+        assert!(list.next(&mut one).unwrap() == Found::TooLong);
+        assert!(list.next(&mut one).unwrap() == Found::One);
+        assert_eq!(one, br#"{"b":1}"#);
     }
 
     fn read(one: &Value) -> Option<(Imported, Left)> {

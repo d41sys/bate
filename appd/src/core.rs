@@ -8,9 +8,9 @@ use std::fs;
 use std::io::{self, BufRead, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -29,6 +29,7 @@ use proto::routines::{
     After, AfterMiss, AfterOutcome, Backoff, CapWord, Check, ENDED_PAUSED, ENDED_STOPPED,
     Frequency, MissWhy, REASON_ROUTINE_LIMIT, Routine, RoutineRun, RunOutcome, TokenCap, Watch,
 };
+use proto::sources::Searcher;
 use proto::{
     ConnectorHealthState, Engine, EngineInput, Event, MAX_STEP_LIMIT, ModelLimit, Op, PROTOCOL,
     STEP_LIMIT, TurnMode, WINDOW_PROTOCOL, engine_program,
@@ -83,10 +84,13 @@ use missed::often;
 mod notes;
 mod pictures;
 mod routine_cards;
+mod scans;
+mod search;
 mod skill_links;
 mod spend;
 mod study;
 mod told;
+mod undelivered;
 
 use chat_later::{Due, at_in_full, parse_at, passed_on};
 use missed::LATE_MS;
@@ -219,6 +223,20 @@ pub enum Msg {
         place: chat_files::Place,
         name: String,
         looked: chat_files::Looked,
+    },
+    /// What the look at a PDF for the engine `generation` waits for, to tell the person.
+    ScanWaits {
+        bot: String,
+        generation: u64,
+        request: String,
+        text: &'static str,
+    },
+    /// The pages of a PDF that are pictures were looked at for the engine `generation`, or not.
+    Recognised {
+        bot: String,
+        generation: u64,
+        request: String,
+        result: Result<String, String>,
     },
     /// The waiting proposals, held against their notes.
     NotesListed {
@@ -462,6 +480,11 @@ pub enum Msg {
         saved: Vec<SavedAttachment>,
         skipped: Vec<String>,
     },
+    /// The first `sent` pieces of a tracked delivery's text are in the chat.
+    OutboxPieces {
+        id: i64,
+        sent: usize,
+    },
     /// Outcome of a tracked routine delivery sent off `Core::run`.
     OutboxResult {
         id: i64,
@@ -565,6 +588,8 @@ impl Msg {
             Msg::VaultChecked { .. } => "VaultChecked".into(),
             Msg::VaultAnswered { .. } => "VaultAnswered".into(),
             Msg::FileLooked { .. } => "FileLooked".into(),
+            Msg::ScanWaits { .. } => "ScanWaits".into(),
+            Msg::Recognised { .. } => "Recognised".into(),
             Msg::NotesListed { .. } => "NotesListed".into(),
             Msg::NoteDone { .. } => "NoteDone".into(),
             Msg::VaultScanned(..) => "VaultScanned".into(),
@@ -598,6 +623,7 @@ impl Msg {
             Msg::SurfaceNews { .. } => "SurfaceNews".into(),
             Msg::ProjectRetry { .. } => "ProjectRetry".into(),
             Msg::ChannelAttachments { .. } => "ChannelAttachments".into(),
+            Msg::OutboxPieces { .. } => "OutboxPieces".into(),
             Msg::OutboxResult { .. } => "OutboxResult".into(),
             Msg::PluginToolDone { .. } => "PluginToolDone".into(),
             Msg::BriefPluginDone { .. } => "BriefPluginDone".into(),
@@ -745,7 +771,7 @@ fn prepare_recipe(
     bot: &str,
     sock: &str,
 ) -> Result<PreparedRecipeInstall, Refusal> {
-    let recipe = match source {
+    let mut recipe = match source {
         Ok(rid) => crate::recipes::list_all()
             .into_iter()
             .find(|r| r.id == rid)
@@ -763,6 +789,9 @@ fn prepare_recipe(
     }
     crate::recipes::answer(&recipe, &mut crate::recipes::to_routine(&recipe), answer)
         .map_err(|why| ("answer_needed", why))?;
+    if recipe.pick {
+        recipe.reads.retain(|app| granted.contains(app));
+    }
     if recipe.reads.iter().any(|app| !granted.contains(app)) {
         return Err((
             "permission_needed",
@@ -1768,6 +1797,10 @@ struct Running {
     mode: TurnMode,
     /// Set once the turn was not given a message whole: see `apple::Tools::cut_read`.
     cut_read: Arc<AtomicBool>,
+    /// The Apple apps the running turn read.
+    seen: apple::Seen,
+    /// What the running run keeps for the next one, once it has ended well.
+    run_note: Option<String>,
     /// What runs now in an Apple app for this engine ends when it is set; a new one then takes
     /// its place. See `apple::Tools::stop`.
     stop_apps: Arc<AtomicBool>,
@@ -1803,6 +1836,8 @@ struct Running {
     filmstrip_step: u32,
     /// The files the running turn asked to send to a chat.
     files: u32,
+    /// The look at the pictures in a PDF that its engine waits for; dropping it ends that.
+    scan: Option<crate::scan::Job>,
     /// The engine's call of `browser` or `desktop` that runs: its pictures are that call's.
     picture_call: Option<String>,
     /// True when the running routine turn was triggered by a webhook (`POST /hooks/<token>`).
@@ -2346,6 +2381,8 @@ pub struct Core {
     /// What each model a bot asked was found not to take (tools, pictures), by bot and model.
     /// Kept while the service runs and the bot has that provider.
     model_limits: HashMap<String, HashMap<String, BTreeSet<&'static str>>>,
+    /// By conversation that had a model of its own: what its agent is on without (`chat_model`).
+    agents_own: HashMap<String, (String, Option<String>)>,
     /// Brief approvals that wait for the page their action acts on to be read again.
     brief_looks: HashMap<String, BriefApproval>,
     /// Bots whose folder is on its way to the Trash: they take no command and start no engine.
@@ -2553,6 +2590,7 @@ impl Core {
             agent_messages: HashMap::new(),
             refused_calls: HashSet::new(),
             model_limits: HashMap::new(),
+            agents_own: HashMap::new(),
             brief_looks: HashMap::new(),
             deleting: HashSet::new(),
             forgets: 0,
@@ -2672,14 +2710,7 @@ impl Core {
         if self.store.deleting().is_ok_and(|left| !left.is_empty()) {
             thread::spawn(|| _ = forget::remove_words(None));
         }
-        let mut bots = self.store.queued_bots().unwrap_or_default();
-        let inboxes = self.store.mail_in("waiting", None).unwrap_or_default();
-        bots.extend(inboxes.into_iter().map(|m| m.to));
-        bots.sort();
-        bots.dedup();
-        for bot in bots {
-            self.drain_queue(&bot);
-        }
+        self.drain_queues();
         loop {
             self.heartbeat.beat("housekeeping".into());
             self.install_if_idle();
@@ -3244,6 +3275,7 @@ impl Core {
                 self.store.hydrate_log_secrets();
                 self.start_channels();
                 self.warm_secret_cache();
+                self.drain_queues();
                 // Asks Tailscale and may make a certificate: not on this thread.
                 let lan = self.lan.clone();
                 thread::spawn(move || lan.resume());
@@ -3439,6 +3471,18 @@ impl Core {
                 name,
                 looked,
             } => self.on_file_looked(&bot, asker, place, &name, looked),
+            Msg::ScanWaits {
+                bot,
+                generation,
+                request,
+                text,
+            } => self.on_scan_waits(&bot, generation, &request, text),
+            Msg::Recognised {
+                bot,
+                generation,
+                request,
+                result,
+            } => self.on_recognised(&bot, generation, request, result),
             Msg::NotesListed { client, id, listed } => self.on_notes_listed(client, &id, listed),
             Msg::NoteDone {
                 asked,
@@ -3710,6 +3754,11 @@ impl Core {
                     skipped,
                 },
             ),
+            Msg::OutboxPieces { id, sent } => {
+                if let Err(e) = self.store.outbox_pieces_sent(id, sent) {
+                    log!("delivery outbox {id}: what was sent not kept: {e}");
+                }
+            }
             Msg::OutboxResult { id, result } => self.on_outbox_result(id, result),
             Msg::SignIn { client, id, result } => {
                 let reply = match result {
@@ -5117,9 +5166,15 @@ impl Core {
                         .map(Some)
                         .ok_or_else(|| bad(format!("`{key}` must be true or false"))),
                 };
-                self.store
-                    .set_conversation(&conversation, name, flag("pinned")?, flag("archived")?)
-                    .map_err(internal)?;
+                let (pinned, archived) = (flag("pinned")?, flag("archived")?);
+                let was = (self.store.conversation(&conversation))
+                    .map_err(internal)?
+                    .is_some_and(|c| c.archived);
+                self.archive_keeping_current(&bot, false, |store| {
+                    store.set_conversation(&conversation, name, pinned, archived)?;
+                    let goes = archived == Some(true) && !was;
+                    Ok(goes.then(|| conversation.clone()).into_iter().collect())
+                })?;
                 self.broadcast(&json!({"type": "conversations_changed", "bot": bot}));
                 Ok(Some(json!({})))
             }
@@ -5149,10 +5204,12 @@ impl Core {
                     .get(&bot)
                     .filter(|r| r.busy || r.compacting > 0)
                     .map(|r| r.conversation.as_str());
-                let changed = self
-                    .store
-                    .archive_conversations(&bot, &ids, archived, working)
-                    .map_err(internal)?;
+                let archive =
+                    |store: &Store| store.archive_conversations(&bot, &ids, archived, working);
+                let changed = match archived {
+                    true => self.archive_keeping_current(&bot, true, archive)?,
+                    false => archive(&self.store).map_err(internal)?,
+                };
                 if !changed.is_empty() {
                     self.broadcast(&json!({"type": "conversations_changed", "bot": bot}));
                 }
@@ -7083,10 +7140,7 @@ impl Core {
             }
             "preview_conversations" => {
                 let path = PathBuf::from(str_field(f, "path")?);
-                let now = now_ms();
-                self.reply_later(client, id, "preview_conversations", move || {
-                    imports::preview(&path, now)
-                });
+                self.preview_conversations(client, id, path);
                 Ok(None)
             }
             "import_conversations" => {
@@ -7119,11 +7173,22 @@ impl Core {
                 };
                 let web_search = match f.get("webSearch").filter(|v| !v.is_null()) {
                     None => None,
-                    Some(v) => Some(
-                        v.as_bool()
-                            .ok_or_else(|| bad("`webSearch` must be true or false"))?,
-                    ),
+                    Some(v) => {
+                        let on = v
+                            .as_bool()
+                            .ok_or_else(|| bad("`webSearch` must be true or false"))?;
+                        Some((self.searcher(&bot).map_err(internal)?, on))
+                    }
                 };
+                // Bate's own sends what is looked for to a service the person was told of there.
+                if web_search == Some((Searcher::Bate, true))
+                    && f.get("device") == Some(&Value::Bool(true))
+                {
+                    return Err((
+                        "forbidden",
+                        "Bate's own web search can only be turned on on the Mac.".into(),
+                    ));
+                }
                 let make_pictures = match f.get("makePictures").filter(|v| !v.is_null()) {
                     None => None,
                     Some(v) => Some(
@@ -7304,14 +7369,10 @@ impl Core {
                         self.send_op(&bot, Op::StepLimit { steps }, Waiter::Quiet)?;
                     }
                 }
-                if let Some(on) = web_search {
-                    self.store.set_web_search(&bot, on).map_err(internal)?;
-                    if self.engines.contains_key(&bot) {
-                        let on = self.web_search_on(&bot).map_err(internal)?;
-                        self.send_op(&bot, Op::WebSearch { on }, Waiter::Quiet)?;
-                    }
+                // Its engine is told who searches and who makes pictures with each prompt.
+                if let Some((searcher, on)) = web_search {
+                    (self.store.set_web_search(&bot, searcher, on)).map_err(internal)?;
                 }
-                // Its engine is told who makes pictures with each prompt.
                 if let Some(on) = make_pictures {
                     self.store.set_make_pictures(&bot, on).map_err(internal)?;
                 }
@@ -7766,6 +7827,8 @@ impl Core {
                     .provider_profile(id)
                     .map_err(internal)?
                     .ok_or_else(|| ("internal", "saved provider profile missing".into()))?;
+                // Its default model may be what a bot was in need of.
+                self.broadcast(&json!({"type": "bots_changed"}));
                 Ok(Some(json!({"provider": provider})))
             }
             "delete_provider_profile" => {
@@ -7787,6 +7850,7 @@ impl Core {
                     }
                     Some(_) => return Err(bad("`providerId` must be a string or null")),
                 };
+                let before = self.server_of(&bot).map_err(internal)?;
                 match provider_id {
                     None => self.store.clear_bot_provider(&bot).map_err(internal)?,
                     Some(pid) => {
@@ -7803,6 +7867,12 @@ impl Core {
                         }
                         self.store.set_bot_provider(&bot, pid).map_err(internal)?;
                     }
+                }
+                // An installed agent's models are its own, whatever the server.
+                if self.server_of(&bot).map_err(internal)? != before
+                    && self.store.agent(&bot).map_err(internal)?.is_none()
+                {
+                    self.drop_chat_models(&bot).map_err(internal)?;
                 }
                 self.broadcast(&json!({"type": "bots_changed"}));
                 Ok(Some(json!({})))
@@ -7927,6 +7997,8 @@ impl Core {
                 self.chatgpt_epoch += 1;
                 self.follow_provider(true);
                 self.broadcast(&json!({"type": "chatgpt_changed"}));
+                // Who searches for a bot is said with it.
+                self.broadcast(&json!({"type": "bots_changed"}));
                 Ok(Some(json!({})))
             }
             "list_models" => {
@@ -8786,8 +8858,9 @@ impl Core {
                 };
                 let granted: Vec<String> = match f.get("grant") {
                     None | Some(Value::Null) => Vec::new(),
-                    Some(v) => serde_json::from_value(v.clone())
-                        .map_err(|_| bad("`grant` must be a list of `mail` and `calendar`"))?,
+                    Some(v) => serde_json::from_value(v.clone()).map_err(|_| {
+                        bad("`grant` must be a list of `mail`, `calendar` and `reminders`")
+                    })?,
                 };
                 let answer = match f.get("answer") {
                     None | Some(Value::Null) => String::new(),
@@ -8933,6 +9006,7 @@ impl Core {
                 if !self.store.retry_outbox(entry_id).map_err(internal)? {
                     return Err(("no_such_outbox", format!("no outbox entry `{entry_id}`")));
                 }
+                self.undelivered_changed();
                 self.outbox_due = 0;
                 let _ = self.run_due_outbox();
                 Ok(Some(json!({})))
@@ -8944,12 +9018,15 @@ impl Core {
                     .filter(|&n| n > 0)
                     .ok_or_else(|| bad("`entryId` must be a whole number above 0"))?;
                 match self.store.dismiss_outbox(entry_id).map_err(internal)? {
-                    DismissOutbox::Deleted => Ok(Some(json!({}))),
+                    DismissOutbox::Deleted => {
+                        self.undelivered_changed();
+                        Ok(Some(json!({})))
+                    }
                     DismissOutbox::NotFound => {
                         Err(("no_such_outbox", format!("no outbox entry `{entry_id}`")))
                     }
                     DismissOutbox::NotDeadLettered => {
-                        Err(bad("only dead-lettered outbox entries can be dismissed"))
+                        Err(bad("that delivery is still being tried"))
                     }
                 }
             }
@@ -9178,7 +9255,9 @@ impl Core {
                 .flatten()
                 .unwrap_or(STEP_LIMIT)
         );
-        row["webSearch"] = json!(self.store.web_search(bot).unwrap_or(true));
+        let searcher = self.searcher(bot).unwrap_or_default();
+        row["searcher"] = json!(searcher);
+        row["webSearch"] = json!(self.store.web_search(bot, searcher).unwrap_or(false));
         row["makePictures"] = json!(self.store.make_pictures(bot).unwrap_or(true));
         let with = self.store.check(bot).unwrap_or(CheckWith::Off);
         (row["check"], row["checkModel"], row["checkBot"]) = match &with {
@@ -9200,6 +9279,9 @@ impl Core {
         }
         if let Some(limits) = self.shown_limits(bot) {
             row["modelLacks"] = json!(limits);
+        }
+        if self.needs_model(bot) {
+            row["needsModel"] = json!(true);
         }
         if let Ok(Some(fallback)) = self.store.fallback_model(bot) {
             row["fallbackModel"] = json!(fallback);
@@ -9275,9 +9357,6 @@ impl Core {
             ));
         }
         let text_hash = prompt_text_hash(&prompt.text);
-        self.store
-            .set_ledger(bot, &nonce, Ledger::Sending, Some(&text_hash), now_ms())
-            .map_err(internal)?;
         // What the user put back since the last turn goes before the prompt, once; the
         // transcript keeps the prompt as the user wrote it.
         let told = self.store.untold(bot).unwrap_or_else(|e| {
@@ -9341,7 +9420,6 @@ impl Core {
             // `omp` can be given only the tools that change nothing.
             Some(agents::Cli::Omp) if mode == TurnMode::Act => mode = TurnMode::ReadOnly,
             Some(agents::Cli::OpenCode) => {
-                let _ = self.store.forget_ledger(bot, &nonce);
                 return Err((
                     "not_supported",
                     "OpenCode run this way cannot ask before it writes a file or runs a command, \
@@ -9374,7 +9452,13 @@ impl Core {
             ephemeral: is_ephemeral,
             output_schema,
             pictures: self.maker(bot, mode).map_err(internal)?,
+            search: self.searcher_now(bot, mode).map_err(internal)?,
         };
+        // Last before it goes: with an entry here a waiting prompt is taken for one that was sent,
+        // and dropped. What is read above may fail, as the sign-in does while macOS asks about it.
+        self.store
+            .set_ledger(bot, &nonce, Ledger::Sending, Some(&text_hash), now_ms())
+            .map_err(internal)?;
         let sent = self
             .focus(bot, &conversation)
             .and_then(|()| self.send_op(bot, op, waiter));
@@ -9598,8 +9682,16 @@ impl Core {
     }
 
     /// The engine answered a prompt: admitted (`sent`, and into the transcript) or refused (forgotten).
-    /// `own`: the person wrote these words here, and no routine, bot or chat.
-    fn settle_prompt(&mut self, bot: &str, p: &Outgoing, admitted: bool, own: bool) {
+    /// `own`: the person wrote these words here, and no routine, bot or chat. `reads_only`: a run
+    /// nobody started, that only reads.
+    fn settle_prompt(
+        &mut self,
+        bot: &str,
+        p: &Outgoing,
+        admitted: bool,
+        own: bool,
+        reads_only: bool,
+    ) {
         let stored = if admitted {
             let text_hash = prompt_text_hash(&p.text);
             self.store
@@ -9623,8 +9715,13 @@ impl Core {
         };
         if admitted {
             let mut entry = json!({"type": "prompt", "nonce": p.nonce, "text": p.text});
-            if p.mode.is_plan() {
-                entry["mode"] = json!(p.mode.as_str());
+            let mode = if reads_only {
+                TurnMode::ReadOnly
+            } else {
+                p.mode
+            };
+            if !mode.is_act() {
+                entry["mode"] = json!(mode.as_str());
             }
             if own {
                 entry["own"] = json!(true);
@@ -9642,10 +9739,9 @@ impl Core {
         self.ensure_engine(bot, None)?;
         self.model_for(bot, &op, &waiter)?;
         if matches!(op, Op::Abort) {
-            self.engines
-                .get_mut(bot)
-                .expect("engine just ensured")
-                .aborted = true;
+            let r = self.engines.get_mut(bot).expect("engine just ensured");
+            r.aborted = true;
+            r.scan = None;
             self.stop_apps(bot);
             self.revoke_turn(bot, "the turn was stopped");
         } else if matches!(op, Op::Prompt { .. }) && !self.engines[bot].busy {
@@ -9751,7 +9847,6 @@ impl Core {
         let (peers, leads) = self.peers_of(bot).map_err(internal)?;
         let instructions = self.instructions_of(bot).map_err(internal)?;
         let steps = self.store.step_limit(bot).map_err(internal)?;
-        let web_search = self.web_search_on(bot).map_err(internal)?;
         let model = self.store.model(bot).map_err(internal)?;
         let fallback_model = self.store.fallback_model(bot).map_err(internal)?;
         let fast_model = self.store.fast_model(bot).map_err(internal)?;
@@ -9982,9 +10077,12 @@ impl Core {
                 blocked: None,
                 filmstrip_step: 0,
                 files: 0,
+                scan: None,
                 picture_call: None,
                 routine_webhook: false,
                 cut_read: Arc::default(),
+                seen: Arc::default(),
+                run_note: None,
                 stop_apps: Arc::default(),
                 limited: None,
                 plan_stopped: None,
@@ -10039,7 +10137,6 @@ impl Core {
         if let Some(steps) = steps {
             self.send_op(bot, Op::StepLimit { steps }, Waiter::Quiet)?;
         }
-        self.send_op(bot, Op::WebSearch { on: web_search }, Waiter::Quiet)?;
         if vault_tool {
             self.send_op(bot, Op::Vault { on: true }, Waiter::Quiet)?;
         }
@@ -10158,14 +10255,6 @@ impl Core {
         let key = sys::random_hex(16);
         self.net_keys.insert(owner, (key.clone(), hosts));
         Ok((port, key))
-    }
-
-    /// Whether the engine of `bot` is told to offer the provider's web search: the bot's switch,
-    /// and no network limit. The search runs at the provider, so it would go round the limit's
-    /// list; the switch itself is kept, and counts again once the limit is lifted. A change of the
-    /// limit stops the engine (see `set_network`), so the next one is told anew.
-    fn web_search_on(&self, bot: &str) -> rusqlite::Result<bool> {
-        Ok(self.store.web_search(bot)? && self.store.network(bot)?.is_none())
     }
 
     /// The hosts the commands of `bot` may reach: its own, its project's, and its model's
@@ -11764,7 +11853,11 @@ impl Core {
                 None => _ = self.store.delete_miss(&bot, &routine).map_err(internal)?,
             }
         }
-        Ok(json!({"briefs": briefs, "runs": runs, "spend": spend, "missed": told}))
+        let undelivered = self.undelivered(&routines)?;
+        Ok(
+            json!({"briefs": briefs, "runs": runs, "spend": spend, "missed": told,
+            "undelivered": undelivered}),
+        )
     }
 
     /// Whether `bot` is paused. Unreadable counts as paused: no turn starts on a guess.
@@ -11875,6 +11968,12 @@ impl Core {
     /// What a bot is told of work it handed over that was cancelled.
     fn cancel_notice(&self, mail: &store::Mail) -> String {
         let name = self.name_of(&mail.to);
+        if mail.text.is_empty() {
+            return format!(
+                "[Bate] Work you handed to {name} has ended, and nothing more will come of it. \
+                 What it was went with a conversation that the user deleted.\n"
+            );
+        }
         let mut asked = mail.text.clone();
         cut(&mut asked, 300);
         // It had answered: only what was still open under it was ended.
@@ -11949,6 +12048,18 @@ impl Core {
     fn release_shrunk(&mut self) {
         for bot in std::mem::take(&mut self.shrunk) {
             self.queue_shrunk(&bot);
+        }
+    }
+
+    /// `drain_queue` of every bot that has a prompt or a message waiting.
+    fn drain_queues(&mut self) {
+        let mut bots = self.store.queued_bots().unwrap_or_default();
+        let inboxes = self.store.mail_in("waiting", None).unwrap_or_default();
+        bots.extend(inboxes.into_iter().map(|m| m.to));
+        bots.sort();
+        bots.dedup();
+        for bot in bots {
+            self.drain_queue(&bot);
         }
     }
 
@@ -13340,13 +13451,12 @@ impl Core {
             text: &out,
             file: None,
             conversation,
+            note_of: None,
         };
-        if let Err(e) = self.store.deliver(&delivery, now_ms()) {
-            log!("bot {bot}: delivery outbox not stored: {e}");
-            return;
+        match self.store.deliver(&delivery, now_ms()) {
+            Ok((_, made_room)) => self.delivery_stored(made_room),
+            Err(e) => log!("bot {bot}: delivery outbox not stored: {e}"),
         }
-        self.outbox_due = 0;
-        let _ = self.run_due_outbox();
     }
 
     /// Posts a structured completion status summary for a webhook-triggered routine to its paired
@@ -13490,22 +13600,18 @@ impl Core {
                 break;
             }
             let Some(kind) = channels::KINDS.into_iter().find(|k| *k == row.kind) else {
-                let _ = self
-                    .store
-                    .dead_letter_outbox(row.id, "unknown channel kind");
+                self.give_up_delivery(row.id, "unknown channel kind");
                 continue;
             };
             match self.may_deliver(&row, kind) {
                 Ok(true) => {}
                 Ok(false) => {
-                    let _ = self
-                        .store
-                        .dead_letter_outbox(row.id, "chat is no longer paired");
+                    self.give_up_delivery(row.id, "chat is no longer paired");
                     continue;
                 }
                 Err(e) => {
                     let err = self.scrub_outbox_error(&row.bot, kind, e.to_string());
-                    let _ = self.store.record_outbox_failure(
+                    let failed = self.store.record_outbox_failure(
                         row.id,
                         &err,
                         now,
@@ -13513,6 +13619,9 @@ impl Core {
                         fixed,
                         sys::random_u64(),
                     );
+                    if matches!(failed, Ok(true)) {
+                        self.undelivered_changed();
+                    }
                     continue;
                 }
             }
@@ -13528,18 +13637,16 @@ impl Core {
                         kind,
                         &token,
                         (&row.chat, row.reply_to),
-                        &row.text,
+                        (&row.text, row.pieces_sent),
                         self.tx.clone(),
                     );
                 }
                 Ok(None) => {
-                    let _ = self
-                        .store
-                        .dead_letter_outbox(row.id, "channel token is missing");
+                    self.give_up_delivery(row.id, "channel token is missing");
                 }
                 Err(e) => {
                     let err = self.scrub_outbox_error(&row.bot, kind, e.to_string());
-                    let _ = self.store.record_outbox_failure(
+                    let failed = self.store.record_outbox_failure(
                         row.id,
                         &err,
                         now,
@@ -13547,6 +13654,9 @@ impl Core {
                         fixed,
                         sys::random_u64(),
                     );
+                    if matches!(failed, Ok(true)) {
+                        self.undelivered_changed();
+                    }
                 }
             }
         }
@@ -13576,6 +13686,9 @@ impl Core {
                 if let Err(e) = self.store.delete_outbox(id) {
                     log!("bot {}: delivery outbox {id} not deleted: {e}", row.bot);
                 }
+                if row.asked_again() {
+                    self.undelivered_changed();
+                }
             }
             Err(failed) => {
                 let err = self.scrub_outbox_error(&row.bot, &row.kind, failed.message);
@@ -13594,7 +13707,11 @@ impl Core {
                             row.routine_id,
                             row.kind
                         );
-                        self.file_given_up(row, &err);
+                        self.undelivered_changed();
+                        // The chat was told the first time.
+                        if !row.asked_again() {
+                            self.file_given_up(row, &err);
+                        }
                     }
                     Ok(false) => log!(
                         "bot {}: routine {} delivery to {} failed (will retry): {err}",
@@ -16542,11 +16659,11 @@ impl Core {
                         return;
                     }
                 };
-                // A call of a running turn knows what that turn read cut off.
-                let (cut_read, stop) = reply
+                // A call of a running turn knows what that turn read, and what of it cut off.
+                let (cut_read, seen, stop) = reply
                     .turn()
                     .and_then(|_| self.engines.get(bot))
-                    .map(|r| (r.cut_read.clone(), r.stop_apps.clone()))
+                    .map(|r| (r.cut_read.clone(), r.seen.clone(), r.stop_apps.clone()))
                     .unwrap_or_default();
                 let (bot, conversation, tx, helper) = (
                     bot.to_owned(),
@@ -16561,6 +16678,7 @@ impl Core {
                         None => {
                             let tools = apple::Tools {
                                 cut_read,
+                                seen,
                                 stop,
                                 ..apple::Tools::system(folder)
                             };
@@ -18421,9 +18539,14 @@ impl Core {
         tool: String,
         args: serde_json::Map<String, Value>,
     ) {
-        let Some((generation, cut_read, stop)) = (self.engines.get(bot))
-            .map(|r| (r.generation, r.cut_read.clone(), r.stop_apps.clone()))
-        else {
+        let Some((generation, cut_read, seen, stop)) = (self.engines.get(bot)).map(|r| {
+            (
+                r.generation,
+                r.cut_read.clone(),
+                r.seen.clone(),
+                r.stop_apps.clone(),
+            )
+        }) else {
             return;
         };
         let authorized = proto::apple::permission_target(&tool, &args)
@@ -18457,6 +18580,7 @@ impl Core {
                 None => {
                     let tools = apple::Tools {
                         cut_read,
+                        seen,
                         stop,
                         ..apple::Tools::system(folder)
                     };
@@ -18843,6 +18967,8 @@ impl Core {
         if let Err(e) = self.try_follow_provider(left) {
             log!("the models of the old provider were not dropped: {e}");
         }
+        // Their rows say whether the new one names a model (`needsModel`).
+        self.broadcast(&json!({"type": "bots_changed"}));
     }
 
     fn try_follow_provider(&mut self, left: bool) -> rusqlite::Result<()> {
@@ -19125,6 +19251,7 @@ impl Core {
                     }
                 };
                 self.broadcast(&json!({"type": "chatgpt_changed", "error": error}));
+                self.broadcast(&json!({"type": "bots_changed"}));
             }
             ChatGptNews::Renewed(used, epoch, result) => {
                 let waiting = self.chatgpt_waiting.take().unwrap_or_default();
@@ -19162,6 +19289,7 @@ impl Core {
                         // With no server to go to, the choices are for the next sign-in.
                         self.follow_provider(false);
                         self.broadcast(&json!({"type": "chatgpt_changed"}));
+                        self.broadcast(&json!({"type": "bots_changed"}));
                         Err("the ChatGPT sign-in has ended: sign in again in Settings".into())
                     }
                     // Not renewed this time (the network, say): the token is good to its end.
@@ -19896,6 +20024,10 @@ impl Core {
             };
             return self.on_send_file(bot, args, asker);
         }
+        if let Event::Recognise { request, path } = &ev {
+            // Not for the transcript either: the tool call is there.
+            return self.on_recognise(bot, request.clone(), path);
+        }
         if let Event::ProposeRoutine { request, args } = &ev {
             // The card is the entry the transcript gets.
             return self.on_propose_routine(bot, request.clone(), args);
@@ -20037,6 +20169,7 @@ impl Core {
         let delegated = matches!(ev, Event::TurnEnd { .. }) && self.working_mail(bot).is_some();
         let mut renew = false;
         let browser_let_go;
+        let (mut seen, mut note) = (apple::Seen::default(), None);
         let r = self.engines.get_mut(bot).expect("checked by generation");
         let mut stepped = false;
         match &ev {
@@ -20102,6 +20235,16 @@ impl Core {
             self.broadcast(&json!({"type": "mail_changed"}));
         }
         let r = self.engines.get_mut(bot).expect("checked by generation");
+        // Bate's own engine has the prompt on disk before it asks the model, so what answers it
+        // says that the import need not go again, also when the turn never ends.
+        if matches!(ev, Event::Text { .. } | Event::ToolStart { .. })
+            && r.telling_imported.is_some()
+            && matches!(self.store.agent(bot), Ok(None))
+            && let Some(nonce) = r.telling_imported.take()
+            && let Err(e) = self.store.set_imported_told(&r.conversation, &nonce)
+        {
+            log!("bot {bot}: what was imported not marked as told: {e}");
+        }
         match (&ev, &mut r.call) {
             (Event::Text { delta }, Some(call)) => call.reply.push_str(delta),
             (Event::ToolStart { .. }, Some(call)) => call.reply.clear(),
@@ -20207,7 +20350,9 @@ impl Core {
                     r.aborted = false;
                 }
                 if r.busy {
-                    r.untrusted_turn = std::mem::take(&mut r.pending_untrusted_turn);
+                    // What came in with an import is from outside too.
+                    r.untrusted_turn = std::mem::take(&mut r.pending_untrusted_turn)
+                        || r.telling_imported.is_some();
                     r.limited = None;
                     r.plan_stopped = None;
                     r.silent = None;
@@ -20217,6 +20362,8 @@ impl Core {
                 } else {
                     r.mode = TurnMode::Act;
                     r.cut_read = Arc::default();
+                    seen = std::mem::take(&mut r.seen);
+                    note = r.run_note.take();
                     r.untrusted_turn = false;
                     r.pending_untrusted_turn = false;
                 }
@@ -20231,7 +20378,7 @@ impl Core {
                 }
                 let answered = if r.busy { None } else { r.call.take() };
                 let routine = if r.busy { None } else { r.routine.take() };
-                let blocked = if r.busy { None } else { r.blocked.take() };
+                let mut blocked = if r.busy { None } else { r.blocked.take() };
                 // What a run that only reads says to a chat carries no address: see `without_addresses`.
                 let reads_only = r.reads_only;
                 r.reads_only &= r.busy;
@@ -20283,6 +20430,25 @@ impl Core {
                     Caller::Chat { kind, chat, .. } => Some((*kind, chat.clone())),
                     _ => None,
                 });
+                // Whether the person gets words of the run: one that failed as an app could not be
+                // read still says what it found in the others.
+                let mut told = false;
+                if let (Some(run), Event::TurnEnd { reason, .. }) = (&routine, &ev) {
+                    let done = *reason == proto::TurnEnd::Done;
+                    if done && silent.is_some() && blocked.is_none() {
+                        blocked = self.not_looked(bot, &run.routine, &seen);
+                    }
+                    let said = ended.as_ref().is_some_and(|(s, ..)| !s.trim().is_empty());
+                    told = done && silent.is_none() && (said || !cards.is_empty());
+                    // Kept only now: what a run found and did not tell is for the next one to
+                    // find again.
+                    if let Some(note) = note
+                        && done
+                        && (blocked.is_none() || told)
+                    {
+                        self.keep_run_note(bot, &run.routine, &note);
+                    }
+                }
                 let brief = match (&routine, &ev) {
                     (
                         Some(run),
@@ -20290,7 +20456,7 @@ impl Core {
                             reason: proto::TurnEnd::Done,
                             ..
                         },
-                    ) if blocked.is_none() => {
+                    ) if blocked.is_none() || told => {
                         self.brief_for_chat(bot, run, &cards, silent.is_some(), reads_only)
                     }
                     _ => None,
@@ -20379,10 +20545,17 @@ impl Core {
                             ended.structured_output = output;
                         });
                     }
-                    if let Some(why) = failed {
+                    if let Some(why) = failed.as_ref().filter(|_| routine_webhook || !told) {
+                        let said = ended.as_ref().map(|(s, ..)| s.trim()).unwrap_or("");
+                        let mut detail = why.clone();
+                        if told {
+                            let scrubbed = self.scrub_outbound_for_bot(bot, said);
+                            self.push_done(bot, scrubbed.as_str());
+                            detail = format!("{why}\n\n{}", brief.as_deref().unwrap_or(said));
+                        }
                         if routine_webhook {
                             self.deliver_webhook_routine_finished(
-                                bot, id, "failed", &why, None, reads_only,
+                                bot, id, "failed", &detail, None, reads_only,
                             );
                         }
                     } else if let Some(brief) = brief {
@@ -20574,15 +20747,8 @@ impl Core {
                 r.silent = Some(reason.clone());
             }
             Event::RunNote { note } => {
-                let Some(routine) = r.routine.as_ref().map(|at| at.routine.clone()) else {
-                    return;
-                };
-                let note = self.scrub_for(bot, note);
-                let note = Some(note.as_str()).filter(|note| !note.is_empty());
-                if let Err(e) =
-                    (self.store).set_routine_notepad(bot, &routine, RUN_NOTE, note, now_ms())
-                {
-                    log!("bot {bot}: a run's note for the next one was not kept: {e:?}");
+                if r.routine.is_some() {
+                    r.run_note = Some(note.clone());
                 }
                 return;
             }
@@ -21002,8 +21168,11 @@ impl Core {
             routine.prompt = new.prompt;
             routine.schedule = new.schedule;
             routine.watch = new.watch;
-        } else if differs {
-            crate::recipes::replace_answer(&recipe, &mut routine, &answer);
+        } else {
+            crate::recipes::pick_again(&recipe, &mut routine);
+            if differs {
+                crate::recipes::replace_answer(&recipe, &mut routine, &answer);
+            }
         }
         routine.recipe_left = Some(note);
         if let Some((app, chat)) = deliver {
@@ -21207,6 +21376,38 @@ impl Core {
             && let Some(r) = self.engines.get_mut(bot)
         {
             r.blocked = Some(e.clone());
+        }
+    }
+
+    /// Why a run of `routine` that said there is nothing to report cannot say so: an app its
+    /// recipe reads was not read. Silence must never mean that looking failed.
+    fn not_looked(&self, bot: &str, routine: &str, seen: &apple::Seen) -> Option<String> {
+        let reads = (self.store.routines_without_tokens(bot).ok()?.into_iter())
+            .find(|r| r.id.as_deref() == Some(routine))?
+            .reads;
+        let seen = seen.lock().unwrap_or_else(PoisonError::into_inner);
+        reads.iter().find_map(|app| {
+            let label = apple::label(app);
+            match seen.get(app) {
+                Some(None) => None,
+                Some(Some(e)) => {
+                    let mut e = e.clone();
+                    cut(&mut e, 500);
+                    Some(format!("Bate could not read {label}: {e}"))
+                }
+                None => Some(format!(
+                    "The bot found nothing to report, but it did not read {label}."
+                )),
+            }
+        })
+    }
+
+    /// Keeps what a run of `routine` left for the next one; an empty note clears it.
+    fn keep_run_note(&self, bot: &str, routine: &str, note: &str) {
+        let note = self.scrub_for(bot, note);
+        let note = Some(note.as_str()).filter(|note| !note.is_empty());
+        if let Err(e) = (self.store).set_routine_notepad(bot, routine, RUN_NOTE, note, now_ms()) {
+            log!("bot {bot}: a run's note for the next one was not kept: {e:?}");
         }
     }
 
@@ -21587,7 +21788,7 @@ impl Core {
             } => {
                 match (&settles, &error) {
                     (Settles::Prompt(p), _) => {
-                        self.settle_prompt(bot, p, error.is_none(), true);
+                        self.settle_prompt(bot, p, error.is_none(), true, false);
                         if error.is_none() {
                             self.set_chain(bot, offered);
                         }
@@ -21723,12 +21924,12 @@ impl Core {
                 untrusted,
                 webhook,
             } => {
-                self.settle_prompt(bot, &prompt, error.is_none(), false);
+                let reads_only = self.run_reads_only(bot, &routine.routine, &prompt.nonce);
+                self.settle_prompt(bot, &prompt, error.is_none(), false, reads_only);
                 match error {
                     Some(e) => self.routine_failed(bot, &routine, e),
                     // Told at the end of the turn, if it stopped at its step limit.
                     None => {
-                        let reads_only = self.run_reads_only(bot, &routine.routine, &prompt.nonce);
                         if let Some(r) = self.engines.get_mut(bot) {
                             r.routine = Some(routine.clone());
                             r.cards.clear();
@@ -21736,7 +21937,7 @@ impl Core {
                             r.routine_webhook = webhook;
                             r.depth = depth;
                             r.pending_untrusted_turn = untrusted;
-                            r.untrusted_turn = untrusted;
+                            r.untrusted_turn = untrusted || r.telling_imported.is_some();
                         }
                         if webhook
                             && let Some((kind, chat, routine_name)) =
@@ -21773,7 +21974,9 @@ impl Core {
                 }
             }
             Waiter::Peer { caller, prompt } => {
-                self.settle_prompt(bot, &prompt, error.is_none(), false);
+                let reads_only = matches!(&caller, Caller::Chat { routine: Some(at), .. }
+                    if self.run_reads_only(bot, &at.routine, &prompt.nonce));
+                self.settle_prompt(bot, &prompt, error.is_none(), false, reads_only);
                 match error {
                     Some(e) => {
                         self.chat_routine_failed(bot, &caller, &e);
@@ -21794,9 +21997,6 @@ impl Core {
                             Caller::Chat { kind, chat, .. } => self.start_typing(bot, kind, chat),
                             _ => None,
                         };
-                        let reads_only = routine
-                            .as_ref()
-                            .is_some_and(|at| self.run_reads_only(bot, &at.routine, &prompt.nonce));
                         if let Some(r) = self.engines.get_mut(bot) {
                             if let Some(prev) = r.typing.take() {
                                 prev.store(true, Ordering::SeqCst);
@@ -21819,7 +22019,13 @@ impl Core {
                 caller,
                 own,
             } => {
-                self.settle_prompt(bot, &prompt, error.is_none(), own && caller.is_none());
+                self.settle_prompt(
+                    bot,
+                    &prompt,
+                    error.is_none(),
+                    own && caller.is_none(),
+                    false,
+                );
                 match error {
                     None => {
                         if let Err(e) = self.store.dequeue(bot, &prompt.nonce) {
@@ -21848,7 +22054,7 @@ impl Core {
                 unpaired,
                 ..
             } => {
-                self.settle_prompt(bot, &prompt, error.is_none(), false);
+                self.settle_prompt(bot, &prompt, error.is_none(), false, false);
                 match error {
                     None => {
                         self.set_chain(bot, offered);
@@ -24814,6 +25020,9 @@ impl Core {
             }
         };
         let mut changed_bots: HashSet<String> = HashSet::new();
+        if swept.iter().any(|gone| gone.undelivered) {
+            self.undelivered_changed();
+        }
         for gone in &swept {
             self.forgotten(&gone.bot, &gone.conversation);
             changed_bots.insert(gone.bot.clone());

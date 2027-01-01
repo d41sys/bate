@@ -18,6 +18,8 @@ const TELL_EVERY: Duration = Duration::from_millis(250);
 pub struct Importing {
     /// Set to end the one that runs; `None`: none does.
     stop: Option<Arc<AtomicBool>>,
+    /// Ends the look at a file that was begun last; one that is over does not mind.
+    stop_look: Arc<AtomicBool>,
     status: Option<Status>,
 }
 
@@ -81,9 +83,9 @@ fn unreadable(why: String) -> Refusal {
 }
 
 /// What the file at `path` would bring in. Nothing is stored.
-pub(super) fn preview(path: &Path, now: u64) -> Result<Value, Refusal> {
-    let mut export = Export::open(path).map_err(unreadable)?;
-    let sha256 = export.sha256(&AtomicBool::new(false)).map_err(unreadable)?;
+fn preview(path: &Path, now: u64, stop: Arc<AtomicBool>) -> Result<Value, Refusal> {
+    let mut export = Export::open(path, stop).map_err(unreadable)?;
+    let sha256 = export.sha256().map_err(unreadable)?;
     let store = Store::open_readonly(&paths::db()).map_err(internal)?;
     let mut seen = HashSet::new();
     let (mut from, mut to, mut source) = (u64::MAX, 0, "");
@@ -146,7 +148,7 @@ fn write(
     stop: &AtomicBool,
     mut tell: impl FnMut(&Status),
 ) -> Result<(), String> {
-    status.total = export.count(stop)?;
+    status.total = export.count()?;
     tell(status);
     let store = Store::open_writer(&paths::db()).map_err(|e| e.to_string())?;
     let bot = status.bot.clone();
@@ -227,6 +229,20 @@ fn write(
 }
 
 impl Core {
+    /// Looks at the file on a thread of its own. One look at a time: the one before ends.
+    pub(super) fn preview_conversations(&mut self, client: u64, id: &Value, path: PathBuf) {
+        let stop = Arc::new(AtomicBool::new(false));
+        let before = std::mem::replace(&mut self.imports.stop_look, stop.clone());
+        before.store(true, Ordering::Relaxed);
+        let now = now_ms();
+        self.reply_later(client, id, "preview_conversations", move || {
+            preview(&path, now, stop.clone()).map_err(|e| match stop.load(Ordering::Relaxed) {
+                true => ("stopped", "the file was not read to its end".into()),
+                false => e,
+            })
+        });
+    }
+
     /// Starts an import: answered once the file turned out to be the one whose hash the person
     /// was shown; `import_progress` frames say the rest.
     pub(super) fn import_conversations(
@@ -251,15 +267,13 @@ impl Core {
             Into::New(_) => Vec::new(),
         };
         let stop = Arc::new(AtomicBool::new(false));
-        self.imports = Importing {
-            stop: Some(stop.clone()),
-            status: None,
-        };
+        self.imports.stop = Some(stop.clone());
+        self.imports.status = None;
         let (tx, id) = (self.tx.clone(), id.clone());
         thread::spawn(move || {
             let (go, bot) = mpsc::channel();
-            let opened = Export::open(&path)
-                .and_then(|mut export| Ok((export.sha256(&stop)?, export)))
+            let opened = Export::open(&path, stop.clone())
+                .and_then(|mut export| Ok((export.sha256()?, export)))
                 .map_err(unreadable)
                 .and_then(|(sha256, export)| match sha256 == shown {
                     true => Ok(export),
@@ -297,8 +311,9 @@ impl Core {
         Ok(())
     }
 
-    /// Ends the import that runs, if one does; what came in stays.
+    /// Ends the import that runs, if one does, and the look at a file; what came in stays.
     pub(super) fn stop_import(&self) {
+        self.imports.stop_look.store(true, Ordering::Relaxed);
         if let Some(stop) = &self.imports.stop {
             stop.store(true, Ordering::Relaxed);
         }

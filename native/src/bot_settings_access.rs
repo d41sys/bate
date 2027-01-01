@@ -8,6 +8,7 @@ use crate::controls::{self, mono};
 use crate::forms::{self, Kind};
 use crate::state::ExtraFolder;
 use crate::tokens::*;
+use proto::sources::Searcher;
 use serde_json::json;
 use weft::{Align, El, OpenOptions, col, row, text};
 
@@ -301,18 +302,18 @@ pub fn files_and_network(cx: Ctx<'_>) -> V {
         rows.push(forms::actions(buttons).pad_xy(0.0, SPACE_2));
     }
 
-    let on_plan = cx
-        .app
-        .state
-        .pages
-        .get(&cx.key("chatgpt"))
-        .and_then(|c| c["signedIn"].as_bool());
-    let search_hint = if limited {
-        "Off while commands reach only some hosts."
-    } else if on_plan == Some(false) || bot.provider_id.is_some() {
-        "Bate asks exa.ai and, when that fails, duckduckgo.com. They see what the bot looks for."
-    } else {
-        "The search runs at ChatGPT."
+    let searcher = bot.searcher;
+    // An installed agent has tools of its own.
+    if searcher == Searcher::Nobody {
+        return forms::group(k, "files", "Files and network", rows);
+    }
+    let on_plan = searcher == Searcher::Provider;
+    let search_hint = match on_plan {
+        _ if limited => "Off while commands reach only some hosts.",
+        true => "The search runs at ChatGPT.",
+        false => {
+            "Bate asks exa.ai. It sees what the bot looks for, may keep it, and may train on it. Free, up to a limit it does not publish."
+        }
     };
     let (id, on) = (bot.id.clone(), bot.web_search && !limited);
     rows.push(switch_row(
@@ -334,14 +335,13 @@ pub fn files_and_network(cx: Ctx<'_>) -> V {
     ));
     // The provider makes them as it searches; the model server makes them for the engine, which
     // no network limit stops.
-    let own_server = bot.provider_id.is_some();
     let (off, pictures_hint) = match on_plan {
-        on_plan if own_server || on_plan == Some(false) => (
+        false => (
             false,
             "Made by the model server, with the picture model named in Settings, Models.",
         ),
-        _ if limited => (true, "Off while commands reach only some hosts."),
-        _ => (
+        true if limited => (true, "Off while commands reach only some hosts."),
+        true => (
             false,
             "Made at ChatGPT. They count in your plan, not in this bot's limits.",
         ),

@@ -11,6 +11,25 @@ const MAX_TITLE: usize = 200;
 /// The most bytes of an address: a longer one is not a source.
 const MAX_URL: usize = 2048;
 
+/// Who searches the web for a bot: in a turn, as the service found when it sent the prompt, or
+/// were its switch on (`searcher` of `Bot`). Never two of them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Searcher {
+    #[default]
+    Nobody,
+    /// The provider, by its own tool.
+    Provider,
+    /// Bate, by the engine's tool `web_search`.
+    Bate,
+}
+
+impl Searcher {
+    pub fn is_nobody(&self) -> bool {
+        *self == Searcher::Nobody
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Source {
     /// Empty when the page gave none.

@@ -21,9 +21,13 @@ export type Bot = {
   instructions: string;
   /** Tool rounds a turn may take before it stops and asks to continue. */
   stepLimit: number;
+  /** Neither it nor its server names a model: the first one picked is the bot's. */
+  needsModel?: boolean;
   /** The model server of its own that it runs on. */
   providerId?: string;
-  /** Whether the bot may search the web: at its provider on the ChatGPT plan, else through Bate. */
+  /** Who searches the web for the bot while `webSearch` is on: ChatGPT, or Bate; nobody for an installed agent. */
+  searcher: "nobody" | "provider" | "bate";
+  /** The switch for the search of `searcher`. */
   webSearch: boolean;
   /** Whether the bot may make pictures: at ChatGPT, or with the model server's picture model. */
   makePictures: boolean;

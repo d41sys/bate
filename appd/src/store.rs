@@ -17,6 +17,7 @@ use proto::permissions::{Grant, GrantScope, Kind, Level};
 use proto::projects::{Project, Room};
 use proto::routines::RoutineCard;
 use proto::routines::{ENDED_RESTART, Miss, Routine, RoutineRun};
+use proto::sources::Searcher;
 use proto::vault::ProposalStatus;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -78,6 +79,28 @@ impl OwnedOwner {
             Self::Project(id) => Owner::Project(id),
         }
     }
+}
+
+/// A query of whole `delivery_outbox` rows, as `outbox_row_from` reads them: every one is made
+/// here, so that a new column is read by all of them.
+macro_rules! outbox_rows {
+    ($($rest:tt)*) => {
+        concat!(
+            "SELECT id, bot, routine_id, kind, chat, text, attempts, next_retry_ms, last_error, \
+             dead_lettered, created_at, reply_to, file, conversation, pieces_sent, unsure \
+             FROM delivery_outbox ",
+            $($rest)*
+        )
+    };
+}
+
+/// Not a note that says a file was not sent, while that file is being tried again: what comes of
+/// that says whether the note is true.
+macro_rules! not_held {
+    () => {
+        "NOT EXISTS (SELECT 1 FROM delivery_outbox f \
+         WHERE f.id = delivery_outbox.note_of AND f.dead_lettered = 0) "
+    };
 }
 
 /// Outcome of dismissing a `delivery_outbox` entry.
@@ -408,6 +431,8 @@ pub struct NewDelivery<'a> {
     pub file: Option<&'a SentFile>,
     /// Where it was said: it goes with the conversation.
     pub conversation: Option<&'a str>,
+    /// The delivery of the file that this says was not sent: it goes when that one is sent.
+    pub note_of: Option<i64>,
 }
 
 fn later_row(r: &rusqlite::Row) -> Result<Later> {
@@ -742,7 +767,7 @@ CREATE TABLE IF NOT EXISTS notification_prefs(id INTEGER PRIMARY KEY CHECK (id =
 CREATE TABLE IF NOT EXISTS step_limits(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, steps INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS checks(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, kind TEXT NOT NULL, with_what TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS paused(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, by_all INTEGER NOT NULL DEFAULT 0);
-CREATE TABLE IF NOT EXISTS web_search(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, enabled INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS web_search(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, enabled INTEGER NOT NULL, own INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS make_pictures(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, enabled INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS providers(id INTEGER PRIMARY KEY CHECK (id = 1), url TEXT NOT NULL, key TEXT, model TEXT);
 CREATE TABLE IF NOT EXISTS models_provider(id INTEGER PRIMARY KEY CHECK (id = 1), provider TEXT NOT NULL, unseen TEXT NOT NULL DEFAULT '[]');
@@ -784,7 +809,7 @@ CREATE INDEX IF NOT EXISTS memory_vectors_bot ON memory_vectors(bot);
 CREATE INDEX IF NOT EXISTS memory_vectors_project ON memory_vectors(project);
 CREATE TABLE IF NOT EXISTS step_frames(id TEXT PRIMARY KEY, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, conversation TEXT, routine_id TEXT, step_index INTEGER NOT NULL, label TEXT NOT NULL, mime TEXT NOT NULL, bytes INTEGER NOT NULL, sha256 TEXT NOT NULL, filename TEXT NOT NULL, at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS step_frames_bot_at ON step_frames(bot, at DESC, id DESC);
-CREATE TABLE IF NOT EXISTS delivery_outbox(id INTEGER PRIMARY KEY AUTOINCREMENT, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, routine_id TEXT NOT NULL, kind TEXT NOT NULL, chat TEXT NOT NULL, text TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, next_retry_ms INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '', dead_lettered INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, reply_to TEXT, file TEXT, conversation TEXT);
+CREATE TABLE IF NOT EXISTS delivery_outbox(id INTEGER PRIMARY KEY AUTOINCREMENT, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, routine_id TEXT NOT NULL, kind TEXT NOT NULL, chat TEXT NOT NULL, text TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, next_retry_ms INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '', dead_lettered INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, reply_to TEXT, file TEXT, conversation TEXT, pieces_sent INTEGER NOT NULL DEFAULT 0, note_of INTEGER, unsure INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS delivery_outbox_due ON delivery_outbox(dead_lettered, next_retry_ms, id);
 CREATE INDEX IF NOT EXISTS delivery_outbox_bot ON delivery_outbox(bot, dead_lettered, id);
 CREATE TABLE IF NOT EXISTS memory_provenance(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, name TEXT NOT NULL, sha256 TEXT NOT NULL, origin TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY(bot, name));
@@ -1137,6 +1162,8 @@ pub struct Gone {
     pub sessions: Vec<String>,
     /// The files of its step pictures, in the bot's `filmstrip` folder.
     pub frames: Vec<String>,
+    /// Something of it that did not reach a chat was listed on Today.
+    pub undelivered: bool,
 }
 
 /// Deletes `conversation` of `bot` with every row that holds its words: see
@@ -1161,14 +1188,17 @@ fn forget(tx: &Connection, bot: &str, conversation: &str, notes: &[String]) -> R
         [conversation],
     )?;
     // What waits to go to a chat, or could not.
-    tx.execute(
-        "DELETE FROM delivery_outbox WHERE conversation = ?1",
-        [conversation],
+    let undelivered = delete_listed(
+        tx,
+        "DELETE FROM delivery_outbox WHERE conversation = ?1 \
+         RETURNING dead_lettered, attempts",
+        params![conversation],
     )?;
     // The row stays: a request's messages and their cost are counted by it.
     tx.execute(
         "UPDATE mail SET text = '', answer = NULL, error = NULL, why = NULL, check_cmd = NULL, \
-         check_note = '', check_out = '', untold = 0 \
+         check_note = '', check_out = '', \
+         untold = CASE WHEN from_conversation = ?1 THEN 0 ELSE untold END \
          WHERE from_conversation = ?1 OR to_conversation = ?1",
         [conversation],
     )?;
@@ -1202,21 +1232,32 @@ fn forget(tx: &Connection, bot: &str, conversation: &str, notes: &[String]) -> R
         cards.extend(of.into_iter().map(|card| (table, kind, card)));
     }
     tx.execute("DELETE FROM conversations WHERE id = ?1", [conversation])?;
+    // One reading of the bot's transcripts for all its cards: each takes long in a large database.
+    let shown: HashSet<(String, String)> = match cards.is_empty() {
+        true => HashSet::new(),
+        false => (tx.prepare(
+            "SELECT json_extract(entry, '$.type'), json_extract(entry, '$.id') FROM transcript \
+             WHERE conversation IN (SELECT id FROM conversations WHERE bot = ?1) \
+             AND json_extract(entry, '$.type') IN ('routine_card', 'brief_card') \
+             AND json_extract(entry, '$.id') IS NOT NULL",
+        )?)
+        .query_map([bot], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_>>()?,
+    };
     for (table, kind, card) in cards {
-        tx.execute(
-            &format!(
-                "DELETE FROM {table} WHERE id = ?1 AND bot = ?2 AND NOT EXISTS \
-                 (SELECT 1 FROM transcript WHERE json_extract(entry, '$.type') = ?3 \
-                 AND json_extract(entry, '$.id') = ?1)"
-            ),
-            params![card, bot, kind],
-        )?;
+        if !shown.contains(&(kind.to_owned(), card.clone())) {
+            tx.execute(
+                &format!("DELETE FROM {table} WHERE id = ?1 AND bot = ?2"),
+                params![card, bot],
+            )?;
+        }
     }
     let gone = Gone {
         bot: bot.to_owned(),
         conversation: conversation.to_owned(),
         sessions,
         frames,
+        undelivered,
     };
     // Until `deleted`, so that what a stop of the service cuts off is done at the next start.
     tx.execute(
@@ -1375,6 +1416,63 @@ fn interrupted_briefs(conn: &Connection) -> Result<()> {
             }
         }
         write_brief(conn, &card)?;
+    }
+    Ok(())
+}
+
+/// What a turn that the service cut off ends with: a window that does not know `interrupted`
+/// shows it as an error with these words.
+const CUT_OFF: &str = "Bate stopped before the bot was done.";
+
+/// What `bot`'s engine, or every one, had not answered when it stopped is uncertain. A Continue is
+/// forgotten: its nonce is always the same, and the person could not press it again. Not while it
+/// is in the queue, which would send it again by itself: `dequeue` forgets that one.
+fn stopped_while_sending(conn: &Connection, bot: Option<&str>) -> Result<()> {
+    conn.execute(
+        "DELETE FROM ledger WHERE (?1 IS NULL OR bot = ?1) AND state = 'sending' \
+         AND nonce GLOB 'continue-*' AND NOT EXISTS (SELECT 1 FROM queue q \
+         JOIN conversations c ON c.id = q.conversation \
+         WHERE c.bot = ledger.bot AND q.nonce = ledger.nonce)",
+        [bot],
+    )?;
+    conn.execute(
+        "UPDATE ledger SET state = 'uncertain' WHERE (?1 IS NULL OR bot = ?1) AND state = 'sending'",
+        [bot],
+    )?;
+    Ok(())
+}
+
+/// The turn a conversation was in when the service stopped has no one left to end it: it is
+/// closed here, at the time of the last thing it did. Only the newest turn: what follows an
+/// older one in the chat says that it is over. A prompt that came in with an import started no turn.
+fn interrupted_turns(store: &Store) -> Result<()> {
+    let newest = |kinds: &str| {
+        format!(
+            "(SELECT seq FROM transcript WHERE conversation = c.id \
+             AND json_extract(entry, '$.type') IN ({kinds}) ORDER BY seq DESC LIMIT 1)"
+        )
+    };
+    let open: Vec<(String, u64, Option<String>)> = (store.0)
+        .prepare(&format!(
+            "SELECT c.id, \
+             (SELECT at FROM transcript WHERE conversation = c.id ORDER BY seq DESC LIMIT 1), \
+             (SELECT json_extract(entry, '$.mode') FROM transcript WHERE seq = {}) \
+             FROM conversations c JOIN transcript t ON t.seq = {} \
+             WHERE json_extract(t.entry, '$.type') != 'turn_end' \
+             AND NOT (json_extract(t.entry, '$.type') = 'prompt' \
+             AND ifnull(json_extract(t.entry, '$.nonce'), '') GLOB '{}*')",
+            newest("'prompt'"),
+            newest("'prompt', 'turn_start', 'turn_end'"),
+            imported::NONCE,
+        ))?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<Result<_>>()?;
+    for (conversation, at, mode) in open {
+        let end = serde_json::json!({
+            "type": "turn_end", "reason": "error", "error": CUT_OFF,
+            "interrupted": {"mode": mode.as_deref().unwrap_or("act")},
+        });
+        store.append(&conversation, at, &end)?;
     }
     Ok(())
 }
@@ -1683,6 +1781,19 @@ fn migrate(conn: &Connection) -> Result<()> {
             )?;
         }
     }
+    for column in [
+        "pieces_sent INTEGER NOT NULL DEFAULT 0",
+        "note_of INTEGER",
+        "unsure INTEGER NOT NULL DEFAULT 0",
+    ] {
+        let name = column.split(' ').next().unwrap_or_default();
+        if !has_column(&tx, "delivery_outbox", name)? {
+            tx.execute(
+                &format!("ALTER TABLE delivery_outbox ADD COLUMN {column}"),
+                [],
+            )?;
+        }
+    }
     // Copies of one call that changed several files point at its first (`change`), and the
     // first says how many there are (`copies`; 1 for each copy kept before).
     if !has_column(&tx, "file_copies", "change")? {
@@ -1774,6 +1885,13 @@ fn migrate(conn: &Connection) -> Result<()> {
     // And one before a model server had a model chosen with it.
     if !has_column(&tx, "providers", "model")? {
         tx.execute("ALTER TABLE providers ADD COLUMN model TEXT", [])?;
+    }
+    // And one before Bate searched by itself: an earlier "on" was for the provider's search.
+    if !has_column(&tx, "web_search", "own")? {
+        tx.execute(
+            "ALTER TABLE web_search ADD COLUMN own INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
     }
     // And one before a model server could make pictures.
     for table in ["providers", "provider_profiles"] {
@@ -2992,7 +3110,8 @@ fn move_secrets(db: &Connection) -> Result<()> {
 
 impl Store {
     /// Opens (or creates) the database. Engines do not outlive the service, so
-    /// a prompt still `sending` becomes uncertain and open questions are dropped.
+    /// a prompt still `sending` becomes uncertain, open questions are dropped and a turn that
+    /// was under way is closed as interrupted.
     pub fn open(path: &Path) -> Result<Store> {
         let mut conn = Connection::open(path)?;
         // `open_writer` writes too. Its steps are short, so its end is looked for often: SQLite's
@@ -3019,15 +3138,13 @@ impl Store {
         conn.pragma_update(None, "foreign_keys", true)?;
         // Groups are gone (ADR 0002): a project is how bots work together.
         conn.execute("DROP TABLE IF EXISTS groups", [])?;
-        conn.execute(
-            "UPDATE ledger SET state = 'uncertain' WHERE state = 'sending'",
-            [],
-        )?;
+        stopped_while_sending(&conn, None)?;
         conn.execute("DELETE FROM questions", [])?;
         let store = Store(conn);
         let tx = store.0.unchecked_transaction()?;
         interrupted_briefs(&tx)?;
         renamed_brief_arguments(&tx)?;
+        interrupted_turns(&store)?;
         let at = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |since| since.as_millis() as u64);
@@ -3917,27 +4034,36 @@ impl Store {
             .map(drop)
     }
 
-    /// Whether the provider's web search tool is offered to `bot`; on unless turned off.
-    pub fn web_search(&self, bot: &str) -> Result<bool> {
-        let row = self
+    /// The switch of `bot` for the web search of `searcher`: the provider's is on unless turned
+    /// off, Bate's own is off until the person turned it on.
+    pub fn web_search(&self, bot: &str, searcher: Searcher) -> Result<bool> {
+        let row: Option<(bool, bool)> = self
             .0
             .query_row(
-                "SELECT enabled FROM web_search WHERE bot = ?1",
+                "SELECT enabled, own FROM web_search WHERE bot = ?1",
                 [bot],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
-        Ok(row.unwrap_or(true))
+        let (provider, own) = row.unwrap_or((true, false));
+        Ok(match searcher {
+            Searcher::Bate => own,
+            Searcher::Provider | Searcher::Nobody => provider,
+        })
     }
 
-    pub fn set_web_search(&self, bot: &str, enabled: bool) -> Result<()> {
-        self.0
-            .execute(
+    pub fn set_web_search(&self, bot: &str, searcher: Searcher, on: bool) -> Result<()> {
+        let sql = match searcher {
+            Searcher::Bate => {
+                "INSERT INTO web_search(bot, enabled, own) VALUES (?1, 1, ?2) \
+                 ON CONFLICT(bot) DO UPDATE SET own = ?2"
+            }
+            Searcher::Provider | Searcher::Nobody => {
                 "INSERT INTO web_search(bot, enabled) VALUES (?1, ?2) \
-                 ON CONFLICT(bot) DO UPDATE SET enabled = ?2",
-                params![bot, enabled],
-            )
-            .map(drop)
+                 ON CONFLICT(bot) DO UPDATE SET enabled = ?2"
+            }
+        };
+        self.0.execute(sql, params![bot, on]).map(drop)
     }
 
     /// Whether `bot` may make pictures, where something can; on unless turned off.
@@ -4920,10 +5046,14 @@ impl Store {
     }
 
     /// The bot's current conversation: the one a prompt that names none goes to. Prefers
-    /// non-ephemeral conversations over off-the-record ones, and non-archived over archived.
+    /// non-ephemeral conversations over off-the-record ones, and non-archived over archived; an
+    /// imported one that nobody has written in comes last of those.
     pub fn current_conversation(&self, bot: &str) -> Result<String> {
         self.0.query_row(
-            "SELECT id FROM conversations WHERE bot = ?1 ORDER BY ephemeral, archived, touched_at DESC, rowid DESC LIMIT 1",
+            &format!(
+                "SELECT id FROM conversations WHERE bot = ?1 {}",
+                imported::CURRENT_FIRST
+            ),
             [bot],
             |r| r.get(0),
         )
@@ -4933,9 +5063,11 @@ impl Store {
     pub fn current_conversation_apart(&self, bot: &str) -> Result<Option<String>> {
         self.0
             .query_row(
-                "SELECT id FROM conversations WHERE bot = ?1 AND id NOT IN \
-                 (SELECT conversation FROM study_handoffs) \
-                 ORDER BY ephemeral, archived, touched_at DESC, rowid DESC LIMIT 1",
+                &format!(
+                    "SELECT id FROM conversations WHERE bot = ?1 AND id NOT IN \
+                     (SELECT conversation FROM study_handoffs) {}",
+                    imported::CURRENT_FIRST
+                ),
                 [bot],
                 |r| r.get(0),
             )
@@ -5199,6 +5331,7 @@ impl Store {
                 conversation: r.get(1)?,
                 sessions: serde_json::from_str(&r.get::<_, String>(2)?).unwrap_or_default(),
                 frames: serde_json::from_str(&r.get::<_, String>(3)?).unwrap_or_default(),
+                undelivered: false,
             })
         })?
         .collect()
@@ -5935,6 +6068,14 @@ impl Store {
         if let Some(cut) = cut {
             // A proposal that was only in what goes is nobody's to settle any more.
             let cards = cards_in(&self.0, "routine_cards", "routine_card", conversation)?;
+            // The turn's end that a Continue followed is the newest again: it can be pressed again.
+            self.0.execute(
+                "DELETE FROM ledger WHERE bot = (SELECT bot FROM conversations WHERE id = ?1) \
+                 AND nonce GLOB 'continue-*' AND nonce IN \
+                 (SELECT json_extract(entry, '$.nonce') FROM transcript \
+                 WHERE conversation = ?1 AND seq >= ?2 AND json_extract(entry, '$.type') = 'prompt')",
+                params![conversation, cut],
+            )?;
             self.0.execute(
                 "DELETE FROM transcript WHERE conversation = ?1 AND seq >= ?2",
                 params![conversation, cut],
@@ -6026,12 +6167,7 @@ impl Store {
 
     /// The bot's engine stopped: what it may or may not have received is uncertain.
     pub fn ledger_engine_stopped(&self, bot: &str) -> Result<()> {
-        self.0
-            .execute(
-                "UPDATE ledger SET state = 'uncertain' WHERE bot = ?1 AND state = 'sending'",
-                [bot],
-            )
-            .map(drop)
+        stopped_while_sending(&self.0, Some(bot))
     }
 
     /// Prompts waiting for the bot, in the conversations of the bot, in the order they go.
@@ -6087,16 +6223,23 @@ impl Store {
     }
 
     /// Removes a waiting prompt of the bot; the conversation it waited in, or `None` if it was
-    /// not waiting.
+    /// not waiting. A Continue that may have been sent can be pressed again then.
     pub fn dequeue(&self, bot: &str, nonce: &str) -> Result<Option<String>> {
-        self.0
+        let conversation = self
+            .0
             .query_row(
                 "DELETE FROM queue WHERE nonce = ?2 AND conversation IN (SELECT id FROM conversations WHERE bot = ?1) \
                  RETURNING conversation",
                 [bot, nonce],
                 |r| r.get(0),
             )
-            .optional()
+            .optional()?;
+        self.0.execute(
+            "DELETE FROM ledger WHERE bot = ?1 AND nonce = ?2 AND state = 'uncertain' \
+             AND nonce GLOB 'continue-*'",
+            [bot, nonce],
+        )?;
+        Ok(conversation)
     }
 
     /// Reads the saved draft text and last-updated timestamp for `conversation`, if any.
@@ -9029,38 +9172,36 @@ impl Store {
             text,
             file: None,
             conversation: None,
+            note_of: None,
         };
-        self.deliver(&delivery, now_ms)
+        self.deliver(&delivery, now_ms).map(|(id, _)| id)
     }
 
-    /// Puts one delivery in the outbox.
-    pub fn deliver(&self, delivery: &NewDelivery, now_ms: u64) -> Result<i64> {
+    /// Puts one delivery in the outbox: its id, and whether one that Today lists made room for it.
+    pub fn deliver(&self, delivery: &NewDelivery, now_ms: u64) -> Result<(i64, bool)> {
         let tx = self.0.unchecked_transaction()?;
-        let id = put_delivery(&tx, delivery, now_ms)?;
+        let put = put_delivery(&tx, delivery, now_ms)?;
         tx.commit()?;
-        Ok(id)
+        Ok(put)
     }
 
     /// The later turn `id`, set in a chat, is over: it goes, and its answer goes out.
-    pub fn answer_later(&self, id: i64, delivery: &NewDelivery, now_ms: u64) -> Result<()> {
+    /// Says whether one that Today lists made room for it.
+    pub fn answer_later(&self, id: i64, delivery: &NewDelivery, now_ms: u64) -> Result<bool> {
         let tx = self.0.unchecked_transaction()?;
         tx.execute(
             "DELETE FROM later WHERE bot = ?1 AND id = ?2",
             params![delivery.bot, id],
         )?;
-        put_delivery(&tx, delivery, now_ms)?;
-        tx.commit()
+        let (_, made_room) = put_delivery(&tx, delivery, now_ms)?;
+        tx.commit()?;
+        Ok(made_room)
     }
 
     /// Reads one `delivery_outbox` row by id.
     pub fn outbox_row(&self, id: i64) -> Result<Option<OutboxRow>> {
         self.0
-            .query_row(
-                "SELECT id, bot, routine_id, kind, chat, text, attempts, next_retry_ms, last_error, dead_lettered, created_at, reply_to, file, conversation \
-                 FROM delivery_outbox WHERE id = ?1",
-                [id],
-                outbox_row_from,
-            )
+            .query_row(outbox_rows!("WHERE id = ?1"), [id], outbox_row_from)
             .optional()
     }
 
@@ -9069,13 +9210,12 @@ impl Store {
         if limit == 0 {
             return Ok(Vec::new());
         }
-        let mut stmt = self.0.prepare_cached(
-            "SELECT id, bot, routine_id, kind, chat, text, attempts, next_retry_ms, last_error, dead_lettered, created_at, reply_to, file, conversation \
-             FROM delivery_outbox \
-             WHERE dead_lettered = 0 AND next_retry_ms <= ?1 \
-             ORDER BY next_retry_ms ASC, id ASC \
-             LIMIT ?2",
-        )?;
+        let mut stmt = self.0.prepare_cached(outbox_rows!(
+            "WHERE dead_lettered = 0 AND next_retry_ms <= ?1 AND ",
+            not_held!(),
+            "ORDER BY next_retry_ms ASC, id ASC \
+             LIMIT ?2"
+        ))?;
         let rows = stmt.query_map(params![now_ms, limit as i64], outbox_row_from)?;
         rows.collect()
     }
@@ -9084,12 +9224,11 @@ impl Store {
     /// `exclude_ids`.
     pub fn next_outbox_due(&self, exclude_ids: &HashSet<i64>) -> Result<Option<u64>> {
         let fetch = (exclude_ids.len() + 1) as i64;
-        let mut stmt = self.0.prepare_cached(
-            "SELECT id, next_retry_ms FROM delivery_outbox \
-             WHERE dead_lettered = 0 \
-             ORDER BY next_retry_ms ASC, id ASC \
-             LIMIT ?1",
-        )?;
+        let mut stmt = self.0.prepare_cached(concat!(
+            "SELECT id, next_retry_ms FROM delivery_outbox WHERE dead_lettered = 0 AND ",
+            not_held!(),
+            "ORDER BY next_retry_ms ASC, id ASC LIMIT ?1",
+        ))?;
         let mut rows = stmt.query([fetch])?;
         while let Some(row) = rows.next()? {
             let id: i64 = row.get(0)?;
@@ -9100,10 +9239,21 @@ impl Store {
         Ok(None)
     }
 
-    /// Deletes a delivered outbox row.
+    /// Deletes a delivered outbox row, and the note that said it was not sent.
     pub fn delete_outbox(&self, id: i64) -> Result<()> {
-        self.0
-            .execute("DELETE FROM delivery_outbox WHERE id = ?1", [id])?;
+        self.0.execute(
+            "DELETE FROM delivery_outbox WHERE id = ?1 OR note_of = ?1",
+            [id],
+        )?;
+        Ok(())
+    }
+
+    /// The first `pieces` of the text of outbox row `id` are in the chat.
+    pub fn outbox_pieces_sent(&self, id: i64, pieces: usize) -> Result<()> {
+        self.0.execute(
+            "UPDATE delivery_outbox SET pieces_sent = ?2, unsure = 0 WHERE id = ?1",
+            params![id, pieces as i64],
+        )?;
         Ok(())
     }
 
@@ -9134,6 +9284,7 @@ impl Store {
             return Ok(false);
         };
         let next_attempts = prev_attempts.saturating_add(1);
+        let lost = crate::channels::answer_lost(error);
         let wait = if next_attempts >= OUTBOX_MAX_ATTEMPTS {
             None
         } else {
@@ -9143,17 +9294,19 @@ impl Store {
             let next_retry = now_ms.saturating_add(delay);
             tx.execute(
                 "UPDATE delivery_outbox \
-                 SET attempts = ?2, next_retry_ms = ?3, last_error = ?4, dead_lettered = 0 \
+                 SET attempts = ?2, next_retry_ms = ?3, last_error = ?4, dead_lettered = 0, \
+                     unsure = unsure OR ?5 \
                  WHERE id = ?1",
-                params![id, next_attempts, next_retry, error],
+                params![id, next_attempts, next_retry, error, lost],
             )?;
             false
         } else {
             tx.execute(
                 "UPDATE delivery_outbox \
-                 SET attempts = ?2, next_retry_ms = 0, last_error = ?3, dead_lettered = 1 \
+                 SET attempts = ?2, next_retry_ms = 0, last_error = ?3, dead_lettered = 1, \
+                     unsure = unsure OR ?4 \
                  WHERE id = ?1",
-                params![id, next_attempts, error],
+                params![id, next_attempts, error, lost],
             )?;
             true
         };
@@ -9177,48 +9330,54 @@ impl Store {
     pub fn list_outbox(&self, bot: Option<&str>, dead_only: bool) -> Result<Vec<OutboxRow>> {
         match (bot, dead_only) {
             (Some(bot), true) => {
-                let mut stmt = self.0.prepare_cached(
-                    "SELECT id, bot, routine_id, kind, chat, text, attempts, next_retry_ms, last_error, dead_lettered, created_at, reply_to, file, conversation \
-                     FROM delivery_outbox WHERE bot = ?1 AND dead_lettered = 1 ORDER BY id ASC",
-                )?;
+                let mut stmt = self.0.prepare_cached(outbox_rows!(
+                    "WHERE bot = ?1 AND dead_lettered = 1 ORDER BY id ASC"
+                ))?;
                 let rows = stmt.query_map([bot], outbox_row_from)?;
                 rows.collect()
             }
             (Some(bot), false) => {
-                let mut stmt = self.0.prepare_cached(
-                    "SELECT id, bot, routine_id, kind, chat, text, attempts, next_retry_ms, last_error, dead_lettered, created_at, reply_to, file, conversation \
-                     FROM delivery_outbox WHERE bot = ?1 ORDER BY id ASC",
-                )?;
+                let mut stmt = self
+                    .0
+                    .prepare_cached(outbox_rows!("WHERE bot = ?1 ORDER BY id ASC"))?;
                 let rows = stmt.query_map([bot], outbox_row_from)?;
                 rows.collect()
             }
             (None, true) => {
-                let mut stmt = self.0.prepare_cached(
-                    "SELECT id, bot, routine_id, kind, chat, text, attempts, next_retry_ms, last_error, dead_lettered, created_at, reply_to, file, conversation \
-                     FROM delivery_outbox WHERE dead_lettered = 1 ORDER BY id ASC",
-                )?;
+                let mut stmt = self
+                    .0
+                    .prepare_cached(outbox_rows!("WHERE dead_lettered = 1 ORDER BY id ASC"))?;
                 let rows = stmt.query_map([], outbox_row_from)?;
                 rows.collect()
             }
             (None, false) => {
-                let mut stmt = self.0.prepare_cached(
-                    "SELECT id, bot, routine_id, kind, chat, text, attempts, next_retry_ms, last_error, dead_lettered, created_at, reply_to, file, conversation \
-                     FROM delivery_outbox ORDER BY id ASC",
-                )?;
+                let mut stmt = self.0.prepare_cached(outbox_rows!("ORDER BY id ASC"))?;
                 let rows = stmt.query_map([], outbox_row_from)?;
                 rows.collect()
             }
         }
     }
 
-    /// Resets an outbox row so it retries immediately (`dead_lettered = 0`, `attempts = 0`,
-    /// `next_retry_ms = 0`). Returns `Ok(true)` if the row existed.
+    /// What Today shows: the rows that were given up and those the person is having tried again,
+    /// newest first.
+    pub fn undelivered(&self) -> Result<Vec<OutboxRow>> {
+        let mut stmt = self.0.prepare_cached(outbox_rows!(
+            "WHERE dead_lettered = 1 OR attempts >= ?1 ORDER BY id DESC"
+        ))?;
+        let rows = stmt.query_map([OUTBOX_MAX_ATTEMPTS], outbox_row_from)?;
+        rows.collect()
+    }
+
+    /// Makes an outbox row due now. One that was given up gets one try (`OutboxRow::asked_again`):
+    /// it is sent, or given up again at once with the new reason, so that the person who asked
+    /// sees what came of it. Returns `Ok(true)` if the row existed.
     pub fn retry_outbox(&self, id: i64) -> Result<bool> {
         let changed = self.0.execute(
             "UPDATE delivery_outbox \
-             SET dead_lettered = 0, attempts = 0, next_retry_ms = 0 \
+             SET attempts = CASE WHEN dead_lettered = 1 THEN ?2 ELSE attempts END, \
+                 dead_lettered = 0, next_retry_ms = 0 \
              WHERE id = ?1",
-            [id],
+            params![id, OUTBOX_MAX_ATTEMPTS],
         )?;
         Ok(changed > 0)
     }
@@ -9341,14 +9500,26 @@ pub struct OutboxRow {
     pub reply_to: Option<String>,
     pub file: Option<SentFile>,
     pub conversation: Option<String>,
+    /// How many pieces of a long text are in the chat already.
+    pub pieces_sent: usize,
+    /// A try of the piece that is next, or of the file, may have arrived: its answer was lost.
+    pub unsure: bool,
+}
+
+impl OutboxRow {
+    /// It had been given up, and the person asked for one more try. No other row that is still to
+    /// be sent has failed so often.
+    pub fn asked_again(&self) -> bool {
+        !self.dead_lettered && self.attempts >= OUTBOX_MAX_ATTEMPTS
+    }
 }
 
 /// Puts a delivery in the outbox, which holds at most `MAX_OUTBOX_PER_BOT` of a bot: its oldest
-/// dead-lettered ones make room first.
-fn put_delivery(tx: &rusqlite::Transaction, d: &NewDelivery, now_ms: u64) -> Result<i64> {
+/// dead-lettered ones make room first. Its id, and whether one that Today lists went.
+fn put_delivery(tx: &rusqlite::Transaction, d: &NewDelivery, now_ms: u64) -> Result<(i64, bool)> {
     tx.execute(
-        "INSERT INTO delivery_outbox(bot, routine_id, kind, chat, text, attempts, next_retry_ms, last_error, dead_lettered, created_at, reply_to, file, conversation) \
-         VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, '', 0, ?6, ?7, ?8, ?9)",
+        "INSERT INTO delivery_outbox(bot, routine_id, kind, chat, text, attempts, next_retry_ms, last_error, dead_lettered, created_at, reply_to, file, conversation, note_of) \
+         VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, '', 0, ?6, ?7, ?8, ?9, ?10)",
         params![
             d.bot,
             d.routine_id,
@@ -9358,7 +9529,8 @@ fn put_delivery(tx: &rusqlite::Transaction, d: &NewDelivery, now_ms: u64) -> Res
             now_ms,
             d.reply_to,
             d.file.map(json),
-            d.conversation
+            d.conversation,
+            d.note_of
         ],
     )?;
     let id = tx.last_insert_rowid();
@@ -9368,19 +9540,30 @@ fn put_delivery(tx: &rusqlite::Transaction, d: &NewDelivery, now_ms: u64) -> Res
         |r| r.get(0),
     )?;
     let excess = (count as usize).saturating_sub(MAX_OUTBOX_PER_BOT);
+    let mut listed = false;
     if excess > 0 {
-        tx.execute(
+        listed = delete_listed(
+            tx,
             "DELETE FROM delivery_outbox \
              WHERE id IN ( \
                  SELECT id FROM delivery_outbox \
                  WHERE bot = ?1 AND id != ?2 \
                  ORDER BY dead_lettered DESC, id ASC \
                  LIMIT ?3 \
-             )",
+             ) RETURNING dead_lettered, attempts",
             params![d.bot, id, excess as i64],
         )?;
     }
-    Ok(id)
+    Ok((id, listed))
+}
+
+/// Runs `sql`, which deletes outbox rows and returns `dead_lettered` and `attempts` of each, and
+/// says whether Today lists one of them (`Store::undelivered`).
+fn delete_listed(tx: &Connection, sql: &str, params: impl rusqlite::Params) -> Result<bool> {
+    let gone: Vec<(bool, u32)> = (tx.prepare(sql)?)
+        .query_map(params, |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_>>()?;
+    Ok((gone.iter()).any(|(dead, attempts)| *dead || *attempts >= OUTBOX_MAX_ATTEMPTS))
 }
 
 fn outbox_row_from(r: &rusqlite::Row<'_>) -> Result<OutboxRow> {
@@ -9399,6 +9582,8 @@ fn outbox_row_from(r: &rusqlite::Row<'_>) -> Result<OutboxRow> {
         reply_to: r.get(11)?,
         file: (r.get::<_, Option<String>>(12)?).map(parse).transpose()?,
         conversation: r.get(13)?,
+        pieces_sent: r.get::<_, i64>(14)?.max(0) as usize,
+        unsure: r.get(15)?,
     })
 }
 
@@ -9863,6 +10048,9 @@ mod tests {
             ("delivery_outbox", "reply_to"),
             ("delivery_outbox", "file"),
             ("delivery_outbox", "conversation"),
+            ("delivery_outbox", "pieces_sent"),
+            ("delivery_outbox", "note_of"),
+            ("delivery_outbox", "unsure"),
         ] {
             store
                 .0
@@ -10485,7 +10673,19 @@ mod tests {
 
         // Existing conversations, transcript, and ledger rows survive with `text_hash = None`.
         assert_eq!(store.conversations("a").unwrap().len(), 1);
-        assert_eq!(store.history("c1", i64::MAX, i64::MAX).unwrap().0.len(), 1);
+        let kept = store.history("c1", i64::MAX, i64::MAX).unwrap().0;
+        // The prompt as it was, and the end of its turn, which had none.
+        assert_eq!(kept.len(), 2, "{kept:?}");
+        assert_eq!(kept[0]["at"], 10);
+        assert_eq!(
+            kept[0]["entry"],
+            serde_json::json!({"type": "prompt", "nonce": "n1", "text": "hi"})
+        );
+        assert_eq!(kept[1]["entry"]["type"], "turn_end");
+        assert_eq!(
+            kept[1]["entry"]["interrupted"],
+            serde_json::json!({"mode": "act"})
+        );
         let n1 = store.ledger("a", "n1").unwrap().unwrap();
         assert_eq!(n1.state, Ledger::Sent);
         assert_eq!(n1.text_hash, None);
@@ -10509,6 +10709,61 @@ mod tests {
         drop(store);
         let reopened = Store::open(&db_path).unwrap();
         assert_eq!(reopened.ledger("a", "n3").unwrap(), Some(n3));
+        assert_eq!(reopened.history("c1", i64::MAX, i64::MAX).unwrap().0, kept);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_continue_that_did_not_arrive_or_was_taken_back_can_be_pressed_again() {
+        let dir = std::env::temp_dir().join(format!("appd-store-go-on-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("app.db")).unwrap();
+        store.create_bot("a", "Ada", 1).unwrap();
+        let c = store.current_conversation("a").unwrap();
+        let state = |store: &Store, nonce: &str| {
+            (store.ledger("a", nonce).unwrap()).map(|entry| entry.state)
+        };
+        let set = |store: &Store, nonce: &str, state| {
+            store.set_ledger("a", nonce, state, None, 1).unwrap();
+        };
+        for nonce in ["continue-c-1", "n1"] {
+            set(&store, nonce, Ledger::Sending);
+        }
+        store.ledger_engine_stopped("a").unwrap();
+        assert_eq!(state(&store, "continue-c-1"), None);
+        assert_eq!(state(&store, "n1"), Some(Ledger::Uncertain));
+
+        set(&store, "continue-c-1", Ledger::Sending);
+        drop(store);
+        let store = Store::open(&dir.join("app.db")).unwrap();
+        assert_eq!(state(&store, "continue-c-1"), None);
+
+        // One that waits in the queue is not sent again by itself, and goes with its place there.
+        store
+            .enqueue(&c, "continue-c-1", "t", proto::TurnMode::Act, false, true)
+            .unwrap();
+        set(&store, "continue-c-1", Ledger::Sending);
+        store.ledger_engine_stopped("a").unwrap();
+        assert_eq!(state(&store, "continue-c-1"), Some(Ledger::Uncertain));
+        set(&store, "continue-c-1", Ledger::Sending);
+        drop(store);
+        let store = Store::open(&dir.join("app.db")).unwrap();
+        assert_eq!(state(&store, "continue-c-1"), Some(Ledger::Uncertain));
+        store.dequeue("a", "continue-c-1").unwrap();
+        assert_eq!(state(&store, "continue-c-1"), None);
+
+        for nonce in ["continue-c-1", "n2", "continue-c-2"] {
+            set(&store, nonce, Ledger::Sent);
+            let prompt = serde_json::json!({"type": "prompt", "nonce": nonce, "text": "t"});
+            store.append(&c, 1, &prompt).unwrap();
+        }
+        store.rewind_transcript(&c, "n2").unwrap();
+        // One that arrived stays known when it leaves the queue.
+        store.dequeue("a", "continue-c-1").unwrap();
+        assert_eq!(state(&store, "continue-c-1"), Some(Ledger::Sent));
+        assert_eq!(state(&store, "n2"), Some(Ledger::Sent));
+        assert_eq!(state(&store, "continue-c-2"), None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -11055,6 +11310,25 @@ mod tests {
     }
 
     #[test]
+    fn a_bot_is_still_told_of_cancelled_work_whose_own_conversation_was_deleted() {
+        let dir = std::env::temp_dir().join(format!("appd-store-told-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("app.db")).unwrap();
+        for bot in ["a", "b"] {
+            store.create_bot(bot, bot, 1).unwrap();
+        }
+        let asks = store.current_conversation("a").unwrap();
+        let done_in = store.new_conversation_ephemeral("b", 1, false).unwrap().id;
+        let sql = "INSERT INTO mail(from_bot, to_bot, text, state, at, untold, from_conversation, to_conversation) \
+                   VALUES ('a', 'b', 'count the pears', 'failed', 1, 1, ?1, ?2)";
+        store.0.execute(sql, [&asks, &done_in]).unwrap();
+        store.delete_conversation("b", &done_in, &[]).unwrap();
+        let told = store.untold_mail("a", &asks).unwrap();
+        assert_eq!((told.len(), &*told[0].text), (1, ""));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn deleted_words_leave_the_search_index_also_when_it_was_being_merged() {
         let dir = std::env::temp_dir().join(format!("appd-store-words-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -11299,6 +11573,7 @@ mod tests {
                 conversation: eph2.id.clone(),
                 sessions: vec!["sess-eph2".to_owned()],
                 frames: Vec::new(),
+                undelivered: false,
             }]
         );
         assert!(store.conversation(&eph2.id).unwrap().is_none());
@@ -11316,6 +11591,7 @@ mod tests {
                 conversation: forked.id.clone(),
                 sessions: vec!["sess-forked".to_owned()],
                 frames: Vec::new(),
+                undelivered: false,
             }]
         );
         assert!(store.conversation(&normal_id).unwrap().is_some());
@@ -12382,18 +12658,79 @@ mod tests {
             DismissOutbox::NotFound
         );
 
-        // Retrying a dead-lettered entry resets dead_lettered, attempts, and next_retry_ms.
+        // A dead-lettered entry is given one more try, and stays listed until that is over.
         assert!(store.retry_outbox(id1).unwrap());
         assert!(!store.retry_outbox(999_999).unwrap());
         let retried = store.outbox_row(id1).unwrap().unwrap();
         assert!(!retried.dead_lettered);
-        assert_eq!(retried.attempts, 0);
+        assert!(retried.asked_again());
+        assert_eq!(store.undelivered().unwrap(), std::slice::from_ref(&retried));
         assert_eq!(retried.next_retry_ms, 0);
 
         // Dead-letter again and dismiss cleanly.
         store.dead_letter_outbox(id1, "still down").unwrap();
         assert_eq!(store.dismiss_outbox(id1).unwrap(), DismissOutbox::Deleted);
         assert!(store.outbox_row(id1).unwrap().is_none());
+
+        // That a try may have arrived outlives a later error, until the chat app took the piece.
+        let long = store
+            .enqueue_outbox("b1", "r1", "telegram", "c1", "long", 300)
+            .unwrap();
+        let fails = |error: &str| {
+            let class = FailClass::Transient;
+            store
+                .record_outbox_failure(long, error, 300, class, Some(1), 0)
+                .unwrap();
+            store.outbox_row(long).unwrap().unwrap().unsure
+        };
+        assert!(!fails("no connection: refused"));
+        assert!(fails("no answer: timeout: global"));
+        assert!(fails("no connection: refused"));
+        store.dead_letter_outbox(long, "still down").unwrap();
+        store.retry_outbox(long).unwrap();
+        assert!(fails("refused (500 Internal Server Error)"));
+        store.outbox_pieces_sent(long, 1).unwrap();
+        assert!(!fails("no connection: refused"));
+        store.delete_outbox(long).unwrap();
+
+        // A note that a file was not sent waits while the file is tried again, and goes with it.
+        let delivery = NewDelivery {
+            bot: "b1",
+            routine_id: "",
+            kind: "telegram",
+            chat: "c1",
+            reply_to: None,
+            text: "",
+            file: None,
+            conversation: None,
+            note_of: None,
+        };
+        let (file, _) = store.deliver(&delivery, 300).unwrap();
+        store.dead_letter_outbox(file, "no connection").unwrap();
+        let (note, _) = store
+            .deliver(
+                &NewDelivery {
+                    text: "it was not sent",
+                    note_of: Some(file),
+                    ..delivery
+                },
+                300,
+            )
+            .unwrap();
+        let due = |store: &Store| -> Vec<i64> {
+            let rows = store.due_outbox(400, 10).unwrap();
+            (rows.iter())
+                .filter(|r| r.bot == "b1")
+                .map(|r| r.id)
+                .collect()
+        };
+        assert_eq!(due(&store), [note]);
+        store.retry_outbox(file).unwrap();
+        assert_eq!(due(&store), [file]);
+        let others = HashSet::from([file, id2]);
+        assert_eq!(store.next_outbox_due(&others).unwrap(), None);
+        store.delete_outbox(file).unwrap();
+        assert!(store.outbox_row(note).unwrap().is_none());
 
         // Single-transaction memory sync + read-only WAL query.
         store

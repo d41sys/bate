@@ -194,7 +194,7 @@ fn plain_error(name: &str, error: &str) -> String {
             "Change token"
         };
         format!("{name} did not accept the token. Save a new one under {under}.")
-    } else if has("no connection") {
+    } else if has("no connection") || has("no answer") {
         format!("{name} could not be reached. Bate keeps trying.")
     } else if has("4014") {
         "Turn on Message Content Intent on the bot's page in Discord's developer portal.".to_owned()

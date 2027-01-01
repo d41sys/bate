@@ -62,6 +62,7 @@ pub fn install(service: &Fixture) {
             bot["stepLimit"] = json!(30);
             bot["wholeDisk"] = json!(false);
             bot["network"] = json!(null);
+            bot["searcher"] = json!("provider");
             bot["webSearch"] = json!(false);
             bot["makePictures"] = json!(true);
             bot["check"] = json!("off");
@@ -82,10 +83,10 @@ pub fn install(service: &Fixture) {
             json!({"avatar": "sprout", "webSearch": true, "check": "bot", "checkBot": "b2",
                 "instructions": "You look after the notes about the orchard. Keep them short, and group them by tree."}),
         );
-        set("b2", json!({"avatar": "wrench"}));
+        set("b2", json!({"avatar": "wrench", "searcher": "bate"}));
         set(
             "b3",
-            json!({"agent": ["scout-agent", "--acp"], "avatar": "search",
+            json!({"agent": ["scout-agent", "--acp"], "avatar": "search", "searcher": "nobody",
                 "instructions": "Looks things up and keeps short notes."}),
         );
         set("b4", json!({"browserTaken": true, "avatar": "shield"}));

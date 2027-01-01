@@ -338,6 +338,7 @@ impl Harness {
             ephemeral: false,
             output_schema: None,
             pictures: proto::pictures::Maker::Nobody,
+            search: proto::sources::Searcher::Nobody,
         };
         assert_eq!(self.request(op), None);
         assert_eq!(

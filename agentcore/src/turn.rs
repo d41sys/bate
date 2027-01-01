@@ -17,6 +17,7 @@ use proto::permissions::{APPROVE, DENY, Kind};
 use proto::pictures::Maker;
 use proto::projects::Peer;
 use proto::risk::{BrowserContext, DesktopContext, RiskSummary};
+use proto::sources::Searcher;
 use proto::tooldefs::{self, browser_schema, desktop_schema};
 use proto::{
     AgentState, CheckResult, ContextCategory, ContextReport, ContextSegment, Event,
@@ -190,8 +191,8 @@ pub struct Turn {
     pub session_nonce: String,
     /// Tool rounds a turn may take.
     pub steps: u32,
-    /// Offer the web search: the provider's where it has one, else ours.
-    pub web_search: bool,
+    /// Who searches the web in this turn.
+    pub search: Searcher,
     /// What this turn and its sub-agents got from the web.
     pub seen: Mutex<web_search::Seen>,
     /// Who can make a picture in this turn.
@@ -645,7 +646,7 @@ const FAN_OUT_DEFAULT_STEPS: u32 = 6;
 const FAN_OUT_MAX_STEPS: u32 = 10;
 /// Maximum bytes returned by a single `fan_out` worker.
 const FAN_OUT_OUTPUT_CAP: usize = 8 * 1024;
-const FAN_OUT_SYSTEM: &str = "\n\nYou are a disposable read-only research worker. Only use read-only tools (`read`, `search`, `find_files`, `web_fetch`, and `web_search` where you have it) to gather facts for your single assigned item, then return a concise factual summary.";
+const FAN_OUT_SYSTEM: &str = "\n\nYou are a disposable read-only research worker. Only use the read-only tools you have to gather facts for your single assigned item, then return a concise factual summary.";
 /// The tools of a `fan_out` worker. They read, and each call is over without a trace of itself,
 /// so calls of them in one reply also run side by side.
 const FAN_OUT_TOOLS: [&str; 5] = ["read", "search", "find_files", "web_fetch", WEB_SEARCH];
@@ -2096,11 +2097,14 @@ impl Run<'_> {
                 }
                 escalated = true;
                 match attempt {
+                    // One with a picture stays, whatever else is in it: the next model would make
+                    // the picture again.
                     Ok(reply)
                         if !reply.aborted
-                            && !reply.truncated
-                            && reply.calls.is_empty()
-                            && (!reply.text.trim().is_empty() || !reply.pictures.is_empty()) =>
+                            && (!reply.pictures.is_empty()
+                                || !reply.truncated
+                                    && reply.calls.is_empty()
+                                    && !reply.text.trim().is_empty()) =>
                     {
                         for ev in buffered {
                             self.out.send(&ev);
@@ -2940,7 +2944,12 @@ impl Run<'_> {
     ) -> Result<Reply, String> {
         let abort = self.control.aborted_flag();
         match self.stream_until(abort, url, key, api, ask, true, &mut on) {
-            Err(why) if self.lost(ask.model, &why) => {
+            // `ask` was for the model that is gone by now: once more, for the one in its place.
+            Err(_)
+                if self.gone.load(Ordering::Relaxed)
+                    && self.model.as_deref() == Some(ask.model)
+                    && self.model() != Some(ask.model) =>
+            {
                 let (url, key, api, model, _) = self.get_token()?;
                 let ask = Ask {
                     model: &model,
@@ -3003,6 +3012,12 @@ impl Run<'_> {
                     }
                     d => on(d),
                 });
+            // Of this server and of the model that was called: not what a fallback says of its own.
+            if ep_url == url
+                && let Err(fail) = &answer
+            {
+                self.lost(ep_ask.model, &fail.why);
+            }
             let refused = answer.as_ref().is_err_and(Fail::plan_limit);
             self.plan_stopped.store(refused, Ordering::Relaxed);
             answer
@@ -3024,6 +3039,8 @@ impl Run<'_> {
                     let backup = Ask {
                         model: &policy.target.model,
                         effort: None,
+                        // Its own search would be a service nobody named to the person.
+                        web_search: false,
                         ..*ask
                     };
                     call_endpoint(
@@ -3057,6 +3074,8 @@ impl Run<'_> {
                             let backup = Ask {
                                 model: &policy.target.model,
                                 effort: None,
+                                // Its own search would be a service nobody named to the person.
+                                web_search: false,
                                 ..*ask
                             };
                             call_endpoint(
@@ -3142,7 +3161,7 @@ impl Run<'_> {
 
     fn tools(&self, mcp: &Servers) -> Value {
         let mut tools = self.tools_of_mode(mcp);
-        if self.searches()
+        if self.searches(Searcher::Bate)
             && let Value::Array(list) = &mut tools
         {
             list.push(web_search::definition());
@@ -3150,9 +3169,10 @@ impl Run<'_> {
         tools
     }
 
-    /// Whether this turn may search the web. A query can carry what a run that only reads has read.
-    fn searches(&self) -> bool {
-        self.web_search && self.mode != TurnMode::ReadOnly
+    /// Whether `searcher` searches the web in this turn. A query can carry what a run that only
+    /// reads has read.
+    fn searches(&self, searcher: Searcher) -> bool {
+        self.search == searcher && self.mode != TurnMode::ReadOnly
     }
 
     fn tools_of_mode(&self, mcp: &Servers) -> Value {
@@ -3435,7 +3455,7 @@ impl Run<'_> {
             messages,
             last,
             tools,
-            web_search: self.searches(),
+            web_search: self.searches(Searcher::Provider),
             pictures: false,
             cache_key: None,
             prompt_cache: true,
@@ -3956,9 +3976,11 @@ impl Run<'_> {
     fn may_read(&self, tool: &str, args: &Map<String, Value>) -> Result<(), String> {
         // As for the provider's own search, the person's switch is the permission.
         if tool == WEB_SEARCH {
-            let off =
-                "Not searched: this bot's web search is off, or it may reach only some hosts.";
-            return self.searches().then_some(()).ok_or(off.into());
+            let off = "Not searched: you have no web search.";
+            return self
+                .searches(Searcher::Bate)
+                .then_some(())
+                .ok_or(off.into());
         }
         if let Some(schema) = tools::schema(tool) {
             validate_args(tool, schema, args)?;

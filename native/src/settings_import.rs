@@ -75,6 +75,8 @@ struct Left {
 /// The panel was answered: the file is looked at, nothing is stored.
 pub fn chosen(app: &mut App, path: &std::path::Path) {
     let path = path.to_string_lossy().into_owned();
+    // The import before is over: that it was taken on must not let go of this file.
+    app.state.pages.saves.edit(&start_key());
     app.forms.set(PICKED, &path);
     app.run(
         &look_key(),
@@ -257,6 +259,15 @@ fn buttons(all: Vec<V>) -> V {
     forms::actions(all).pad_xy(0.0, SPACE_2)
 }
 
+fn stop_button(k: &Tokens) -> V {
+    forms::action(k, "settings-import-stop", "Stop", Kind::Fill, false, true)
+}
+
+/// Ends the import, or the look at a file.
+fn stop(app: &mut App) {
+    app.run(&run_key("import-stop"), "stop_import", json!({}), &[]);
+}
+
 /// How far the import is.
 fn running(app: &App, k: &Tokens, status: &Status) -> Vec<V> {
     let far = match status.total {
@@ -282,8 +293,6 @@ fn running(app: &App, k: &Tokens, status: &Status) -> Vec<V> {
         }))
         .children((share < 1.0).then(|| el().h(SPACE_1).w(0.0).grow(1.0 - share)));
     let what = format!("Importing to {}", name_of(app, &status.bot));
-    let stop = forms::action(k, "settings-import-stop", "Stop", Kind::Fill, false, true)
-        .on_press(|app: &mut App| app.run(&run_key("import-stop"), "stop_import", json!({}), &[]));
     vec![
         told(k, &what, &[far]),
         track,
@@ -291,7 +300,7 @@ fn running(app: &App, k: &Tokens, status: &Status) -> Vec<V> {
             k,
             "You can go on working. What came in stays when you stop.",
         ),
-        buttons(vec![stop]),
+        buttons(vec![stop_button(k).on_press(stop)]),
     ]
 }
 
@@ -338,22 +347,23 @@ pub fn group(app: &App, cx: &Cx, k: &Tokens) -> V {
             .and_then(|out| Seen::deserialize(out).ok());
         let body = match (import, seen) {
             (Some(now), _) if now.state == "running" => running(app, k, &now),
-            _ if saves.busy(&look_key()) => vec![buttons(vec![controls::busy(
-                k,
-                "settings-import-choose",
-                "Reading the file…",
-                false,
-            )])],
+            _ if saves.busy(&look_key()) => vec![buttons(vec![
+                controls::busy(k, "settings-import-choose", "Reading the file…", false),
+                stop_button(k).on_press(|app: &mut App| {
+                    forget(app);
+                    stop(app);
+                }),
+            ])],
             (_, Some(seen)) => picked(app, cx, k, seen),
             (Some(last), None) => ended(app, k, &last),
             (None, None) => vec![buttons(vec![choose_button(k, "Choose file…")])],
         };
-        rows.push(with_error(
-            app,
-            k,
-            with_error(app, k, col().children(body), &look_key()),
-            &start_key(),
-        ));
+        let mut body = col().children(body);
+        // A look that was stopped has no file any more, and nothing to say.
+        if app.forms.typed(PICKED).is_some() {
+            body = with_error(app, k, body, &look_key());
+        }
+        rows.push(with_error(app, k, body, &start_key()));
     }
     forms::group(k, Section::Import.id(), Section::Import.title(), rows)
 }

@@ -156,6 +156,9 @@ pub enum Op {
         /// Who can make a picture in this turn.
         #[serde(default, skip_serializing_if = "pictures::Maker::is_nobody")]
         pictures: pictures::Maker,
+        /// Who searches the web in this turn.
+        #[serde(default, skip_serializing_if = "sources::Searcher::is_nobody")]
+        search: sources::Searcher,
     },
     /// Add a message to the turn that is running.
     Steer { text: String },
@@ -236,8 +239,6 @@ pub enum Op {
     BlockedTools { names: Vec<String> },
     /// Tool rounds a turn may take before it ends with `limit`, 1 or more; without it, `STEP_LIMIT`.
     StepLimit { steps: u32 },
-    /// Whether the bot is offered a web search, its model provider's own or the engine's; on until told otherwise.
-    WebSearch { on: bool },
     /// Whether this bot is offered the `vault` tool (the person's notes); off until told otherwise.
     Vault { on: bool },
     /// What came of the open `vault` request.
@@ -304,6 +305,15 @@ pub enum Op {
     /// What came of the open `send_file` request: that the file is on its way, or why it is not
     /// sent.
     SendFileResult {
+        request: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// What came of the open `recognise` request: one JSON object a line, `{page, text}` for a
+    /// page that was looked at and `{text}` for why the rest was not; or why none was.
+    RecogniseResult {
         request: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         output: Option<String>,
@@ -620,6 +630,13 @@ pub enum Event {
     SendFile {
         request: String,
         args: Map<String, Value>,
+    },
+    /// A PDF that is being read, at the absolute `path`, has pages without text: the service has
+    /// them looked at as pictures, which the engine's own limits may forbid. The engine waits
+    /// until the service sends `recognise_result` for `request`. Not part of the transcript.
+    Recognise {
+        request: String,
+        path: String,
     },
     /// The connector `name` has just been loaded (started or reached) and has the tools `names`,
     /// each as the model names it (`<connector>__<tool>`), blocked ones included. `read_only` are
@@ -1141,6 +1158,7 @@ mod tests {
                 ephemeral: false,
                 output_schema: None,
                 pictures: pictures::Maker::Nobody,
+                search: sources::Searcher::Nobody,
             }
         );
         // `TurnMode::Act` is omitted on serialization so wire frames stay backward-compatible.
@@ -1164,6 +1182,7 @@ mod tests {
                 ephemeral: false,
                 output_schema: None,
                 pictures: pictures::Maker::Nobody,
+                search: sources::Searcher::Nobody,
             }
         );
         assert_eq!(serde_json::to_value(&plan_op).unwrap(), plan_json);
