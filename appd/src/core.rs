@@ -1709,6 +1709,9 @@ struct Running {
     mode: TurnMode,
     /// Set once the turn was not given a message whole: see `apple::Tools::cut_read`.
     cut_read: Arc<AtomicBool>,
+    /// What runs now in an Apple app for this engine ends when it is set; a new one then takes
+    /// its place. See `apple::Tools::stop`.
+    stop_apps: Arc<AtomicBool>,
     /// The active turn's nonce (`Event::TurnStart { nonce }`), cleared on `TurnEnd` or engine exit.
     turn_id: Option<String>,
     /// `compact` and `rewind { keepLesson: true }` requests the engine has not answered yet.
@@ -2874,6 +2877,7 @@ impl Core {
                 self.finish_mcp_bridge(&bot, &conversation, call_id, result, reply);
             }
             Msg::Shutdown => {
+                apple::end_all();
                 if let Ok(mut sup) = self.plugins.try_lock() {
                     sup.stop_all();
                 }
@@ -9285,6 +9289,7 @@ impl Core {
                 .get_mut(bot)
                 .expect("engine just ensured")
                 .aborted = true;
+            self.stop_apps(bot);
             self.revoke_turn(bot, "the turn was stopped");
         } else if matches!(op, Op::Prompt { .. }) && !self.engines[bot].busy {
             self.engines
@@ -9620,6 +9625,7 @@ impl Core {
                 picture_call: None,
                 routine_webhook: false,
                 cut_read: Arc::default(),
+                stop_apps: Arc::default(),
                 limited: None,
                 plan_stopped: None,
                 silent: None,
@@ -11297,6 +11303,7 @@ impl Core {
         match update::install(staged) {
             Ok(code) => {
                 log!("update {} installed: restarting", staged.version);
+                apple::end_all();
                 // Exit with the update-install status code (0 for bundle relaunch, 75 for launchd).
                 #[allow(clippy::disallowed_methods)]
                 std::process::exit(code);
@@ -15213,6 +15220,16 @@ impl Core {
         self.end_agent_messages(bot, reason, |reply| reply.turn().is_some());
         if let Some(bridge) = self.engines.get(bot).and_then(|r| r.mcp_bridge.as_ref()) {
             bridge.revoke();
+            // Calls of the bridge are all of this turn. Bate's own engine may have a helper that
+            // works on after it, so there only a stop ends them.
+            self.stop_apps(bot);
+        }
+    }
+
+    /// Ends what runs now in an Apple app for `bot`.
+    fn stop_apps(&mut self, bot: &str) {
+        if let Some(r) = self.engines.get_mut(bot) {
+            std::mem::take(&mut r.stop_apps).store(true, Ordering::SeqCst);
         }
     }
 
@@ -16046,10 +16063,10 @@ impl Core {
                     }
                 };
                 // A call of a running turn knows what that turn read cut off.
-                let cut_read = reply
+                let (cut_read, stop) = reply
                     .turn()
                     .and_then(|_| self.engines.get(bot))
-                    .map(|r| r.cut_read.clone())
+                    .map(|r| (r.cut_read.clone(), r.stop_apps.clone()))
                     .unwrap_or_default();
                 let (bot, conversation, tx, helper) = (
                     bot.to_owned(),
@@ -16064,6 +16081,7 @@ impl Core {
                         None => {
                             let tools = apple::Tools {
                                 cut_read,
+                                stop,
                                 ..apple::Tools::system(folder)
                             };
                             (apple::run(&tools, &apple_tool, &inner), reply)
@@ -17919,8 +17937,8 @@ impl Core {
         tool: String,
         args: serde_json::Map<String, Value>,
     ) {
-        let Some((generation, cut_read)) =
-            (self.engines.get(bot)).map(|r| (r.generation, r.cut_read.clone()))
+        let Some((generation, cut_read, stop)) = (self.engines.get(bot))
+            .map(|r| (r.generation, r.cut_read.clone(), r.stop_apps.clone()))
         else {
             return;
         };
@@ -17955,6 +17973,7 @@ impl Core {
                 None => {
                     let tools = apple::Tools {
                         cut_read,
+                        stop,
                         ..apple::Tools::system(folder)
                     };
                     apple::run(&tools, &tool, &args)
@@ -21510,6 +21529,7 @@ impl Core {
         if let Some(typing) = r.typing.take() {
             typing.store(true, Ordering::SeqCst);
         }
+        r.stop_apps.store(true, Ordering::SeqCst);
         self.cancel_mcp_bridge(bot, "the bot stopped");
         self.remote_codes.retain(|_, (b, _, _)| b.as_str() != bot);
         end_engine(bot.to_owned(), r.child, r.input);

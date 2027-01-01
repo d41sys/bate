@@ -33273,6 +33273,61 @@ fn a_bot_lists_and_searches_its_own_folder() {
     }
 }
 
+/// `osascript` waits while macOS asks whether Bate may use the app. Once the turn is stopped, or
+/// the service ends, nothing may come of an answer to that.
+#[test]
+#[cfg(target_os = "macos")]
+fn an_action_in_an_app_ends_with_the_turn_and_with_the_service() {
+    let home = home("apple-stop");
+    let fake = home.join("fake-osascript");
+    fs::write(
+        &fake,
+        "#!/bin/sh\necho $$ >> \"$(dirname \"$0\")/osascript.pids\"\nexec sleep 100\n",
+    )
+    .unwrap();
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+    let create = json!({"action": "create", "title": "Call home"});
+    let (url, _requests) = scripted_model(vec![
+        tool_call_chunk("c1", "reminders", create.clone()),
+        tool_call_chunk("c2", "reminders", create),
+    ]);
+    build_engine();
+    let mut service = Service::start_with(&home, |c| {
+        c.env_remove("APPD_ENGINE")
+            .env_remove("BATE_MODEL_API_KEY")
+            .env("BATE_MODEL_BASE_URL", &url)
+            .env("BATE_OSASCRIPT", &fake);
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok("set_model", json!({"bot": bot, "model": "m1"}));
+    let started = |w: &mut Window, nth: usize| {
+        let prompt = json!({"bot": bot, "nonce": format!("n{nth}"), "text": "Remind me."});
+        w.ok("prompt", prompt);
+        let card = w.wait_for(|f| f["entry"]["type"] == "question")["entry"].clone();
+        w.ok(
+            "answer",
+            json!({"bot": bot, "question": card["question"], "choice": "Approve"}),
+        );
+        let pids = || fs::read_to_string(home.join("osascript.pids")).unwrap_or_default();
+        eventually("the script to run", || pids().matches('\n').count() > nth);
+        pids().lines().nth(nth).unwrap().parse::<i32>().unwrap()
+    };
+    // SAFETY: signal 0 only asks whether the process is there.
+    let gone = |pid: i32| unsafe { libc::kill(pid, 0) } != 0;
+
+    let first = started(&mut w, 0);
+    w.ok("abort", json!({"bot": bot}));
+    eventually("the script to end with the turn", || gone(first));
+    w.wait_for(|f| f["entry"]["type"] == "turn_end");
+
+    let second = started(&mut w, 1);
+    // SAFETY: the service is this test's child, and not reaped.
+    unsafe { libc::kill(service.0.id() as i32, libc::SIGTERM) };
+    service.0.wait().unwrap();
+    eventually("the script to end with the service", || gone(second));
+}
+
 /// The person writes on before they answer the card: that goes first, and the task the folder was
 /// for still goes on by itself.
 #[test]
