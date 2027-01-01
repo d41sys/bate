@@ -1273,7 +1273,7 @@ fn extract_tool_rel_paths(work: &Path, tool: &str, args_json: &str, output: &str
             .and_then(Value::as_str)
     };
     match tool {
-        "read" | "edit" | "write" => {
+        "read" | "edit" | "write" | "write_document" => {
             if let Some(raw) = arg_str("path")
                 && let Some(rel) = normalize_rel_path(work, raw)
             {
@@ -3744,7 +3744,7 @@ impl Run<'_> {
         }
         if self.ephemeral
             && connector.is_none()
-            && matches!(tool, "write" | "edit")
+            && tools::changes_file(tool)
             && let Some(path) = args.get("path").and_then(Value::as_str)
             && self.is_memory_write_target(path)
         {
@@ -3757,7 +3757,7 @@ impl Run<'_> {
         // A change is authorised for the file the path leads to now, and made only to that.
         let mut bound = None;
         if connector.is_none()
-            && matches!(tool, "write" | "edit")
+            && tools::changes_file(tool)
             && let Some(raw) = args.get("path").and_then(Value::as_str)
         {
             let binding = tools::bind_target(&self.work, raw);
@@ -3792,7 +3792,7 @@ impl Run<'_> {
                 let authorised = bound.as_ref().map(|b| (b, self as &dyn Journal));
                 let res = tools::run(tool, args, &self.work, &self.dir, &self.control, authorised);
                 if res.is_ok()
-                    && matches!(tool, "write" | "edit")
+                    && tools::changes_file(tool)
                     && let Some(raw) = args.get("path").and_then(Value::as_str)
                 {
                     lock(&self.control.touched).push(self.work.join(raw));

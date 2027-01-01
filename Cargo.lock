@@ -155,6 +155,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-pdf-kit",
  "proto",
+ "pulldown-cmark",
  "quick-xml",
  "serde",
  "serde_json",

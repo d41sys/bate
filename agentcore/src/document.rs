@@ -1174,7 +1174,10 @@ fn rows(
                         .cloned()
                         .ok_or_else(broken)?,
                     "b" => if value == "1" { "TRUE" } else { "FALSE" }.to_owned(),
-                    _ if value.is_empty() && !formula.is_empty() => format!("={formula}"),
+                    _ if value.is_empty() && !formula.is_empty() => {
+                        // A file marks the functions that came after Excel 2007.
+                        format!("={}", formula.replace("_xlfn.", ""))
+                    }
                     "" | "n" => value
                         .parse()
                         .ok()

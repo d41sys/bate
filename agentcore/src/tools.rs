@@ -2,6 +2,7 @@
 
 use crate::document;
 use crate::files::{self, Binding, Change, Journal};
+use crate::office;
 use crate::safety::{WorkspaceIgnore, check_shell_hardline, check_workspace_path};
 use proto::permissions::Kind;
 use proto::safety::{check_credential_path, check_credential_search_root};
@@ -162,6 +163,26 @@ pub fn definitions() -> Value {
             &["path", "content"]
         ),
         tool(
+            "write_document",
+            "Make a Word (.docx), Excel (.xlsx) or PowerPoint (.pptx) file that the user can open and edit; the end of `path` says which. Give `text` for Word, `sheets` for Excel, `slides` for PowerPoint. It makes whole files: to change one, `read` it and make it again with `replace`.",
+            json!({"path": path,
+            "title": {"type": "string", "description": "Word: the title over the text. In all three: the file's own title"},
+            "text": {"type": "string", "description": "Markdown: headings, bold, italic, links, lists, tables, quotations, code"},
+            "sheets": {"type": "array", "items": {"type": "object", "properties": {
+                "name": {"type": "string"},
+                "rows": {"type": "array", "description": "The first row is the head. A cell is text, a number, true, false or null; text that starts with = is a formula with English names and commas (=SUM(B2:B9)), and 2026-03-05 or 2026-03-05 14:30 is a date; start text with ' to keep it as it is", "items": {"type": "array", "items": {}}},
+                "formats": {"type": "array", "description": "How each column shows its numbers, as Excel writes it: \"#,##0 ₫\", \"0.0%\", \"yyyy-mm-dd\"; \"\" for none", "items": {"type": "string"}}},
+                "required": ["rows"]}},
+            "slides": {"type": "array", "items": {"type": "object", "properties": {
+                "title": {"type": "string"},
+                "subtitle": {"type": "string", "description": "For a slide with only a title"},
+                "points": {"type": "array", "description": "Short lines; two spaces before one set it in", "items": {"type": "string"}},
+                "table": {"type": "array", "description": "Rows of cells, the first is the head", "items": {"type": "array", "items": {}}}},
+                "required": ["title"]}},
+            "replace": {"type": "boolean", "description": "true to replace the file that is at `path`; without it such a file is left alone"}}),
+            &["path"]
+        ),
+        tool(
             "edit",
             "Replace text in a file. Pass `old` + `new` for one change, or `edits` (an array of `{old, new, all?}`) for multiple atomic changes in one call. Each `old` must appear once unless `all` is true.",
             json!({"path": path,
@@ -247,7 +268,10 @@ pub fn action(tool: &str, args: &Map<String, Value>) -> Option<(Kind, String, St
         }
         // Asked about file by file: `patch_targets`.
         "apply_patch" => return None,
-        "write" => (Kind::Write, path.to_owned(), format!("Write {path}")),
+        "write_document" if args.get("replace") == Some(&Value::Bool(true)) => {
+            (Kind::Write, path.to_owned(), format!("Replace {path}"))
+        }
+        "write" | "write_document" => (Kind::Write, path.to_owned(), format!("Write {path}")),
         "edit" => (Kind::Write, path.to_owned(), format!("Edit {path}")),
         "run" => {
             let command = arg("command");
@@ -345,6 +369,28 @@ pub fn run(
             let after = content.as_bytes().to_vec();
             replace(binding, &p, before, after, control, journal)?;
             Ok(format!("wrote {} bytes to {}", content.len(), p.display()))
+        }
+        "write_document" => {
+            let p = path("path", true)?;
+            let made = office::make(&p, args)?;
+            check_memory_write_policy_op(bot_dir, dir, &p, MemoryOp::PreEdit)?;
+            let (binding, journal) =
+                authorised.ok_or("write_document runs only once it is allowed")?;
+            binding.check()?;
+            let before = files::current(&binding.path)?;
+            if before.is_some() && args.get("replace").and_then(Value::as_bool) != Some(true) {
+                return Err(format!(
+                    "{}: there is a file already; pass `replace`: true to replace all of it, or choose another name",
+                    p.display()
+                ));
+            }
+            let size = made.bytes.len();
+            replace(binding, &p, before, made.bytes, control, journal)?;
+            Ok(format!(
+                "wrote {} ({}, {size} bytes)",
+                p.display(),
+                made.holds
+            ))
         }
         "edit" => {
             let p = path("path", true)?;
@@ -479,6 +525,11 @@ pub fn expand_home(tool: &str, args: &mut Map<String, Value>, home: Option<&Path
     }
 }
 
+/// Whether `tool` changes the one file its `path` names.
+pub fn changes_file(tool: &str) -> bool {
+    matches!(tool, "write" | "write_document" | "edit")
+}
+
 /// Binds the file a `write` or `edit` of `raw` would change, for authorising it.
 pub fn bind_target(dir: &Path, raw: &str) -> Result<Binding, String> {
     files::bind(&checked_path(dir, raw, true)?)
@@ -582,9 +633,14 @@ pub fn change_shown(
 ) -> Option<String> {
     checked_path(dir, args.get("path")?.as_str()?, true).ok()?;
     check_credential_path(&binding.path).ok()?;
-    let before = files::current(&binding.path).ok()?;
+    let mut before = files::current(&binding.path).ok()?;
     let after = match tool {
         "write" => args.get("content")?.as_str()?.to_owned(),
+        "write_document" => {
+            // The words of the new file; those of a file it replaces are not read for this.
+            before = before.map(|_| Vec::new());
+            office::make(&binding.path, args).ok()?.words
+        }
         _ => edited(before.clone(), edits(args).ok()?, &binding.path).ok()?,
     };
     let dir = dir.canonicalize().ok()?;
@@ -3545,7 +3601,7 @@ mod tests {
         ledger: &Ledger,
     ) -> Result<String, String> {
         let binding = match name {
-            "write" | "edit" => Some(bind_target(dir, args["path"].as_str().unwrap())?),
+            _ if changes_file(name) => Some(bind_target(dir, args["path"].as_str().unwrap())?),
             _ => None,
         };
         let authorised = binding.as_ref().map(|b| (b, ledger as &dyn Journal));
@@ -3668,6 +3724,39 @@ mod tests {
         let ledger = Ledger::default();
         run_as_allowed(name, args, dir, dir, &Control::default(), &ledger)?;
         Ok(lock(&ledger.0).pop().expect("a copy"))
+    }
+
+    #[test]
+    fn a_document_replaces_a_file_only_when_told_to_and_is_kept_and_shown_as_words() {
+        let d = dir("document").canonicalize().unwrap();
+        let args = |text: &str| json!({"path": "out/Plan.docx", "text": text});
+        let binding = bind_target(&d, "out/Plan.docx").unwrap();
+        let shown = |args: &Value| {
+            change_shown("write_document", args.as_object().unwrap(), &d, &binding).unwrap()
+        };
+        assert!(shown(&args("# Plums")).contains("+# Plums"));
+        let made = kept("write_document", args("# Plums"), &d).unwrap();
+        assert_eq!(made.earlier, None);
+        let first = fs::read(d.join("out/Plan.docx")).unwrap();
+        assert_eq!(made.after, Some(proto::undo::digest(&first)));
+
+        let said = call("write_document", args("# Pears"), &d).unwrap_err();
+        assert!(said.contains("`replace`: true"), "{said}");
+        assert_eq!(fs::read(d.join("out/Plan.docx")).unwrap(), first);
+        let mut again = args("# Pears");
+        again["replace"] = json!(true);
+        assert!(shown(&again).contains("+# Pears"));
+        let over = kept("write_document", again, &d).unwrap();
+        assert_eq!(over.earlier.as_deref(), Some(first.as_slice()));
+
+        let bytes = fs::read(d.join("out/Plan.docx")).unwrap();
+        let kind = document::kind(Path::new("Plan.docx"), &bytes[..8]).unwrap();
+        let read = document::extract(kind, &bytes).unwrap();
+        assert!(read.contains("Pears") && !read.contains("Plums"), "{read}");
+        for path in ["/etc/Plan.docx", "../../../../etc/Plan.docx"] {
+            let out = json!({"path": path, "text": "x"});
+            assert!(call("write_document", out, &d).is_err(), "{path}");
+        }
     }
 
     #[test]
