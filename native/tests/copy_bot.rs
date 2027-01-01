@@ -20,7 +20,10 @@ fn a_copy_takes_what_is_ticked_and_opens_with_what_it_still_needs() {
     press(&mut w, "bot:b1:copy-not-skills");
     press(&mut w, "bot:b1:copy-not-notes");
     press(&mut w, "bot:b1:copy-go");
-    settle(&mut w.rt, picture_ready);
+    // The service says that the bots changed after its answer.
+    settle(&mut w.rt, |app| {
+        picture_ready(app) && app.bot().is_some_and(|bot| bot.id != "b1")
+    });
     rest(&mut w.rt);
 
     let asked = requests_of(&w.service, "copy_bot").remove(0);
@@ -35,7 +38,6 @@ fn a_copy_takes_what_is_ticked_and_opens_with_what_it_still_needs() {
     }
     let app = w.rt.state();
     assert_eq!(app.screen, Screen::BotSettings);
-    assert_ne!(app.bot().map(|bot| bot.id.as_str()), Some("b1"));
     assert_eq!(
         app.bot().map(|b| json!(b.name)),
         Some(asked["name"].clone())
