@@ -3,6 +3,7 @@
 //! The service starts it and it connects to the service's helper socket; it does what a
 //! `Call` says and quits when the service goes. The protocol is in `PROTOCOL.md`.
 
+mod area;
 mod ax;
 mod messages;
 
@@ -21,6 +22,9 @@ const NO_ACCESSIBILITY: &str = "Bate Helper is not allowed to control apps. The 
 const NO_SCREEN: &str = "Bate Helper is not allowed to record the screen. The user must allow it in System Settings > Privacy & Security > Screen Recording.";
 
 fn main() -> ExitCode {
+    if std::env::args_os().nth(1).is_some_and(|a| a == area::FLAG) {
+        area::run();
+    }
     // The service passes its socket when it starts the helper.
     let socket =
         socket_path_from_args(std::env::args_os()).unwrap_or_else(proto::paths::helper_socket);
@@ -70,6 +74,8 @@ fn main() -> ExitCode {
     let mut input = BufReader::new(stream);
     let mut buf = Vec::new();
     let mut seen = ax::Readings::start();
+    // The box for a part of the screen, while the person is asked to draw it.
+    let mut drawing: Option<area::Drawing> = None;
     loop {
         let request = match read_frame::<Request>(&mut input, MAX_FRAME, &mut buf) {
             Ok(Some(request)) => request,
@@ -77,6 +83,15 @@ fn main() -> ExitCode {
             Err(e) if e.kind() == io::ErrorKind::InvalidData => continue,
             Err(_) => return ExitCode::SUCCESS,
         };
+        if matches!(request.call, Call::Area | Call::AreaStop) {
+            if let Some(before) = drawing.take() {
+                area::stop(&before);
+            }
+            if matches!(request.call, Call::Area) {
+                drawing = ask_for_area(request.id, &out, &home);
+            }
+            continue;
+        }
         let looked = matches!(request.call, Call::Look { .. });
         let kept = matches!(request.call, Call::Selection | Call::Field { .. });
         let reply = match run(request.call, request.reading, &mut seen, &home) {
@@ -91,16 +106,57 @@ fn main() -> ExitCode {
                     looked.then(|| seen.latest())
                 },
             },
-            Err(error) => Frame::Reply {
-                id: request.id,
-                output: None,
-                png: None,
-                error: Some(error),
-                reading: None,
-            },
+            Err(error) => failed(request.id, error),
         };
         send(&out, &reply);
     }
+}
+
+fn failed(id: u64, error: String) -> Frame {
+    Frame::Reply {
+        id,
+        output: None,
+        png: None,
+        error: Some(error),
+        reading: None,
+    }
+}
+
+/// Asks the person for a part of the screen, and answers the request `id` from a thread of its own
+/// once they have drawn it or gone back: other calls are answered meanwhile. The box comes back
+/// when it is there to be stopped.
+fn ask_for_area(id: u64, out: &Arc<Mutex<UnixStream>>, home: &Path) -> Option<area::Drawing> {
+    let asked = if ax::can_capture() {
+        area::ask()
+    } else {
+        ax::ask_screen_recording();
+        Err(NO_SCREEN.into())
+    };
+    let (drawing, printed) = match asked {
+        Ok(asked) => asked,
+        Err(why) => {
+            send(out, &failed(id, why));
+            return None;
+        }
+    };
+    let (out, home, waits) = (out.clone(), home.to_owned(), drawing.clone());
+    thread::spawn(move || {
+        let png = area::drawn(&waits, printed)
+            .map(|area| ax::area(&area, &Denylist::load_local(&home)))
+            .transpose();
+        let reply = match png {
+            Ok(png) => Frame::Reply {
+                id,
+                output: Some(String::new()),
+                png: png.map(|png| base64(&png)),
+                error: None,
+                reading: None,
+            },
+            Err(why) => failed(id, why),
+        };
+        send(&out, &reply);
+    });
+    Some(drawing)
 }
 
 /// Returns the first non-flag argument after `argv[0]` (ignoring `--ask-when-used`).
@@ -140,6 +196,7 @@ fn frame((accessibility, screen_recording, full_disk_access): (bool, bool, bool)
         accessibility,
         screen_recording,
         full_disk_access,
+        area: true,
     }
 }
 
@@ -274,7 +331,9 @@ fn run(
         | Call::Selection
         | Call::Field { .. }
         | Call::PutIn { .. }
-        | Call::Screen { .. } => {
+        | Call::Screen { .. }
+        | Call::Area
+        | Call::AreaStop => {
             unreachable!("answered above")
         }
         Call::Apps => Ok((ax::apps_text(&raw_wins, &denylist), None)),

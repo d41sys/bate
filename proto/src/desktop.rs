@@ -811,6 +811,13 @@ pub enum Call {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         window: Option<u32>,
     },
+    /// A picture of the part of the screen that the person draws a box round, which takes as long
+    /// as they like; no `png` in the reply when they draw none. A second one ends the first. Not a
+    /// `desktop` action. Needs Screen Recording, and a helper whose `status` says `area`.
+    Area,
+    /// The person is no longer asked for the box: the `area` that waits for it is answered. Not a
+    /// `desktop` action.
+    AreaStop,
 }
 
 impl Call {
@@ -825,7 +832,9 @@ impl Call {
             | Call::Field { .. }
             | Call::PutIn { .. }
             | Call::Windows
-            | Call::Screen { .. } => {
+            | Call::Screen { .. }
+            | Call::Area
+            | Call::AreaStop => {
                 return Err("not a desktop action: it is not one a bot may ask for".into());
             }
             Call::Apps | Call::ActiveContext => {}
@@ -944,6 +953,8 @@ impl Call {
             Call::PutIn { .. } => "put_in",
             Call::Windows => "windows",
             Call::Screen { .. } => "screen",
+            Call::Area => "area",
+            Call::AreaStop => "area_stop",
             Call::Look { app, .. }
             | Call::Screenshot { app, .. }
             | Call::Press { app, .. }
@@ -1014,6 +1025,8 @@ impl Call {
             Call::PutIn { .. } => "put in text".to_owned(),
             Call::Windows => "list windows".to_owned(),
             Call::Screen { .. } => "take a picture of the screen".to_owned(),
+            Call::Area => "take a picture of a part of the screen".to_owned(),
+            Call::AreaStop => "take no picture".to_owned(),
         }
     }
 
@@ -1471,6 +1484,9 @@ pub enum Frame {
         accessibility: bool,
         screen_recording: bool,
         full_disk_access: bool,
+        /// The helper knows `area`. One from before drops a call it does not know without a word.
+        #[serde(default)]
+        area: bool,
     },
     /// Outcome of the request `id`: `output` (text for the bot) and, for a screenshot, `png`
     /// (base64); or `error`. A `look` also has the number of its `reading`, and a `selection` or

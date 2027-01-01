@@ -6,6 +6,7 @@
 //! `find_target`, `apps_text`, `windows_list`, `screencapture_args`, `validate_png_bytes`) and the
 //! private capture temp file guard are unit-tested directly.
 
+use crate::area::Area;
 use core_foundation::base::{CFType, CFTypeRef, TCFType};
 use core_foundation::boolean::CFBoolean;
 use core_foundation::dictionary::CFDictionary;
@@ -1875,11 +1876,29 @@ pub fn click(
     }
 }
 
-/// Arguments for `/usr/sbin/screencapture`: silent PNG written to `out_path`, capturing one
-/// window (without shadow) when `window_id` is given or the main display otherwise.
-pub fn screencapture_args(window_id: Option<u32>, out_path: &Path) -> Vec<OsString> {
-    match window_id {
-        Some(id) => vec![
+/// What a picture is of.
+#[derive(Clone, Copy, Debug)]
+pub enum Of {
+    /// The main display.
+    Screen,
+    /// One window, without its shadow.
+    Window(u32),
+    /// What is drawn there.
+    Area(Area),
+}
+
+/// Arguments for `/usr/sbin/screencapture`: silent PNG of `of` written to `out_path`.
+pub fn screencapture_args(of: Of, out_path: &Path) -> Vec<OsString> {
+    match of {
+        Of::Area(a) => vec![
+            OsString::from("-x"),
+            OsString::from("-t"),
+            OsString::from("png"),
+            OsString::from("-R"),
+            OsString::from(format!("{},{},{},{}", a.x, a.y, a.width, a.height)),
+            out_path.as_os_str().to_os_string(),
+        ],
+        Of::Window(id) => vec![
             OsString::from("-x"),
             OsString::from("-o"),
             OsString::from("-t"),
@@ -1888,7 +1907,7 @@ pub fn screencapture_args(window_id: Option<u32>, out_path: &Path) -> Vec<OsStri
             OsString::from(id.to_string()),
             out_path.as_os_str().to_os_string(),
         ],
-        None => vec![
+        Of::Screen => vec![
             OsString::from("-x"),
             OsString::from("-t"),
             OsString::from("png"),
@@ -1968,10 +1987,10 @@ impl Drop for TempCaptureFile {
 
 /// Fallback capture via `/usr/sbin/screencapture` for macOS 14+/15+ where
 /// `CGWindowListCreateImage*` returns null. Killed when it takes over `READ_TIME`.
-fn capture_via_screencapture(window_id: Option<u32>) -> Result<Vec<u8>, String> {
+fn capture_via_screencapture(of: Of) -> Result<Vec<u8>, String> {
     let tmp = TempCaptureFile::create()?;
     let mut child = Command::new(SCREENCAPTURE_PATH)
-        .args(screencapture_args(window_id, tmp.path()))
+        .args(screencapture_args(of, tmp.path()))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -2035,7 +2054,7 @@ pub fn screenshot(win: &Win, denylist: &Denylist) -> Result<Vec<u8>, String> {
     // SAFETY: plain call; the image is ours and `encode` releases it.
     let image = unsafe { CGWindowListCreateImage(null_rect(), 8, win.id, 1) };
     if image.is_null() {
-        return capture_via_screencapture(Some(win.id))
+        return capture_via_screencapture(Of::Window(win.id))
             .map_err(|_| format!("Could not take a picture of window {}.", win.id));
     }
     encode(image)
@@ -2073,11 +2092,20 @@ fn window_id_array(ids: &[u32]) -> Option<CFType> {
     (!array.is_null()).then(|| unsafe { CFType::wrap_under_create_rule(array.cast()) })
 }
 
-/// A PNG of the main display, drawn from every window on screen but Bate's own: Quick Ask's
-/// panel, which is up while it asks, is not in the picture. Refuses fail-closed if ANY visible
-/// on-screen window matches the denylist.
-pub fn screen(denylist: &Denylist) -> Result<Vec<u8>, String> {
-    // On screen only (1): the desktop, menu bar, and auth sheets are listed too.
+/// A window as `CGWindowListCopyWindowInfo` lists it, whatever is not known of it.
+struct Listed {
+    /// Its `owner` is empty and its size 0 when they are not known.
+    win: Win,
+    /// It has a number a picture can be drawn by.
+    numbered: bool,
+    /// Where it is, if that is known.
+    place: Option<Area>,
+    alpha: f64,
+}
+
+/// Everything on screen: the desktop, the menu bar and the sheets of macOS too.
+fn listed() -> Result<Vec<Listed>, String> {
+    // On screen only (1).
     // SAFETY: plain call; the list is ours (create rule).
     let list = unsafe { CGWindowListCopyWindowInfo(1, 0) };
     if list.is_null() {
@@ -2087,56 +2115,72 @@ pub fn screen(denylist: &Denylist) -> Result<Vec<u8>, String> {
     let list = unsafe { CFType::wrap_under_create_rule(list as CFTypeRef) };
     // SAFETY: `list` is a CFArray, which that call returns.
     let count = unsafe { CFArrayGetCount(list.as_CFTypeRef().cast()) };
-    let mut ids = Vec::new();
-    let mut visible = Vec::new();
     let mut programs = HashMap::new();
-    for i in 0..count {
+    let one = |i| {
         // SAFETY: `i` is in range; the entries are dictionaries.
         let entry = unsafe { CFArrayGetValueAtIndex(list.as_CFTypeRef().cast(), i) };
-        let owner = string(get(entry, "kCGWindowOwnerName")).unwrap_or_default();
         let pid = int(get(entry, "kCGWindowOwnerPID")).unwrap_or(0) as i32;
         let (exe, bundle_id) = program(pid, &mut programs);
-        if is_bate(pid, &owner, bundle_id.as_deref(), exe.as_deref()) {
-            continue;
-        }
-        let alpha = float(get(entry, "kCGWindowAlpha")).unwrap_or(1.0);
-        let layer = int(get(entry, "kCGWindowLayer")).unwrap_or(0);
-        let (x, y, width, height) = get(entry, "kCGWindowBounds")
-            .map(|bounds| {
-                let float_of = |key| float(get(bounds.as_CFTypeRef(), key)).unwrap_or(0.0);
-                let size = |key| float_of(key).round() as i64;
-                (float_of("X"), float_of("Y"), size("Width"), size("Height"))
+        let id = int(get(entry, "kCGWindowNumber")).and_then(|n| u32::try_from(n).ok());
+        let place = get(entry, "kCGWindowBounds").and_then(|bounds| {
+            let float_of = |key| float(get(bounds.as_CFTypeRef(), key));
+            Some(Area {
+                x: float_of("X")?,
+                y: float_of("Y")?,
+                width: float_of("Width")?,
+                height: float_of("Height")?,
             })
-            .unwrap_or((0.0, 0.0, 0, 0));
-        if alpha > 0.0 && width >= 2 && height >= 2 && !owner.is_empty() {
-            let id = int(get(entry, "kCGWindowNumber")).unwrap_or(0) as u32;
-            visible.push(Win {
-                id,
+        });
+        Listed {
+            win: Win {
+                id: id.unwrap_or(0),
                 pid,
-                owner,
+                owner: string(get(entry, "kCGWindowOwnerName")).unwrap_or_default(),
                 bundle_id,
                 exe,
                 title: string(get(entry, "kCGWindowName")).unwrap_or_default(),
-                width,
-                height,
-                layer,
-                x,
-                y,
-            });
+                width: place.map_or(0, |p| p.width.round() as i64),
+                height: place.map_or(0, |p| p.height.round() as i64),
+                layer: int(get(entry, "kCGWindowLayer")).unwrap_or(0),
+                x: place.map_or(0.0, |p| p.x),
+                y: place.map_or(0.0, |p| p.y),
+            },
+            numbered: id.is_some(),
+            place,
+            alpha: float(get(entry, "kCGWindowAlpha")).unwrap_or(1.0),
         }
-        if let Some(id) = int(get(entry, "kCGWindowNumber")).and_then(|n| u32::try_from(n).ok()) {
-            ids.push(id);
-        }
-    }
+    };
+    Ok((0..count).map(one).collect())
+}
+
+/// A picture of what the windows `ids` draw within `bounds`, null when macOS gives none.
+fn draw(bounds: CGRect, ids: &[u32]) -> Result<Raw, String> {
+    let ids = window_id_array(ids).ok_or("Could not list the windows.")?;
+    // SAFETY: plain call; the array outlives it, and the image is the caller's to release.
+    Ok(unsafe { CGWindowListCreateImageFromArray(bounds, ids.as_CFTypeRef(), 0) })
+}
+
+/// A PNG of the main display, drawn from every window on screen but Bate's own: Quick Ask's
+/// panel, which is up while it asks, is not in the picture. Refuses fail-closed if ANY visible
+/// on-screen window matches the denylist.
+pub fn screen(denylist: &Denylist) -> Result<Vec<u8>, String> {
+    let others: Vec<Listed> = (listed()?.into_iter())
+        .filter(|l| !l.win.is_bate())
+        .collect();
+    let seen = |l: &&Listed| {
+        l.alpha > 0.0 && l.win.width >= 2 && l.win.height >= 2 && !l.win.owner.is_empty()
+    };
+    let visible: Vec<Win> = (others.iter().filter(seen))
+        .map(|l| l.win.clone())
+        .collect();
     // Fail closed if any visible on-screen window is sensitive (password manager, banking, auth).
     check_screen_allowed(&visible, denylist)?;
-    let Some(ids) = window_id_array(&ids) else {
-        return Err("Could not list the windows.".into());
-    };
-    // SAFETY: plain calls; the array outlives the call, the image is ours and `encode` releases it.
-    let image = unsafe {
-        CGWindowListCreateImageFromArray(CGDisplayBounds(CGMainDisplayID()), ids.as_CFTypeRef(), 0)
-    };
+    let ids: Vec<u32> = (others.iter().filter(|l| l.numbered))
+        .map(|l| l.win.id)
+        .collect();
+    // SAFETY: plain calls.
+    let bounds = unsafe { CGDisplayBounds(CGMainDisplayID()) };
+    let image = draw(bounds, &ids)?;
     if image.is_null() {
         // `screencapture` draws every window, Bate's too (a Quick Ask panel, a secret's
         // card): it is used only while none is on screen, before and after.
@@ -2145,7 +2189,7 @@ pub fn screen(denylist: &Denylist) -> Result<Vec<u8>, String> {
                 "Could not take a picture of the screen while a Bate window is on it.".into(),
             );
         }
-        let png = capture_via_screencapture(None)
+        let png = capture_via_screencapture(Of::Screen)
             .map_err(|_| "Could not take a picture of the screen.".to_owned())?;
         if bate_shown() {
             return Err(
@@ -2155,6 +2199,79 @@ pub fn screen(denylist: &Denylist) -> Result<Vec<u8>, String> {
         return Ok(png);
     }
     encode(image)
+}
+
+/// The windows a picture of `area` may be drawn from. Refused when one of a protected app is in
+/// it, or one of which it is not known whose it is or where: what would be in the picture must be
+/// known. One of a protected app beside it is only left out.
+fn may_be_in(area: &Area, on_screen: &[Listed], denylist: &Denylist) -> Result<Vec<u32>, String> {
+    let mut ids = Vec::new();
+    for l in on_screen {
+        if l.alpha <= 0.0 || l.win.is_bate() {
+            continue;
+        }
+        let within = l.place.is_none_or(|place| place.overlaps(area));
+        if within && (l.place.is_none() || l.win.owner.is_empty()) {
+            return Err(
+                "No picture was taken: Bate cannot tell which app is in that part of the screen."
+                    .into(),
+            );
+        }
+        let allowed = check_window_allowed(&l.win, denylist).is_ok();
+        if within && !allowed {
+            return Err(format!(
+                "No picture was taken: {} is in that part of the screen, and it is protected.",
+                clip(&l.win.owner)
+            ));
+        }
+        if allowed && l.numbered {
+            ids.push(l.win.id);
+        }
+    }
+    Ok(ids)
+}
+
+/// Whether a window of Bate's that `screencapture` would draw is in `area`.
+fn bate_in(area: &Area, on_screen: &[Listed]) -> bool {
+    on_screen.iter().any(|l| {
+        l.place.is_none_or(|place| place.overlaps(area))
+            && blocks_capture(l.win.is_bate(), l.win.layer, l.win.height as f64)
+    })
+}
+
+/// A PNG of `area`, without Bate's own windows. Refused as [`may_be_in`] says, of what is on screen
+/// before the picture is taken and after it.
+pub fn area(area: &Area, denylist: &Denylist) -> Result<Vec<u8>, String> {
+    let ids = may_be_in(area, &listed()?, denylist)?;
+    let bounds = CGRect {
+        origin: CGPoint {
+            x: area.x,
+            y: area.y,
+        },
+        size: CGSize {
+            width: area.width,
+            height: area.height,
+        },
+    };
+    let image = draw(bounds, &ids)?;
+    let png = if image.is_null() {
+        // `screencapture` draws every window, Bate's too. What the box was drawn on may still be
+        // there for a moment.
+        const BATE: &str = "No picture was taken: a Bate window is in that part of the screen.";
+        if !settled(|| listed().is_ok_and(|now| !bate_in(area, &now))) {
+            return Err(BATE.into());
+        }
+        let png = capture_via_screencapture(Of::Area(*area))
+            .map_err(|_| "Could not take a picture of that part of the screen.".to_owned())?;
+        if bate_in(area, &listed()?) {
+            return Err(BATE.into());
+        }
+        png
+    } else {
+        encode(image)?
+    };
+    may_be_in(area, &listed()?, denylist)?;
+    Ok(png)
 }
 
 /// `NSStatusWindowLevel`: the layer of a menu-bar status item, and of the Quick Ask panel.
@@ -2665,6 +2782,49 @@ mod tests {
             "the far edge belongs to the next thing"
         );
         assert_eq!(at(700.0, 700.0), None);
+    }
+
+    #[test]
+    fn a_part_of_the_screen_over_a_protected_or_unknown_window_is_refused() {
+        let at = |id, owner: &str, title: &str, x: f64| Listed {
+            win: win(id, owner, title),
+            numbered: true,
+            place: Some(Area {
+                x,
+                y: -900.0,
+                width: 500.0,
+                height: 400.0,
+            }),
+            alpha: 1.0,
+        };
+        let (bate, notes) = (at(1, "Bate", "", 0.0), at(2, "Notes", "", 0.0));
+        let safe = at(3, "1Password", "", 500.0);
+        let bank = at(4, "Safari", "Online Banking", 1000.0);
+        let on_screen = [bate, notes, safe, bank];
+        let dl = Denylist::new();
+        let drawn = |x: f64, width: f64| Area {
+            x,
+            y: -700.0,
+            width,
+            height: 50.0,
+        };
+        let refused = |area: Area, on_screen: &[Listed]| {
+            may_be_in(&area, on_screen, &dl).expect_err("it is refused")
+        };
+        // Beside them, up to the very edge, they are only left out. So is Bate.
+        assert_eq!(may_be_in(&drawn(10.0, 490.0), &on_screen, &dl), Ok(vec![2]));
+        assert!(refused(drawn(10.0, 491.0), &on_screen).contains("1Password"));
+        assert!(refused(drawn(1100.0, 50.0), &on_screen).contains("Safari"));
+        // Also under another window: it may be seen through.
+        let over = [at(5, "Notes", "", 500.0), at(3, "1Password", "", 500.0)];
+        assert!(refused(drawn(600.0, 50.0), &over).contains("1Password"));
+
+        let nobodys = [at(6, "", "", 0.0)];
+        assert!(refused(drawn(10.0, 50.0), &nobodys).contains("cannot tell"));
+        assert_eq!(may_be_in(&drawn(600.0, 50.0), &nobodys, &dl), Ok(vec![6]));
+        let mut nowhere = at(7, "Notes", "", 0.0);
+        nowhere.place = None;
+        assert!(refused(drawn(600.0, 50.0), &[nowhere]).contains("cannot tell"));
     }
 
     #[test]

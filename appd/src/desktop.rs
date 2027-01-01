@@ -32,6 +32,9 @@ const CALL: Duration = Duration::from_secs(30);
 /// How long a text to put in may wait for the helper to get to it: well within `CALL`, so that it
 /// never goes in after the person was told that it did not.
 const PUT_IN: Duration = Duration::from_secs(10);
+/// How long the person may take to draw a box on the screen. Ends only what was forgotten: closing
+/// the panel, Esc and a lost connection end it before.
+const AREA: Duration = Duration::from_secs(10 * 60);
 /// How long after the key went down the field at the cursor may still be looked for: a helper that
 /// has to start has the time, and a person who goes to another field of the same app seldom.
 const FIELD: Duration = Duration::from_secs(3);
@@ -91,6 +94,10 @@ struct State {
     /// The helper's macOS permissions, from its latest `status`: accessibility, screen recording,
     /// full disk access.
     status: Option<(bool, bool, bool)>,
+    /// The helper that is connected can have a part of the screen chosen.
+    area: bool,
+    /// The number of the latest `area`, or of the stop after it: an older one is not sent.
+    area_turn: u64,
     next: u64,
     waiting: HashMap<u64, Sender<Frame>>,
 }
@@ -163,6 +170,7 @@ impl Link {
             let _ = old.shutdown(std::net::Shutdown::Both);
         }
         state.status = None;
+        state.area = false;
         drop(state);
         self.0.connected.notify_all();
         let link = self.clone();
@@ -178,11 +186,14 @@ impl Link {
                     accessibility,
                     screen_recording,
                     full_disk_access,
+                    area,
                 })) => {
                     let mut state = lock(&self.0.state);
                     if state.connection == connection {
                         state.status = Some((accessibility, screen_recording, full_disk_access));
+                        state.area = area;
                         drop(state);
+                        self.0.connected.notify_all();
                         let _ = self.0.tx.send(Msg::HelperChanged);
                     }
                 }
@@ -326,17 +337,80 @@ impl Link {
     pub fn picture(&self, bot: &str, call: Call, full_path: bool) -> Result<String, String> {
         match self.exchange(call, None)?.png {
             Some(png) => {
-                let picture = filmstrip::fit_in(png, MOST_READ, &[2560, 1600]).ok_or(
-                    "The picture is larger than a bot can read, and could not be made smaller.",
-                )?;
+                let picture = filmstrip::fit_in(png, MOST_READ, &[2560, 1600]).ok_or(TOO_LARGE)?;
                 save_picture(bot, &picture, full_path)
             }
             None => Err("Bate Helper sent no picture.".into()),
         }
     }
 
+    /// A part of the screen is to be chosen now: its number, for [`Link::area`]. What was asked for
+    /// before is over.
+    pub fn next_area(&self) -> u64 {
+        let mut state = lock(&self.0.state);
+        state.area_turn += 1;
+        state.area_turn
+    }
+
+    /// The picture of the part of the screen the person draws a box round, none when they draw
+    /// none. Nothing of it is saved. Blocks for as long as they take: not for the core's thread.
+    pub fn area(&self, turn: u64) -> Result<Option<Vec<u8>>, String> {
+        self.start_helper(true)?;
+        // It says what it can do once it is connected.
+        let (state, _) = self
+            .0
+            .connected
+            .wait_timeout_while(lock(&self.0.state), START, |s| {
+                s.writer.is_some() && s.status.is_none()
+            })
+            .unwrap_or_else(|e| e.into_inner());
+        let able = state.area;
+        drop(state);
+        if !able {
+            return Err("The Bate Helper that is running is older than Bate and cannot do this. Quit Bate Helper in Activity Monitor, or restart your Mac, and try again.".into());
+        }
+        let sent = |state: &State| state.area_turn == turn;
+        match self.exchange_if(Call::Area, None, sent)? {
+            Some(Answer { png: Some(png), .. }) => filmstrip::fit_in(png, MOST_READ, &[2560, 1600])
+                .map(Some)
+                .ok_or_else(|| TOO_LARGE.into()),
+            _ => Ok(None),
+        }
+    }
+
+    /// The person is no longer asked for a part of the screen. Call it after [`Link::next_area`],
+    /// so that one not sent yet is not sent any more. Blocks: not for the core's thread.
+    pub fn stop_area(&self) {
+        let writer = {
+            let state = lock(&self.0.state);
+            state.writer.as_ref().and_then(|w| w.try_clone().ok())
+        };
+        if let Some(mut writer) = writer {
+            let _writing = lock(&self.0.write_lock);
+            let stop = Request {
+                id: 0,
+                reading: None,
+                call: Call::AreaStop,
+            };
+            // A helper that does not take it is gone, and its box with it.
+            let _ = write_frame(&mut writer, &stop, MAX_FRAME);
+        }
+    }
+
     /// The helper's answer to one call.
     fn exchange(&self, call: Call, reading: Option<u64>) -> Result<Answer, String> {
+        self.exchange_if(call, reading, |_| true)
+            .map(|answer| answer.expect("nothing kept it back"))
+    }
+
+    /// [`Link::exchange`], unless `still` says no when it is the call's turn to be written: then
+    /// nothing was asked.
+    fn exchange_if(
+        &self,
+        call: Call,
+        reading: Option<u64>,
+        still: impl Fn(&State) -> bool,
+    ) -> Result<Option<Answer>, String> {
         let denylist = Denylist::load_local(&paths::home());
         check_call_allowed(&call, &denylist)?;
         let reply_kind = ReplyKind::of(&call);
@@ -348,7 +422,12 @@ impl Link {
                 | Call::PutIn { .. }
                 | Call::Windows
                 | Call::Screen { .. }
+                | Call::Area
         );
+        let wait = match call {
+            Call::Area => AREA,
+            _ => CALL,
+        };
         self.start_helper(ask_when_used)?;
         let (waiter, answer) = mpsc::channel();
         let (id, connection, mut writer) = {
@@ -367,6 +446,14 @@ impl Link {
         };
         let sent = {
             let _writing = lock(&self.0.write_lock);
+            let mut state = lock(&self.0.state);
+            if !still(&state) {
+                if state.connection == connection {
+                    state.waiting.remove(&id);
+                }
+                return Ok(None);
+            }
+            drop(state);
             write_frame(&mut writer, &Request { id, reading, call }, MAX_FRAME)
         };
         if let Err(e) = sent {
@@ -380,7 +467,7 @@ impl Link {
             ReplyKind::PutIn => format!("{why} {MAYBE_PUT_IN}"),
             _ => why,
         };
-        match answer.recv_timeout(CALL) {
+        match answer.recv_timeout(wait) {
             Ok(Frame::Reply {
                 error: Some(error), ..
             }) => Err(error),
@@ -404,12 +491,12 @@ impl Link {
                             .ok_or("Bate Helper sent a picture that is not usable.")?,
                     ),
                 };
-                Ok(Answer {
+                Ok(Some(Answer {
                     text,
                     png,
                     reading,
                     full,
-                })
+                }))
             }
             Ok(_) => Err("Bate Helper answered with nothing.".into()),
             Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -419,7 +506,7 @@ impl Link {
                 }
                 Err(unseen(format!(
                     "Bate Helper did not answer within {} s.",
-                    CALL.as_secs()
+                    wait.as_secs()
                 )))
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -469,6 +556,7 @@ pub struct Answer {
 
 /// What a bot can read of a picture (`IMAGE_CAP` of `agentcore`): one of a large screen is more.
 const MOST_READ: usize = 5 << 20;
+const TOO_LARGE: &str = "The picture is larger than a bot can read, and could not be made smaller.";
 
 /// Puts a picture in the bot's `attachments/` folder and gives its path.
 fn save_picture(bot: &str, picture: &[u8], full_path: bool) -> Result<String, String> {
@@ -573,7 +661,9 @@ fn check_call_allowed(call: &Call, denylist: &Denylist) -> Result<(), String> {
         | Call::Field { .. }
         | Call::PutIn { .. }
         | Call::Windows
-        | Call::Screen { .. } => Ok(()),
+        | Call::Screen { .. }
+        | Call::Area
+        | Call::AreaStop => Ok(()),
     }
 }
 

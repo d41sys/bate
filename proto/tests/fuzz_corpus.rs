@@ -898,6 +898,8 @@ fn fuzz_desktop_call_and_history_parsers() {
                         | Call::PutIn { .. }
                         | Call::Windows
                         | Call::Screen { .. }
+                        | Call::Area
+                        | Call::AreaStop
                 ),
                 "forbidden action slipped through Call::parse: {call:?}"
             );

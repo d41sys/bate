@@ -1703,6 +1703,8 @@ mod tests {
         "set_shortcuts_folder",
         "quick_context",
         "quick_shot",
+        "quick_area",
+        "quick_area_stop",
         "quick_replace",
         "dictation_field",
         "dictation_put",

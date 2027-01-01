@@ -2439,6 +2439,8 @@ pub struct Core {
     desktop_read_last: Option<(String, String)>,
     /// The helper app that sees and controls other apps for the bots.
     desktop: desktop::Link,
+    /// The window that last had a part of the screen chosen.
+    area_of: Option<u64>,
     store: Store,
     tx: Sender<Msg>,
     clients: HashMap<u64, Client>,
@@ -2622,6 +2624,7 @@ impl Core {
             desktop_ctx: HashMap::new(),
             desktop_read_last: None,
             desktop: desktop::Link::start(tx.clone()),
+            area_of: None,
             store,
             tx,
             clients: HashMap::new(),
@@ -2771,6 +2774,9 @@ impl Core {
                 self.clients.remove(&id);
                 self.cancel_tests(None, None, Some(id));
                 self.cancel_client_mcp(id);
+                if self.area_of == Some(id) {
+                    self.stop_area();
+                }
             }
             Msg::HookLookup { token, answer } => {
                 let reply = self.lookup_hook(&token);
@@ -3848,6 +3854,14 @@ impl Core {
             None => self.put_connector(client, bot, c)?,
         }
         Ok(json!({"name": c.name}))
+    }
+
+    /// Takes the box for a part of the screen away, if the person is still asked to draw it.
+    fn stop_area(&mut self) {
+        self.area_of = None;
+        self.desktop.next_area();
+        let helper = self.desktop.clone();
+        thread::spawn(move || helper.stop_area());
     }
 
     /// Answers a request with what `work` gives, which waits for the network: on a thread of its
@@ -6561,6 +6575,26 @@ impl Core {
                         .map_err(|e| ("helper_failed", e))
                 });
                 Ok(None)
+            }
+            // The person draws a box round what they mean; the picture of it is the window's, and
+            // nothing of it is on disk until it is attached.
+            "quick_area" => {
+                if !self.store.quick_ask().map_err(internal)?.screenshot {
+                    return Err(bad("Attach a screenshot is off in Settings"));
+                }
+                let (helper, turn) = (self.desktop.clone(), self.desktop.next_area());
+                self.area_of = Some(client);
+                self.reply_later(client, id, "quick_area", move || {
+                    let picture = helper.area(turn).map_err(|e| ("helper_failed", e))?;
+                    Ok(json!({"picture": picture.map(|p| proto::base64::encode(&p))}))
+                });
+                Ok(None)
+            }
+            "quick_area_stop" => {
+                if self.area_of == Some(client) {
+                    self.stop_area();
+                }
+                Ok(Some(json!({})))
             }
             "set_agent" => {
                 let bot = self.bot_of(f)?;
