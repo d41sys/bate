@@ -2,7 +2,7 @@
 //! own, and their answers grow side by side. A bot sees no other bot's answer. What was asked
 //! stays in `State::several`, so that leaving the page stops nothing.
 
-use crate::app::App;
+use crate::app::{App, COMPOSER};
 use crate::controls::{self, words};
 use crate::forms::{self, Kind};
 use crate::state::{Asking, Bot};
