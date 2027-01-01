@@ -286,6 +286,15 @@ pub enum Op {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
+    /// What came of the open `send_file` request: that the file is on its way, or why it is not
+    /// sent.
+    SendFileResult {
+        request: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// What came of the open `apple` request: what the app returned, or why not.
     AppleResult {
         request: String,
@@ -574,6 +583,13 @@ pub enum Event {
     /// person as a card; only they create it. The engine waits until the service sends
     /// `propose_routine_result` for `request`. Not part of the transcript.
     ProposeRoutine {
+        request: String,
+        args: Map<String, Value>,
+    },
+    /// The model sends a file to the chat its turn came from (`send_file`, with `path`). The
+    /// service looks at the file and sends it; the engine waits until it sends
+    /// `send_file_result` for `request`. Not part of the transcript.
+    SendFile {
         request: String,
         args: Map<String, Value>,
     },

@@ -185,7 +185,7 @@ fn hashed(mut file: impl Read) -> io::Result<(Option<String>, u64)> {
 }
 
 /// Whether the Finder takes the file for an alias: it then opens what the alias names.
-fn is_alias(path: &Path) -> bool {
+pub fn is_alias(path: &Path) -> bool {
     let mut info = [0u8; 32];
     let Ok(path) = CString::new(path.as_os_str().as_bytes()) else {
         return true;

@@ -194,7 +194,7 @@ impl Core {
         };
         let clean = self.scrub_outbound_for_bot(bot, why);
         let text = channels::format_run_finished(&name, status, clean.as_str(), &[]);
-        self.queue_for_chat(bot, routine, (kind, &chat), &text, true);
+        self.queue_for_chat(bot, routine, (kind, &chat), &text, true, None);
     }
 
     /// The runs the service's own end cut short, once at its start.

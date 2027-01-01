@@ -3,6 +3,8 @@
 
 #[path = "support/ai_tools.rs"]
 mod ai_tools;
+#[path = "support/chat_files.rs"]
+mod chat_files;
 #[path = "support/delete_conversation.rs"]
 mod delete_conversation;
 #[path = "support/stand_ins.rs"]

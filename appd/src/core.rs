@@ -71,6 +71,7 @@ use crate::{
 };
 
 mod awake;
+mod chat_files;
 mod chat_later;
 mod forget;
 mod missed;
@@ -82,7 +83,7 @@ mod told;
 
 use chat_later::{Due, at_in_full, parse_at, passed_on};
 use missed::LATE_MS;
-use notes::{Listed, VaultAsker, VaultFound, vault_forbids};
+use notes::{CallAsker, Listed, VaultFound, vault_forbids};
 
 /// Prepared recipe install work produced off `Core::run` for `install_recipe`.
 pub struct PreparedRecipeInstall {
@@ -188,8 +189,16 @@ pub enum Msg {
     /// What a `vault` call of a bot found on the disk.
     VaultAnswered {
         bot: String,
-        asker: VaultAsker,
+        asker: CallAsker,
         found: VaultFound,
+    },
+    /// A file a bot sends to a chat was looked at.
+    FileLooked {
+        bot: String,
+        asker: CallAsker,
+        place: chat_files::Place,
+        name: String,
+        looked: chat_files::Looked,
     },
     /// The waiting proposals, held against their notes.
     NotesListed {
@@ -534,6 +543,7 @@ impl Msg {
             Msg::WorkplaceApproved { .. } => "WorkplaceApproved".into(),
             Msg::VaultChecked { .. } => "VaultChecked".into(),
             Msg::VaultAnswered { .. } => "VaultAnswered".into(),
+            Msg::FileLooked { .. } => "FileLooked".into(),
             Msg::NotesListed { .. } => "NotesListed".into(),
             Msg::NoteDone { .. } => "NoteDone".into(),
             Msg::VaultScanned(..) => "VaultScanned".into(),
@@ -1741,6 +1751,8 @@ struct Running {
     blocked: Option<String>,
     /// Next step index for visual audit filmstrip frames recorded in the running turn.
     filmstrip_step: u32,
+    /// The files the running turn asked to send to a chat.
+    files: u32,
     /// The engine's call of `browser` or `desktop` that runs: its pictures are that call's.
     picture_call: Option<String>,
     /// True when the running routine turn was triggered by a webhook (`POST /hooks/<token>`).
@@ -2004,6 +2016,8 @@ enum Caller {
         /// The person's own words in a chat of theirs that is paired: this turn may set a later
         /// one.
         own_words: bool,
+        /// The chat was not a paired one when the turn began: a group, where others read too.
+        group: bool,
         /// The later turn this is, set in the chat before.
         due: Option<Due>,
     },
@@ -3328,6 +3342,13 @@ impl Core {
                 result,
             } => self.on_vault_checked(client, &id, set, result),
             Msg::VaultAnswered { bot, asker, found } => self.on_vault_answered(&bot, asker, found),
+            Msg::FileLooked {
+                bot,
+                asker,
+                place,
+                name,
+                looked,
+            } => self.on_file_looked(&bot, asker, place, &name, looked),
             Msg::NotesListed { client, id, listed } => self.on_notes_listed(client, &id, listed),
             Msg::NoteDone {
                 asked,
@@ -7916,6 +7937,8 @@ impl Core {
                 if !self.store.delete_chat(&bot, kind, chat).map_err(internal)? {
                     return Err(("no_such_chat", "no such chat".into()));
                 }
+                // What it wrote and is not answered yet goes with it.
+                self.coalescer.clear_chat(&bot, kind, chat);
                 self.broadcast(&json!({"type": "channels_changed", "bot": bot}));
                 Ok(Some(json!({})))
             }
@@ -9594,6 +9617,7 @@ impl Core {
                 reads_only: false,
                 blocked: None,
                 filmstrip_step: 0,
+                files: 0,
                 picture_call: None,
                 routine_webhook: false,
                 cut_read: Arc::default(),
@@ -12893,11 +12917,21 @@ impl Core {
         if marked.chars().count() > channels::MAX_STATUS_SUMMARY_CHARS {
             out.push('…');
         }
-        self.queue_for_chat(bot, routine_id, (kind, &chat), &out, reads_only);
+        // The engine is in the conversation whose turn has just ended.
+        let conversation = self.engines.get(bot).map(|r| r.conversation.clone());
+        let to = (kind, &*chat);
+        self.queue_for_chat(
+            bot,
+            routine_id,
+            to,
+            &out,
+            reads_only,
+            conversation.as_deref(),
+        );
     }
 
-    /// Puts `text` in the durable `delivery_outbox` for a routine's chat, without the bot's
-    /// secrets and, with `plain`, without addresses.
+    /// Puts `text`, said in `conversation` if it is a bot's, in the durable `delivery_outbox` for
+    /// a routine's chat, without the bot's secrets and, with `plain`, without addresses.
     fn queue_for_chat(
         &mut self,
         bot: &str,
@@ -12905,6 +12939,7 @@ impl Core {
         (kind, chat): (&'static str, &str),
         text: &str,
         plain: bool,
+        conversation: Option<&str>,
     ) {
         let mut out = self.scrub_bot_secrets(bot, text);
         if let Ok(Some(token)) = self.store.channel(bot, kind) {
@@ -12913,10 +12948,17 @@ impl Core {
         if plain {
             out = channels::without_addresses(&out);
         }
-        if let Err(e) = self
-            .store
-            .enqueue_outbox(bot, routine_id, kind, chat, &out, now_ms())
-        {
+        let delivery = crate::store::NewDelivery {
+            bot,
+            routine_id,
+            kind,
+            chat,
+            reply_to: None,
+            text: &out,
+            file: None,
+            conversation,
+        };
+        if let Err(e) = self.store.deliver(&delivery, now_ms()) {
             log!("bot {bot}: delivery outbox not stored: {e}");
             return;
         }
@@ -13070,9 +13112,9 @@ impl Core {
                     .dead_letter_outbox(row.id, "unknown channel kind");
                 continue;
             };
-            match self.store.chats(&row.bot, kind) {
-                Ok(chats) if chats.iter().any(|(known, _)| known == &row.chat) => {}
-                Ok(_) => {
+            match self.may_deliver(&row, kind) {
+                Ok(true) => {}
+                Ok(false) => {
                     let _ = self
                         .store
                         .dead_letter_outbox(row.id, "chat is no longer paired");
@@ -13094,6 +13136,10 @@ impl Core {
             match self.store.channel(&row.bot, kind) {
                 Ok(Some(token)) => {
                     self.outbox_inflight.insert(row.id);
+                    if row.file.is_some() {
+                        self.deliver_file(&row, kind, &token);
+                        continue;
+                    }
                     channels::send_tracked(
                         row.id,
                         kind,
@@ -13158,12 +13204,15 @@ impl Core {
                     channels::outbox_fixed_wait_ms(),
                     sys::random_u64(),
                 ) {
-                    Ok(true) => log!(
-                        "bot {}: routine {} delivery to {} dead-lettered: {err}",
-                        row.bot,
-                        row.routine_id,
-                        row.kind
-                    ),
+                    Ok(true) => {
+                        log!(
+                            "bot {}: routine {} delivery to {} dead-lettered: {err}",
+                            row.bot,
+                            row.routine_id,
+                            row.kind
+                        );
+                        self.file_given_up(row, &err);
+                    }
                     Ok(false) => log!(
                         "bot {}: routine {} delivery to {} failed (will retry): {err}",
                         row.bot,
@@ -13533,6 +13582,7 @@ impl Core {
             routine: None,
             reply_to: reply_to.clone(),
             own_words,
+            group: !self.paired(bot, kind, chat),
             due: None,
         };
         if let Err((_, e)) = self.send_prompt(bot, prompt, |p| Waiter::Peer { caller, prompt: p }) {
@@ -15019,6 +15069,14 @@ impl Core {
             }
             // A card and nothing else: the person's press makes the routine.
             "propose_routine" => Ok((Kind::Read, "routine".into(), "Propose a routine".into())),
+            "send_file" => {
+                let path = arg_str("path").ok_or("`path` is required")?;
+                Ok((
+                    Kind::Connector,
+                    proto::tooldefs::SEND_FILE_TARGET.into(),
+                    proto::tooldefs::send_file_title(path),
+                ))
+            }
             "browser" => {
                 let parsed = browser::Action::parse(arguments)?;
                 let action = arg_str("action").unwrap_or("act");
@@ -15523,7 +15581,7 @@ impl Core {
         if reply.turn().is_none()
             && matches!(
                 tool.as_str(),
-                "request_secret" | "nothing_to_report" | "emit_brief_card"
+                "request_secret" | "nothing_to_report" | "emit_brief_card" | "send_file"
             )
         {
             let why = Err(format!("`{tool}` is only for a bot's own turn"));
@@ -16039,12 +16097,20 @@ impl Core {
                 }
             }
             "vault" => {
-                let asker = VaultAsker::Bridge {
+                let asker = CallAsker::Bridge {
                     conversation: conversation.to_owned(),
                     call_id,
                     reply,
                 };
                 self.on_vault(bot, &arguments, asker);
+            }
+            "send_file" => {
+                let asker = CallAsker::Bridge {
+                    conversation: conversation.to_owned(),
+                    call_id,
+                    reply,
+                };
+                self.on_send_file(bot, &arguments, asker);
             }
             "apple" => {
                 let apple_tool = arguments
@@ -19295,7 +19361,8 @@ impl Core {
             // in, so it has no grant for one either.
             let held = self.askers(bot).map_or(true, |askers| !askers.is_empty());
             let routine = self.engines.get(bot).is_some_and(|r| r.routine.is_some());
-            let choices: &[&str] = if hard_stop || risk.is_some() || held {
+            let once = target == proto::tooldefs::SEND_FILE_TARGET;
+            let choices: &[&str] = if hard_stop || risk.is_some() || held || once {
                 &[APPROVE, DENY]
             } else if routine || (*kind == Kind::Connector && self.across(bot, target)) {
                 // Across projects the grant is for the pair or for nothing.
@@ -19345,11 +19412,22 @@ impl Core {
                 return;
             };
             r.untrusted_turn = true;
-            let asker = VaultAsker::Engine {
+            let asker = CallAsker::Engine {
                 generation: r.generation,
                 request: request.clone(),
             };
             return self.on_vault(bot, args, asker);
+        }
+        if let Event::SendFile { request, args } = &ev {
+            // Not for the transcript either: the tool call is there.
+            let Some(r) = self.engines.get(bot) else {
+                return;
+            };
+            let asker = CallAsker::Engine {
+                generation: r.generation,
+                request: request.clone(),
+            };
+            return self.on_send_file(bot, args, asker);
         }
         if let Event::ProposeRoutine { request, args } = &ev {
             // The card is the entry the transcript gets.
@@ -19656,6 +19734,7 @@ impl Core {
                     r.structured_output = None;
                     r.used = None;
                     r.filmstrip_step = 0;
+                    r.files = 0;
                 } else {
                     r.mode = TurnMode::Act;
                     r.cut_read = Arc::default();
@@ -20716,6 +20795,12 @@ impl Core {
         if vault_forbids(kind, target).is_some() {
             return Some(DENY);
         }
+        if kind == Kind::Connector && target == proto::tooldefs::SEND_FILE_TARGET {
+            return self.decide_file(bot).unwrap_or_else(|e| {
+                log!("bot {bot}: permissions not read: {e}");
+                None
+            });
+        }
         let hard_stop = self.is_hard_stop_action(bot, kind, target, title);
         let known = self.store.level_for(bot, kind, target).and_then(|level| {
             let blocked = kind == Kind::Connector && self.store.is_blocked(bot, target)?;
@@ -21746,6 +21831,7 @@ impl Core {
             r.watch = old.and_then(|o| o.watch.clone());
             r.deliver_channel = old.and_then(|o| o.deliver_channel.clone());
             r.deliver_chat = old.and_then(|o| o.deliver_chat.clone());
+            r.deliver_files = old.is_some_and(|o| o.deliver_files);
             r.output_schema = old.and_then(|o| o.output_schema.clone());
             r.webhook_hmac_header = old.and_then(|o| o.webhook_hmac_header.clone());
             r.webhook_rate_limit = old.and_then(|o| o.webhook_rate_limit);
@@ -22468,6 +22554,7 @@ impl Core {
             }),
             reply_to: reply_to.clone(),
             own_words: false,
+            group: !self.paired(bot, kind, chat),
             due: None,
         };
         let reply = Notify::Chat {
@@ -24931,6 +25018,8 @@ pub fn clean_routine(r: &mut Routine) -> Result<(), String> {
     r.deliver_channel.take_if(|c| c.is_empty());
     r.deliver_chat = r.deliver_chat.take().map(|c| c.trim().to_owned());
     r.deliver_chat.take_if(|c| c.is_empty());
+    // Files go to no chat of Messages.
+    r.deliver_files &= (r.deliver_channel.as_deref()).is_some_and(|kind| kind != "imessage");
     match (&r.deliver_channel, &r.deliver_chat) {
         (None, None) => {}
         (Some(ch), Some(_)) if channels::KINDS.contains(&ch.as_str()) => {}

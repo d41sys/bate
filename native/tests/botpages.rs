@@ -182,6 +182,36 @@ fn routine_delivery_selects_a_paired_channel_chat_and_sends_it() {
 }
 
 #[test]
+fn a_routine_sends_files_only_to_the_chat_it_was_allowed_for() {
+    let mut w = routines();
+    press(&mut w, "routines-new");
+    more_options(&mut w);
+    quiet(&mut w);
+    type_into(&mut w, "routines:dialog:name", "Phone brief");
+    type_into(&mut w, "routines:dialog:prompt", "Send a summary.");
+    assert!(!has_key(&mut w.rt, "routines-files"), "no chat, no files");
+    choose(&mut w, "routines:dialog:deliver", "Telegram: Sam's phone");
+    press(&mut w, "routines-files");
+    // Another choice of chat takes the leave back.
+    choose(&mut w, "routines:dialog:deliver", "Nowhere (Bate only)");
+    choose(&mut w, "routines:dialog:deliver", "Telegram: Sam's phone");
+    press(&mut w, "routines-go");
+    quiet(&mut w);
+    assert!(last(&w, "set_routine")["routine"]["deliverFiles"].is_null());
+
+    press(&mut w, "routines-new");
+    more_options(&mut w);
+    type_into(&mut w, "routines:dialog:name", "Phone files");
+    type_into(&mut w, "routines:dialog:prompt", "Send the chart.");
+    choose(&mut w, "routines:dialog:deliver", "Telegram: Sam's phone");
+    press(&mut w, "routines-files");
+    press(&mut w, "routines-go");
+    quiet(&mut w);
+    assert_eq!(last(&w, "set_routine")["routine"]["deliverFiles"], true);
+    assert!(said(&mut w, "Sends reply and files to Telegram (1001)"));
+}
+
+#[test]
 fn one_shot_once_routine_can_be_created_and_edited_without_losing_schedule() {
     let mut w = routines();
     press(&mut w, "routines-new");

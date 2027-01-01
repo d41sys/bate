@@ -73,6 +73,11 @@ fn a_deleted_conversation_leaves_none_of_its_words_and_what_it_used_still_counts
             soon.to_string(),
         ),
         (
+            "INSERT INTO delivery_outbox(bot, routine_id, kind, chat, text, dead_lettered, created_at, conversation) \
+             VALUES (?1, '', 'telegram', ?4, ?3, 1, 1, ?2)",
+            "7".into(),
+        ),
+        (
             "INSERT INTO earlier_sessions(conversation, session) SELECT ?2, ?4 WHERE ?1 != ?3",
             "before1".into(),
         ),
@@ -124,6 +129,7 @@ fn a_deleted_conversation_leaves_none_of_its_words_and_what_it_used_still_counts
     assert_eq!(used(&db), before, "what was used still counts");
     let count = |sql: &str| db.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
     assert_eq!(count("SELECT count(*) FROM later"), 0);
+    assert_eq!(count("SELECT count(*) FROM delivery_outbox"), 0);
     assert_eq!(
         count("SELECT count(*) FROM file_copies"),
         1,

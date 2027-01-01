@@ -39,6 +39,7 @@ mod memory;
 mod memory_vec;
 mod notify;
 mod oauth;
+mod outgoing;
 mod paths;
 mod plugins;
 mod power;
