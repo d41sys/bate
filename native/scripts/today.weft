@@ -1,5 +1,7 @@
 # The Today screen with a day in it: the Brief, what waits, the runs of today and last night and
-# the spend. Light, then dark, all of it in one tall window, then in a narrow one. Run it with `--scale 1 --today`.
+# the spend. Light, then dark, all of it in one tall window, then in a narrow one, in one where the
+# sidebar leaves the page little room, and in the narrowest that has a run on one line. Run it with
+# `--scale 1 --today`.
 size 1180 1800
 wait
 settle
@@ -13,3 +15,15 @@ snapshot native-today-narrow-dark
 dark off
 settle
 snapshot native-today-narrow-light
+size 780 2400
+settle
+snapshot native-today-beside-light
+dark on
+settle
+snapshot native-today-beside-dark
+size 936 2400
+settle
+snapshot native-today-one-line-dark
+dark off
+settle
+snapshot native-today-one-line-light

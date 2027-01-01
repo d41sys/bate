@@ -615,7 +615,7 @@ fn run_row(app: &App, cx: &Cx, k: &Tokens, i: usize, ran: &Ran, again: bool, lim
         .child(words(name, SIZE_UI, LEADING, k.fg_muted).w(0.0).grow(1.0));
     let when = words(&when, SIZE_SMALL, LEADING_SMALL, k.fg_muted);
     let mut under: Vec<V> = Vec::new();
-    if crate::view::narrow(cx) {
+    if crate::view::column_room(app, cx) < RUN_ONE_LINE_W {
         under.push(
             row()
                 .gap(SPACE_2)
@@ -708,6 +708,16 @@ fn run_row(app: &App, cx: &Cx, k: &Tokens, i: usize, ran: &Ran, again: bool, lim
 /// so that the columns before it stand under one another and the lines are equally high.
 const RUN_BOT_W: f32 = AVATAR * 4.0;
 const RUN_AGAIN_W: f32 = CONTROL_W_SHORT;
+/// The room the page needs for all of it on one line: the card's own, every column and the gaps
+/// between them, with as much for the routine's name as for the time. With less, the time and the
+/// result go under the name.
+const RUN_ONE_LINE_W: f32 = 2.0 * SPACE_4
+    + AVATAR
+    + RUN_BOT_W
+    + 3.0 * CONTROL_W_SHORT
+    + 4.0 * SPACE_2
+    + SPACE_3
+    + RUN_AGAIN_W;
 
 fn spend(app: &App, k: &Tokens, listed: &Listed) -> Vec<V> {
     let line = |name: &str, says: String, (cents, unpriced): (u64, u64)| {
