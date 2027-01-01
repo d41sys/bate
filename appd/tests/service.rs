@@ -17901,17 +17901,30 @@ fn nothing_is_said_to_be_gone_from_a_long_answer_that_only_grew() {
     );
 
     // Longer than what is kept: what may have been behind the cut is not guessed at.
-    let said = told(issues(1400, 102), 3);
+    for (nth, from) in [(3, 1400), (4, 1401)] {
+        fs::write(folder.join("answer"), issues(from, 102)).unwrap();
+        look_again(&home, &mut service, &mut w, &bot, &id, 0);
+        eventually("the prompt", || prompt_count(&home, &bot) == nth);
+        turns_ended(&mut w, &bot, "done", nth);
+        let sent = prompts_log(&home, &bot);
+        let last = sent.lines().last().unwrap();
+        assert!(last.contains("is not known: an answer"), "{last}");
+        assert!(!last.contains("Lines that are"), "{last}");
+    }
+
+    // A key the connector says back is neither kept nor told.
+    let key = format!("sk-ant-api03-{}", "Ab1".repeat(31));
+    fs::write(folder.join("answer"), format!("key {key}")).unwrap();
+    let row = look_again(&home, &mut service, &mut w, &bot, &id, 0);
     assert!(
-        said.contains("gone: not known") && said.contains("new:\\n#1400 "),
-        "{said}"
+        row["lastCheck"]["last"]
+            .as_str()
+            .unwrap()
+            .starts_with("key ")
     );
-    let said = told(issues(1401, 102), 4);
-    assert!(
-        said.contains("gone: not known") && said.contains("new: not known"),
-        "{said}"
-    );
-    assert!(!said.contains('#'), "{said}");
+    eventually("the prompt", || prompt_count(&home, &bot) == 5);
+    assert!(!row.to_string().contains(&key));
+    assert!(!prompts_log(&home, &bot).contains(&key));
 }
 
 /// A new Mac has no add-on, and the ready-made jobs are offered on it.
