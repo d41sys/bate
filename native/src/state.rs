@@ -194,8 +194,37 @@ pub struct Open {
     pub conversation: Option<String>,
 }
 
+/// A bot that was asked the same as others (the page Ask several bots), and what it answers.
+#[derive(Debug)]
+pub struct Asking {
+    pub bot: String,
+    /// The chat made for it; none until the service has made it.
+    pub conversation: Option<String>,
+    nonce: String,
+    /// The service has the question.
+    sent: bool,
+    /// The bot is at work elsewhere, and the question waits.
+    pub queued: bool,
+    /// Why it was not asked.
+    pub error: Option<String>,
+    history: History,
+}
+
+impl Asking {
+    pub fn items(&self) -> &[Item] {
+        &self.history.items
+    }
+
+    pub fn running(&self) -> bool {
+        self.history.running
+    }
+}
+
 #[derive(Debug)]
 pub struct State {
+    /// The bots asked the same thing last, and the question.
+    pub several: Vec<Asking>,
+    pub several_text: String,
     pub connection: Connection,
     /// The version the service reported in its `hello` frame; `None` if absent or blank.
     pub service_version: Option<String>,
@@ -336,6 +365,17 @@ enum Asked {
         conversation: String,
         before: i64,
     },
+    /// For the bot of `State::several` that was asked with `nonce`: its chat is made, the question
+    /// goes, and after a lost connection its chat is read again.
+    SeveralMade {
+        nonce: String,
+    },
+    SeveralSent {
+        nonce: String,
+    },
+    SeveralRead {
+        nonce: String,
+    },
     /// `new_conversation`, asked in `conversation`.
     NewConversation {
         bot: String,
@@ -451,6 +491,9 @@ impl Asked {
             | Asked::Fetch { .. }
             | Asked::Run { .. }
             | Asked::Send(_)
+            | Asked::SeveralMade { .. }
+            | Asked::SeveralSent { .. }
+            | Asked::SeveralRead { .. }
             | Asked::Other
             | Asked::SaveDraft(_)
             | Asked::Quiet => None,
@@ -738,6 +781,7 @@ struct Opened {
 
 /// What the entries of a history make: the items, the number of the last entry and whether the
 /// last turn in it is still running.
+#[derive(Debug, Default)]
 struct History {
     items: Vec<Item>,
     /// The number of the first entry: where the page begins.
@@ -776,14 +820,7 @@ impl<'de> Deserialize<'de> for History {
             }
 
             fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<History, A::Error> {
-                let mut history = History {
-                    items: Vec::new(),
-                    first: None,
-                    last: 0,
-                    running: false,
-                    context: None,
-                    late: Vec::new(),
-                };
+                let mut history = History::default();
                 while let Some(row) = seq.next_element::<Row>()? {
                     history.take(&row);
                 }
@@ -891,6 +928,8 @@ impl State {
         State {
             connection: Connection::Connecting,
             service_version: None,
+            several: Vec::new(),
+            several_text: String::new(),
             projects: Vec::new(),
             bots: Vec::new(),
             open: None,
@@ -2357,6 +2396,14 @@ impl State {
                     self.pages.saves.failed(key, failure);
                     return Vec::new();
                 }
+                Asked::SeveralMade { nonce } | Asked::SeveralSent { nonce } => {
+                    if let Some(asking) = self.asking(nonce) {
+                        asking.error = Some(text.to_owned());
+                    }
+                    return Vec::new();
+                }
+                // What came before stays; what comes is taken in.
+                Asked::SeveralRead { .. } => return Vec::new(),
                 // The page that was not read can be asked for again; the words are the window's.
                 Asked::Older { .. } => {
                     self.paging = false;
@@ -2441,7 +2488,36 @@ impl State {
                 for resource in self.pages.watched() {
                     lines.push(self.fetch(&resource));
                 }
+                lines.extend(self.several_again());
                 lines
+            }
+            Asked::SeveralMade { nonce } => {
+                let made = self.read::<Made>("new_conversation", data);
+                let (Some(made), Some(asking)) = (made, self.asking(&nonce)) else {
+                    return Vec::new();
+                };
+                asking.conversation = Some(made.conversation);
+                self.send_several(&nonce).into_iter().collect()
+            }
+            Asked::SeveralSent { nonce } => {
+                let queued =
+                    serde_json::from_str::<Value>(data).is_ok_and(|reply| reply["queued"] == true);
+                if let Some(asking) = self.asking(&nonce) {
+                    asking.sent = true;
+                    // Its turn may have begun before this reply.
+                    asking.queued = queued && asking.history.items.is_empty();
+                }
+                Vec::new()
+            }
+            Asked::SeveralRead { nonce } => {
+                let opened = self.read::<Opened>("open_bot", data);
+                if let (Some(opened), Some(asking)) = (opened, self.asking(&nonce))
+                    && opened.history.last >= asking.history.last
+                {
+                    asking.queued &= opened.history.items.is_empty();
+                    asking.history = opened.history;
+                }
+                Vec::new()
             }
             Asked::Bots => {
                 if let Some(listed) = self.read::<Listed>("list_bots", data) {
@@ -2888,7 +2964,89 @@ impl State {
     }
 
     /// An entry of a conversation: shown if it is the open one's.
+    /// Asks each bot `text`, in a new chat of its own; with each is the nonce of its prompt.
+    pub fn ask_several(&mut self, text: String, bots: Vec<(String, String)>) -> Vec<String> {
+        self.several_text = text;
+        self.several = (bots.into_iter())
+            .map(|(bot, nonce)| Asking {
+                bot,
+                conversation: None,
+                nonce,
+                sent: false,
+                queued: false,
+                error: None,
+                history: History::default(),
+            })
+            .collect();
+        match self.connection {
+            Connection::Connected => self.several_again(),
+            // They are asked when the service is there.
+            _ => Vec::new(),
+        }
+    }
+
+    fn asking(&mut self, nonce: &str) -> Option<&mut Asking> {
+        self.several.iter_mut().find(|a| a.nonce == nonce)
+    }
+
+    fn send_several(&mut self, nonce: &str) -> Option<String> {
+        let text = self.several_text.clone();
+        let asking = self.asking(nonce)?;
+        let fields = json!({"bot": asking.bot, "conversation": asking.conversation,
+            "nonce": nonce, "text": text});
+        let nonce = nonce.to_owned();
+        Some(self.request(Asked::SeveralSent { nonce }, "prompt", fields))
+    }
+
+    /// Goes on with what was asked of several bots on a new connection: a chat that was not made
+    /// is made, a question the service may not have goes again under its own nonce, and what was
+    /// answered meanwhile is read.
+    fn several_again(&mut self) -> Vec<String> {
+        let all: Vec<_> = (self.several.iter())
+            .filter(|a| a.error.is_none())
+            .map(|a| {
+                (
+                    a.nonce.clone(),
+                    a.bot.clone(),
+                    a.conversation.clone(),
+                    a.sent,
+                )
+            })
+            .collect();
+        let mut lines = Vec::new();
+        for (nonce, bot, conversation, sent) in all {
+            let Some(conversation) = conversation else {
+                let asked = Asked::SeveralMade { nonce };
+                lines.push(self.request(asked, "new_conversation", json!({"bot": bot})));
+                continue;
+            };
+            if !sent {
+                lines.extend(self.send_several(&nonce));
+            }
+            let fields = json!({"bot": bot, "conversation": conversation});
+            lines.push(self.request(Asked::SeveralRead { nonce }, "open_bot", fields));
+        }
+        lines
+    }
+
+    /// An entry of a chat that was made for one of several bots.
+    fn take_several(&mut self, frame: &Value) {
+        let of = (self.several.iter_mut()).find(|a| {
+            frame["bot"] == *a.bot
+                && a.conversation.is_some()
+                && frame["conversation"].as_str() == a.conversation.as_deref()
+        });
+        if let Some(asking) = of
+            && let Ok(row) = Row::deserialize(frame)
+            && row.seq > asking.history.last
+        {
+            asking.queued = false;
+            asking.history.take(&row);
+        }
+    }
+
     fn transcript(&mut self, frame: &Value) {
+        self.take_several(frame);
         let Some(open) = &self.open else {
             return;
         };
