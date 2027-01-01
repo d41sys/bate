@@ -1058,7 +1058,8 @@ struct BriefApproval {
 fn at_work() -> Refusal {
     (
         "busy",
-        "a bot is working: wait for it, or stop it, and try again".into(),
+        "a bot is working, or conversations are being imported: wait, or stop it, and try again"
+            .into(),
     )
 }
 
@@ -11945,9 +11946,10 @@ impl Core {
         std::process::exit(code)
     }
 
-    /// Whether a bot is in a turn, or about to be.
+    /// Whether a bot is in a turn, or about to be, or conversations come in from a file.
     fn at_work(&self) -> bool {
         !self.holds.is_empty()
+            || self.imports.runs()
             || !self.starting.is_empty()
             || (self.engines.iter()).any(|(bot, r)| self.occupied(bot) || r.compacting > 0)
     }
