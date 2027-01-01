@@ -25,6 +25,7 @@ mod processes;
 mod recording;
 mod router;
 mod safety;
+mod scan;
 mod session;
 mod skills;
 mod tools;
@@ -206,6 +207,15 @@ fn main() {
         #[allow(clippy::disallowed_methods)]
         std::process::exit(document::listen(args.get(1).map_or("", String::as_str)));
     }
+    if args.first().is_some_and(|arg| arg == document::OPEN_ARG) {
+        // The bytes of one PDF, for the service, which has its pages looked at with the next one.
+        #[allow(clippy::disallowed_methods)]
+        std::process::exit(document::open(args.get(1).map_or("", String::as_str)));
+    }
+    if args.first().is_some_and(|arg| arg == scan::ARG) {
+        #[allow(clippy::disallowed_methods)]
+        std::process::exit(document::look());
+    }
     if args.first().is_some_and(|arg| arg == "acp") {
         // Top-level dispatch to the ACP engine mode; forward its exact process exit code.
         #[allow(clippy::disallowed_methods)]
@@ -220,6 +230,8 @@ fn main() {
     out.send(&Event::Ready {
         protocol: proto::PROTOCOL,
     });
+    let asks = out.clone();
+    scan::ask_through(move |event| asks.send(event));
     let (inputs, rx) = mpsc::channel();
     let reader = inputs.clone();
     thread::spawn(move || {
@@ -757,6 +769,11 @@ impl Engine {
                     });
                 self.settle(id, ("message", prefix), &message, reply(text, error), image);
             }
+            Op::RecogniseResult {
+                request,
+                output,
+                error,
+            } => self.respond(id, scan::answered(&request, output, error)),
             Op::DesktopResult {
                 request,
                 output,

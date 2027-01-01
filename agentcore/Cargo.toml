@@ -14,13 +14,16 @@ ureq = "3"
 zip = { version = "9.10", default-features = false, features = ["deflate-flate2"] }
 flate2 = "1"
 
-# A PDF's text comes from the system's PDFKit.
+# A PDF's text comes from the system's PDFKit, the words in a picture of a page from its Vision.
 [target.'cfg(target_os = "macos")'.dependencies]
 # The words of a recording. Its source is in this repo: see vendor/tinyasr/BATE.md.
 tinyasr = { path = "../vendor/tinyasr" }
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData", "NSString"] }
-objc2-pdf-kit = { version = "0.3", default-features = false, features = ["std", "PDFDocument", "PDFPage"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGBitmapContext", "CGColorSpace", "CGContext", "CGImage"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSDictionary", "NSEnumerator", "NSError", "NSGeometry", "NSString"] }
+objc2-pdf-kit = { version = "0.3", default-features = false, features = ["std", "PDFDocument", "PDFPage", "objc2-core-graphics"] }
+objc2-vision = { version = "0.3", default-features = false, features = ["std", "VNObservation", "VNRecognizeTextRequest", "VNRequest", "VNRequestHandler", "objc2-core-graphics"] }
 
 [lints]
 workspace = true

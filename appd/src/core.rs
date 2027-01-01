@@ -79,6 +79,7 @@ mod missed;
 use missed::often;
 mod notes;
 mod routine_cards;
+mod scans;
 mod spend;
 mod study;
 mod told;
@@ -204,6 +205,13 @@ pub enum Msg {
         place: chat_files::Place,
         name: String,
         looked: chat_files::Looked,
+    },
+    /// The pages of a PDF that are pictures were looked at for the engine `generation`, or not.
+    Recognised {
+        bot: String,
+        generation: u64,
+        request: String,
+        result: Result<String, String>,
     },
     /// The waiting proposals, held against their notes.
     NotesListed {
@@ -549,6 +557,7 @@ impl Msg {
             Msg::VaultChecked { .. } => "VaultChecked".into(),
             Msg::VaultAnswered { .. } => "VaultAnswered".into(),
             Msg::FileLooked { .. } => "FileLooked".into(),
+            Msg::Recognised { .. } => "Recognised".into(),
             Msg::NotesListed { .. } => "NotesListed".into(),
             Msg::NoteDone { .. } => "NoteDone".into(),
             Msg::VaultScanned(..) => "VaultScanned".into(),
@@ -1763,6 +1772,8 @@ struct Running {
     filmstrip_step: u32,
     /// The files the running turn asked to send to a chat.
     files: u32,
+    /// The look at the pictures in a PDF that its engine waits for; dropping it ends that.
+    scan: Option<crate::scan::Job>,
     /// The engine's call of `browser` or `desktop` that runs: its pictures are that call's.
     picture_call: Option<String>,
     /// True when the running routine turn was triggered by a webhook (`POST /hooks/<token>`).
@@ -3375,6 +3386,12 @@ impl Core {
                 name,
                 looked,
             } => self.on_file_looked(&bot, asker, place, &name, looked),
+            Msg::Recognised {
+                bot,
+                generation,
+                request,
+                result,
+            } => self.on_recognised(&bot, generation, request, result),
             Msg::NotesListed { client, id, listed } => self.on_notes_listed(client, &id, listed),
             Msg::NoteDone {
                 asked,
@@ -9332,10 +9349,9 @@ impl Core {
     fn send_op(&mut self, bot: &str, op: Op, waiter: Waiter) -> Result<(), Refusal> {
         self.ensure_engine(bot, None)?;
         if matches!(op, Op::Abort) {
-            self.engines
-                .get_mut(bot)
-                .expect("engine just ensured")
-                .aborted = true;
+            let r = self.engines.get_mut(bot).expect("engine just ensured");
+            r.aborted = true;
+            r.scan = None;
             self.revoke_turn(bot, "the turn was stopped");
         } else if matches!(op, Op::Prompt { .. }) && !self.engines[bot].busy {
             self.engines
@@ -9669,6 +9685,7 @@ impl Core {
                 blocked: None,
                 filmstrip_step: 0,
                 files: 0,
+                scan: None,
                 picture_call: None,
                 routine_webhook: false,
                 cut_read: Arc::default(),
@@ -19536,6 +19553,10 @@ impl Core {
                 request: request.clone(),
             };
             return self.on_send_file(bot, args, asker);
+        }
+        if let Event::Recognise { request, path } = &ev {
+            // Not for the transcript either: the tool call is there.
+            return self.on_recognise(bot, request.clone(), path);
         }
         if let Event::ProposeRoutine { request, args } = &ev {
             // The card is the entry the transcript gets.
