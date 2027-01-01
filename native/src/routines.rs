@@ -627,13 +627,13 @@ fn channel_label(kind: &str) -> &str {
 }
 
 fn paired_chats_of(app: &App, bot: &str) -> Vec<(String, String)> {
+    paired_chats(app.state.pages.get(&key(bot, "channels")))
+}
+
+/// The paired chats of a `get_channels` answer, each as `app:chat` and in words.
+pub(crate) fn paired_chats(answer: Option<&Value>) -> Vec<(String, String)> {
     let mut out = Vec::new();
-    let Some(channels) = app
-        .state
-        .pages
-        .get(&key(bot, "channels"))
-        .and_then(|v| v["channels"].as_array())
-    else {
+    let Some(channels) = answer.and_then(|v| v["channels"].as_array()) else {
         return out;
     };
     for ch in channels {

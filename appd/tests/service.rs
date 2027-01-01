@@ -9152,6 +9152,10 @@ impl Telegram {
                             None => (404, json!({"ok": false, "description": "file not found"})),
                         }
                     }
+                    Some("getMe") => (
+                        200,
+                        json!({"ok": true, "result": {"id": 4242, "username": "bate_bot"}}),
+                    ),
                     _ => (401, json!({"ok": false, "description": "Unauthorized"})),
                 };
                 let answer = answer.to_string();
@@ -37217,6 +37221,296 @@ fn a_card_proposes_no_new_mail_after_a_message_was_read_cut_off() {
         json!({"bot": bot, "brief": card["id"], "action": "d1", "decision": "approve", "revision": 1}),
     );
     assert_eq!(apple_calls(&home), ["mail read id=7"]);
+}
+
+// ---- The brief in a chat, and `/stop all` ----
+
+/// Pairs the Telegram chat `chat` with `bot`, which has its token.
+fn pair_telegram(w: &mut Window, telegram: &Telegram, bot: &str, chat: i64) {
+    let on = json!({"bot": bot, "kind": "telegram"});
+    let code = w.ok("pair_channel", on)["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    telegram.say(chat, &code);
+    assert!(telegram.heard(chat, 1).contains("Paired"));
+}
+
+/// Runs the only routine of `bot` once more and waits until that run, its `nth`, has ended well.
+fn run_brief(w: &mut Window, bot: &str, nth: usize) {
+    let id = routines_of(w, bot)[0]["id"].as_str().unwrap().to_owned();
+    start_run(w, bot, &id);
+    eventually("the brief", || {
+        let runs = runs_of(w, bot, &id);
+        runs.len() == nth && matches!(runs[0]["outcome"].as_str(), Some("done" | "silent"))
+    });
+}
+
+/// A service with Bate's own engine that gives `script`, Telegram and the Apple stand-ins.
+fn briefing_by_chat(home: &Path, telegram: &Telegram, script: Vec<Value>) -> Service {
+    build_engine();
+    let (osascript, shortcuts) = apple_standins(home);
+    let (url, requests) = scripted_model(script);
+    // The model server goes on only while its requests are read.
+    std::thread::spawn(move || requests.iter().count());
+    Service::start_with(home, |c| {
+        c.env_remove("APPD_ENGINE")
+            .env_remove("BATE_MODEL_API_KEY")
+            .env("BATE_MODEL_BASE_URL", &url)
+            .env("BATE_OSASCRIPT", osascript)
+            .env("BATE_SHORTCUTS", shortcuts)
+            .env("BATE_TELEGRAM_API", &telegram.base);
+    })
+}
+
+fn said_to(telegram: &Telegram) -> usize {
+    telegram.sent.lock().unwrap().len()
+}
+
+#[test]
+fn stop_all_from_a_paired_chat_pauses_every_bot_and_names_them() {
+    let (home, telegram) = (home("chat-stop-all"), Telegram::start());
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("BATE_TELEGRAM_API", &telegram.base);
+    });
+    let mut w = Window::connect(&home);
+    let bots: Vec<String> = ["Ada", "Bo", "Cy"]
+        .iter()
+        .map(|name| {
+            w.ok("create_bot", json!({"name": name}))["bot"]["id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect();
+    w.ok(
+        "set_channel",
+        json!({"bot": bots[0], "kind": "telegram", "token": Telegram::TOKEN, "allowGroups": true}),
+    );
+    pair_telegram(&mut w, &telegram, &bots[0], 7);
+    work_turn(&mut w, &bots[1], "n1");
+    let paused = |w: &mut Window| -> Vec<bool> {
+        w.ok("list_bots", json!({}))["bots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| b["paused"] == true)
+            .collect()
+    };
+
+    // Addressed to the bot in a group, so that only who sends it decides.
+    let in_group = |from: i64| {
+        let content = json!({"text": "@bate_bot /stop all",
+            "chat": {"id": -100, "type": "supergroup"},
+            "from": {"id": from, "is_bot": false, "first_name": "Eve"}});
+        telegram.message(-100, content, 0);
+    };
+    // A chat that is not paired, and another person in a group: nothing happens.
+    telegram.say(8, "/stop all");
+    assert!(!telegram.heard(8, 1).contains("Paused"));
+    in_group(99);
+    telegram.say(7, "/status");
+    assert!(telegram.heard(7, 2).contains("State: Idle"));
+    assert_eq!(paused(&mut w), [false, false, false]);
+
+    // In the order the window lists them.
+    let names: Vec<String> = w.ok("list_bots", json!({}))["bots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["name"].as_str().unwrap().to_owned())
+        .collect();
+    let all = format!(
+        "Paused: {}.\nResume them in Bate's window or on a paired device.",
+        names.join(", ")
+    );
+    telegram.say(7, "/stop all");
+    assert_eq!(telegram.heard(7, 3), all);
+    assert_eq!(paused(&mut w), [true, true, true]);
+    eventually("the turn ends", || {
+        let items = w.ok("list_attention", json!({}))["items"].clone();
+        let items = items.as_array().unwrap();
+        !(items.iter()).any(|i| i["bot"] == bots[1] && i["busy"] == true)
+    });
+    // The owner's same words in the group are heard, also when the bot written to is paused.
+    in_group(7);
+    assert_eq!(telegram.heard(-100, 1), all);
+    // There is no way back from the chat.
+    telegram.say(7, "/resume all");
+    assert!(telegram.heard(7, 4).contains("paused"));
+    assert_eq!(paused(&mut w), [true, true, true]);
+}
+
+#[test]
+fn the_brief_reaches_the_chat_chosen_at_install_as_one_message() {
+    let (home, telegram) = (home("brief-to-chat"), Telegram::start());
+    let secret = format!("pw-{}", "q7x".repeat(6));
+    let reply = proposed(
+        "d1",
+        "apple",
+        json!({"tool": "mail", "args": {"action": "draft", "to": "ana@example.com",
+            "subject": "Re: Invoice", "body": "Paid on Friday, Ana."}}),
+    );
+    let summary = format!(
+        "Events\n- 10:00 Standup\n\nMessages\n- Ana asks about the invoice; her code is {secret}"
+    );
+    let card = json!({"title": "Morning Brief", "summary": summary, "actions": [reply]});
+    let done = json!({"choices": [{"index": 0, "delta": {"content": "Here is your brief."}}]});
+    let script = (0..3)
+        .flat_map(|_| {
+            [
+                tool_call_chunk("c1", "emit_brief_card", card.clone()),
+                done.clone(),
+            ]
+        })
+        .collect();
+    let _service = briefing_by_chat(&home, &telegram, script);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok("set_model", json!({"bot": bot, "model": "m1"}));
+    w.ok(
+        "put_secret",
+        json!({"bot": bot, "name": "code", "site": "example.com", "value": secret}),
+    );
+    let install = |w: &mut Window, channel: &str, chat: &str| {
+        w.ok(
+            "install_recipe",
+            json!({"bot": bot, "recipeId": "morning-brief", "grant": ["mail", "calendar"],
+                "deliverChannel": channel, "deliverChat": chat}),
+        )["routine"]
+            .clone()
+    };
+    let brief = "Morning Brief\n\nEvents\n- 10:00 Standup\n\nMessages\n- Ana asks about the invoice; her code is [secret code]\n\n1 decision waits in Bate.";
+
+    // No chat: the card waits in the window.
+    let routine = install(&mut w, "", "");
+    assert_eq!(routine.get("deliverChat"), None, "{routine}");
+    run_brief(&mut w, &bot, 1);
+    let briefs = w.ok("list_briefs", json!({"bot": bot}));
+    assert_eq!(briefs["briefs"].as_array().unwrap().len(), 1);
+    assert_eq!(said_to(&telegram), 0);
+
+    // One chat.
+    w.ok(
+        "set_channel",
+        json!({"bot": bot, "kind": "telegram", "token": Telegram::TOKEN}),
+    );
+    pair_telegram(&mut w, &telegram, &bot, 7);
+    assert_eq!(install(&mut w, "telegram", "7")["deliverChat"], "7");
+    run_brief(&mut w, &bot, 2);
+    // The card of the run before still waits.
+    assert_eq!(
+        telegram.heard(7, 2),
+        format!("{brief}\n\nYour bots:\n- Ada: 1 decision waits.")
+    );
+
+    // Two chats: the one chosen, and not the other.
+    pair_telegram(&mut w, &telegram, &bot, 9);
+    install(&mut w, "telegram", "9");
+    run_brief(&mut w, &bot, 3);
+    assert_eq!(
+        telegram.heard(9, 2),
+        format!("{brief}\n\nYour bots:\n- Ada: 2 decisions wait.")
+    );
+    // One message a run: the next words are the answer to the next command.
+    telegram.say(9, "/usage");
+    assert!(telegram.heard(9, 3).starts_with("Usage for"));
+    telegram.say(7, "/usage");
+    assert!(telegram.heard(7, 3).starts_with("Usage for"));
+    for (_, text) in telegram.sent.lock().unwrap().iter() {
+        assert!(!text.contains("Paid on Friday"), "{text}");
+        assert!(!text.contains(&secret), "{text}");
+        assert!(!text.contains("Here is your brief"), "{text}");
+    }
+
+    // What is not a choice is refused.
+    let mut wrong = json!({"bot": bot, "recipeId": "morning-brief",
+        "grant": ["mail", "calendar"], "deliverChannel": "telegram"});
+    assert_eq!(
+        refused(&mut w, "install_recipe", wrong.clone()),
+        "bad_request"
+    );
+    wrong["deliverChat"] = json!("55");
+    assert_eq!(
+        refused(&mut w, "install_recipe", wrong.clone()),
+        "invalid_routine"
+    );
+    assert_eq!(routines_of(&mut w, &bot)[0]["deliverChat"], "9");
+    wrong["deliverChat"] = json!("9");
+    wrong.as_object_mut().unwrap().remove("recipeId");
+    wrong["markdown"] = json!(reading_recipe("look", &[]));
+    assert_eq!(refused(&mut w, "install_recipe", wrong), "bad_request");
+}
+
+#[test]
+fn a_brief_tells_what_failed_and_did_not_run_and_a_quiet_one_is_one_line() {
+    let (home, telegram) = (home("brief-bots"), Telegram::start());
+    set_clock(&home, BEFORE_DST);
+    let card = json!({"title": "Morning Brief", "summary": "Events\n- none", "actions": []});
+    let done = json!({"choices": [{"index": 0, "delta": {"content": "Done."}}]});
+    let _service = briefing_by_chat(
+        &home,
+        &telegram,
+        vec![
+            json!({"error": {"message": "the model is gone"}}),
+            tool_call_chunk("c1", "emit_brief_card", card),
+            done.clone(),
+            tool_call_chunk("c2", "nothing_to_report", json!({"reason": "quiet"})),
+            done,
+        ],
+    );
+    let mut w = Window::connect(&home);
+    let bo = w.ok("create_bot", json!({"name": "Bo"}))["bot"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    w.ok("set_model", json!({"bot": bo, "model": "m1"}));
+    // A time that passes while the bot is paused does not run.
+    w.ok("set_paused", json!({"bot": bo, "paused": true}));
+    new_routine(&mut w, &bo, "Weekly Report", daily_at_nine(), Some("tell"));
+    set_clock(&home, BEFORE_DST + 9 * HOUR + 1000);
+    eventually("the miss", || !misses(&mut w).is_empty());
+    w.ok("set_paused", json!({"bot": bo, "paused": false}));
+    // One that is to catch up, on a bot that stays paused, waits and does not run either.
+    let cy = w.ok("create_bot", json!({"name": "Cy"}))["bot"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    w.ok("set_paused", json!({"bot": cy, "paused": true}));
+    let half_past = json!({"frequency": "daily", "time": "09:30", "timezone": "UTC"});
+    new_routine(&mut w, &cy, "Cleanup", half_past, Some("run"));
+    set_clock(&home, BEFORE_DST + 9 * HOUR + 30 * 60_000 + 1000);
+    eventually("the waiting miss", || {
+        (misses(&mut w).iter()).any(|m| m["bot"] == cy && m["miss"]["waiting"] == true)
+    });
+    let backup = asked_routine(&mut w, &bo, "Backup", "look");
+    start_run(&mut w, &bo, &backup);
+    run_that_ends(&mut w, &bo, &backup, "failed");
+
+    let bot = w.create_bot();
+    w.ok("set_model", json!({"bot": bot, "model": "m1"}));
+    w.ok(
+        "set_channel",
+        json!({"bot": bot, "kind": "telegram", "token": Telegram::TOKEN}),
+    );
+    pair_telegram(&mut w, &telegram, &bot, 7);
+    w.ok(
+        "install_recipe",
+        json!({"bot": bot, "recipeId": "morning-brief", "grant": ["mail", "calendar"],
+            "deliverChannel": "telegram", "deliverChat": "7"}),
+    );
+    run_brief(&mut w, &bot, 1);
+    assert_eq!(
+        telegram.heard(7, 2),
+        "Morning Brief\n\nEvents\n- none\n\nYour bots:\n- Backup (Bo) failed.\n- Weekly Report (Bo) did not run.\n- Cleanup (Cy) did not run."
+    );
+    // Nothing since: one line, and no part on the bots.
+    run_brief(&mut w, &bot, 2);
+    assert_eq!(
+        telegram.heard(7, 3),
+        "Morning Brief: nothing needs you today."
+    );
 }
 
 // ---- WP5: what became of each run, the Today list and Pause all ----

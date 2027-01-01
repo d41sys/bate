@@ -71,6 +71,7 @@ use crate::{
 };
 
 mod awake;
+mod brief_chat;
 mod chat_later;
 mod missed;
 use missed::often;
@@ -92,6 +93,9 @@ pub struct PreparedRecipeInstall {
     pub answer: String,
     /// The person said that the answer takes the place of another in a routine they changed.
     pub replace_answer: bool,
+    /// The app and the chat the person chose for the card, both empty for Bate alone. `None`:
+    /// not asked, and the routine keeps what it has.
+    pub deliver: Option<(String, String)>,
 }
 
 /// The models a plan lists, each with its context window when one is said.
@@ -788,6 +792,7 @@ fn prepare_recipe(
         resolved_plugins,
         answer: answer.to_owned(),
         replace_answer: false,
+        deliver: None,
     })
 }
 
@@ -1752,6 +1757,8 @@ struct Running {
     plan_stopped: Option<Option<u64>>,
     /// Set when the bot explicitly exited a proactive run via `nothing_to_report`.
     silent: Option<String>,
+    /// The cards the running routine put up: its chat gets them in place of its closing words.
+    cards: Vec<BriefCard>,
     /// Secret-scrubbed structured output emitted via `final_output` during the running turn.
     structured_output: Option<Value>,
     /// Who checks, for each `token` request that waits for the ChatGPT sign-in; taken by the
@@ -8428,6 +8435,17 @@ impl Core {
                         .as_bool()
                         .ok_or_else(|| bad("`replaceAnswer` must be true or false"))?,
                 };
+                let deliver = match (f.get("deliverChannel"), f.get("deliverChat")) {
+                    (None | Some(Value::Null), None | Some(Value::Null)) => None,
+                    (Some(Value::String(app)), Some(Value::String(chat))) => {
+                        Some((app.clone(), chat.clone()))
+                    }
+                    _ => {
+                        return Err(bad(
+                            "send both `deliverChannel` and `deliverChat`, or neither",
+                        ));
+                    }
+                };
                 let agent = self.store.agent(&bot).map_err(internal)?;
                 let level = self.store.level(&bot, Kind::AppleRead).map_err(internal)?;
                 let sock = paths::socket().to_string_lossy().into_owned();
@@ -8446,6 +8464,7 @@ impl Core {
                         bot,
                         result: result.map(|mut prepared| {
                             prepared.replace_answer = replace;
+                            prepared.deliver = deliver;
                             Box::new(prepared)
                         }),
                     });
@@ -9586,6 +9605,7 @@ impl Core {
                 limited: None,
                 plan_stopped: None,
                 silent: None,
+                cards: Vec::new(),
                 structured_output: None,
                 checking: HashMap::new(),
                 used: None,
@@ -13532,6 +13552,38 @@ impl Core {
         }
     }
 
+    /// `/stop all`: what Pause all does, and the words that say what it did. Starting the bots
+    /// again is not for a chat.
+    fn stop_all(&mut self) -> String {
+        const AT: &str = "Resume them in Bate's window or on a paired device.";
+        let done = self.set_all_paused(true);
+        self.broadcast(&json!({"type": "bots_changed"}));
+        let (done, bots) = match (done, self.store.bots()) {
+            (Ok(done), Ok(bots)) => (done, bots),
+            (Err((_, e)), _) => return format!("Could not pause the bots: {e}"),
+            (_, Err(e)) => return format!("Could not list the bots: {e}\n{AT}"),
+        };
+        let failed: Vec<&str> = (done["failed"].as_array().into_iter().flatten())
+            .filter_map(|f| f["bot"].as_str())
+            .collect();
+        let (mut paused, mut not) = (Vec::new(), Vec::new());
+        for bot in &bots {
+            let name = proto::reveal::mark_plain(&bot.name);
+            match failed.contains(&bot.id.as_str()) {
+                true => not.push(name),
+                false if self.is_paused(&bot.id) => paused.push(name),
+                false => {}
+            }
+        }
+        let mut said = String::new();
+        for (what, names) in [("Paused", paused), ("Could not pause", not)] {
+            if !names.is_empty() {
+                said.push_str(&format!("{what}: {}.\n", names.join(", ")));
+            }
+        }
+        said + AT
+    }
+
     /// Handles a built-in slash command from a trusted, paired channel chat without blocking
     /// `Core::run`.
     fn on_channel_command(
@@ -13555,6 +13607,7 @@ impl Core {
                      /compact - Summarise the context of the conversation your messages go to\n\
                      /new - Start a new conversation\n\
                      /stop - Stop the running turn and clear queued messages\n\
+                     /stop all - Pause all bots\n\
                      /btw <question> - Ask a quick side question without adding to history\n\
                      /run <routine> - Run a chat-enabled routine",
                 );
@@ -13690,6 +13743,10 @@ impl Core {
                 );
                 self.shrunk.insert(bot.to_owned());
                 self.say(bot, kind, chat, "Stopped.");
+            }
+            ChannelCommand::StopAll => {
+                let reply = self.stop_all();
+                self.say(bot, kind, chat, &reply);
             }
             ChannelCommand::New => {
                 if paused {
@@ -19664,6 +19721,10 @@ impl Core {
                 let reads_only = r.reads_only;
                 r.reads_only &= r.busy;
                 let silent = if r.busy { None } else { r.silent.take() };
+                let cards = match r.busy {
+                    true => Vec::new(),
+                    false => std::mem::take(&mut r.cards),
+                };
                 let raw_structured = if r.busy {
                     None
                 } else {
@@ -19708,8 +19769,28 @@ impl Core {
                     Caller::Chat { kind, chat, .. } => Some((*kind, chat.clone())),
                     _ => None,
                 });
+                let brief = match (&routine, &ev) {
+                    (
+                        Some(run),
+                        Event::TurnEnd {
+                            reason: proto::TurnEnd::Done,
+                            ..
+                        },
+                    ) if blocked.is_none() => {
+                        self.brief_for_chat(bot, run, &cards, silent.is_some(), reads_only)
+                    }
+                    _ => None,
+                };
                 if let (Some(call), Event::TurnEnd { reason, error }) = (answered, &ev) {
-                    let reply = match (reason, call.reply.trim()) {
+                    // A `/run` from the chat the routine delivers to: one message, the card.
+                    let card_here = brief.as_deref().filter(|_| {
+                        let to = routine
+                            .as_ref()
+                            .and_then(|run| self.routine_delivery(bot, &run.routine));
+                        to == already_sent_to
+                    });
+                    let said = card_here.unwrap_or(call.reply.trim());
+                    let reply = match (reason, said) {
                         (proto::TurnEnd::Done, "") => Err("it ended without a reply".into()),
                         (proto::TurnEnd::Done, reply) => Ok(reply.to_owned()),
                         (proto::TurnEnd::Aborted, _) => Err("its user stopped it".into()),
@@ -19788,6 +19869,17 @@ impl Core {
                             self.deliver_webhook_routine_finished(
                                 bot, id, "failed", &why, None, reads_only,
                             );
+                        }
+                    } else if let Some(brief) = brief {
+                        if silent.is_none() {
+                            let summary = ended.as_ref().map(|(s, ..)| s.as_str()).unwrap_or("");
+                            let scrubbed = self.scrub_outbound_for_bot(bot, summary);
+                            self.push_done(bot, scrubbed.as_str());
+                        }
+                        if let Some((kind, chat)) = self.routine_delivery(bot, id)
+                            && already_sent_to != Some((kind, chat.clone()))
+                        {
+                            self.queue_for_chat(bot, id, (kind, &chat), &brief, reads_only);
                         }
                     } else if routine_webhook {
                         if silent.is_none() {
@@ -19890,7 +19982,14 @@ impl Core {
                             request,
                         };
                         match self.store.put_brief(&card) {
-                            Ok(_) => self.brief_changed(&card),
+                            Ok(_) => {
+                                self.brief_changed(&card);
+                                if let Some(r) = self.engines.get_mut(bot)
+                                    && r.routine.is_some()
+                                {
+                                    r.cards.push(card);
+                                }
+                            }
                             Err(e) => self.unsaved(bot, &card.conversation, "brief card", e),
                         }
                     }
@@ -20295,7 +20394,14 @@ impl Core {
             resolved_plugins,
             answer,
             replace_answer,
+            deliver,
         } = prepared;
+        if deliver.is_some() && !recipe.ends_in_card() {
+            return Err(bad(format!(
+                "`{}` makes no card, so it has no chat to choose",
+                recipe.name
+            )));
+        }
         // Removed or switched off while the recipe was prepared off this thread.
         for c in &connectors {
             let installed =
@@ -20360,6 +20466,9 @@ impl Core {
             crate::recipes::replace_answer(&recipe, &mut routine, &answer);
         }
         routine.recipe_left = Some(note);
+        if let Some((app, chat)) = deliver {
+            (routine.deliver_channel, routine.deliver_chat) = (Some(app), Some(chat));
+        }
         let routine = serde_json::to_value(routine).expect("serializable");
         let ask = self.store.level(bot, Kind::AppleRead).map_err(internal)? != Level::Always;
         let at_ms = now_ms();
@@ -21071,6 +21180,7 @@ impl Core {
                         let reads_only = self.run_reads_only(bot, &routine.routine, &prompt.nonce);
                         if let Some(r) = self.engines.get_mut(bot) {
                             r.routine = Some(routine.clone());
+                            r.cards.clear();
                             r.reads_only = reads_only;
                             r.routine_webhook = webhook;
                             r.depth = depth;
