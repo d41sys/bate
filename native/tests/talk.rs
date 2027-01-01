@@ -245,6 +245,73 @@ fn a_question_aside_that_is_refused_or_lost_says_why_and_is_in_the_box_again() {
     assert!(shows(&mut w.rt, "The connection to the service was lost"));
 }
 
+// ---- Comment on a passage ----
+
+/// Selects from the start of the text that begins with `from` to the end of the one that begins
+/// with `to`, as the pointer does, and asks for the menu of what is selected.
+fn select(w: &mut World, from: &str, to: &str) {
+    let tree = w.rt.tree();
+    let at = |words: &str| {
+        let is = |n: &Value| n["text"].as_str().is_some_and(|t| t.starts_with(words));
+        bounds_of(find(&tree, &is).unwrap_or_else(|| panic!("`{words}` is drawn")))
+    };
+    let (a, b) = (at(from), at(to));
+    w.rt.pointer_down(a.x + 1.0, a.y + 4.0);
+    w.rt.pointer_move(b.x + b.w - 1.0, b.y + b.h - 4.0);
+    w.rt.pointer_up(b.x + b.w - 1.0, b.y + b.h - 4.0);
+    assert!(w.rt.context_click(a.x + 4.0, a.y + 8.0));
+}
+
+/// The item of weft's menu that Bate adds, after Copy.
+const COMMENT: &str = "weft-context-menu:1";
+
+#[test]
+fn a_passage_goes_under_what_is_typed_as_a_quote_and_only_send_sends_it() {
+    let mut w = opened_on(Data::sample(), "b1");
+    w.rt.resize((1180.0, 1800.0), 1.0);
+    w.rt.finish_rows();
+    type_into(&mut w, COMPOSER, "Two things.");
+    select(&mut w, "The index is small:", "fn ripe");
+    assert_eq!(
+        node(&mut w.rt, COMMENT).expect("the item")["label"],
+        "Comment"
+    );
+    press(&mut w, COMMENT);
+    assert_eq!(focused_key(&mut w).as_deref(), Some(COMPOSER));
+    assert!(w.rt.type_text("Count them."));
+    select(&mut w, "Started the plum note", "Started the plum note");
+    press(&mut w, COMMENT);
+    assert!(w.rt.type_text("Which facts?"));
+    rest(&mut w.rt);
+    assert!(requests_of(&w.service, "prompt").is_empty());
+
+    press(&mut w, SEND);
+    let sent = w.service.wait_request(|r| r["type"] == "prompt");
+    assert_eq!(
+        sent["text"],
+        "Two things.\n\n\
+         > The index is small:\n>\n> fn ripe(kind: &str) -> bool {\n\
+         >     // Two of the three kinds are ready.\n\
+         >     matches!(kind, \"pear\" | \"apple\")\n> }\nCount them.\n\n\
+         > Started the plum note; it needs a few more facts, so I stopped here.\nWhich facts?"
+    );
+}
+
+#[test]
+fn a_passage_of_a_conversation_that_was_left_goes_into_no_box() {
+    let mut w = opened_on(Data::sample(), "b1");
+    select(&mut w, "Started the plum note", "Started the plum note");
+    assert!(has_key(&mut w.rt, COMMENT));
+    w.rt.update(|app, _| app.nth(5));
+    w.rt.press_key(COMMENT);
+    settled(&mut w);
+    assert_ne!(
+        w.rt.state().state.open.as_ref().map(|o| o.bot.as_str()),
+        Some("b1")
+    );
+    assert_eq!(w.rt.state().text, "");
+}
+
 // ---- The pictures ----
 
 // ---- Older pages of the conversation ----

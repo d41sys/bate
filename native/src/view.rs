@@ -1585,7 +1585,15 @@ fn message(app: &App, cx: &Cx, i: usize) -> V {
                 ),
                 read_button(app, *id, text, &k),
             ]);
-            inner = inner.child(reply(app, cx, *id, text));
+            let mut said = reply(app, cx, *id, text);
+            // Not while it is being written.
+            if !live {
+                let id = *id;
+                said = said.selection_action("Comment", move |app: &mut App, act, picked| {
+                    talk::passage::comment(app, act, id, picked);
+                });
+            }
+            inner = inner.child(said);
             // The newest reply's actions are under it, to be seen. While it is still being
             // written the dots under it hold about that room. An older one's lie over its
             // end while it is pointed at, so that reading is not broken by a row of buttons.
