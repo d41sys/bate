@@ -1,6 +1,6 @@
 //! An Excel workbook from rows of cells.
 
-use super::{FONT, Made, Package, RELATIONS, escaped};
+use super::{FONT, Made, Package, RELATIONS, escaped, numbered};
 use serde_json::Value;
 use std::fmt::Write as _;
 
@@ -116,7 +116,7 @@ pub fn make(title: Option<&str>, sheets: &Value) -> Result<Made, String> {
         let _ = write!(
             listed,
             r#"<sheet name="{}" sheetId="{id}" r:id="rId{id}"/>"#,
-            escaped(name)
+            spelled(name)
         );
         let _ = writeln!(words, "[sheet: {name}]");
         let xml = of_sheet(sheet, name, &names, &mut styles, &mut words, &mut cells)?;
@@ -312,13 +312,27 @@ fn letters(mut column: usize) -> String {
     }
 }
 
+/// `escaped` for a workbook, where `_x0041_` stays what it is and is not read as `A`.
+fn spelled(text: &str) -> String {
+    let text = escaped(text);
+    let mut out = String::with_capacity(text.len());
+    let mut from = 0;
+    for at in numbered(&text) {
+        out.push_str(&text[from..at]);
+        out.push_str("_x005F_");
+        from = at + 1;
+    }
+    out.push_str(&text[from..]);
+    out
+}
+
 fn write_cell(out: &mut String, place: &str, style: usize, cell: &Cell) {
     let _ = match cell {
         Cell::Empty => return,
         Cell::Text(text) => write!(
             out,
             r#"<c r="{place}" s="{style}" t="inlineStr"><is><t xml:space="preserve">{}</t></is></c>"#,
-            escaped(text)
+            spelled(text)
         ),
         Cell::Number(n, _) => write!(out, r#"<c r="{place}" s="{style}"><v>{n}</v></c>"#),
         Cell::Truth(on) => write!(
@@ -334,7 +348,7 @@ fn write_cell(out: &mut String, place: &str, style: usize, cell: &Cell) {
             write!(
                 out,
                 r#"<c r="{place}" s="{style}"><f{kind}>{}</f></c>"#,
-                escaped(formula)
+                spelled(formula)
             )
         }
     };
@@ -607,11 +621,19 @@ fn formula_of(formula: &str, sheets: &[String]) -> Result<String, String> {
                 let _ = write!(out, "'{}'!", std::mem::take(&mut word));
             }
             c if c.is_alphanumeric() || matches!(c, '_' | '.') => word.push(c),
-            c => {
+            // Of the spaces there are, Excel takes one.
+            c if c.is_whitespace() => {
                 out.push_str(&std::mem::take(&mut word));
-                // Of the spaces there are, Excel takes one.
-                out.push(if c.is_whitespace() { ' ' } else { c });
+                out.push(' ');
             }
+            '+' | '-' | '*' | '/' | '^' | '&' | '=' | '<' | '>' | '%' | ',' | ';' | ':' | '$'
+            | '!' => {
+                out.push_str(&std::mem::take(&mut word));
+                out.push(c);
+            }
+            // Only what is known is let through: a letter nobody thought of could end a name here
+            // and not in Excel.
+            c => return Err(format!("`{c}` has no meaning in a formula here")),
         }
         if !c.is_whitespace() {
             last = c;
@@ -626,6 +648,9 @@ fn formula_of(formula: &str, sheets: &[String]) -> Result<String, String> {
         '+' | '-' | '*' | '/' | '^' | '&' | '=' | '<' | '>' | ',' | '!' | ':' | '$'
     ) {
         return Err(format!("the formula ends in `{last}`"));
+    }
+    if numbered(&out).next().is_some() {
+        return Err("a letter in a formula is written as itself, not as `_x0041_`".into());
     }
     Ok(out)
 }
@@ -800,7 +825,7 @@ fn look(styles: &[Style]) -> String {
                 out,
                 r#"<numFmt numFmtId="{}" formatCode="{}"/>"#,
                 OWN + i,
-                escaped(format)
+                spelled(format)
             );
         }
         out.push_str("</numFmts>");
