@@ -282,6 +282,8 @@ pub struct App {
     pub turn_files: crate::turn_files::Page,
     pub filmstrip: crate::filmstrip::Page,
     pub call_pictures: crate::call_pictures::Pictures,
+    /// The list a `/` in the message box calls up.
+    pub slash: crate::slash::Page,
     pub projects: crate::projects::Page,
     /// The panel of a bot's or a project's pages.
     pub side: crate::panel::Panel,
@@ -424,6 +426,7 @@ impl App {
             turn_files: Default::default(),
             filmstrip: Default::default(),
             call_pictures: Default::default(),
+            slash: Default::default(),
             projects: Default::default(),
             side: Default::default(),
             rooms: Default::default(),
@@ -1064,6 +1067,7 @@ impl App {
         crate::turn_files::leave(self);
         crate::filmstrip::forget(self);
         crate::call_pictures::forget(self);
+        crate::slash::forget(self);
         crate::later::leave(self);
         crate::later::follow(self);
         crate::mail::follow(self);
@@ -2081,9 +2085,13 @@ impl App {
         true
     }
 
-    /// A key pressed in the message box, before the box reads it: ⌘Enter allows the question that
-    /// waits (else the box's own ⌘Enter sends), ⌥Enter puts the message into the turn that runs.
+    /// A key pressed in the message box, before the box reads it: the list of a `/` has the keys
+    /// that choose in it, ⌘Enter allows the question that waits (else the box's own ⌘Enter sends),
+    /// ⌥Enter puts the message into the turn that runs.
     pub fn composer_key(&mut self, act: &mut Act, ev: &KeyEvent) -> bool {
+        if crate::slash::key(self, act, ev) {
+            return true;
+        }
         if ev.key != "Enter" {
             return false;
         }

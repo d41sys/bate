@@ -34,8 +34,8 @@ use crate::tokens::*;
 use crate::voice::{self, VoiceState};
 use weft::motion::Motion;
 use weft::{
-    Align, Color, ColorExt, Cursor, Cx, Edges, El, Justify, Placement, Rect, Reorder, Role, Side,
-    col, el, list, row, text, text_area, wrap_row,
+    Align, Color, ColorExt, Cross, Cursor, Cx, Edges, El, Justify, Placement, Rect, Reorder, Role,
+    Side, col, el, list, overlay, row, text, text_area, wrap_row,
 };
 use weft_kit::{MascotState, Tone as KitTone};
 use weft_md::{CodeHeader, MdStyle, Quote, TableRules};
@@ -2562,6 +2562,41 @@ pub(crate) fn message_box(k: &Tokens, top: Option<V>, words: V, tools: Vec<V>) -
         )
 }
 
+/// A list called up by what is typed in the message box `boxed`, over that box. It takes no focus:
+/// the words go on being typed, and the box's own keys choose a line. A press anywhere else puts it
+/// away.
+pub(crate) fn over_box(
+    k: &Tokens,
+    boxed: &str,
+    key: &str,
+    label: &str,
+    dismiss: impl Fn(&mut App) + 'static,
+    list: V,
+) -> V {
+    overlay()
+        .key(key.to_owned())
+        .role(Role::ListBox)
+        .label(label)
+        .enter(controls::arrive())
+        .exit(controls::arrive())
+        .no_focus()
+        .anchor(boxed.to_owned())
+        .placement(
+            Placement::default()
+                .side(Side::Top)
+                .cross(Cross::Start)
+                .gap(SPACE_2),
+        )
+        .on_dismiss(dismiss)
+        .child(
+            list.w(POPOVER_W)
+                .pad(SPACE_2)
+                .fill(k.bg_raised)
+                .radius(RADIUS_BUBBLE)
+                .shadows(edge(k.scheme)),
+        )
+}
+
 /// The room round the words of a message box: with the box's own inset they start where the sign
 /// in the first button does.
 pub(crate) const BOX_WORDS: (f32, f32) = ((FIELD_H - ICON) / 2.0, SPACE_2);
@@ -2611,7 +2646,10 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
     let words = text_area(COMPOSER)
         .value(&app.text)
         .placeholder(&placeholder)
-        .on_change(|app: &mut App, _, new| app.type_composer(new))
+        .on_change(|app: &mut App, _, new| {
+            app.type_composer(new);
+            crate::slash::changed(app);
+        })
         .on_key_with(|app: &mut App, act, ev| app.composer_key(act, ev))
         .on_paste(|app: &mut App, _, item| {
             if !item.files.is_empty() {
@@ -2776,6 +2814,7 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
         .shrink(0.0)
         .child(el().h(SPACE_2).shrink(0.0))
         .child(foot(boxed, !starters::fresh(app)))
+        .children(crate::slash::view(app, k))
 }
 
 /// The `+` of the message box: attach files or a picture of a window, teach the bot a task in its
@@ -2793,26 +2832,19 @@ fn add_menu(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> (V, Option<V>) {
     }
     let list = shown.then(|| {
         let id = bot.id.clone();
-        // A recording takes the person's clicks in the browser a turn would be driving.
-        let teach = format!("Teach {} a task…", bot.name);
-        let (teach, off) = if bot.recording {
-            (format!("{teach} (already recording)"), true)
-        } else if app.working() || bot.busy {
-            (format!("{teach} (after this reply)"), true)
-        } else {
-            (teach, false)
+        let off = teach_refused(app, bot);
+        let teach = match off {
+            Some(why) => format!("Teach {} a task… ({why})", bot.name),
+            None => format!("Teach {} a task…", bot.name),
         };
         let mut items = vec![
             weft::MenuItem::new("Attach files…")
                 .on_press_with(|app: &mut App, act| app.choose_files(act)),
-            weft::MenuItem::new("Attach a picture of a window…").on_press(|app: &mut App| {
-                app.forms.set_open(PICTURE_MENU, true);
-                app.read_now(WINDOWS, "list_windows", serde_json::json!({}));
-            }),
+            weft::MenuItem::new("Attach a picture of a window…").on_press(ask_windows),
             weft::MenuItem::new("Notes from a recording…")
                 .on_press_with(|app: &mut App, act| app.choose_recording(act)),
             weft::MenuItem::new(teach)
-                .disabled(off)
+                .disabled(off.is_some())
                 .on_press(move |app: &mut App| crate::skills::teach(app, &id)),
         ];
         // An agent run by itself has its own way to plan.
@@ -2840,6 +2872,24 @@ fn add_menu(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> (V, Option<V>) {
     });
     let list = list.or_else(|| (app.forms.is_open(PICTURE_MENU)).then(|| picture_menu(app, cx)));
     (button, list)
+}
+
+/// Why `bot` cannot be taught a task now: a recording takes the person's clicks in the browser a
+/// turn would be driving.
+pub(crate) fn teach_refused(app: &App, bot: &Bot) -> Option<&'static str> {
+    if bot.recording {
+        Some("already recording")
+    } else if app.working() || bot.busy {
+        Some("after this reply")
+    } else {
+        None
+    }
+}
+
+/// The list of what a picture can be taken of opens, and the windows are asked for.
+pub(crate) fn ask_windows(app: &mut App) {
+    app.forms.set_open(PICTURE_MENU, true);
+    app.read_now(WINDOWS, "list_windows", serde_json::json!({}));
 }
 
 /// What a picture can be taken of: the screen, and the windows of other apps as they are now.

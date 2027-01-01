@@ -16,13 +16,13 @@ use crate::state::{Bot, Project};
 use crate::times::Calendar;
 use crate::tokens::*;
 use crate::view::{
-    BOX_WORDS, MARKDOWN, avatar, column, column_in, column_room, foot, message_box, said_bubble,
+    BOX_WORDS, MARKDOWN, avatar, column, column_in, column_room, foot, message_box, over_box,
+    said_bubble,
 };
 use serde_json::json;
 use std::cell::RefCell;
 use weft::{
-    Act, Align, Cross, Cx, El, KeyEvent, Placement, Role, Side, col, el, overlay, rich, row, span,
-    text, text_area, wrap_row,
+    Act, Align, Cx, El, KeyEvent, Role, col, el, rich, row, span, text, text_area, wrap_row,
 };
 
 type V = El<App>;
@@ -43,8 +43,9 @@ pub struct Page {
     to: Option<String>,
     /// Escape put the list away until the next key.
     closed: bool,
-    /// The bot of the list the keys are on.
+    /// The bot of the list the keys and the pointer are on.
     active: usize,
+    pointer: controls::Moves,
     /// Why a message or a Stop did not go.
     error: String,
     sending: bool,
@@ -407,48 +408,30 @@ fn mentions(app: &App, k: &Tokens, start: usize, matches: &[&Bot]) -> V {
         )
         .w(0.0)
         .grow(1.0);
-        let r = controls::button(k, format!("room-mention-{}", b.id), &b.name, false)
+        controls::button(k, format!("room-mention-{}", b.id), &b.name, false)
             .role(Role::Option)
             .w_full()
             .min_h(CONTROL_H + SPACE_2)
             .pad_xy(SPACE_3, SPACE_1)
             .gap(SPACE_2)
+            .children((i == at).then(|| controls::chosen(k, "room-mentions", &b.id)))
             .child(avatar(b, AVATAR, k))
             .child(label)
-            .on_press_with(move |app: &mut App, act| pick(app, act, &id, start));
-        if i == at {
-            r.fill(k.bg_current).hover_fill(k.bg_current)
-        } else {
-            r.hover_fill(k.bg_hover)
-        }
+            .on_pointer_move_with(move |app: &mut App, act, _| {
+                if app.projects.room.pointer.moved(act) {
+                    app.projects.room.active = i;
+                }
+            })
+            .on_press_with(move |app: &mut App, act| pick(app, act, &id, start))
     });
-    // An overlay over the box that takes no focus: the words go on being typed into the box, whose
-    // own keys choose a line (the arrows, Enter, Tab and Esc). A press on a line picks it; a press
-    // anywhere else, or Esc, puts the list away.
-    overlay()
-        .key("room-mentions")
-        .role(Role::ListBox)
-        .label("Bots of this project")
-        .enter(crate::controls::arrive())
-        .exit(crate::controls::arrive())
-        .no_focus()
-        .anchor(BOX)
-        .placement(
-            Placement::default()
-                .side(Side::Top)
-                .cross(Cross::Start)
-                .gap(SPACE_2),
-        )
-        .on_dismiss(|app: &mut App| app.projects.room.closed = true)
-        .child(
-            col()
-                .w(POPOVER_W)
-                .pad(SPACE_2)
-                .fill(k.bg_raised)
-                .radius(RADIUS_BUBBLE)
-                .shadows(edge(k.scheme))
-                .children(rows),
-        )
+    over_box(
+        k,
+        BOX,
+        "room-mentions",
+        "Bots of this project",
+        |app| app.projects.room.closed = true,
+        col().children(rows),
+    )
 }
 
 fn composer(app: &App, k: &Tokens, project: &Project, members: &[&Bot]) -> V {
@@ -483,6 +466,7 @@ fn composer(app: &App, k: &Tokens, project: &Project, members: &[&Bot]) -> V {
             app.forms.set(TEXT, new);
             app.projects.room.closed = false;
             app.projects.room.active = 0;
+            app.projects.room.pointer = controls::Moves::default();
         })
         .on_key_with(key)
         .on_submit(|app: &mut App, _| send(app))

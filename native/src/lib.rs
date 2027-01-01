@@ -109,6 +109,8 @@ pub mod sheet;
 #[cfg(feature = "gui")]
 pub mod skills;
 #[cfg(feature = "gui")]
+pub mod slash;
+#[cfg(feature = "gui")]
 mod solar_icons_data;
 #[cfg(feature = "gui")]
 pub mod starters;

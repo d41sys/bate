@@ -224,6 +224,7 @@ generic @0,0,1000,760
  listbox #room-mentions @288,496,300,140 lb="Bots of this project" ovl side="top"
   generic @288,496,300,140
    option #room-mention-b1 @296,504,284,38 lb="Maple" tab
+    generic #room-mentions:b1:chosen @296,504,284,38
     generic @308,513,20,20
      text @312.63,515.5,10.74,15 t="M"
     generic @336,514,232,18

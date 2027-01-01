@@ -69,6 +69,7 @@ pub struct Page {
     waiting: bool,
     /// The line chosen, as the arrows left it (the last line when it is past them).
     pub at: usize,
+    pointer: controls::Moves,
     hits: Vec<Hit>,
     searching: bool,
     failed: Option<String>,
@@ -152,6 +153,7 @@ pub fn open_with_query(app: &mut App, query: &str) {
     p.open = true;
     p.query = query.to_owned();
     p.at = 0;
+    p.pointer = controls::Moves::default();
     p.hits.clear();
     p.searching = false;
     p.waiting = false;
@@ -470,7 +472,6 @@ pub fn view(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
             .role(Role::ListBox)
             .label("Results")
             .scroll_y()
-            .hover_group()
             .shrink(1.0)
             .min_h(0.0)
             .pad_edges(weft::Edges {
@@ -574,11 +575,6 @@ fn option(c: &Choice, i: usize, chosen: bool, lead: bool, k: &Tokens) -> V {
         .lead_slot(lead)
         .highlighted(chosen)
         .selected(chosen)
-        .on_hover(move |app: &mut App, _, over| {
-            if over {
-                app.palette.at = i;
-            }
-        })
         .on_press(move |app: &mut App, act| pick(app, act, i));
     if let Some(bot) = &c.bot {
         line = line.lead(avatar(bot, SPACE_4, k));
@@ -589,15 +585,21 @@ fn option(c: &Choice, i: usize, chosen: bool, lead: bool, k: &Tokens) -> V {
     if let Some(keys) = c.keys {
         line = line.shortcut([keys]);
     }
-    // Its corner is the panel's, less the room between them.
+    // Its corner is the panel's, less the room between them. The one light, under it, is its fill.
     let line = controls::kit_cx(k.scheme, |cx| line.build(cx))
         .min_h(ROW_H)
-        .radius(RADIUS_BUBBLE - SPACE_2);
-    if chosen {
-        line.fill(k.bg_current).hover_fill(k.bg_current)
-    } else {
-        line
-    }
+        .radius(RADIUS_BUBBLE - SPACE_2)
+        .fill(weft::Color::TRANSPARENT)
+        .hover_fill(weft::Color::TRANSPARENT)
+        .on_pointer_move_with(move |app: &mut App, act, _| {
+            if app.palette.pointer.moved(act) {
+                app.palette.at = i;
+            }
+        });
+    col()
+        .shrink(0.0)
+        .children(chosen.then(|| controls::chosen(k, LIST, &option_key(i))))
+        .child(line)
 }
 
 /// `.empty`: nothing matches, and a button that empties the box.
