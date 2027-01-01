@@ -1417,10 +1417,33 @@ fn peers_prompt(peers: &[Peer], leads: bool) -> String {
     text
 }
 
-/// `system`, with the name of the model that is asked: a model does not know its own, and people
-/// ask it.
+/// `system`, with the name of the model that is asked and the day: a model knows neither, and
+/// people ask for both. Not the time of day, which would change the prompt, and so miss the
+/// server's cache, at every request.
 fn naming_model(system: &str, model: &str) -> String {
-    format!("{system}\n\nYou run on the model `{model}`, which the user chose in Bate.")
+    format!(
+        "{system}\n\nYou run on the model `{model}`, which the user chose in Bate. Today is {}. For the time of day run `date`, with nothing else in the command: that needs no approval.",
+        today()
+    )
+}
+
+/// The day on this Mac's clock and its distance from UTC: `Friday, 1 January 2027 (UTC+0100)`.
+fn today() -> String {
+    let mut buf = [0u8; 64];
+    // SAFETY: `local` is filled in from a valid time before it is read, and `strftime` writes at
+    // most `buf.len()` bytes and gives how many.
+    let written = unsafe {
+        let now = libc::time(std::ptr::null_mut());
+        let mut local: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&now, &mut local);
+        libc::strftime(
+            buf.as_mut_ptr().cast(),
+            buf.len(),
+            c"%A, %e %B %Y (UTC%z)".as_ptr(),
+            &local,
+        )
+    };
+    String::from_utf8_lossy(&buf[..written]).replace("  ", " ")
 }
 
 /// The instructions portion of the system prompt: core rules, trust hierarchy, user instructions,

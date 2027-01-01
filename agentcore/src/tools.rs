@@ -48,6 +48,8 @@ const SKIP_DIRS: &[&str] = &[
     ".venv",
     "__pycache__",
     "dist",
+    // The engine's own record of the conversations.
+    ".agentcore",
 ];
 /// What `run` and `search` keep of output over `OUTPUT_CAP`: the start and the end.
 const HEAD: usize = 48 << 10;
@@ -399,6 +401,7 @@ pub fn run(
                 "--exclude-dir=.venv",
                 "--exclude-dir=__pycache__",
                 "--exclude-dir=dist",
+                "--exclude-dir=.agentcore",
                 "--exclude=.env",
                 "--exclude=*.pem",
                 "--exclude=*.key",

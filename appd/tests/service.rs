@@ -37665,21 +37665,16 @@ fn a_bot_lists_and_searches_its_own_folder() {
     let (_service, mut w, bot, _requests) = own_engine(
         &home,
         vec![
-            tool_call_chunk(
-                "c1",
-                "write",
-                json!({"path": "menu.txt", "content": "fish soup"}),
-            ),
             tool_call_chunk("c2", "find_files", json!({})),
             tool_call_chunk("c3", "search", json!({"pattern": "soup"})),
             json!({"choices": [{"index": 0, "delta": {"content": "Done."}}]}),
         ],
     );
+    std::fs::write(home.join("bots").join(&bot).join("menu.txt"), "fish soup").unwrap();
     w.ok(
         "prompt",
         json!({"bot": bot, "nonce": "n1", "text": "What is in your folder?"}),
     );
-    w.wait_for(|f| f["entry"]["type"] == "tool_end");
     for tool in ["find_files", "search"] {
         let end = w.wait_for(|f| f["entry"]["type"] == "tool_end");
         assert!(
