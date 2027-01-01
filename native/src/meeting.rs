@@ -4,9 +4,10 @@
 //! it an open file of the person's own, `recordings/<bot>/<conversation>/` in the folder where the
 //! window keeps things, so that no bot can read a meeting that still runs, and the name of the file
 //! says whose it is after a crash. When the recording ends the file is attached to the message box
-//! with the request for notes, and the person sends it; only then is this copy deleted. One that
-//! was not used (a crash, another conversation in sight, a file taken out of the box) is offered
-//! again until it is used or deleted.
+//! with the request for notes, and the person sends it. This copy is deleted only once the message
+//! is in the conversation ([`follow`]). One that is in no message (a crash, another conversation in
+//! sight, a file taken out of the box, a message taken out of the queue or refused) is offered until
+//! it is used or deleted, and what the bot's folder may have of it is deleted first ([`clean`]).
 //!
 //! One recording runs at a time, and all windows share it ([`Shared`]). Only a press in a window
 //! starts one: no bot, routine or device has a command for it.
@@ -19,7 +20,7 @@ use crate::notify::{self, Notice, Post};
 use crate::resource::Resource;
 use crate::times;
 use crate::tokens::*;
-use proto::recording::is_meeting;
+use proto::recording::{is_meeting, meeting_of};
 use serde_json::{Value, json};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
@@ -48,9 +49,15 @@ pub const OPEN: &str = "meeting-open";
 pub const DISCARD: &str = "meeting-discard";
 pub const KEPT: &str = "meeting-kept";
 pub const DELETE: &str = "meeting-delete";
+pub const QUIT: &str = "meeting-quit";
+pub const QUIT_STAY: &str = "meeting-quit-stay";
+pub const QUIT_SURE: &str = "meeting-quit-sure";
 
 /// Where the recordings of the open bot's folder are kept (`State::pages`).
 const LIST: &str = "meetings:";
+/// What is said in the sign, and in a notification while the person looks elsewhere.
+const NO_MICROPHONE: &str = "The microphone gives no sound. Is it still connected?";
+const NO_SYSTEM: &str = "Only the microphone: macOS does not give what this Mac plays.";
 /// How long the recorder may take to end the file after Stop.
 const ENDS_WITHIN: Duration = Duration::from_secs(10);
 
@@ -83,8 +90,8 @@ pub enum System {
     On,
     /// macOS did not give it.
     None,
-    /// Programs play and none of it is heard: the permission is most likely refused, which macOS
-    /// does not say.
+    /// Programs play and for some time none of it was heard: they are silent, or the permission is
+    /// refused, which macOS does not say.
     Silent,
 }
 
@@ -336,7 +343,8 @@ fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
     of.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// A recording in the person's own folder, and the conversation it was made for.
+/// A recording in the person's own folder, and the conversation it is for: the one it was made in,
+/// or that the person attached it in last. Its folder is named so, which holds over a restart.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Kept {
     bot: String,
@@ -345,6 +353,8 @@ struct Kept {
     path: PathBuf,
     /// When it began, in Unix milliseconds.
     at: i64,
+    /// A message that has it was sent, and is not seen in the conversation yet.
+    sent: bool,
 }
 
 struct Now {
@@ -381,8 +391,23 @@ pub struct Shared(Arc<Mutex<Inner>>);
 struct Given {
     file: u64,
     of: Kept,
-    /// Its name in the bot's folder, once it is there.
-    there: Option<String>,
+}
+
+/// What is done with a recording once the bot's folder has no copy of it.
+#[derive(Clone)]
+enum Then {
+    /// It goes in the message box of this bot's conversation.
+    Give(String, String),
+    Delete,
+}
+
+#[derive(Default, PartialEq, Eq)]
+enum Quit {
+    #[default]
+    No,
+    /// The person is asked whether to quit while a meeting is recorded.
+    Asked,
+    Sure,
 }
 
 /// What one window keeps.
@@ -392,6 +417,9 @@ pub struct Page {
     /// The bot and the conversation the dialog asks about.
     asking: Option<(String, String)>,
     given: Vec<Given>,
+    /// The recordings that the service is asked to delete its copy of, and what follows.
+    cleaned: Vec<(Kept, Then)>,
+    quit: Quit,
     /// The recording whose Delete was pressed once.
     sure: Option<String>,
 }
@@ -436,6 +464,7 @@ fn left(dir: &Path) -> Vec<Kept> {
                     name,
                     path,
                     at: at.map_or(0, |d| d.as_millis() as i64),
+                    sent: false,
                 });
             }
         }
@@ -471,8 +500,9 @@ fn start(app: &mut App) {
     if refused(app).is_some() {
         return;
     }
-    // A reply that is read aloud would be in the recording.
+    // A reply that is read aloud, in any window, would be in the recording.
     app.stop_reading();
+    app.tell_windows(|app, _| app.stop_reading());
     let now = app.now_ms();
     let minutes = app.zone.minutes(now);
     let clock = format!(
@@ -493,17 +523,8 @@ fn start(app: &mut App) {
         let system = inner.system && recorder.hears_mac();
         (recorder, dir, system)
     };
-    let made = (|| {
-        // They are folder names: nothing else the service says gets in there.
-        if !notify::is_id(&bot) || !notify::is_id(&conversation) {
-            return Err(std::io::Error::other("the conversation has no usable name"));
-        }
-        let dir = dir.join(&bot).join(&conversation);
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&dir)?;
-        let path = dir.join(&name);
+    let made: std::io::Result<_> = (|| {
+        let path = folder(&dir, &bot, &conversation)?.join(&name);
         let file = File::options()
             .write(true)
             .create_new(true)
@@ -524,9 +545,10 @@ fn start(app: &mut App) {
         name,
         path: path.clone(),
         at: now,
+        sent: false,
     };
     lock(&shared.0).now = Some(Now {
-        of,
+        of: of.clone(),
         session: None,
         started: false,
         seconds: 0,
@@ -539,16 +561,25 @@ fn start(app: &mut App) {
     let told = shared.clone();
     let tell: Callback = Box::new(move |event| {
         take_in(&told, event);
-        windows(move |app: &mut App, _: &mut Act| match event {
-            Event::Ended(end) => ended(app, end),
-            Event::Ending(left) => {
-                let minutes = left.div_ceil(60);
-                notice(
-                    app,
-                    format!("The recording stops by itself in {minutes} minutes."),
-                );
+        let says = match event {
+            Event::Ended(end) => end.says().map(str::to_owned),
+            Event::Ending(left) => Some(format!(
+                "The recording stops by itself in {} minutes.",
+                left.div_ceil(60)
+            )),
+            Event::Microphone { lost: true } => Some(NO_MICROPHONE.to_owned()),
+            Event::System(System::None) => Some(NO_SYSTEM.to_owned()),
+            _ => None,
+        };
+        let ends = matches!(event, Event::Ended(_));
+        let of = of.clone();
+        windows(move |app: &mut App, _: &mut Act| {
+            if let Some(says) = &says {
+                notice(app, &of, says);
             }
-            _ => {}
+            if ends {
+                ended(app);
+            }
         });
     });
     match recorder.start(file, system, tell) {
@@ -564,6 +595,20 @@ fn start(app: &mut App) {
             inner.said = Some(why);
         }
     }
+}
+
+/// Where the recordings of a conversation are, made if it is not there.
+fn folder(dir: &Path, bot: &str, conversation: &str) -> std::io::Result<PathBuf> {
+    // They are folder names: nothing else the service says gets in there.
+    if !notify::is_id(bot) || !notify::is_id(conversation) {
+        return Err(std::io::Error::other("the conversation has no usable name"));
+    }
+    let dir = dir.join(bot).join(conversation);
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dir)?;
+    Ok(dir)
 }
 
 /// What the recorder says, as all windows then know it. Runs on the recorder's thread.
@@ -596,10 +641,7 @@ fn take_in(shared: &Shared, event: Event) {
 }
 
 /// The recording has ended: a window that shows its conversation has it in the message box.
-fn ended(app: &mut App, end: End) {
-    if end == End::Limit {
-        notice(app, End::Limit.says().unwrap_or_default().to_owned());
-    }
+fn ended(app: &mut App) {
     if app.panel.is_some() {
         return;
     }
@@ -614,19 +656,17 @@ fn ended(app: &mut App, end: End) {
 }
 
 /// A notification, for the person who looks at the call and not at Bate. The first window posts it.
-fn notice(app: &App, body: String) {
-    let shared = lock(&app.meeting.shared.0);
-    let of = shared.now.as_ref().map(|n| &n.of).or(shared.fresh.as_ref());
-    let Some(of) = of.filter(|_| app.shell.active && !app.shell.notifier.frontmost()) else {
+fn notice(app: &App, of: &Kept, body: &str) {
+    if !app.shell.active || app.shell.notifier.frontmost() {
         return;
-    };
+    }
     let post = Post {
         bot: of.bot.clone(),
         conversation: of.conversation.clone(),
         question: String::new(),
         notice: Notice {
             title: "Recording a meeting".to_owned(),
-            body,
+            body: body.to_owned(),
             actions: false,
         },
     };
@@ -664,11 +704,7 @@ fn give(app: &mut App, of: Kept) {
     else {
         return;
     };
-    app.meeting.given.push(Given {
-        file,
-        of,
-        there: None,
-    });
+    app.meeting.given.push(Given { file, of });
     if app.text.trim().is_empty() {
         app.type_composer(NOTES_REQUEST);
     }
@@ -687,43 +723,129 @@ fn forget(app: &mut App, of: &Kept) {
         .retain(|k| k.path != of.path);
 }
 
-/// The message goes with the files in the box: the bot's folder has the recordings now, and the
-/// person's own copies are done with.
-pub fn sent(app: &mut App) {
-    for given in std::mem::take(&mut app.meeting.given) {
-        let went = app
-            .state
-            .files
-            .iter()
-            .any(|f| f.id == given.file && f.path.is_some());
-        if went {
-            forget(app, &given.of);
+/// The service's copy of a recording is being deleted.
+fn cleaning(of: &Kept) -> String {
+    format!("meeting-clean:{}", of.name)
+}
+
+/// Deletes what the bot's folder may have of `of`, which is in no message: attached before a crash,
+/// or taken out of the box.
+fn clean(app: &mut App, of: &Kept) {
+    let key = cleaning(of);
+    app.state.pages.saves.forget_output(&key);
+    let fields = json!({"bot": of.bot, "name": of.name});
+    app.run(&key, "delete_recording", fields, &[]);
+}
+
+/// "Write notes" and "Delete for good": first no copy of it may be left with the bot.
+fn clean_then(app: &mut App, of: Kept, then: Then) {
+    app.meeting.sure = None;
+    if app.state.bots.iter().any(|b| b.id == of.bot) {
+        clean(app, &of);
+        app.meeting.cleaned.push((of, then));
+        cleaned(app);
+    } else {
+        // The bot's folder went with it.
+        go_on(app, of, then);
+    }
+}
+
+/// Goes on with the recordings whose copies are gone.
+fn cleaned(app: &mut App) {
+    for (of, then) in std::mem::take(&mut app.meeting.cleaned) {
+        let key = cleaning(&of);
+        let saves = &app.state.pages.saves;
+        if saves.busy(&key) {
+            app.meeting.cleaned.push((of, then));
+            continue;
+        }
+        let why = match saves.failure(&key) {
+            Some(f) if f.code == "no_such_recording" => None,
+            Some(f) => Some(f.message.clone()),
+            None if saves.output(&key).is_some() => None,
+            None => Some("the connection to the service was lost".to_owned()),
+        };
+        match why {
+            None => go_on(app, of, then),
+            Some(why) => {
+                let says = format!("The bot's copy of the recording was not deleted: {why}");
+                lock(&app.meeting.shared.0).said = Some(says);
+            }
         }
     }
 }
 
-/// A recording that was taken out of the box is not left in the bot's folder; the person's own
-/// copy is offered again. And the recordings of the messages in sight are asked for.
+fn go_on(app: &mut App, of: Kept, then: Then) {
+    let Then::Give(bot, conversation) = then else {
+        forget(app, &of);
+        return;
+    };
+    let open = app.state.open.as_ref();
+    if open.is_none_or(|o| o.bot != bot || o.conversation.as_ref() != Some(&conversation)) {
+        return;
+    }
+    match moved(app, &of, bot, conversation) {
+        Ok(of) => give(app, of),
+        Err(e) => {
+            let says = format!("The recording was not attached: {e}");
+            lock(&app.meeting.shared.0).said = Some(says);
+        }
+    }
+}
+
+/// `of` belongs to the conversation that it is attached in.
+fn moved(app: &App, of: &Kept, bot: String, conversation: String) -> std::io::Result<Kept> {
+    let mut inner = lock(&app.meeting.shared.0);
+    let mut to = of.clone();
+    if of.bot != bot || of.conversation != conversation {
+        let dir = (inner.dir.as_deref())
+            .ok_or_else(|| std::io::Error::other("this Bate keeps no recordings"))?;
+        to.path = folder(dir, &bot, &conversation)?.join(&of.name);
+        fs::rename(&of.path, &to.path)?;
+        (to.bot, to.conversation) = (bot, conversation);
+    }
+    if let Some(kept) = inner.kept.iter_mut().find(|k| k.name == of.name) {
+        *kept = to.clone();
+    }
+    Ok(to)
+}
+
+/// The message goes with the files in the box.
+pub fn sent(app: &mut App) {
+    app.meeting.given.clear();
+    let mut inner = lock(&app.meeting.shared.0);
+    for kept in &mut inner.kept {
+        kept.sent = kept.sent || in_box(app, &kept.name);
+    }
+}
+
+/// Whether the message box has the recording `name`. A refused message of a project's bot is back
+/// with its list of files as words.
+fn in_box(app: &App, name: &str) -> bool {
+    (app.state.files.iter()).any(|f| meeting_of(&f.name) == Some(name)) || has(&app.text, name)
+}
+
+/// Whether a message with these words has the recording `name`.
+fn has(text: &str, name: &str) -> bool {
+    recorded(text).any(|file| meeting_of(file) == Some(name))
+}
+
+/// Follows what becomes of each recording: taken out of the box it is not left in the bot's folder,
+/// and once its message is in the conversation the person's own copy is done with. And the
+/// recordings of the messages in sight are asked for.
 pub fn follow(app: &mut App) {
     let mut given = std::mem::take(&mut app.meeting.given);
-    given.retain_mut(|g| {
-        if let Some(file) = app.state.files.iter().find(|f| f.id == g.file) {
-            let name = |p: &String| Some(Path::new(p).file_name()?.to_str()?.to_owned());
-            g.there = file.path.as_ref().and_then(name);
+    given.retain(|g| {
+        // Its last part may still be on its way: it is deleted when it is there.
+        if app.state.files.iter().any(|f| f.id == g.file) || app.state.transferring(g.file) {
             return true;
         }
-        if let Some(name) = &g.there {
-            let fields = json!({"bot": g.of.bot, "name": name});
-            app.run(
-                &format!("meeting-taken:{name}"),
-                "delete_recording",
-                fields,
-                &[],
-            );
-        }
+        clean(app, &g.of);
         false
     });
     app.meeting.given = given;
+    cleaned(app);
+    settle(app);
 
     let Some(key) = list_key(app) else {
         return;
@@ -737,6 +859,34 @@ pub fn follow(app: &mut App) {
     }
 }
 
+/// The recordings of the open conversation: whether a message of it has them.
+fn settle(app: &mut App) {
+    let Some((bot, conversation)) = (app.state.open.as_ref().filter(|_| app.state.loaded))
+        .and_then(|o| Some((&o.bot, o.conversation.as_ref()?)))
+    else {
+        return;
+    };
+    let mut done = Vec::new();
+    for kept in &mut lock(&app.meeting.shared.0).kept {
+        if kept.bot != *bot || kept.conversation != *conversation {
+            continue;
+        }
+        let in_it = app.state.items.iter().rev().any(|item| match item {
+            Item::User(said) => said.own && has(&said.text, &kept.name),
+            Item::Steered { text, .. } => has(text, &kept.name),
+            _ => false,
+        });
+        if in_it {
+            done.push(kept.clone());
+        } else {
+            kept.sent = app.state.has_sent(|text| has(text, &kept.name));
+        }
+    }
+    for of in done {
+        forget(app, &of);
+    }
+}
+
 /// Another conversation is about to be shown.
 pub fn leave(app: &mut App) {
     app.state.unwatch(LIST);
@@ -744,10 +894,56 @@ pub fn leave(app: &mut App) {
     app.meeting.asking = None;
 }
 
-// ---- The dialog ----
+/// Whether Bate may quit now: the person is asked first while a meeting is recorded. A Mac that
+/// shuts down is not held up; the recorder ends the file by itself.
+pub fn may_quit(app: &mut App, act: &mut Act, why: weft::QuitReason) -> bool {
+    if why != weft::QuitReason::User || app.meeting.quit == Quit::Sure || !runs(app) {
+        return true;
+    }
+    app.meeting.quit = Quit::Asked;
+    act.show_main_window();
+    false
+}
 
-/// What the person is asked before a recording.
+// ---- The dialogs ----
+
+/// What the person is asked before Bate quits while a meeting is recorded.
+fn quit_dialog(cx: &Cx, k: &Tokens) -> Vec<V> {
+    let stay = |app: &mut App| app.meeting.quit = Quit::No;
+    let actions = row()
+        .gap(SPACE_2)
+        .child(
+            forms::action(k, QUIT_STAY, "Keep recording", Kind::Ghost, false, true).on_press(stay),
+        )
+        .child(
+            forms::action(k, QUIT_SURE, "Stop and quit", Kind::Primary, false, true).on_press_with(
+                |app: &mut App, act| {
+                    app.meeting.quit = Quit::Sure;
+                    stop(app);
+                    act.quit();
+                },
+            ),
+        );
+    let ask = crate::dialog::Ask {
+        key: QUIT.to_owned(),
+        title: "A meeting is being recorded".to_owned(),
+        body: words(
+            "Quitting Bate stops the recording. What is recorded so far waits for you in Bate.",
+            SIZE_UI,
+            LEADING,
+            k.fg,
+        ),
+        actions,
+        focus: Some(QUIT_STAY.to_owned()),
+    };
+    crate::dialog::dialog(k, cx, ask, stay).into()
+}
+
+/// What the person is asked before a recording, or before Bate quits while there is one.
 pub fn dialog(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
+    if app.meeting.quit == Quit::Asked && runs(app) {
+        return quit_dialog(cx, k);
+    }
     let Some((bot, _)) = &app.meeting.asking else {
         return Vec::new();
     };
@@ -788,7 +984,7 @@ pub fn dialog(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
     let close = |app: &mut App| app.meeting.asking = None;
     let actions = row()
         .gap(SPACE_2)
-        .child(forms::action(k, CANCEL, "Cancel", Kind::Fill, false, true).on_press(close))
+        .child(forms::action(k, CANCEL, "Cancel", Kind::Ghost, false, true).on_press(close))
         .child(forms::action(k, START, "Record", Kind::Primary, false, true).on_press(start));
     let ask = crate::dialog::Ask {
         key: DIALOG.to_owned(),
@@ -858,22 +1054,17 @@ fn sign(app: &App, k: &Tokens, now: &Now) -> V {
     };
     // The worst of what there is to say; the line is always there, so the sign keeps its height.
     let (line, warns) = if now.microphone_lost {
-        (
-            "The microphone gives no sound. Is it still connected?".to_owned(),
-            true,
-        )
+        (NO_MICROPHONE.to_owned(), true)
     } else if let Some(end) = now.ends_at {
         let minutes = end.saturating_sub(now.seconds).div_ceil(60);
         let unit = if minutes == 1 { "minute" } else { "minutes" };
         (format!("It stops by itself in {minutes} {unit}."), true)
     } else {
         match now.system {
-            System::None => (
-                "Only the microphone: macOS did not give what this Mac plays.".to_owned(),
-                true,
-            ),
+            System::None => (NO_SYSTEM.to_owned(), true),
             System::Silent => (
-                "No sound from this Mac. Allow Bate in Privacy & Security > Screen & System Audio Recording.".to_owned(),
+                "No sound from this Mac. If others speak, check Privacy & Security > Screen & System Audio Recording."
+                    .to_owned(),
                 true,
             ),
             System::Off => (format!("For {}. Microphone only.", bot_name(app, &now.of.bot)), false),
@@ -923,7 +1114,18 @@ fn offer(app: &App, k: &Tokens, kept: &[Kept]) -> Option<V> {
         return None;
     }
     let open = app.state.open.as_ref().filter(|_| app.screen.of_bot());
-    let waits = |of: &&Kept| !app.meeting.given.iter().any(|g| g.of.path == of.path);
+    // Until the conversation is read, a message of it may have the recording.
+    let unread = app.state.open.as_ref().filter(|_| !app.state.loaded);
+    let waits = |of: &&Kept| {
+        !of.sent
+            && !in_box(app, &of.name)
+            && unread.is_none_or(|o| {
+                o.bot != of.bot
+                    || o.conversation
+                        .as_ref()
+                        .is_some_and(|c| *c != of.conversation)
+            })
+    };
     let bot_there = |of: &Kept| app.state.bots.iter().any(|b| b.id == of.bot);
     // With its conversation or its bot deleted, it can be used in any.
     let here = |of: &&Kept| {
@@ -948,11 +1150,19 @@ fn offer(app: &App, k: &Tokens, kept: &[Kept]) -> Option<V> {
             bot_name(app, &of.bot)
         )
     };
+    let free = app.connected() && !app.state.pages.saves.busy(&cleaning(of));
     let main = if is_here {
         let of = of.clone();
         Some(
-            forms::action(k, USE, "Write notes", Kind::Fill, true, app.connected())
-                .on_press(move |app: &mut App| give(app, of.clone())),
+            forms::action(k, USE, "Write notes", Kind::Fill, true, free).on_press(
+                move |app: &mut App| {
+                    let open = app.state.open.as_ref();
+                    let here = open.and_then(|o| Some((o.bot.clone(), o.conversation.clone()?)));
+                    if let Some((bot, conversation)) = here {
+                        clean_then(app, of.clone(), Then::Give(bot, conversation));
+                    }
+                },
+            ),
         )
     } else if bot_there(of) {
         let (bot, conversation) = (of.bot.clone(), of.conversation.clone());
@@ -965,10 +1175,13 @@ fn offer(app: &App, k: &Tokens, kept: &[Kept]) -> Option<V> {
     };
     let sure = app.meeting.sure.as_deref() == Some(of.name.as_str());
     let gone = of.clone();
-    let discard = delete_button(k, DISCARD, sure, true).on_press(move |app: &mut App| {
-        if twice(app, &gone.name) {
-            forget(app, &gone);
-        }
+    // Where its conversation is not in sight, it is not known whether a message waits with it.
+    let discard = (is_here || !bot_there(of)).then(|| {
+        delete_button(k, DISCARD, sure, free).on_press(move |app: &mut App| {
+            if twice(app, &gone.name) {
+                clean_then(app, gone.clone(), Then::Delete);
+            }
+        })
     });
     Some(
         controls::banner(k, &says, false)
@@ -977,7 +1190,7 @@ fn offer(app: &App, k: &Tokens, kept: &[Kept]) -> Option<V> {
             .role(Role::Status)
             .label(says.clone())
             .children(main)
-            .child(discard),
+            .children(discard),
     )
 }
 
@@ -1002,12 +1215,13 @@ fn twice(app: &mut App, name: &str) -> bool {
 
 // ---- Under the notes ----
 
-/// The recorded meeting that a message of the person's has in its list of files: its name in the
-/// bot's folder.
-fn recorded(text: &str) -> Option<&str> {
-    let (_, files) = text.rsplit_once("Attached:\n")?;
+/// The recorded meetings that a message of the person's has in its list of files: their names in
+/// the bot's folder.
+fn recorded(text: &str) -> impl Iterator<Item = &str> {
+    let files = text.rsplit_once("Attached:\n").map(|(_, files)| files);
     files
-        .lines()
+        .into_iter()
+        .flat_map(str::lines)
         .filter_map(|line| Some(Path::new(line.strip_prefix("- ")?)))
         .filter(|path| {
             path.parent()
@@ -1015,7 +1229,7 @@ fn recorded(text: &str) -> Option<&str> {
                 .is_some_and(|d| d == "attachments")
         })
         .filter_map(|path| path.file_name()?.to_str())
-        .find(|name| is_meeting(name))
+        .filter(|name| is_meeting(name))
 }
 
 /// Where the recordings are kept while a message in sight has one. A message more makes another
@@ -1023,13 +1237,15 @@ fn recorded(text: &str) -> Option<&str> {
 fn list_key(app: &App) -> Option<String> {
     let bot = &app.state.open.as_ref()?.bot;
     let count = (app.shown.iter())
-        .filter(|s| matches!(s, Shown::Item(Item::User(said)) if recorded(&said.text).is_some()))
+        .filter(
+            |s| matches!(s, Shown::Item(Item::User(said)) if recorded(&said.text).next().is_some()),
+        )
         .count();
     (count > 0).then(|| format!("{LIST}{bot}:{count}"))
 }
 
-/// Under the last thing of a turn that was given a recorded meeting, while the recording is there:
-/// that it is kept, and the button that deletes it.
+/// Under the last thing of a turn that was given recorded meetings, for each that is there: that it
+/// is kept, and the button that deletes it.
 pub fn kept_row(app: &App, i: usize, k: &Tokens) -> Option<V> {
     if !crate::turn_files::ends_at(app, i) {
         return None;
@@ -1038,18 +1254,36 @@ pub fn kept_row(app: &App, i: usize, k: &Tokens) -> Option<V> {
         Shown::Item(Item::User(said)) => Some(said),
         _ => None,
     })?;
-    let name = recorded(&said.text)?;
+    let mut names = recorded(&said.text).peekable();
+    names.peek()?;
     let list = list_key(app)?;
     let found = app.state.pages.get(&list)?;
-    let bytes = (found["recordings"].as_array()?.iter())
-        .find(|r| r["name"] == name)
-        .and_then(|r| r["bytes"].as_u64())?;
-    let bot = app.state.open.as_ref()?.bot.clone();
+    let found = found["recordings"].as_array()?;
+    let bot = &app.state.open.as_ref()?.bot;
+    let rows: Vec<V> = names
+        .filter_map(|name| {
+            let bytes = (found.iter().find(|r| r["name"] == name))?["bytes"].as_u64()?;
+            Some((name, bytes))
+        })
+        .enumerate()
+        .map(|(n, (name, bytes))| kept_line(app, k, &list, bot, n, name, bytes))
+        .collect();
+    (!rows.is_empty()).then(|| col().key(format!("{KEPT}-{i}")).gap(SPACE_1).children(rows))
+}
+
+/// The line of one recording, the `n`th under its turn.
+fn kept_line(app: &App, k: &Tokens, list: &str, bot: &str, n: usize, name: &str, bytes: u64) -> V {
     let change = format!("meeting-delete:{name}");
     let sure = app.meeting.sure.as_deref() == Some(name);
     let delete = {
         let (name, change) = (name.to_owned(), change.clone());
-        delete_button(k, DELETE, sure, !app.state.pages.saves.busy(&change)).on_press(
+        let (bot, list) = (bot.to_owned(), list.to_owned());
+        let key = if n == 0 {
+            DELETE.to_owned()
+        } else {
+            format!("{DELETE}-{n}")
+        };
+        delete_button(k, &key, sure, !app.state.pages.saves.busy(&change)).on_press(
             move |app: &mut App| {
                 if twice(app, &name) {
                     let fields: Value = json!({"bot": bot, "name": name});
@@ -1062,17 +1296,14 @@ pub fn kept_row(app: &App, i: usize, k: &Tokens) -> Option<V> {
         "The recording is kept, {}.",
         crate::addons::size_text(bytes)
     );
-    Some(
-        col()
-            .key(format!("{KEPT}-{i}"))
-            .gap(SPACE_1)
-            .child(
-                row()
-                    .gap(SPACE_2)
-                    .align(Align::Center)
-                    .child(words(says, SIZE_SMALL, LEADING_SMALL, k.fg_muted))
-                    .child(delete),
-            )
-            .children(forms::failure(app, k, &change)),
-    )
+    col()
+        .gap(SPACE_1)
+        .child(
+            row()
+                .gap(SPACE_2)
+                .align(Align::Center)
+                .child(words(says, SIZE_SMALL, LEADING_SMALL, k.fg_muted))
+                .child(delete),
+        )
+        .children(forms::failure(app, k, &change))
 }

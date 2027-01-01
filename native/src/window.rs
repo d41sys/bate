@@ -70,6 +70,7 @@ pub fn prepare(rt: &mut Runtime<App>) {
         app.maybe_mark_seen();
     });
     rt.on_file_choice(|app: &mut App, _, choice| app.file_chosen(choice));
+    rt.on_quit(crate::meeting::may_quit);
     rt.set_shortcuts(shortcuts());
     rt.on_key_window(key);
 }

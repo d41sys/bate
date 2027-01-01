@@ -11,8 +11,9 @@
 //   stderr  "bate-voice-time <seconds>"      how long the recording is, once a second
 //   stderr  "bate-voice-ending <seconds>"    it stops by itself in so long
 //   stderr  "bate-voice-microphone lost|back"
-//   stderr  "bate-voice-system none|silent|heard"  the Mac's sound cannot be had; other programs
-//                                            play and none of it is heard; it is heard
+//   stderr  "bate-voice-system none|silent|heard"  the Mac's sound cannot be had, now; other
+//                                            programs play and for some time none of it was heard;
+//                                            it is heard (again)
 //   stderr  "bate-voice-limit"               it has stopped by itself
 //   exit    0 done, 3 microphone refused, 6 no microphone, 7 the file cannot be written
 
@@ -71,11 +72,19 @@ final class Track {
         return Double(DispatchTime.now().uptimeNanoseconds - came.uptimeNanoseconds) / 1e9
     }
 
-    /// Whether anything but silence was ever heard.
-    var heard: Bool {
+    /// Whether anything but silence came since this was last asked.
+    func heard() -> Bool {
         lock.lock()
         defer { lock.unlock() }
+        defer { loud = false }
         return loud
+    }
+
+    /// The recording's clock starts now: what came before it would be late in all that follows.
+    func empty() {
+        lock.lock()
+        defer { lock.unlock() }
+        waiting.removeAll()
     }
 }
 
@@ -371,13 +380,14 @@ final class MacSound {
     }
 
     /// Opens it again when its format is another one (other headphones), or when it gives nothing
-    /// while programs play (after sleep), every few seconds at most.
-    func keep(playing: Bool) {
+    /// while programs play (after sleep), every few seconds at most. Whether it is open.
+    func keep(playing: Bool) -> Bool {
         let since = Double(DispatchTime.now().uptimeNanoseconds - opened.uptimeNanoseconds) / 1e9
-        guard since > 5 else { return }
+        guard since > 5 else { return reads != nil }
         let now = MacSound.format(of: tap)
         let other = now.map { $0.mSampleRate != format.mSampleRate || $0.mChannelsPerFrame != format.mChannelsPerFrame }
-        if other ?? true || (playing && track.quiet > 5) { _ = open() }
+        if other ?? true || (playing && track.quiet > 5) { return open() }
+        return true
     }
 
     private static func format(of tap: AudioObjectID) -> AudioStreamBasicDescription? {
@@ -413,31 +423,40 @@ final class MacSound {
 final class MacSource {
     private let sound: AnyObject?
     let track: Track?
+    /// Seconds in which programs played and nothing was heard, since something last was.
     private var silent = 0
+    private var ever = false
     private var said = ""
 
     init() {
         if #available(macOS 14.4, *) {
             let sound = MacSound()
-            if sound.open() {
-                (self.sound, track) = (sound, sound.track)
-                return
-            }
+            (self.sound, track) = (sound, sound.track)
+            if !sound.open() { say("none") }
+        } else {
+            (sound, track) = (nil, nil)
+            say("none")
         }
-        (sound, track) = (nil, nil)
-        say("none")
     }
 
     /// Once a second: keeps it open, and says what the window should know.
     func keep() {
         guard #available(macOS 14.4, *), let sound = sound as? MacSound else { return }
         let playing = MacSound.playing()
-        sound.keep(playing: playing)
-        if sound.track.heard {
+        let open = sound.keep(playing: playing)
+        if sound.track.heard() {
+            (silent, ever) = (0, true)
             say("heard")
-        } else if playing {
-            silent += 1
-            if silent >= 10 { say("silent") }
+        } else if !open {
+            say("none")
+        } else {
+            if playing { silent += 1 }
+            // A call has pauses; before the first sound there is more reason to doubt.
+            if silent >= (ever ? 60 : 10) {
+                say("silent")
+            } else if said == "none" {
+                say("heard")
+            }
         }
     }
 
@@ -472,6 +491,8 @@ func recordMeeting(system: Bool) -> Never {
     }
     // This clock stands still while the Mac sleeps, and so does the recording.
     let start = DispatchTime.now()
+    microphone.track.empty()
+    mac?.track?.empty()
     func elapsed() -> Double { Double(DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1e9 }
     tell("bate-voice-ready")
 

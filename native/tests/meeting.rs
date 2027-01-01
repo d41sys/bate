@@ -8,6 +8,7 @@ use native::meeting::{
     self, DELETE, DISCARD, End, Event, Helper, MadeUp, OFFER, Recorder, SIGN, START, STOP, SYSTEM,
     USE,
 };
+use native::notify::Recorder as Recorded;
 use native::window::{rest, settle};
 use std::fs::{self, File};
 use std::os::unix::fs::PermissionsExt;
@@ -80,6 +81,7 @@ fn stop_puts_the_recording_in_the_box_and_only_sending_it_lets_the_own_copy_go()
     );
     assert!(file.exists());
 
+    w.service.hold("prompt");
     press(&mut w, SEND);
     let prompt = sent(&w, |r| r["type"] == "prompt");
     assert!(
@@ -88,7 +90,158 @@ fn stop_puts_the_recording_in_the_box_and_only_sending_it_lets_the_own_copy_go()
             .unwrap()
             .contains("attachments/meeting-")
     );
+    rest(&mut w.rt);
+    assert!(file.exists(), "the service has not taken the message yet");
+    assert!(!has_key(&mut w.rt, OFFER));
+    w.service.release("prompt");
+    settle(&mut w.rt, |a| a.state.idle() && a.state.sending.is_empty());
+    rest(&mut w.rt);
     assert!(kept(&home).is_empty());
+}
+
+/// A recording that stopped is in the message box.
+fn recorded(w: &mut World) {
+    start(w);
+    press(w, STOP);
+    settle(&mut w.rt, attached);
+    rest(&mut w.rt);
+}
+
+#[test]
+fn a_message_taken_out_of_the_queue_gives_its_recording_back() {
+    let (mut w, home) = with(&MadeUp::default());
+    w.service.say(
+        "b1",
+        serde_json::json!({"type": "turn_start", "nonce": "busy"}),
+    );
+    settle(&mut w.rt, |a| a.working());
+    recorded(&mut w);
+    press(&mut w, SEND);
+    settle(&mut w.rt, |a| a.state.idle() && a.state.queue.len() == 1);
+    rest(&mut w.rt);
+    assert_eq!(kept(&home).len(), 1);
+    assert!(
+        !has_key(&mut w.rt, OFFER),
+        "a message that waits has it: {:?}",
+        texts(&mut w.rt)
+    );
+    let nonce = w.rt.state().state.queue[0].nonce.clone();
+    w.rt.update(|app, _| app.remove_queued(&nonce));
+    settle(&mut w.rt, |a| a.state.idle() && a.state.queue.is_empty());
+    rest(&mut w.rt);
+    press(&mut w, USE);
+    settle(&mut w.rt, attached);
+    assert_eq!(kept(&home).len(), 1);
+}
+
+#[test]
+fn a_refused_message_keeps_the_recording_and_offers_it_when_it_is_taken_out() {
+    let (mut w, home) = with(&MadeUp::default());
+    // In one part, and where the service puts the files of a bot with no project.
+    w.service.answer_with("attach", |_, r| {
+        let name = r["name"].as_str().unwrap();
+        serde_json::json!({"path": format!("attachments/{name}")})
+    });
+    recorded(&mut w);
+    w.service.refuse("prompt", "paused", "The bot is paused.");
+    press(&mut w, SEND);
+    settle(&mut w.rt, |a| a.state.idle() && a.state.files.len() == 1);
+    rest(&mut w.rt);
+    assert!(!has_key(&mut w.rt, OFFER), "it is in the box again");
+    w.rt.update(|app, _| {
+        let id = app.state.files[0].id;
+        app.state.remove_file(id);
+        meeting::follow(app);
+    });
+    rest(&mut w.rt);
+    assert!(has_key(&mut w.rt, OFFER));
+    assert_eq!(kept(&home).len(), 1);
+}
+
+#[test]
+fn every_end_that_was_not_asked_for_is_notified_and_so_is_a_lost_microphone() {
+    for end in [
+        End::Limit,
+        End::Refused,
+        End::NoMicrophone,
+        End::Full,
+        End::Lost,
+        End::Done,
+    ] {
+        let recorder = MadeUp::default();
+        let (mut w, _) = with(&recorder);
+        let notes = Recorded::default();
+        w.rt.update(|app, _| {
+            app.shell.active = true;
+            app.shell.notifier = Box::new(notes.clone());
+        });
+        start(&mut w);
+        recorder.says(Event::Started);
+        recorder.says(Event::Microphone { lost: true });
+        w.rt.run_proxied();
+        assert_eq!(notes.posts().len(), 1);
+        recorder.says(Event::Microphone { lost: false });
+        recorder.ends(end, b"sound");
+        w.rt.run_proxied();
+        let more = usize::from(end != End::Done);
+        assert_eq!(notes.posts().len(), 1 + more, "{end:?}");
+    }
+}
+
+#[test]
+fn a_recording_of_a_deleted_bot_goes_with_the_bot_that_gets_it() {
+    let mut w = opened("b1");
+    let home = w.service.socket().with_file_name("window");
+    let dir = home.join("recordings/gone/c-gone");
+    fs::create_dir_all(&dir).unwrap();
+    let name = "meeting-2026-11-30-101500.aac";
+    fs::write(dir.join(name), b"sound").unwrap();
+    w.rt.update(|app, _| meeting::install(app, None, &home));
+    rest(&mut w.rt);
+    press(&mut w, USE);
+    settle(&mut w.rt, attached);
+    rest(&mut w.rt);
+    let file = kept(&home).remove(0);
+    assert!(
+        file.starts_with(home.join("recordings/b1")),
+        "a restart knows who has it: {file:?}"
+    );
+    // As after a restart before it was sent: the copy goes before it is deleted for good.
+    w.rt.update(|app, _| {
+        app.state.files.clear();
+        meeting::install(app, None, &home);
+        meeting::follow(app);
+    });
+    settle(&mut w.rt, |a| a.state.idle());
+    rest(&mut w.rt);
+    press(&mut w, DISCARD);
+    press(&mut w, DISCARD);
+    settle(&mut w.rt, |a| a.state.idle());
+    assert!(kept(&home).is_empty());
+    let deleted = requests_of(&w.service, "delete_recording");
+    assert!(!deleted.is_empty());
+    assert!(
+        deleted
+            .iter()
+            .all(|r| r["bot"] == "b1" && r["name"] == name)
+    );
+}
+
+#[test]
+fn quitting_while_a_meeting_is_recorded_is_asked_first() {
+    let (mut w, home) = with(&MadeUp::default());
+    assert!(w.rt.quit_for(weft::QuitReason::User));
+    start(&mut w);
+    assert!(w.rt.quit_for(weft::QuitReason::Shutdown));
+    assert!(!w.rt.quit_for(weft::QuitReason::User));
+    rest(&mut w.rt);
+    press(&mut w, meeting::QUIT_STAY);
+    assert!(has_key(&mut w.rt, SIGN));
+    assert!(!w.rt.quit_for(weft::QuitReason::User));
+    rest(&mut w.rt);
+    press(&mut w, meeting::QUIT_SURE);
+    assert!(w.rt.quit_for(weft::QuitReason::User));
+    assert_eq!(kept(&home).len(), 1);
 }
 
 #[test]
@@ -126,9 +279,15 @@ fn a_recording_left_by_a_crash_is_offered_in_its_conversation() {
     w.rt.update(|app, _| meeting::install(app, None, &home));
     rest(&mut w.rt);
 
+    // The bot's folder may have a copy from before the crash: it goes first.
     press(&mut w, USE);
     settle(&mut w.rt, attached);
     rest(&mut w.rt);
+    let asked: Vec<_> = (w.service.requests().iter())
+        .filter_map(|r| r["type"].as_str().map(str::to_owned))
+        .filter(|t| t == "delete_recording" || t == "attach")
+        .collect();
+    assert_eq!(asked[..2], ["delete_recording", "attach"]);
     assert!(!has_key(&mut w.rt, OFFER), "it is in the box");
     // Taken out of the box it is offered again, and the bot's folder does not keep the copy.
     w.rt.update(|app, _| {
@@ -143,6 +302,8 @@ fn a_recording_left_by_a_crash_is_offered_in_its_conversation() {
     press(&mut w, DISCARD);
     assert!(left.exists(), "it is asked twice");
     press(&mut w, DISCARD);
+    settle(&mut w.rt, |a| a.state.idle());
+    rest(&mut w.rt);
     assert_eq!(kept(&home), [dir.join("other.aac")]);
     assert!(!has_key(&mut w.rt, OFFER));
 }
@@ -231,6 +392,44 @@ fn the_button_under_the_notes_deletes_the_recording_at_the_second_press() {
     rest(&mut w.rt);
     assert!(!has_key(&mut w.rt, DELETE));
     assert!(has_key(&mut w.rt, COMPOSER));
+}
+
+#[test]
+fn each_of_two_recordings_in_a_message_can_be_deleted() {
+    let (mut w, _) = with(&MadeUp::default());
+    let names = [
+        "meeting-2026-11-30-101500.aac",
+        "meeting-2026-11-30-111500.aac",
+    ];
+    w.service
+        .change(|d| d.recordings = names.map(str::to_owned).to_vec());
+    let text = format!(
+        "Notes, please.\n\nAttached:\n- attachments/{}\n- attachments/{}",
+        names[0], names[1]
+    );
+    for entry in [
+        serde_json::json!({"type": "prompt", "nonce": "two", "text": text, "own": true}),
+        serde_json::json!({"type": "turn_start", "nonce": "two"}),
+        serde_json::json!({"type": "text", "delta": "The notes."}),
+        serde_json::json!({"type": "turn_end", "reason": "done"}),
+    ] {
+        w.service.say("b1", entry);
+    }
+    settle(&mut w.rt, |a| {
+        let pages = &a.state.pages;
+        let list = pages.watched();
+        let list = list.iter().find(|r| r.key.starts_with("meetings:"));
+        !a.working() && list.is_some_and(|r| pages.get(&r.key).is_some())
+    });
+    rest(&mut w.rt);
+    let second = format!("{DELETE}-1");
+    press(&mut w, &second);
+    press(&mut w, &second);
+    let gone = sent(&w, |r| r["type"] == "delete_recording");
+    assert_eq!(gone["name"], names[1]);
+    settle(&mut w.rt, |a| a.state.idle());
+    rest(&mut w.rt);
+    assert!(has_key(&mut w.rt, DELETE) && !has_key(&mut w.rt, &second));
 }
 
 /// The program itself is a script here: it says what the recorder says, and opens no microphone.

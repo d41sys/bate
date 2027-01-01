@@ -2953,8 +2953,10 @@ fn only_a_meeting_bate_recorded_is_deleted_and_never_through_a_link() {
     ] {
         assert_eq!(refused(&mut w, name), "bad_request", "{name}");
     }
-    w.ok("delete_recording", json!({"bot": bot, "name": ours}));
-    assert_eq!(listed(&mut w), [format!("1-{ours}")]);
+    // Both are copies of one recording: nothing of it stays.
+    let copy = format!("1-{ours}");
+    w.ok("delete_recording", json!({"bot": bot, "name": copy}));
+    assert!(listed(&mut w).is_empty());
     assert_eq!(refused(&mut w, ours), "no_such_recording");
     assert!(folder.join("attachments/interview.aac").exists());
 

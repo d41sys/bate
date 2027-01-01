@@ -1256,8 +1256,8 @@ fn answer(shared: &Shared, request: &Value) -> (String, Vec<Value>) {
                 json!({"queued": true})
             } else {
                 // A prompt makes an entry of its own, as the service writes one.
-                let entry =
-                    json!({"type": "prompt", "nonce": request["nonce"], "text": request["text"]});
+                let entry = json!({"type": "prompt", "nonce": request["nonce"], "text": request["text"],
+                        "own": true});
                 frames.push(record(&mut inner, bot_id, entry));
                 json!({})
             }
@@ -1462,10 +1462,10 @@ fn answer(shared: &Shared, request: &Value) -> (String, Vec<Value>) {
             json!({"recordings": all})
         }
         "delete_recording" => {
-            inner
-                .data
-                .recordings
-                .retain(|name| request["name"] != **name);
+            inner.data.recordings.retain(|name| {
+                let of = request["name"].as_str().unwrap_or_default();
+                proto::recording::meeting_of(name) != proto::recording::meeting_of(of)
+            });
             json!({})
         }
         "read_change" => sample_change(request["path"].as_str().unwrap_or_default()),

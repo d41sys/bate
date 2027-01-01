@@ -1,5 +1,5 @@
 # A meeting from the menu to the notes: the entry, the dialog, the sign while it is recorded, the
-# message that asks for the notes, the offer of a recording that was not used, and the button under
+# question before Bate quits meanwhile, the message that asks for the notes, the offer of a recording that was not used, and the button under
 # the notes; light and dark. Run it with `--meeting --scale 1 --snapshots tests/snapshots`: the
 # recorder is made up.
 size 1000 720
@@ -33,7 +33,15 @@ snapshot native-talk-meeting-sign-light
 dark on
 settle
 snapshot native-talk-meeting-sign-dark
+quit user
+expect-quit no
+settle
+snapshot native-talk-meeting-quit-dark
 dark off
+settle
+snapshot native-talk-meeting-quit-light
+press meeting-quit-stay
+settle
 press meeting-stop
 wait
 settle

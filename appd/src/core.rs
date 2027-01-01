@@ -6640,10 +6640,9 @@ impl Core {
             }
             "delete_recording" => {
                 let bot = self.bot_of(f)?;
-                let name = str_field(f, "name")?.to_owned();
-                if !proto::recording::is_meeting(&name) {
-                    return Err(bad("`name` is not a meeting that Bate recorded"));
-                }
+                let name = proto::recording::meeting_of(str_field(f, "name")?)
+                    .ok_or_else(|| bad("`name` is not a meeting that Bate recorded"))?
+                    .to_owned();
                 self.reply_later(client, id, "delete_recording", move || {
                     match attach::delete_recording(&bot, &name) {
                         Ok(true) => Ok(json!({})),

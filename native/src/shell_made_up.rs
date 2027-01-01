@@ -178,7 +178,7 @@ pub fn reply_to_prompts(service: &Fixture, reply: &'static str) {
         let rows = data.transcripts.entry(bot.clone()).or_default();
         let mut frames = Vec::new();
         let entries = [
-            json!({"type": "prompt", "nonce": request["nonce"], "text": request["text"]}),
+            json!({"type": "prompt", "nonce": request["nonce"], "text": request["text"], "own": true}),
             json!({"type": "turn_start", "nonce": request["nonce"]}),
             json!({"type": "text", "delta": reply}),
             json!({"type": "turn_end", "reason": "done"}),
