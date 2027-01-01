@@ -14,7 +14,8 @@
 //! The panel is a window with no frame at a
 //! status level, so that it shows over the windows of every app and a full-screen one's; it does
 //! not take Bate forward (the app in front stays the active one, and keeps its window), it opens on
-//! the screen the pointer is on, and it goes away when another window or app is clicked. It takes no
+//! the screen the pointer is on, and it goes away when another window or app is clicked, unless the
+//! question is on its way ([`busy`]). It takes no
 //! selection and no screenshot of its own: the service's `quick_context` and `quick_shot` do,
 //! through Bate Helper, and the window asks for them as the page does.
 
@@ -517,8 +518,13 @@ fn take(app: &mut App, shortcut: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
-/// Opens the panel, or puts it away when it is up: what the shortcut does.
+/// Opens the panel, or puts it away when it is up: what the shortcut does. One whose question is on
+/// its way stays.
 pub fn toggle(app: &mut App, act: &mut Act) {
+    let up = app.shell.quick.window.as_ref().filter(|w| w.is_open());
+    if up.is_some_and(|window| busy(window.runtime().state())) {
+        return;
+    }
     if !put_away(app, act) {
         open(app, act);
     }
@@ -593,14 +599,42 @@ fn prepare(rt: &mut Runtime<App>) {
     rt.state().bridge().on_lines(move || {
         proxy.send(|app: &mut App, act| app.take_in(act));
     });
-    rt.on_key_window(|_: &mut App, act, ev: &KeyEvent| {
-        // Esc closes the panel, whatever has the focus; a question that is open stays open in Bate.
+    rt.on_key_window(|app: &mut App, act, ev: &KeyEvent| {
         if ev.key == "Escape" {
-            act.close();
+            escape(app, act);
             return true;
         }
         false
     });
+}
+
+/// The question is on its way, and would be lost with the panel: a window that is closed hears no
+/// more of its files, its picture or a refusal. Without the service there is nothing to wait for.
+fn busy(app: &App) -> bool {
+    let stage = panel_of(app).stage;
+    app.connected() && !matches!(stage, Stage::Writing | Stage::Asked)
+}
+
+/// Esc closes the panel, whatever has the focus; a question that is open stays open in Bate. While
+/// files go to the bot it stops them, and the question is written again with all it had. The moment
+/// after that, until the question is asked, it does nothing.
+fn escape(app: &mut App, act: &mut Act) {
+    if !busy(app) {
+        act.close();
+    } else if panel_of(app).stage == Stage::Attaching {
+        let gone = |id: u64| {
+            let file = app.state.files.iter().find(|f| f.id == id);
+            file.is_some_and(|f| f.path.is_some())
+        };
+        let files = panel_of(app).files.iter().map(|(id, _)| *id);
+        let waiting: Vec<u64> = files.filter(|id| !gone(*id)).collect();
+        app.state.stop_files();
+        for id in waiting {
+            app.state.hold_file(id);
+        }
+        panel_mut(app).stage = Stage::Writing;
+        go_on(app);
+    }
 }
 
 /// Where the panel goes: its top edge, in the middle of the width, a sixth of the pointer's screen
@@ -613,8 +647,8 @@ pub const PLACE: WindowPlace = WindowPlace::PointerScreenAnchored {
 
 /// The panel's window: a connection to the service of its own, and nothing from the last time. A
 /// panel with no frame over every other window, which does not bring Bate forward, opens on the
-/// pointer's screen and closes when the person goes elsewhere (it is made again the next
-/// time, with what was written and not sent: see [`toggle`]).
+/// pointer's screen and closes when the person goes elsewhere while it is not [`busy`] (it is made
+/// again the next time, with what was written and not sent: see [`toggle`]).
 fn panel(of: &App, main: Proxy<App>) -> Rc<Window<App>> {
     let mut app = of.sibling();
     let mut panel = Panel::new(Some(main), of.shell.quick.home.clone());
@@ -636,7 +670,11 @@ fn panel(of: &App, main: Proxy<App>) -> Rc<Window<App>> {
     .resizable(false)
     .non_activating()
     .place(PLACE)
-    .close_on_focus_loss();
+    .on_focus_lost(|app: &mut App, act| {
+        if !busy(app) {
+            act.close();
+        }
+    });
     prepare(&mut window.runtime());
     Rc::new(window)
 }
@@ -1377,6 +1415,12 @@ fn step(app: &mut App) {
                 return;
             };
             let Some(conversation) = open.conversation else {
+                // The service went away and came back, and knows nothing of the request.
+                if app.connected() && !app.state.making() {
+                    let panel = panel_mut(app);
+                    panel.error = Some("The connection to the service was lost.".to_owned());
+                    panel.stage = Stage::Writing;
+                }
                 return;
             };
             panel_mut(app).asked = Some((open.bot.clone(), conversation));
@@ -1729,7 +1773,11 @@ fn asking(app: &App, cx: &Cx, k: &Tokens, panel: &Panel, root: V) -> V {
             }))
     });
     let hint = words(
-        "Enter sends, Esc closes",
+        match panel.stage {
+            Stage::Attaching if busy(app) => "Attaching files, Esc stops",
+            _ if busy(app) => "Sending…",
+            _ => "Enter sends, Esc closes",
+        },
         SIZE_SMALL,
         LEADING_SMALL,
         k.fg_muted,

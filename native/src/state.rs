@@ -1970,10 +1970,19 @@ impl State {
         let mut going = Vec::new();
         for file in &mut self.files {
             if std::mem::take(&mut file.held) || (again && file.path.take().is_some()) {
+                // One that was stopped may have failed since.
+                file.error = None;
                 going.push(file.id);
             }
         }
         going
+    }
+
+    /// No file goes any more, and what the service still says of one is not listened to.
+    pub fn stop_files(&mut self) {
+        self.transfers.clear();
+        self.asked
+            .retain(|_, asked| !matches!(asked, Asked::Attach { .. }));
     }
 
     /// The file `id` cannot go.
@@ -2018,7 +2027,8 @@ impl State {
         let Some(file) = self
             .files
             .iter()
-            .find(|f| f.id == id && f.error.is_none() && f.path.is_none())
+            .find(|f| f.id == id && f.error.is_none() && f.path.is_none() && !f.held)
+            .filter(|_| !self.transferring(id))
         else {
             return Vec::new();
         };

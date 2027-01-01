@@ -632,6 +632,68 @@ fn files_from_another_app_go_to_the_chosen_bot_with_send_and_not_before() {
     );
 }
 
+/// The panel goes on until the service was asked for what it holds back: no answer wakes the panel
+/// then, as [`settle`] needs.
+fn until_asked(p: &Window<App>, asked: impl Fn() -> bool) {
+    let by = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !asked() {
+        assert!(std::time::Instant::now() < by, "the service was not asked");
+        p.runtime().run_proxied();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_question_on_its_way_arrives_when_another_app_is_clicked_and_esc_stops_its_files() {
+    use weft_platform::Scene;
+
+    let files = Files::new("away");
+    let mut s = shell();
+    s.w.service
+        .answer("attach", json!({"path": "attachments/plums.txt"}));
+    hand(
+        &mut s,
+        Handed {
+            files: vec![files.file("plums.txt", 3)],
+            ..Handed::default()
+        },
+    );
+    let p = panel_of(&s);
+    settle_panel(&p);
+    panel_type(&p, "Compare these");
+    s.w.service.hold("attach");
+    panel_press(&p, "quick-send");
+    until_asked(&p, || !bots_attached_to(&s).is_empty());
+    assert!(p.runtime().key_down(&KeyEvent::new("Escape")));
+    assert!(p.is_open());
+    assert!(quick_ask::is_writing(p.runtime().state()));
+    // What the service says of the file that was stopped is not for the next Send.
+    s.w.service.release("attach");
+    assert!(panel_shows(&p, "plums.txt"));
+    assert!(requests_of(&s.w.service, "new_conversation").is_empty());
+
+    for command in ["attach", "new_conversation", "quick_shot", "prompt"] {
+        s.w.service.hold(command);
+    }
+    panel_press(&p, "quick-send");
+    for command in ["attach", "new_conversation", "quick_shot", "prompt"] {
+        // The file goes for the second time.
+        let times = if command == "attach" { 2 } else { 1 };
+        until_asked(&p, || requests_of(&s.w.service, command).len() == times);
+        Scene::focus_changed(&mut *p.runtime(), false);
+        assert!(p.is_open(), "{command}");
+        press_shortcut(&mut s);
+        assert!(p.is_open(), "{command}");
+        s.w.service.release(command);
+    }
+    settle(&mut p.runtime(), |a| {
+        a.state.idle() && quick_ask::is_asked(a)
+    });
+    assert_eq!(requests_of(&s.w.service, "prompt").len(), 1);
+    Scene::focus_changed(&mut *p.runtime(), false);
+    assert!(!p.is_open(), "nothing is lost with it now");
+}
+
 #[test]
 fn what_comes_before_a_bot_can_answer_is_kept_until_one_can() {
     // Before the service is there: a call that started Bate.
