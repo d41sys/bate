@@ -206,6 +206,13 @@ pub enum Msg {
         name: String,
         looked: chat_files::Looked,
     },
+    /// What the look at a PDF for the engine `generation` waits for, to tell the person.
+    ScanWaits {
+        bot: String,
+        generation: u64,
+        request: String,
+        text: &'static str,
+    },
     /// The pages of a PDF that are pictures were looked at for the engine `generation`, or not.
     Recognised {
         bot: String,
@@ -557,6 +564,7 @@ impl Msg {
             Msg::VaultChecked { .. } => "VaultChecked".into(),
             Msg::VaultAnswered { .. } => "VaultAnswered".into(),
             Msg::FileLooked { .. } => "FileLooked".into(),
+            Msg::ScanWaits { .. } => "ScanWaits".into(),
             Msg::Recognised { .. } => "Recognised".into(),
             Msg::NotesListed { .. } => "NotesListed".into(),
             Msg::NoteDone { .. } => "NoteDone".into(),
@@ -3386,6 +3394,12 @@ impl Core {
                 name,
                 looked,
             } => self.on_file_looked(&bot, asker, place, &name, looked),
+            Msg::ScanWaits {
+                bot,
+                generation,
+                request,
+                text,
+            } => self.on_scan_waits(&bot, generation, &request, text),
             Msg::Recognised {
                 bot,
                 generation,
