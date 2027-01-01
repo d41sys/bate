@@ -21,7 +21,7 @@ const blank = { name: "", prompt: "", scheduled: true, frequency: "daily" as Fre
 const formOf = (r: Routine): typeof blank => ({ name: r.name, prompt: r.prompt, scheduled: !!r.schedule, frequency: r.schedule?.frequency ?? blank.frequency, interval: r.schedule?.interval ?? 1, time: r.schedule?.time ?? blank.time, after: !!r.after, afterBot: r.after?.bot ?? "", afterOutcome: r.after?.outcome ?? blank.afterOutcome, webhook: r.webhook, chat: r.chat, precheck: r.precheck ?? "", watching: !!r.watch, connector: r.watch?.connector ?? "", tool: r.watch?.tool ?? "", args: JSON.stringify(r.watch?.arguments ?? {}), every: r.watch?.every ?? blank.every, deliver: deliverKey(r.deliverChannel, r.deliverChat), limit: typeof r.tokenLimit === "number" ? "number" : r.tokenLimit === "none" ? "none" : "default", tokens: typeof r.tokenLimit === "number" ? r.tokenLimit : r.cost?.limit ?? blank.tokens });
 
 /** A device on the network may not set a precheck, a watch, or a delivery chat: its frames leave them out and the service keeps the ones there are. */
-const frame = (r: Routine): Routine => (inShell ? r : { ...r, precheck: undefined, watch: undefined, deliverChannel: undefined, deliverChat: undefined });
+const frame = (r: Routine): Routine => (inShell ? r : { ...r, precheck: undefined, watch: undefined, deliverChannel: undefined, deliverChat: undefined, deliverFiles: undefined });
 
 /** How a run stands: a quiet badge when there is nothing to do about it, a plain one when the person should look. */
 const Outcome = ({ run }: { run: RoutineRun }) => <span className={["sent", "done", "silent", "skipped"].includes(run.outcome) ? "badge quiet" : "badge"}>{runWord(run)}</span>;

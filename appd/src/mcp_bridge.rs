@@ -1407,6 +1407,7 @@ pub fn tool_schemas() -> Value {
     .chain([
         tooldefs::message_bot(),
         tooldefs::propose_routine(),
+        tooldefs::send_file(),
         tooldefs::emit_brief_card(),
         tooldefs::nothing_to_report(),
         tooldefs::note_for_next_run(),

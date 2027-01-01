@@ -588,6 +588,8 @@ const DESKTOP: &str = "desktop";
 const PLAN: &str = "plan";
 /// The read-only tool that drafts a routine proposal card for the person to review and confirm.
 const PROPOSE_ROUTINE: &str = "propose_routine";
+/// The tool that sends a file to the chat the turn came from.
+const SEND_FILE: &str = "send_file";
 /// Added to the system prompt of an Act turn, so an ordinary model reaches for the tool.
 const ROUTINE_SYSTEM: &str = "\n\nWhen the user asks for something to happen on a schedule or repeatedly, call `propose_routine` with it instead of doing it once or writing a script for it. The user creates it from the card; until you are told they did, do not say it is set up.";
 /// The tool that asks the person for a secret for a site.
@@ -939,6 +941,7 @@ fn tool_list(
         }
         list.push(plan_tool_definition());
         list.push(function(tooldefs::propose_routine()));
+        list.push(function(tooldefs::send_file()));
         list.push(function(tooldefs::emit_brief_card()));
         list.push(function(tooldefs::nothing_to_report()));
         if let Some(schema) = output_schema {
@@ -3658,6 +3661,9 @@ impl Run<'_> {
         if tool == PROPOSE_ROUTINE {
             return self.propose_routine(args);
         }
+        if tool == SEND_FILE {
+            return self.send_file(args);
+        }
         if tool == REQUEST_SECRET {
             return self.request_secret(args);
         }
@@ -4276,6 +4282,28 @@ impl Run<'_> {
         self.out.send(&Event::CheckBack {
             request: wait.id.clone(),
             args,
+        });
+        match self.reply_of(&wait) {
+            Some(result) => result,
+            None => Err("Aborted by the user".into()),
+        }
+    }
+
+    /// Hands a file to the service for the chat, once the person's rules or the person allow it.
+    fn send_file(&self, args: &Map<String, Value>) -> Result<String, String> {
+        let path = match args.get("path").and_then(Value::as_str).map(str::trim) {
+            Some(path) if !path.is_empty() => path,
+            _ => return Err("`path` must name the file.".into()),
+        };
+        self.allowed(
+            Kind::Connector,
+            tooldefs::SEND_FILE_TARGET.into(),
+            tooldefs::send_file_title(path),
+        )?;
+        let wait = self.wait_on("f");
+        self.out.send(&Event::SendFile {
+            request: wait.id.clone(),
+            args: args.clone(),
         });
         match self.reply_of(&wait) {
             Some(result) => result,

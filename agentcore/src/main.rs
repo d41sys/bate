@@ -394,7 +394,7 @@ impl Engine {
     fn handle(&mut self, id: String, op: Op) {
         // What a `reply`, a `browser_result`, a `desktop_result`, an `apple_result` or a
         // `check_back_result` may answer: a message, or a browser, desktop, Apple app,
-        // `check_back` or `vault` request.
+        // `check_back`, `vault` or `send_file` request.
         let prefix = match op {
             Op::BrowserResult { .. } => "b",
             Op::DesktopResult { .. } => "d",
@@ -402,6 +402,7 @@ impl Engine {
             Op::VaultResult { .. } => "v",
             Op::CheckBackResult { .. } => "c",
             Op::ProposeRoutineResult { .. } => "r",
+            Op::SendFileResult { .. } => "f",
             _ => "m",
         };
         let saved = |e: io::Error| format!("cannot save the conversation: {e}");
@@ -779,6 +780,11 @@ impl Engine {
                 error,
             }
             | Op::ProposeRoutineResult {
+                request: message,
+                output: text,
+                error,
+            }
+            | Op::SendFileResult {
                 request: message,
                 output: text,
                 error,

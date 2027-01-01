@@ -63,6 +63,22 @@ pub fn propose_routine() -> Value {
         "parameters": crate::routines::proposal_parameters()})
 }
 
+/// What a question about sending a file is about, whatever the file: no grant covers it.
+pub const SEND_FILE_TARGET: &str = "chat:file";
+
+/// The question about sending the file at `path`.
+pub fn send_file_title(path: &str) -> String {
+    format!("Send the file {path} to the chat")
+}
+
+pub fn send_file() -> Value {
+    json!({"name": "send_file",
+        "description": "Send a file to the chat app this turn came from, or to the chat a routine's reply goes to: a picture shows as a picture. The file must be in your folder or your project's folder, and not hidden; at most 10 go in one turn. In a turn from Bate's own window there is no chat to send to. Say nothing of a file you did not send.",
+        "parameters": {"type": "object", "properties": {
+            "path": {"type": "string", "description": "The file's path"}},
+            "required": ["path"]}})
+}
+
 pub fn emit_brief_card() -> Value {
     json!({"name": "emit_brief_card",
             "description": "Emit an Actionable Brief Card with pre-drafted proposed actions that the user can Approve, Edit, or Dismiss in one click (e.g. morning brief replies, calendar drafts, or follow-ups). Never executes actions itself.",
@@ -140,6 +156,7 @@ pub fn bridge_tool(name: &str) -> Option<&str> {
         "nothing_to_report",
         "note_for_next_run",
         "propose_routine",
+        "send_file",
         "memory_list",
         "memory_read",
         "memory_write",

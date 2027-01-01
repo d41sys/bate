@@ -1112,6 +1112,7 @@ fn check(file: BotFile, now: u64) -> Result<Checked, String> {
             precheck: None,
             watch: None,
             deliver_channel: None,
+            deliver_files: false,
             deliver_chat: None,
             output_schema: None,
             active_hours: r.active_hours,

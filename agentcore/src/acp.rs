@@ -1988,7 +1988,8 @@ impl Bridge {
             | Op::AppleResult { request, .. }
             | Op::VaultResult { request, .. }
             | Op::CheckBackResult { request, .. }
-            | Op::ProposeRoutineResult { request, .. } => {
+            | Op::ProposeRoutineResult { request, .. }
+            | Op::SendFileResult { request, .. } => {
                 respond(id, Err(format!("request {request} is not open")))
             }
             Op::Token { .. } => respond(
