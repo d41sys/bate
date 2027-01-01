@@ -113,6 +113,11 @@ on row(fields)
 	return out & linefeed
 end row
 
+-- The last line of a list that leaves the rest out, so that it is not taken for all there is.
+on cutNote(n)
+	return "[only the first " & n & " are listed: there are more]" & linefeed
+end cutNote
+
 -- What `mail read` answers. A body that is not given whole says so on the first line, where
 -- nothing in the message can put it; the service drafts no reply to it. 15000 characters of four
 -- bytes, and the clipped headers, fit the 64 KiB the service keeps of an answer.

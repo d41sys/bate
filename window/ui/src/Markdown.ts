@@ -7,7 +7,7 @@ import remarkGfm from "remark-gfm";
 import rehypeHighlight from "rehype-highlight";
 
 /** Addresses that may open, in the user's browser (the shell sends them there). */
-const web = (href?: string) => (href && /^(https?:\/\/|mailto:)/i.test(href) ? href : undefined);
+export const web = (href?: string) => (href && /^(https?:\/\/|mailto:)/i.test(href) ? href : undefined);
 
 const SCHEME = /^[a-z][a-z0-9+.-]*:/i;
 

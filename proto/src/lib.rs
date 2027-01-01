@@ -26,6 +26,7 @@ pub mod memory;
 pub mod net;
 pub mod paths;
 pub mod permissions;
+pub mod pictures;
 pub mod pipe;
 pub mod projects;
 pub mod prompts;
@@ -41,6 +42,7 @@ pub mod secrets;
 #[cfg(target_os = "macos")]
 pub mod signer;
 pub mod skills;
+pub mod sources;
 pub mod surfaces;
 pub mod tooldefs;
 pub mod undo;
@@ -152,6 +154,12 @@ pub enum Op {
         ephemeral: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         output_schema: Option<Value>,
+        /// Who can make a picture in this turn.
+        #[serde(default, skip_serializing_if = "pictures::Maker::is_nobody")]
+        pictures: pictures::Maker,
+        /// Who searches the web in this turn.
+        #[serde(default, skip_serializing_if = "sources::Searcher::is_nobody")]
+        search: sources::Searcher,
     },
     /// Add a message to the turn that is running.
     Steer { text: String },
@@ -162,6 +170,13 @@ pub enum Op {
     /// Answer an open `question` with one of its `options`.
     Answer { question: String, choice: String },
     SetModel {
+        model: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<String>,
+    },
+    /// What to go on with when the model of the last `SetModel` turns out to be gone (see
+    /// `Event::ModelGone`); an empty `model` is the engine's default. The next `SetModel` clears it.
+    InsteadModel {
         model: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         effort: Option<String>,
@@ -225,8 +240,6 @@ pub enum Op {
     BlockedTools { names: Vec<String> },
     /// Tool rounds a turn may take before it ends with `limit`, 1 or more; without it, `STEP_LIMIT`.
     StepLimit { steps: u32 },
-    /// Whether the model provider's own web search tool is offered, where it has one; on until told otherwise.
-    WebSearch { on: bool },
     /// Whether this bot is offered the `vault` tool (the person's notes); off until told otherwise.
     Vault { on: bool },
     /// What came of the open `vault` request.
@@ -293,6 +306,15 @@ pub enum Op {
     /// What came of the open `send_file` request: that the file is on its way, or why it is not
     /// sent.
     SendFileResult {
+        request: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// What came of the open `recognise` request: one JSON object a line, `{page, text}` for a
+    /// page that was looked at and `{text}` for why the rest was not; or why none was.
+    RecogniseResult {
         request: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         output: Option<String>,
@@ -382,6 +404,7 @@ pub const TRANSCRIPT_KINDS: &[&str] = &[
     "tool_start",
     "tool_end",
     "tool_pictures",
+    "picture",
     "agent_start",
     "agent_end",
     "undone",
@@ -397,6 +420,7 @@ pub const TRANSCRIPT_KINDS: &[&str] = &[
     "rewind_lesson",
     "silent",
     "structured_output",
+    "sources",
     "turn_end",
 ];
 
@@ -455,6 +479,17 @@ pub enum Event {
         /// undoes every file the call changed.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         undo: Option<String>,
+    },
+    /// The call `call` made a picture, which is kept at `path` in the bot's folder
+    /// (`pictures::name_of`). It comes before the call's end.
+    Picture {
+        call: String,
+        path: String,
+        mime: String,
+        width: u32,
+        height: u32,
+        /// The size of the file.
+        bytes: u64,
     },
     /// A sub-agent began: one of the `agent` tool, or one worker of a `fan_out`. `stop_agent`
     /// ends it by its name.
@@ -597,6 +632,13 @@ pub enum Event {
         request: String,
         args: Map<String, Value>,
     },
+    /// A PDF that is being read, at the absolute `path`, has pages without text: the service has
+    /// them looked at as pictures, which the engine's own limits may forbid. The engine waits
+    /// until the service sends `recognise_result` for `request`. Not part of the transcript.
+    Recognise {
+        request: String,
+        path: String,
+    },
     /// The connector `name` has just been loaded (started or reached) and has the tools `names`,
     /// each as the model names it (`<connector>__<tool>`), blocked ones included. `read_only` are
     /// those the server marks read-only (`readOnlyHint: true`), a claim of the server's. A connector
@@ -716,6 +758,13 @@ pub enum Event {
         /// The request is for a question asked aside, not for the turn that may run beside it.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         side: bool,
+        /// The request is for a picture: the service answers with the model server and the
+        /// picture model named for it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        picture: bool,
+        /// The model the engine was told to call; none: it takes the one the service names.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
     },
     /// A model call failed in a way that may pass; the engine asks again after `wait_ms`.
     /// This is retry `attempt` of at most `of`.
@@ -730,6 +779,11 @@ pub enum Event {
         from: String,
         to: String,
         error: String,
+    },
+    /// The server or the agent does not offer `model`, the one of the last `SetModel`, any more:
+    /// the engine went on with that of `InsteadModel`. Only sent when it was told one.
+    ModelGone {
+        model: String,
     },
     /// Something `model` does not take, or did that was not acted on. The service says it in a
     /// plain sentence; the engine asked without it, so the turn went on.
@@ -770,6 +824,11 @@ pub enum Event {
     /// Validated structured output emitted by `final_output` when `Op::Prompt` carries `output_schema`.
     StructuredOutput {
         value: Value,
+    },
+    /// The pages the turn's reply rests on (see `sources`), just before the end of a turn that
+    /// used the web and replied. At most `sources::MAX`, no page twice.
+    Sources {
+        sources: Vec<sources::Source>,
     },
     TurnEnd {
         reason: TurnEnd,
@@ -922,6 +981,10 @@ pub enum TurnEnd {
     /// bot's token limit.
     Limit,
 }
+
+/// Words in front of what was said in an imported conversation, where the bot is given it. An
+/// engine that finds them in a session makes no memory notes of that session by itself.
+pub const IMPORTED_RECORD: &str = "the record of an imported conversation";
 
 /// Writes one frame. Frames over `limit` (newline included) are refused, not split.
 pub fn write_frame(out: &mut impl Write, frame: &impl Serialize, limit: usize) -> io::Result<()> {
@@ -1095,6 +1158,8 @@ mod tests {
                 mode: TurnMode::Act,
                 ephemeral: false,
                 output_schema: None,
+                pictures: pictures::Maker::Nobody,
+                search: sources::Searcher::Nobody,
             }
         );
         // `TurnMode::Act` is omitted on serialization so wire frames stay backward-compatible.
@@ -1117,6 +1182,8 @@ mod tests {
                 mode: TurnMode::Plan,
                 ephemeral: false,
                 output_schema: None,
+                pictures: pictures::Maker::Nobody,
+                search: sources::Searcher::Nobody,
             }
         );
         assert_eq!(serde_json::to_value(&plan_op).unwrap(), plan_json);

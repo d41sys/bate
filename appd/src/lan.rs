@@ -1026,6 +1026,7 @@ const ALLOWED_OVER_LAN: &[&str] = &[
     "retry_connector",
     "list_step_frames",
     "get_step_frame",
+    "get_picture",
     // Read-only routine delivery outbox metadata (omits message body, chat id, and secrets).
     "list_outbox",
 ];
@@ -1069,9 +1070,9 @@ fn filter_lan_frame(body: &[u8]) -> LanFrame {
                     || ["webhookSecret", "webhookHmacHeader", "webhookRateLimit"]
                         .iter()
                         .any(|k| f.get(*k).is_some()))
-            // The person at the window decides whether answers are checked, fast-routed, which
-            // browser profile a bot uses, and which extra host folders are mounted into its
-            // sandbox: a device on the network must never change those or expand sandbox mounts.
+            // The person at the window decides whether answers are checked, fast-routed, whether
+            // pictures are made, which browser profile a bot uses, and which extra host folders
+            // are mounted into its sandbox: a device on the network must never change those or expand sandbox mounts.
             || cmd == "set_bot"
                 && [
                     "check",
@@ -1079,6 +1080,8 @@ fn filter_lan_frame(body: &[u8]) -> LanFrame {
                     "checkBot",
                     "fastModel",
                     "autoRouteFast",
+                    // They cost the plan or money.
+                    "makePictures",
                     "browserProfile",
                     "extraFolders",
                     // What the other bots are told of this one goes into their prompts.
@@ -1103,6 +1106,12 @@ fn filter_lan_frame(body: &[u8]) -> LanFrame {
     let bytes = match &mut frame {
         Some(f) if f.get("type").and_then(Value::as_str) == Some("set_routine") => {
             f["keepPrecheck"] = Value::Bool(true);
+            f.to_string().into_bytes()
+        }
+        // Bate's own web search is turned on at the window alone: the service says which search
+        // the bot has.
+        Some(f) if f.get("type").and_then(Value::as_str) == Some("set_bot") => {
+            f["device"] = Value::Bool(true);
             f.to_string().into_bytes()
         }
         // The service tells a device's page from a window on this Mac by this mark, which the
@@ -1602,6 +1611,8 @@ mod tests {
     /// The commands that were refused to a device before the list was turned round: each is still
     /// refused. A new command goes in this list or in `ALLOWED_OVER_LAN`, never in neither.
     const REFUSED_OVER_LAN: &[&str] = &[
+        // The page has no such button; a device changes one conversation at a time.
+        "archive_conversations",
         "list_rooms",
         "set_room",
         "delete_room",
@@ -1654,6 +1665,10 @@ mod tests {
         "get_restored",
         "copy_bot",
         "find_files",
+        "preview_conversations",
+        "import_conversations",
+        "stop_import",
+        "get_import",
         "preview_workplace",
         "install_workplace",
         "list_catalog",
@@ -2528,6 +2543,7 @@ mod tests {
             r#"{"id":"4","type":"set_bot","bot":"b1","fastModel":"fast-tier"}"#,
             r#"{"id":"5","type":"set_bot","bot":"b1","fastModel":""}"#,
             r#"{"id":"6","type":"set_bot","bot":"b1","fastModel":null}"#,
+            r#"{"id":"7","type":"set_bot","bot":"b1","makePictures":true}"#,
         ] {
             match filter_lan_frame(payload.as_bytes()) {
                 LanFrame::Refused(raw) => {

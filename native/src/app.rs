@@ -7,10 +7,10 @@
 
 use crate::attach;
 use crate::bridge::Bridge;
-use crate::chat::{self, Item, Shown};
+use crate::chat::{self, Interrupted, Item, Shown};
 use crate::conversations::Conversation;
 use crate::forms::Forms;
-use crate::models::{self, EFFORTS};
+use crate::models;
 use crate::nav;
 use crate::resource::Resource;
 use crate::state::{Bot, Change, Connection, ExportOptions, State};
@@ -44,6 +44,8 @@ pub const ATTACH_PANEL: &str = "attach";
 pub const RECORDING_PANEL: &str = "recording";
 /// What a bot is asked for with a recording: the person can change it before it goes.
 pub const NOTES_REQUEST: &str = "Listen to this recording and write the notes of the meeting: a short summary, the decisions, the action items with who does each and by when, and the open questions. Give the time in the recording for each decision and action item.";
+/// What Continue says to a bot whose turn was interrupted.
+const GO_ON: &str = "Continue. You were interrupted: look first at what you have already done, and do not repeat an action that may have been done.";
 /// The key of the model chip's search box.
 pub const MODEL_SEARCH: &str = "model-search";
 /// The key of the box in which a conversation is renamed.
@@ -1477,13 +1479,18 @@ impl App {
         })?
     }
 
-    /// Continue, after a turn that stopped at its step limit.
-    pub fn proceed(&mut self) {
-        if !self.free() {
+    /// Continue, after a turn that stopped at its step limit, or that was `interrupted`: that one
+    /// goes on in its own mode, and the bot is asked to look before it acts again. `end` is the
+    /// entry of the turn's end: pressed in two windows, it is one prompt.
+    pub fn proceed(&mut self, end: i64, interrupted: Option<&Interrupted>) {
+        let conversation = (self.state.open.as_ref()).and_then(|open| open.conversation.as_deref());
+        let Some(conversation) = conversation.filter(|_| self.free()) else {
             return;
-        }
-        let nonce = self.nonce();
-        let mut requests = self.state.send("Continue.", &nonce);
+        };
+        let nonce = format!("continue-{conversation}-{end}");
+        let words = interrupted.map_or("Continue.", |_| GO_ON);
+        let plan = interrupted.is_some_and(|turn| turn.mode == "plan");
+        let mut requests = self.state.send_with_mode(words, &nonce, plan);
         if let (false, Some(open)) = (requests.is_empty(), self.state.open.clone()) {
             requests.extend(
                 self.state
@@ -1601,45 +1608,15 @@ impl App {
             .bots
             .iter()
             .filter_map(|b| b.model.clone())
+            .chain(
+                self.state
+                    .conversations
+                    .iter()
+                    .filter_map(|c| c.model.clone()),
+            )
             .collect();
-        let model = self
-            .bot()
-            .and_then(|b| b.model.as_deref())
-            .unwrap_or_default();
+        let model = self.shown_model().model;
         models::choices(&self.state.models, &seen, model, &self.model_query)
-    }
-
-    /// The open bot uses `model` from its next model call (empty: the app's default).
-    pub fn pick_model(&mut self, model: &str) {
-        let mut effort = self
-            .bot()
-            .and_then(|b| b.effort.clone())
-            .unwrap_or_default();
-        if let Some(offered) = self.bot().and_then(crate::state::Bot::offered)
-            && !offered.efforts.iter().any(|e| e.value == effort)
-        {
-            effort.clear();
-        }
-        let requests = self.state.set_model(model, &effort);
-        self.send_all(requests);
-        self.close_popover();
-    }
-
-    /// The thinking effort of the model the open bot has (`""`: the default one).
-    pub fn pick_effort(&mut self, effort: &str) {
-        let Some(bot) = self.bot() else {
-            return;
-        };
-        let model = bot.chosen_model().to_owned();
-        let known = match bot.offered() {
-            Some(offered) => offered.efforts.iter().any(|e| e.value == effort),
-            None => effort.is_empty() || EFFORTS.contains(&effort),
-        };
-        if model.is_empty() || !known {
-            return;
-        }
-        let requests = self.state.set_model(&model, effort);
-        self.send_all(requests);
     }
 
     /// Enter in the model list's search box takes the typed name, else the first row.
@@ -1734,6 +1711,7 @@ impl App {
                 crate::settings_backup::chosen(self, &choice.tag, &paths[0])
             }
             crate::settings_vault::PANEL => crate::settings_vault::chosen(self, &paths[0]),
+            crate::settings_import::PANEL => crate::settings_import::chosen(self, &paths[0]),
             crate::bot_settings::EXTRA_FOLDER_PANEL => {
                 crate::bot_settings::chosen_extra_folder(self, &paths[0])
             }

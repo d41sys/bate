@@ -89,7 +89,8 @@ pub fn answer(
         "copy_bot" => {
             let mut bot = made(data, request["name"].as_str().unwrap_or_default());
             let first = data.bots.iter().find(|b| b["id"] == request["bot"]);
-            bot["instructions"] = first.map_or(json!(""), |b| b["instructions"].clone());
+            let text = first.and_then(|b| b["instructions"].as_str());
+            bot["instructions"] = json!(text.unwrap_or_default());
             data.bots.push(bot.clone());
             frames.push(changed);
             json!({"bot": bot, "missing": ["docs"], "warnings": []})

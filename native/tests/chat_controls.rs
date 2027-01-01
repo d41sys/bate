@@ -260,3 +260,27 @@ fn queue_paused_banner_shows_and_resume_queue_clears_it() {
         "Queue paused. Waiting prompts go when you resume."
     ));
 }
+
+#[test]
+fn the_first_model_picked_for_a_bot_without_one_is_the_bots_and_the_next_the_conversations() {
+    let mut data = Data::sample();
+    let row = data.bots[0].as_object_mut().unwrap();
+    row.remove("model");
+    row.insert("needsModel".into(), true.into());
+    let mut w = world_with(data, "b1");
+    let mut pick = |model: &str| {
+        press(&mut w, "model-chip");
+        press(&mut w, &format!("model-{model}"));
+        let asked = (w.service).wait_request(|r| r["type"] == "set_model" && r["model"] == model);
+        assert_eq!(asked["bot"], "b1");
+        let picked = model.to_owned();
+        settle(&mut w.rt, move |a| {
+            a.shown_model().model == picked && a.state.idle()
+        });
+        native::window::rest(&mut w.rt);
+        asked["conversation"].as_str().map(str::to_owned)
+    };
+    // Else its routines and chat apps would still have none.
+    assert_eq!(pick("model-one"), None);
+    assert!(pick("model-two").is_some());
+}

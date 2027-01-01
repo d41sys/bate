@@ -1,0 +1,9 @@
+# Today with one message that did not reach Telegram. Light, then dark.
+# Run it with `--scale 1 --undelivered 1`. Today with none is `today.weft`.
+size 1180 1900
+wait
+settle
+snapshot native-undelivered-one-light
+dark on
+settle
+snapshot native-undelivered-one-dark

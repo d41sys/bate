@@ -343,6 +343,8 @@ fn fuzz_read_frame_op_event_and_request_adversarial_corpus() {
             mode: proto::TurnMode::Act,
             ephemeral: false,
             output_schema: None,
+            pictures: proto::pictures::Maker::Nobody,
+            search: proto::sources::Searcher::Nobody,
         },
     };
     let mut wire = Vec::new();
