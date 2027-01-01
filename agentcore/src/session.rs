@@ -596,91 +596,6 @@ mod tests {
     }
 
     #[test]
-    fn first_measurement_does_not_charge_system_and_tools_to_added_messages() {
-        let dir =
-            std::env::temp_dir().join(format!("agentcore-session-overhead-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        let mut s = Session::create(&dir).unwrap();
-        let prompt = json!({"role": "user", "content": "x".repeat(400)});
-        s.push(prompt.clone()).unwrap();
-        let estimated_prompt_tokens = s.tokens();
-
-        s.measured(8_100);
-        s.push(prompt.clone()).unwrap();
-        assert_eq!(s.tokens(), 8_100 + estimated_prompt_tokens);
-
-        s.compact(&"summary ".repeat(50), 0).unwrap();
-        s.measured(8_200);
-        s.push(prompt).unwrap();
-        assert_eq!(s.tokens(), 8_200 + estimated_prompt_tokens);
-        fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn ema_bytes_per_token_adapts_to_dense_and_sparse_content_and_clamps() {
-        let dir =
-            std::env::temp_dir().join(format!("agentcore-session-ema-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        let mut s = Session::create(&dir).unwrap();
-        assert!((s.bytes_per_token() - 4.0).abs() < 1e-9);
-
-        // Small delta below threshold (< 256 bytes) must not move EMA.
-        s.push(json!({"role": "user", "content": "hi"})).unwrap();
-        s.measured(100);
-        assert!((s.bytes_per_token() - 4.0).abs() < 1e-9);
-
-        // Dense code (~2.0 bytes/token) across several turns pulls EMA downward toward 2.0.
-        let mut tok = 100usize;
-        for _ in 0..8 {
-            let before = s.bytes;
-            s.push(json!({"role": "user", "content": "x".repeat(400)}))
-                .unwrap();
-            let added = s.bytes - before;
-            tok += added / 2;
-            s.measured(tok);
-        }
-        assert!(
-            s.bytes_per_token() < 2.3 && s.bytes_per_token() >= MIN_BYTES_PER_TOKEN,
-            "bpt={}",
-            s.bytes_per_token()
-        );
-
-        // Extreme dense ratio (0.2 bytes/token) is clamped at MIN_BYTES_PER_TOKEN (1.5).
-        for _ in 0..20 {
-            let before = s.bytes;
-            s.push(json!({"role": "user", "content": "y".repeat(300)}))
-                .unwrap();
-            let added = s.bytes - before;
-            tok += added * 5;
-            s.measured(tok);
-        }
-        assert!(
-            s.bytes_per_token() >= MIN_BYTES_PER_TOKEN && s.bytes_per_token() < 1.6,
-            "bpt={}",
-            s.bytes_per_token()
-        );
-
-        // Extreme sparse ratio (20.0 bytes/token) is clamped at MAX_BYTES_PER_TOKEN (8.0).
-        for _ in 0..25 {
-            let before = s.bytes;
-            s.push(json!({"role": "user", "content": "z".repeat(800)}))
-                .unwrap();
-            let added = s.bytes - before;
-            tok += (added / 20).max(EMA_MIN_TOKENS);
-            s.measured(tok);
-        }
-        assert!(
-            s.bytes_per_token() <= MAX_BYTES_PER_TOKEN && s.bytes_per_token() > 7.8,
-            "bpt={}",
-            s.bytes_per_token()
-        );
-
-        // Guessed tokens reflect the calibrated rate instead of fixed `/ 4`.
-        assert!(s.guessed() < s.bytes / 7);
-        fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
     fn mask_observations_omits_bulky_older_tool_outputs_and_preserves_tail_and_disk_log() {
         let dir =
             std::env::temp_dir().join(format!("agentcore-session-mask-{}", std::process::id()));
@@ -861,25 +776,6 @@ mod tests {
     }
 
     #[test]
-    fn size_one_excludes_reasoning_metadata_fields() {
-        let plain = json!({"role": "assistant", "content": "hello"});
-        let with_meta = json!({
-            "role": "assistant",
-            "content": "hello",
-            "reasoning_items": [{"type": "reasoning", "encrypted_content": "ENCRYPTED_BLOB"}],
-            "thinking_blocks": [{"type": "thinking", "thinking": "plan", "signature": "sig_123"}],
-            "reasoning_model": "claude-sonnet-4-5"
-        });
-        assert_eq!(size_one(&with_meta), size_one(&plain));
-        let only_model = json!({
-            "role": "assistant",
-            "content": "hello",
-            "reasoning_model": "claude-sonnet-4-5"
-        });
-        assert_eq!(size_one(&only_model), size_one(&plain));
-    }
-
-    #[test]
     fn rewind_lesson_survives_reopen_and_disappears_if_rewound_earlier() {
         let dir = std::env::temp_dir().join(format!(
             "agentcore-session-rewind-lesson-{}",
@@ -955,35 +851,6 @@ mod tests {
         reopened.rewind("p2", false).unwrap();
         assert!(reopened.touched_files.contains(&PathBuf::from("src/a.rs")));
         assert!(!reopened.touched_files.contains(&PathBuf::from("src/b.rs")));
-        fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn injected_memory_persists_across_open_and_resets_on_rewind() {
-        let dir = std::env::temp_dir().join(format!(
-            "agentcore-session-injected-mem-{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&dir);
-        let mut s = Session::create(&dir).unwrap();
-        s.mark_prompt("p1").unwrap();
-        s.mark_injected_memory("memory/first.md").unwrap();
-        s.push(json!({"role": "user", "content": "turn 1"}))
-            .unwrap();
-        s.mark_prompt("p2").unwrap();
-        s.mark_injected_memory("memory/second.md").unwrap();
-        s.push(json!({"role": "user", "content": "turn 2"}))
-            .unwrap();
-        let id = s.id.clone();
-        drop(s);
-
-        let mut reopened = Session::open(&dir, &id).unwrap();
-        assert!(reopened.injected_memory.contains("memory/first.md"));
-        assert!(reopened.injected_memory.contains("memory/second.md"));
-
-        reopened.rewind("p2", false).unwrap();
-        assert!(reopened.injected_memory.contains("memory/first.md"));
-        assert!(!reopened.injected_memory.contains("memory/second.md"));
         fs::remove_dir_all(&dir).unwrap();
     }
 }

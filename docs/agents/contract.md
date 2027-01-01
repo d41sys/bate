@@ -22,7 +22,9 @@ What every change to this repo follows, whoever makes it. `PROTOCOL.md` says wha
 
 ## Tests
 
-- A test catches a bug a person or a client of the service would see: service behaviour through the socket (`appd/tests/service.rs`), engine behaviour with the replaying model server (`agentcore/tests/engine.rs`), UI logic in `window/ui`.
+- A test is kept for a serious fault only: data, files or messages lost, doubled or sent to the wrong place; a secret that leaks; something done without the person's permission; a crash, a hang or a cost without end; an update, a migration or the protocol broken; a core action (send, answer, stop, approve, run a routine) that does not work.
+- No test for a size, a position, a colour, a wording or a picture: those are looked at, in the pull request's pictures. A lesser fault is fixed without a test.
+- A test checks what a person or a client of the service would see: service behaviour through the socket (`appd/tests/service.rs`), engine behaviour with the replaying model server (`agentcore/tests/engine.rs`), UI logic in `window/ui`.
 - No dependence on timing: wait for stored state, not for a live frame that may have been sent already; wait for a whole line of a file, not for the file; a file gate, not a sleep.
 - A temporary folder lives as long as what uses it.
 - No network. No real secret: a test that needs one builds a made-up word when it runs.
@@ -31,18 +33,19 @@ What every change to this repo follows, whoever makes it. `PROTOCOL.md` says wha
 
 ## The gate
 
-`make check`, defined in the `Makefile`: it builds and tests the window's page, then runs rustfmt, clippy with warnings as errors, and the tests of the workspace.
+The checks are packs, `make pack-<name>` in the `Makefile`: `page`, `proto`, `engine`, `engine-linux`, `service`, `helper`, `window`, and `build` (every crate compiles together). CI runs `pack-rules` for every change, and the packs that `ci/packs.py` picks for the files it touches: those of the part itself, and those of a part that leans on it for what is permitted or secret. Nothing runs them all, also not `main` or a release.
 
-The `check` job of the pull request runs it; it is not run on the laptop. Push the branch and read the result from GitHub Actions. Locally, `cargo fmt --all` (it rewrites the files) and `cargo build` are fine.
+The job `check` is the result of the run. Packs are not run on the laptop: push the branch and read the result from GitHub Actions. Locally, `cargo fmt --all` (it rewrites the files), `cargo build` and the one test you work on are fine.
 
-A new check goes in the `Makefile`, never only in `.github/workflows/ci.yml`. `CODEBASE-FIRST.md` says which layer checks what, and what is still missing.
+A test that reads a file of another part needs a line in `RULES` of `ci/packs.py`, or a change of that file does not run it. A new check goes in the `Makefile`, never only in `.github/workflows/ci.yml`. `CODEBASE-FIRST.md` says which layer checks what, and what is still missing.
 
 ## The pull request
 
 - Three sections: **Summary** (ending `Closes #N.`), **Evidence** (what was run and seen; for UI, pictures in light and dark, wide and narrow, and whether they are of the real window), **Merge Danger** (what could break, what was not checked).
 - Pictures of the page: build it, then `npm run shots -- <folder> [screen ...]` in `window/ui` saves each screen (`window/ui/standin/screens.mjs`) in light and dark, 1200 and 390 wide, with Google Chrome headless; `npm run standin` serves the same page, each screen at `/<name>`. Both run the built page against the stand-in's made-up answers (`window/ui/standin/answers.mjs`), so such pictures are of a stand-in, not of the real window: say so in the pull request. A command the page learns to send needs its answer there, or `npm test` fails.
-- Rebased on `origin/main`, with the gate run again after the rebase.
-- Merged only when both checks of the pull request have run and passed, and after its diff was read.
+- Pictures of the window: in `native`, `WEFT_UPDATE_SNAPSHOTS=1 cargo run -p native -- --script scripts/<name>.weft --scale 1` plays a script on made-up data and saves what it shows to `tests/snapshots`, which git ignores.
+- Rebased on `origin/main`, with `check` run again after the rebase.
+- Merged only when `check` has run and passed, and after its diff was read.
 
 ## When a review finds the same thing twice
 

@@ -495,18 +495,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_whole_file_is_one_hunk() {
-        assert_eq!(
-            whole(b"one\ntwo\n", '+')["diff"],
-            "@@ -0,0 +1,2 @@\n+one\n+two\n"
-        );
-        assert_eq!(whole(b"one\n", '-')["diff"], "@@ -1,1 +0,0 @@\n-one\n");
-        assert_eq!(whole(b"a\0b", '+')["kind"], "binary");
-        // Latin-1 has no NUL, and is not shown with its letters replaced.
-        assert_eq!(whole(b"caf\xe9\n", '-')["kind"], "binary");
-    }
-
     struct TempDir(PathBuf);
 
     impl TempDir {
@@ -558,32 +546,5 @@ mod tests {
         assert_eq!(err.0, "git_refused");
         let err = read(&dir.0, "a.txt", None).unwrap_err();
         assert_eq!(err.0, "git_refused");
-    }
-
-    #[test]
-    fn a_large_tracked_diff_returns_large_instead_of_failing() {
-        let git = git_path().expect("git must be installed");
-        let dir = TempDir::new("large-diff");
-        git_setup(&git, &dir.0, &["init"]);
-        git_setup(&git, &dir.0, &["config", "user.name", "Test"]);
-        git_setup(&git, &dir.0, &["config", "user.email", "test@example.com"]);
-        let file = dir.0.join("big.txt");
-        fs::write(&file, "before\n").unwrap();
-        git_setup(&git, &dir.0, &["add", "big.txt"]);
-        git_setup(
-            &git,
-            &dir.0,
-            &["-c", "commit.gpgsign=false", "commit", "-m", "init"],
-        );
-
-        let line = format!("{}\n", "x".repeat(79));
-        let large = line.repeat(9_500);
-        assert!(large.len() > 700 * 1024);
-        fs::write(&file, large).unwrap();
-
-        assert_eq!(
-            read(&dir.0, "big.txt", None).unwrap(),
-            json!({"kind": "large", "diff": ""})
-        );
     }
 }

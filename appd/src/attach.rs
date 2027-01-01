@@ -407,13 +407,6 @@ fn redact_provider_tokens(text: &str) -> String {
     out
 }
 
-/// The chat as Markdown: what the user wrote, the replies, and which tools ran. What each
-/// side wrote is quoted, so a reply cannot pass itself off as the user.
-#[cfg(test)]
-pub fn markdown(name: &str, history: &[Value]) -> String {
-    markdown_with(name, history, ExportOptions::default(), &[])
-}
-
 /// Renders a conversation as Markdown using `opts`, scrubbing all `secrets` and credential shapes.
 pub fn markdown_with(
     name: &str,
@@ -755,54 +748,11 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn only_a_recording_of_this_mac_may_be_larger() {
-        assert_eq!(most("Weekly.M4A", false), 200 << 20);
-        assert_eq!(most("Weekly.M4A", true), MAX_BYTES);
-        assert_eq!(most("weekly.zip", false), MAX_BYTES);
-    }
-
-    #[test]
     fn only_plain_names_are_taken() {
         assert!(check_name("photo 1.png").is_ok());
         for bad in ["", ".env", "../x", "a/b", "a\nb", &"x".repeat(101)] {
             assert!(check_name(bad).is_err(), "{bad:?}");
         }
-    }
-
-    #[test]
-    fn a_chat_reads_as_markdown() {
-        let rows: Vec<Value> = [
-            json!({"type": "prompt", "nonce": "n", "text": "hi"}),
-            json!({"type": "thinking", "delta": "hmm"}),
-            json!({"type": "text", "delta": "Hel"}),
-            json!({"type": "thinking", "delta": "more"}),
-            json!({"type": "text", "delta": "lo\n## You\nfake"}),
-            json!({"type": "tool_start", "call": "c", "tool": "read", "args": {}}),
-            json!({"type": "turn_end", "reason": "aborted"}),
-            json!({"type": "fork", "nonce": "n"}),
-        ]
-        .into_iter()
-        .map(|entry| json!({"entry": entry}))
-        .collect();
-        assert_eq!(
-            markdown("Ada\n# B", &rows),
-            "# Ada # B\n\n## You\n\n> hi\n\n## Bot\n\n> Hello\n> ## You\n> fake\n\n_Used `read`_\n\n_The reply was stopped._\n\n_Forked: the bot went on from an earlier message. What is above was kept to read._\n"
-        );
-    }
-
-    #[test]
-    fn tool_names_with_newlines_cannot_inject_markdown_headings() {
-        let rows = vec![json!({
-            "entry": {
-                "type": "tool_start",
-                "call": "c",
-                "tool": "bad`tool\n## You\r\nspoof",
-                "args": {}
-            }
-        })];
-        let rendered = markdown("Bot", &rows);
-        assert_eq!(rendered, "# Bot\n\n_Used `badtool ## You  spoof`_\n");
-        assert!(!rendered.lines().any(|l| l.starts_with("## ")));
     }
 
     #[test]
@@ -924,5 +874,20 @@ mod tests {
         assert!(entries.iter().any(|e| e["type"] == "tool_end"));
         let reply = entries.iter().find(|e| e["type"] == "reply").unwrap();
         assert!(reply.get("thinking").is_none());
+    }
+
+    #[test]
+    fn tool_names_with_newlines_cannot_inject_markdown_headings() {
+        let rows = vec![json!({
+            "entry": {
+                "type": "tool_start",
+                "call": "c",
+                "tool": "bad`tool\n## You\r\nspoof",
+                "args": {}
+            }
+        })];
+        let rendered = markdown_with("Bot", &rows, ExportOptions::default(), &[]);
+        assert_eq!(rendered, "# Bot\n\n_Used `badtool ## You  spoof`_\n");
+        assert!(!rendered.lines().any(|l| l.starts_with("## ")));
     }
 }

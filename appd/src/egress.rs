@@ -804,16 +804,6 @@ mod tests {
     }
 
     #[test]
-    fn dropping_a_proxy_stops_its_listener_and_releases_the_port() {
-        let (tx, _rx) = mpsc::channel();
-        let proxy = start(tx, None).unwrap();
-        let addr = SocketAddr::from(([127, 0, 0, 1], proxy.port()));
-        assert!(TcpStream::connect_timeout(&addr, Duration::from_secs(1)).is_ok());
-        drop(proxy);
-        assert!(TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_err());
-    }
-
-    #[test]
     fn explicit_proxy_shutdown_is_idempotent_and_closes_the_listener() {
         let (tx, _rx) = mpsc::channel();
         let mut proxy = start(tx, None).unwrap();

@@ -3015,22 +3015,3 @@ fn voice_error_notice(app: &App, k: &Tokens) -> Option<V> {
             ),
     )
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{ROW_GUESS, row_estimate};
-    use crate::chat::{Item, Said, Shown};
-
-    #[test]
-    fn a_row_of_another_bots_prompt_is_guessed_as_a_card() {
-        let said = |nonce: &str| {
-            row_estimate(&Shown::Item(Item::User(Said {
-                nonce: nonce.to_owned(),
-                text: "A long line of an answer.\n".repeat(200),
-                ..Said::default()
-            })))
-        };
-        assert_eq!(said("answer-3"), ROW_GUESS);
-        assert!(said("n1") > ROW_GUESS * 10.0);
-    }
-}

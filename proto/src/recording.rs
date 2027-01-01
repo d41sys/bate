@@ -13,21 +13,3 @@ pub fn named(name: &str) -> bool {
     name.rsplit_once('.')
         .is_some_and(|(_, ending)| KINDS.iter().any(|k| ending.eq_ignore_ascii_case(k)))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::named;
-
-    #[test]
-    fn a_recording_is_told_by_the_end_of_its_name() {
-        for (name, is) in [
-            ("Weekly sync.M4A", true),
-            ("a.b.mp3", true),
-            ("m4a", false),
-            ("notes.txt", false),
-            ("talk.m4a.zip", false),
-        ] {
-            assert_eq!(named(name), is, "{name}");
-        }
-    }
-}

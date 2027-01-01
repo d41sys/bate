@@ -116,17 +116,6 @@ pub fn fields(request: &Value) -> Value {
     fields
 }
 
-/// The commands the service got, in order, of the ones named.
-pub fn order(w: &World, only: &[&str]) -> Vec<String> {
-    w.service
-        .requests()
-        .iter()
-        .filter_map(|r| r["type"].as_str())
-        .filter(|t| only.contains(t))
-        .map(str::to_owned)
-        .collect()
-}
-
 pub fn node(w: &mut World, key: &str) -> Value {
     node_of(&mut w.rt, key).unwrap_or_else(|| panic!("no element `{key}`"))
 }
@@ -136,10 +125,6 @@ pub fn value(w: &mut World, key: &str) -> String {
         .as_str()
         .unwrap_or_default()
         .to_owned()
-}
-
-pub fn checked(w: &mut World, key: &str) -> bool {
-    node(w, key)["checked"] == true
 }
 
 pub fn disabled(w: &mut World, key: &str) -> bool {
@@ -154,22 +139,6 @@ pub fn says(w: &mut World, words: &str) -> bool {
 /// Whether some text that contains `part` is shown.
 pub fn says_part(w: &mut World, part: &str) -> bool {
     texts(&mut w.rt).iter().any(|t| t.contains(part))
-}
-
-/// Presses the button that asks for a panel, and answers it with `path`: the panel is asked for
-/// under `tag`, for folders or files.
-pub fn pick(w: &mut World, button: &str, tag: &str, folders: bool, path: &str) {
-    press(w, button);
-    let panels = w.rt.pending_panels();
-    assert_eq!(panels.len(), 1, "one panel is asked for");
-    assert_eq!(panels[0].tag, tag);
-    let weft::PanelOptions::Open(options) = &panels[0].options else {
-        panic!("a file or a folder is picked in an open panel");
-    };
-    assert_eq!(options.directories, folders);
-    assert!(!options.multiple, "one file or folder");
-    assert!(w.rt.answer_panel(vec![path.into()]));
-    rest(&mut w.rt);
 }
 
 pub fn key(w: &mut World, name: &str) -> bool {

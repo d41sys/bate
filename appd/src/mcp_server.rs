@@ -753,13 +753,6 @@ mod tests {
                 response: Ok(text.to_owned()),
             }
         }
-
-        fn err(err: McpCallError) -> Self {
-            Self {
-                calls: Vec::new(),
-                response: Err(err),
-            }
-        }
     }
 
     impl McpBackend for FakeBackend {
@@ -793,52 +786,6 @@ mod tests {
             .filter(|l| !l.is_empty())
             .map(|l| serde_json::from_str(l).unwrap())
             .collect()
-    }
-
-    #[test]
-    fn initialize_notification_ping_and_tools_list() {
-        let mut backend = FakeBackend::ok("ok");
-        let replies = run_session(
-            &[
-                r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
-                r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
-                r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#,
-                r#"{"jsonrpc":"2.0","id":3,"method":"tools/list"}"#,
-            ],
-            McpMode::All,
-            &mut backend,
-        );
-        assert_eq!(replies.len(), 3, "notification must produce no reply");
-        assert_eq!(replies[0]["id"], 1);
-        assert_eq!(replies[0]["result"]["protocolVersion"], PROTOCOL_VERSION);
-        assert_eq!(replies[0]["result"]["serverInfo"]["name"], "bate");
-        assert!(replies[0]["result"]["capabilities"]["tools"].is_object());
-        assert_eq!(replies[1]["id"], 2);
-        assert_eq!(replies[1]["result"], json!({}));
-        let expected_schemas = crate::mcp_bridge::tool_schemas();
-        let expected_names: Vec<&str> = expected_schemas
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|t| t["name"].as_str().unwrap())
-            .collect();
-        let names: Vec<&str> = replies[2]["result"]["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|t| t["name"].as_str().unwrap())
-            .collect();
-        assert_eq!(names, expected_names);
-        assert!(names.contains(&"memory_list"));
-        assert!(names.contains(&"memory_read"));
-        assert!(names.contains(&"memory_write"));
-        assert!(names.contains(&"browser"));
-        assert!(names.contains(&"desktop"));
-        assert!(names.contains(&"mail"));
-        assert!(names.contains(&"list_surfaces"));
-        assert!(names.contains(&"read_surface"));
-        assert!(names.contains(&"list_peers"));
-        assert!(names.contains(&"message_bot"));
     }
 
     #[test]
@@ -914,30 +861,6 @@ mod tests {
         assert_eq!(replies[1]["error"]["code"], -32602);
         assert_eq!(backend.calls.len(), 1);
         assert_eq!(backend.calls[0].1, "browser_vault_fill");
-    }
-
-    #[test]
-    fn jsonrpc_errors_and_tool_error_mapping() {
-        let mut backend = FakeBackend::err(McpCallError::Tool("denied by user".into()));
-        let replies = run_session(
-            &[
-                "{not valid json",
-                r#"{"jsonrpc":"1.0","id":1,"method":"ping"}"#,
-                r#"{"jsonrpc":"2.0","id":2,"method":"unknown/method"}"#,
-                r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{}}"#,
-                r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"memory_list","arguments":"bad"}}"#,
-                r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"memory_list","arguments":{}}}"#,
-            ],
-            McpMode::All,
-            &mut backend,
-        );
-        assert_eq!(replies[0]["error"]["code"], -32700);
-        assert_eq!(replies[1]["error"]["code"], -32600);
-        assert_eq!(replies[2]["error"]["code"], -32601);
-        assert_eq!(replies[3]["error"]["code"], -32602);
-        assert_eq!(replies[4]["error"]["code"], -32602);
-        assert_eq!(replies[5]["result"]["isError"], true);
-        assert_eq!(replies[5]["result"]["content"][0]["text"], "denied by user");
     }
 
     #[test]

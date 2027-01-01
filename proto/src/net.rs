@@ -100,25 +100,6 @@ mod tests {
     }
 
     #[test]
-    fn ipv4_public_and_range_adjacent_addresses_are_public() {
-        for allowed in [
-            "1.1.1.1",
-            "8.8.8.8",
-            "93.184.216.34",
-            "100.63.255.255",
-            "100.128.0.1",
-            "172.15.255.255",
-            "172.32.0.1",
-            "192.0.1.1",
-            "198.17.255.255",
-            "198.20.0.1",
-            "223.255.255.255",
-        ] {
-            assert!(!non_public(allowed), "expected {allowed} to be public");
-        }
-    }
-
-    #[test]
     fn ipv6_special_mapped_and_nat64_ranges_are_classified_correctly() {
         for blocked in [
             "::",

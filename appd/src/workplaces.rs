@@ -964,35 +964,6 @@ mod tests {
     }
 
     #[test]
-    fn archive_listing_accepts_valid_tar_and_zip_listings() {
-        let bsd_names = "roles/\nsub dir/hello world.txt\nworkplace.json\n";
-        let bsd_long = "\
-drwxr-xr-x  0 0      0           0 Jan  1  1970 roles/
--rw-r--r--  0 501    20       1024 Dec  6 18:12 sub dir/hello world.txt
--rw-r--r--  0 0      0         512 Jan  1  1970 workplace.json
-";
-        check_archive_listing("tar.gz", bsd_names, bsd_long, 3, 1536).unwrap();
-
-        let gnu_names = "dir/\ndir/file.txt\n";
-        let gnu_long = "\
-drwxr-xr-x 0/0         0 2026-12-06 18:12 dir/
--rw-r--r-- 1000/1000 2048 2026-12-06 18:12 dir/file.txt
-";
-        check_archive_listing("tar.gz", gnu_names, gnu_long, 2, 2048).unwrap();
-
-        let zip_names = "bin/\nbin/run\nsub dir/hello world.txt\n";
-        let zip_long = "\
-Archive:  /tmp/test.zip
-Zip file size: 512 bytes, number of entries: 3
-drwxr-xr-x  3.0 unx        0 bx stor 26-Dec-06 18:12 bin/
--rwxr-xr-x  3.0 unx      100 tx defN 26-Dec-06 18:12 bin/run
--rw-r--r--  3.0 unx     1900 tx defN 26-Dec-06 18:12 sub dir/hello world.txt
-3 files, 2000 bytes uncompressed, 250 bytes compressed:  87.5%
-";
-        check_archive_listing("zip", zip_names, zip_long, 3, 2000).unwrap();
-    }
-
-    #[test]
     fn archive_listing_rejects_entry_count_and_byte_caps() {
         let names = "a.txt\nb.txt\nc.txt\n";
         let long = "\

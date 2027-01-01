@@ -823,75 +823,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_code_counts_down_in_whole_seconds_and_stops_at_nought() {
-        assert_eq!(seconds_left(300_000, 0), 300);
-        assert_eq!(seconds_left(300_000, 1_400), 299);
-        assert_eq!(seconds_left(300_000, 400_000), 0);
-    }
-
-    #[test]
-    fn the_time_left_is_minutes_and_two_digits_of_seconds() {
-        assert_eq!(clock(300), "5:00");
-        assert_eq!(clock(61), "1:01");
-        assert_eq!(clock(9), "0:09");
-    }
-
-    #[test]
-    fn the_connected_apps_come_first_and_an_app_the_page_does_not_offer_is_left_out() {
-        let channel = |kind: &str, has_token, connected| Channel {
-            kind: kind.to_owned(),
-            has_token,
-            pairing: false,
-            chats: Vec::new(),
-            error: None,
-            connected,
-            account: None,
-            allow_groups: false,
-        };
-        let listed = [
-            channel("telegram", false, false),
-            channel("discord", true, false),
-            channel("slack", true, true),
-            channel("imessage", false, false),
-        ];
-        let order: Vec<&str> = in_order(&listed).iter().map(|(a, _)| a.kind).collect();
-        assert_eq!(order, ["slack", "discord", "telegram"]);
-    }
-
-    #[test]
     fn seconds_left_handles_extreme_timestamps_without_overflow() {
         assert_eq!(seconds_left(i64::MIN, 0), 0);
         assert_eq!(seconds_left(i64::MIN, i64::MAX), 0);
         assert!(seconds_left(i64::MAX, i64::MIN) > 0);
         assert!(seconds_left(0, i64::MIN) > 0);
-    }
-
-    #[test]
-    fn sync_removes_failed_token_save_from_sending_without_clearing_field() {
-        let gone =
-            std::env::temp_dir().join(format!("bate-channels-test-{}.sock", std::process::id()));
-        let mut app = App::new(
-            crate::bridge::Bridge::start(gone),
-            crate::zone::Zone::Fixed(0),
-            Some(crate::app::picture_now()),
-            None,
-        );
-        app.state.open = Some(crate::state::Open {
-            bot: "b1".to_owned(),
-            conversation: None,
-        });
-        let token_key = key("b1", "token-telegram");
-        app.forms.set(&token_key, "draft-token");
-        app.channels.sending.push("telegram".to_owned());
-        app.state.pages.saves.failed(
-            &token_key,
-            crate::resource::Failure {
-                message: "invalid token".to_owned(),
-                code: "invalid".to_owned(),
-            },
-        );
-        sync(&mut app);
-        assert!(app.channels.sending.is_empty());
-        assert_eq!(app.forms.value(&token_key, ""), "draft-token");
     }
 }

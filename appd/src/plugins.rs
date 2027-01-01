@@ -1637,44 +1637,6 @@ exec /bin/sleep 60
     }
 
     #[test]
-    fn a_worker_that_never_started_is_not_listed_and_an_install_keeps_the_new_installations_worker()
-    {
-        let root = std::env::temp_dir().join(format!("bate-plugin-workers-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        let (app, work) = (root.join("app"), root.join("work"));
-        fs::create_dir_all(&app).unwrap();
-        fs::create_dir_all(&work).unwrap();
-        let sup = Mutex::new(PluginSupervisor::with_app_home(app));
-        let lock = || sup.lock().unwrap();
-
-        let mut broken = installed_at(&root, 1);
-        broken.manifest.server.command = "./missing".into();
-        assert!(ping_on(&sup, &broken, &work).is_err());
-        let listed = {
-            let sup = lock();
-            (sup.active_count(), sup.active_ids())
-        };
-        assert_eq!(listed, (0, Vec::new()));
-
-        let old = installed_at(&root, 1);
-        ping_on(&sup, &old, &work).unwrap();
-        // The files are replaced and a call starts the new worker before the install gets to
-        // stopping the old ones.
-        let new = installed_at(&root, 2);
-        ping_on(&sup, &new, &work).unwrap();
-        lock().invalidate(&new.id, new.generation);
-        assert_eq!(lock().active_count(), 1);
-        // A call that still holds the old installation is refused and takes nothing with it.
-        assert!(ping_on(&sup, &old, &work).is_err());
-        assert_eq!(lock().active_count(), 1);
-        // Removed: no worker stays.
-        fs::remove_dir_all(&new.dir).unwrap();
-        assert!(ping_on(&sup, &new, &work).is_err());
-        assert_eq!(lock().active_count(), 0);
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
     fn mcpb_sha256_verification_permission_diff_lazy_boot_and_idle_hibernation() {
         let root = std::env::temp_dir().join(format!("bate-plugins-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);

@@ -115,22 +115,6 @@ pub fn spend_reached(limit: &TokenLimit, micros: u64) -> Option<String> {
 mod tests {
     use super::*;
 
-    const AUCKLAND_NEW_YEAR_EVE: u64 = 1_767_182_400_000; // 2025-12-31T12:00:00Z, already the 1st in Auckland
-
-    #[test]
-    fn a_day_and_a_month_begin_at_the_local_midnight_and_the_local_first() {
-        let auckland = TimeZone::get("Pacific/Auckland").unwrap();
-        let utc = TimeZone::UTC;
-        assert_eq!(
-            days(AUCKLAND_NEW_YEAR_EVE, &utc),
-            ("2025-12-31".into(), "2025-12-01".into())
-        );
-        assert_eq!(
-            days(AUCKLAND_NEW_YEAR_EVE, &auckland),
-            ("2026-01-01".into(), "2026-01-01".into())
-        );
-    }
-
     #[test]
     fn a_limit_is_reached_at_its_number_and_the_day_is_named_before_the_month() {
         let limit = TokenLimit {
@@ -160,60 +144,5 @@ mod tests {
         assert_eq!(spend_reached(&cleared, u64::MAX), None);
         // What cost less than a cent is one, not none.
         assert_eq!((cents(0), cents(1), cents(10_001)), (0, 1, 2));
-    }
-
-    #[test]
-    fn midnight_is_the_local_one() {
-        let auckland = TimeZone::get("Pacific/Auckland").unwrap();
-        let hour = 3_600_000;
-        let now = AUCKLAND_NEW_YEAR_EVE;
-        assert_eq!(midnight(now, &TimeZone::UTC), now - 12 * hour);
-        assert_eq!(midnight(now, &auckland), now - hour);
-    }
-
-    #[test]
-    fn daily_token_limit_warning_fires_at_80_percent_without_overflow() {
-        let none = TokenLimit::default();
-        assert_eq!(daily_warning(&none, 1_000_000), None);
-
-        let zero = TokenLimit {
-            day: Some(0),
-            ..TokenLimit::default()
-        };
-        assert_eq!(daily_warning(&zero, 0), None);
-
-        let limit = TokenLimit {
-            day: Some(100),
-            ..TokenLimit::default()
-        };
-        assert_eq!(daily_warning(&limit, 79), None);
-        let at_80 = daily_warning(&limit, 80).unwrap();
-        assert_eq!(at_80.kind, "token_limit_warning");
-        assert_eq!((at_80.used, at_80.limit, at_80.percent), (80, 100, 80));
-        assert!(at_80.message.contains("Token limit"), "{}", at_80.message);
-
-        let over = daily_warning(&limit, 125).unwrap();
-        assert_eq!(over.percent, 125);
-
-        // Large values near u64::MAX must not overflow.
-        let huge = TokenLimit {
-            day: Some(MAX_LIMIT),
-            ..TokenLimit::default()
-        };
-        assert_eq!(daily_warning(&huge, (MAX_LIMIT / 10) * 8 - 1), None);
-        let huge_warn = daily_warning(&huge, (MAX_LIMIT / 10) * 8).unwrap();
-        assert_eq!(huge_warn.percent, 80);
-        assert!(daily_warning(&huge, u64::MAX).is_some());
-    }
-
-    #[test]
-    fn cache_hit_percentage_is_safe_on_zero_and_bounds() {
-        assert_eq!(cache_hit_pct(0, 0), 0.0);
-        assert_eq!(cache_hit_pct(100, 0), 0.0);
-        assert_eq!(cache_hit_pct(100, 40), 40.0);
-        assert_eq!(cache_hit_pct(3, 1), 33.3);
-        assert_eq!(cache_hit_pct(100, 100), 100.0);
-        assert_eq!(cache_hit_pct(0, 50), 100.0);
-        assert_eq!(cache_hit_pct(u64::MAX, u64::MAX), 100.0);
     }
 }

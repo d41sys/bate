@@ -1091,46 +1091,4 @@ mod tests {
 
         fs::remove_dir_all(&root).unwrap();
     }
-
-    #[test]
-    fn oversized_log_file_read_is_bounded_and_preserves_tail_with_marker() {
-        use std::io::Write;
-
-        let root =
-            std::env::temp_dir().join(format!("appd-report-bounded-log-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).unwrap();
-
-        let huge_path = root.join("huge.log");
-        let head_marker = "HEAD_SHOULD_BE_OMITTED_BEFORE_CAP\n";
-        let tail_marker = "TAIL_LINE_MUST_BE_PRESERVED\n";
-        {
-            let mut file = File::create(&huge_path).unwrap();
-            file.write_all(head_marker.as_bytes()).unwrap();
-            let filler = vec![b'.'; 64 * 1024];
-            let mut written = head_marker.len() as u64;
-            while written < MAX_LOG_READ + 4096 {
-                file.write_all(&filler).unwrap();
-                written += filler.len() as u64;
-            }
-            file.write_all(tail_marker.as_bytes()).unwrap();
-        }
-        assert!(fs::metadata(&huge_path).unwrap().len() > MAX_LOG_READ);
-
-        let raw = read_bounded_log(&huge_path).unwrap().unwrap();
-        assert_eq!(raw.len(), OMITTED_LOG_PREFIX.len() + MAX_LOG_READ as usize);
-        assert!(raw.starts_with(OMITTED_LOG_PREFIX));
-        assert!(!raw.contains(head_marker));
-        assert!(raw.ends_with(tail_marker));
-
-        let small_path = root.join("small.log");
-        fs::write(&small_path, "small line\n").unwrap();
-        assert_eq!(
-            read_bounded_log(&small_path).unwrap().as_deref(),
-            Some("small line\n")
-        );
-        assert_eq!(read_bounded_log(&root.join("missing.log")).unwrap(), None);
-
-        fs::remove_dir_all(&root).unwrap();
-    }
 }

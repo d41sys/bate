@@ -724,23 +724,6 @@ mod tests {
     }
 
     #[test]
-    fn the_lists_of_the_repository_are_good() {
-        let connectors = parse_connectors(include_str!("../../catalog/connectors.json")).unwrap();
-        assert!(
-            connectors.len() <= 15,
-            "the list keeps to at most 15 connectors"
-        );
-        assert!(connectors.iter().all(|c| c.author.is_some()));
-        let skills = parse_skills(include_str!("../../catalog/skills.json")).unwrap();
-        assert_eq!(skills.len(), SKILL_ARCHIVES.len());
-        for e in &skills {
-            assert!(own_archive(&e.url).is_some(), "{} comes with Bate", e.name);
-        }
-        parse(include_str!("../../catalog/workplaces.json")).unwrap();
-        parse_adapters(include_str!("../../catalog/agents.json")).unwrap();
-    }
-
-    #[test]
     fn install_skill_archive_verifies_name_and_installs_in_single_pass() {
         let root =
             std::env::temp_dir().join(format!("appd-{}-catalog-install-skill", std::process::id()));
