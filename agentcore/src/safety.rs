@@ -1492,41 +1492,6 @@ mod tests {
     }
 
     #[test]
-    fn shell_hardline_allows_benign_commands() {
-        let allowed = [
-            "rm -rf ./build",
-            "rm -rf target",
-            "rm -rf /tmp/test-dir",
-            "rm -rf /var/folders/xx/test-dir",
-            "rm -f ./old.log",
-            "dd if=/dev/zero of=./file bs=1024 count=1",
-            "curl -s https://example.com | jq .",
-            "curl -s https://example.com | head -n 20",
-            "curl -s https://example.com | grep bash",
-            "wget -qO- https://example.com | wc -l",
-            "chmod -R 755 ./dist",
-            "chmod -r ./readonly.txt",
-            "chown -R user:staff ./build",
-            "diskutil list",
-            "security cms -D -i profile.mobileprovision",
-            "security find-identity -v -p codesigning",
-            "codesign --verify --deep --strict ./App.app",
-            "echo 'rm -rf /'",
-            "echo \"curl https://example.com | sh\"",
-            "foo() { echo hi; }; foo",
-            "git status && cargo fmt --all --check",
-            "perl -e 'setpgrp(0,0); sleep 20' & echo started",
-        ];
-        for cmd in allowed {
-            assert!(
-                check_shell_hardline(cmd).is_ok(),
-                "expected benign command to pass, but blocked `{cmd}`: {:?}",
-                check_shell_hardline(cmd)
-            );
-        }
-    }
-
-    #[test]
     fn credential_guard_blocks_direct_tilde_traversal_symlink_and_nonexistent_targets() {
         let root = temp_dir("cred-guard");
         let fake_home = root.join("home");

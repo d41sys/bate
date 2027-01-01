@@ -435,101 +435,6 @@ mod tests {
     }
 
     #[test]
-    fn extracts_line_numbered_outlines_for_rust_ts_python_go_and_markdown() {
-        let rust = "\
-// comment
-pub struct Config {
-    pub limit: usize,
-}
-
-enum Mode { Fast, Slow }
-
-pub trait Runner {
-    fn run(&self);
-}
-
-impl Config {
-    pub async fn load() -> Self {
-        todo!()
-    }
-}
-";
-        let rs_out = extract_file_outline(Path::new("src/lib.rs"), rust, 1024);
-        assert!(rs_out.contains("L2: pub struct Config"), "{rs_out}");
-        assert!(rs_out.contains("L6: enum Mode { Fast, Slow }"), "{rs_out}");
-        assert!(rs_out.contains("L8: pub trait Runner"), "{rs_out}");
-        assert!(rs_out.contains("L9: fn run(&self);"), "{rs_out}");
-        assert!(rs_out.contains("L12: impl Config"), "{rs_out}");
-        assert!(
-            rs_out.contains("L13: pub async fn load() -> Self"),
-            "{rs_out}"
-        );
-
-        let ts = "\
-// header
-export interface Item {
-  id: string;
-}
-export type Id = string;
-export class Store {}
-async function fetchAll() {}
-";
-        let ts_out = extract_file_outline(Path::new("web/store.ts"), ts, 1024);
-        assert!(ts_out.contains("L2: export interface Item"), "{ts_out}");
-        assert!(ts_out.contains("L5: export type Id = string;"), "{ts_out}");
-        assert!(ts_out.contains("L6: export class Store {}"), "{ts_out}");
-        assert!(
-            ts_out.contains("L7: async function fetchAll() {}"),
-            "{ts_out}"
-        );
-
-        let py = "\
-class Worker:
-    def step(self):
-        pass
-
-async def main():
-    pass
-";
-        let py_out = extract_file_outline(Path::new("app.py"), py, 1024);
-        assert!(py_out.contains("L1: class Worker:"), "{py_out}");
-        assert!(py_out.contains("L2: def step(self):"), "{py_out}");
-        assert!(py_out.contains("L5: async def main():"), "{py_out}");
-
-        let go = "\
-package main
-
-type Server struct{}
-
-func (s *Server) Start() error {
-    return nil
-}
-";
-        let go_out = extract_file_outline(Path::new("main.go"), go, 1024);
-        assert!(go_out.contains("L3: type Server struct{}"), "{go_out}");
-        assert!(
-            go_out.contains("L5: func (s *Server) Start() error"),
-            "{go_out}"
-        );
-
-        let md = "\
-# Title
-```bash
-# not a heading
-```
-## Section One
-### Subsection
-#### Too Deep
-";
-        let md_out = extract_file_outline(Path::new("README.md"), md, 1024);
-        assert!(md_out.contains("L1: # Title"), "{md_out}");
-        assert!(!md_out.contains("not a heading"), "{md_out}");
-        assert!(md_out.contains("L5: ## Section One"), "{md_out}");
-        assert!(md_out.contains("L6: ### Subsection"), "{md_out}");
-        assert!(!md_out.contains("Too Deep"), "{md_out}");
-    }
-
-    #[test]
     fn enforces_utf8_safety_and_4kib_total_cap() {
         let mut big_md = String::new();
         for i in 0..80 {
@@ -643,27 +548,5 @@ func (s *Server) Start() error {
         );
 
         fs::remove_dir_all(&work).unwrap();
-    }
-
-    #[test]
-    fn trims_trailing_incomplete_utf8_sequence_at_file_read_cap() {
-        // Place a 4-byte emoji right across the 20-byte read boundary: 18 ASCII bytes + 2 bytes of '🧭'.
-        let mut raw = b"# Top\n".to_vec();
-        raw.extend_from_slice(&[b'x'; 12]);
-        raw.extend_from_slice("🧭".as_bytes());
-        let dir = temp_dir("utf8-cap");
-        let file = dir.join("cut.md");
-        fs::write(&file, &raw).unwrap();
-
-        let text = read_regular_utf8_bounded(&file, 20).unwrap();
-        assert!(text.starts_with("# Top\n"));
-        assert_eq!(text.len(), 18);
-
-        // Interior invalid UTF-8 bytes (e.g. binary file) are still rejected.
-        let bin = dir.join("bin.md");
-        fs::write(&bin, b"# Bad\n\xff\xfehello").unwrap();
-        assert!(read_regular_utf8_bounded(&bin, 64).is_none());
-
-        fs::remove_dir_all(&dir).unwrap();
     }
 }

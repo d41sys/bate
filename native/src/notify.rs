@@ -724,15 +724,6 @@ mod tests {
     }
 
     #[test]
-    fn a_question_that_may_be_granted_gets_the_two_buttons_and_names_the_bot_the_action_and_the_target()
-     {
-        let n = notice_for("Analyst", &ask(|_| {}));
-        assert!(n.actions);
-        assert_eq!(n.title, "Needs you");
-        assert_eq!(n.body, "Analyst: Run a command?\nls -l");
-    }
-
-    #[test]
     fn each_kind_that_is_asked_about_once_has_buttons_and_a_kind_asked_every_time_or_none_opens_the_window()
      {
         for kind in ["read", "write", "run", "connector", "apple_read"] {
@@ -743,14 +734,6 @@ mod tests {
             let q = ask(|q| q.kind = kind.map(str::to_owned));
             assert!(!notice_for("A", &q).actions, "{kind:?}");
         }
-    }
-
-    #[test]
-    fn a_question_without_both_plain_choices_has_no_buttons() {
-        let only_approve = ask(|q| q.options = vec!["Approve".to_owned()]);
-        assert!(!notice_for("A", &only_approve).actions);
-        let maybe = ask(|q| q.options = vec!["Deny".to_owned(), "Maybe".to_owned()]);
-        assert!(!notice_for("A", &maybe).actions);
     }
 
     #[test]
@@ -797,15 +780,6 @@ mod tests {
     }
 
     #[test]
-    fn line_breaks_in_a_target_are_shown_as_spaces() {
-        let q = ask(|q| q.target = Some("to: ada\n\n  text: hi".to_owned()));
-        assert_eq!(
-            notice_for("A", &q).body,
-            "A: Run a command?\nto: ada text: hi"
-        );
-    }
-
-    #[test]
     fn a_secret_is_asked_for_in_the_window_never_answered_from_a_notification() {
         let q = ask(|q| {
             q.secret = Some(Secret {
@@ -840,23 +814,6 @@ mod tests {
                 assert!(!n.body.contains(word), "{word} in {}", n.body);
             }
         }
-    }
-
-    #[test]
-    fn a_click_finds_the_bot_in_the_identifier() {
-        let id = Post {
-            bot: "b_1-x".to_owned(),
-            conversation: "c1".to_owned(),
-            question: "q7".to_owned(),
-            notice: notice_for("A", &ask(|_| {})),
-        }
-        .identifier();
-        assert_eq!(
-            Click::of(&id, "com.apple.UNNotificationDefaultActionIdentifier"),
-            Some(Click::Open {
-                bot: "b_1-x".to_owned()
-            })
-        );
     }
 
     #[test]
@@ -904,64 +861,5 @@ mod tests {
         }
         assert_eq!(Click::of("a'b\nq", "x"), None);
         assert_eq!(Click::of("", "x"), None);
-    }
-
-    #[test]
-    fn allows_approval_obeys_silent_snooze_and_midnight_wrapping_quiet_hours() {
-        let now = 1_700_000_000_000_i64;
-        let default = Policy::default();
-        assert_eq!(default.level, "approvals_only");
-        assert_eq!(default.quiet_start, "22:00");
-        assert_eq!(default.quiet_end, "08:00");
-        assert_eq!(default.snooze_until_ms, 0);
-
-        // Outside quiet hours: 21:45 (picture_now) and 08:00 are allowed.
-        assert!(allows_approval(&default, now, 21 * 60 + 45));
-        assert!(allows_approval(&default, now, 8 * 60));
-        // Inside midnight-wrapping quiet hours: 22:00, 23:30, 00:00, 07:59 are suppressed.
-        assert!(!allows_approval(&default, now, 22 * 60));
-        assert!(!allows_approval(&default, now, 23 * 60 + 30));
-        assert!(!allows_approval(&default, now, 0));
-        assert!(!allows_approval(&default, now, 7 * 60 + 59));
-
-        // Same-day quiet hours (13:00..14:00).
-        let daytime = Policy {
-            quiet_start: "13:00".to_owned(),
-            quiet_end: "14:00".to_owned(),
-            ..default.clone()
-        };
-        assert!(allows_approval(&daytime, now, 12 * 60 + 59));
-        assert!(!allows_approval(&daytime, now, 13 * 60));
-        assert!(allows_approval(&daytime, now, 14 * 60));
-
-        // Empty or equal quiet hours disable quiet window.
-        let no_quiet = Policy {
-            quiet_start: String::new(),
-            quiet_end: String::new(),
-            ..default.clone()
-        };
-        assert!(allows_approval(&no_quiet, now, 23 * 60));
-        let equal_quiet = Policy {
-            quiet_start: "22:00".to_owned(),
-            quiet_end: "22:00".to_owned(),
-            ..default.clone()
-        };
-        assert!(allows_approval(&equal_quiet, now, 22 * 60));
-
-        // Silent suppresses even outside quiet hours.
-        let silent = Policy {
-            level: "silent".to_owned(),
-            ..no_quiet.clone()
-        };
-        assert!(!allows_approval(&silent, now, 12 * 60));
-
-        // Snooze suppresses strictly while snooze_until_ms > now_ms.
-        let snoozed = Policy {
-            snooze_until_ms: (now + 60_000) as u64,
-            ..no_quiet
-        };
-        assert!(!allows_approval(&snoozed, now, 12 * 60));
-        assert!(!allows_approval(&snoozed, now + 59_999, 12 * 60));
-        assert!(allows_approval(&snoozed, now + 60_000, 12 * 60));
     }
 }

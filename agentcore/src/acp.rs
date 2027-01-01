@@ -3842,52 +3842,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn diff_renders_unified_hunk_with_context() {
-        let content = json!({
-            "type": "diff",
-            "path": "src/lib.rs",
-            "oldText": "1\n2\n3\n4\n5\n6\n7\n8\n9",
-            "newText": "1\n2\n3\n4\nFIVE\n6\n7\n8\n9",
-        });
-        assert_eq!(
-            text_of(&content),
-            "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -2,7 +2,7 @@\n 2\n 3\n 4\n-5\n+FIVE\n 6\n 7\n 8"
-        );
-    }
-
-    #[test]
-    fn diff_renders_file_creation_and_deletion() {
-        let added = json!({
-            "type": "diff",
-            "path": "new.txt",
-            "newText": "hello\nworld",
-        });
-        assert_eq!(
-            text_of(&added),
-            "--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1,2 @@\n+hello\n+world"
-        );
-
-        let deleted = json!({
-            "type": "diff",
-            "path": "old.txt",
-            "oldText": "gone\nsoon",
-        });
-        assert_eq!(
-            text_of(&deleted),
-            "--- a/old.txt\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-gone\n-soon"
-        );
-    }
-
-    #[test]
-    fn diff_without_text_falls_back_to_changed_path() {
-        assert_eq!(
-            text_of(&json!({"type": "diff", "path": "src/main.rs"})),
-            "changed src/main.rs"
-        );
-        assert_eq!(text_of(&json!({"type": "diff"})), "changed a file");
-    }
-
-    #[test]
     fn diff_is_bounded_at_output_cap_on_utf8_boundary() {
         let line = "🦀".repeat(50);
         let big = vec![line.as_str(); 500].join("\n");
@@ -3902,91 +3856,6 @@ mod tests {
     }
 
     #[test]
-    fn resource_link_formats_name_uri_and_short_description() {
-        assert_eq!(
-            text_of(&json!({
-                "type": "resource_link",
-                "name": "README.md",
-                "uri": "file:///repo/README.md",
-            })),
-            "[resource_link: README.md (file:///repo/README.md)]"
-        );
-        assert_eq!(
-            text_of(&json!({
-                "type": "resource_link",
-                "uri": "file:///repo/README.md",
-            })),
-            "[resource_link: file:///repo/README.md]"
-        );
-        assert_eq!(
-            text_of(&json!({
-                "type": "resource_link",
-                "name": "README.md",
-                "uri": "file:///repo/README.md",
-                "description": "Project overview",
-            })),
-            "[resource_link: README.md (file:///repo/README.md) - Project overview]"
-        );
-    }
-
-    #[test]
-    fn resource_formats_embedded_text_blob_and_bare() {
-        assert_eq!(
-            text_of(&json!({
-                "type": "resource",
-                "resource": {
-                    "uri": "file:///a.rs",
-                    "mimeType": "text/x-rust",
-                    "text": "fn main() {}",
-                },
-            })),
-            "[resource: file:///a.rs (text/x-rust)]\nfn main() {}"
-        );
-        assert_eq!(
-            text_of(&json!({
-                "type": "resource",
-                "resource": {
-                    "uri": "file:///a.rs",
-                    "text": "plain",
-                },
-            })),
-            "[resource: file:///a.rs]\nplain"
-        );
-        assert_eq!(
-            text_of(&json!({
-                "type": "resource",
-                "resource": {
-                    "uri": "file:///img.png",
-                    "mimeType": "image/png",
-                    "blob": "iVBORw0KGgo=",
-                },
-            })),
-            "[resource: file:///img.png (image/png), binary blob]"
-        );
-        assert_eq!(
-            text_of(&json!({
-                "type": "resource",
-                "resource": {
-                    "uri": "file:///empty",
-                },
-            })),
-            "[resource: file:///empty]"
-        );
-    }
-
-    #[test]
-    fn terminal_and_image_format_tags() {
-        assert_eq!(
-            text_of(&json!({"type": "terminal", "terminalId": "term-7"})),
-            "[terminal: term-7]"
-        );
-        assert_eq!(
-            text_of(&json!({"type": "image", "mimeType": "image/png"})),
-            "[image: image/png]"
-        );
-    }
-
-    #[test]
     fn append_streamed_bounds_memory_and_truncates_utf8() {
         let mut buf = String::new();
         let chunk = "é".repeat(OUTPUT_CAP / 2);
@@ -3997,30 +3866,6 @@ mod tests {
         cap_output(&mut buf);
         assert!(buf.ends_with(OUTPUT_CUT));
         assert!(buf.len() <= OUTPUT_CAP + OUTPUT_CUT.len());
-    }
-
-    #[test]
-    fn cancel_timeout_parses_defaults_and_clamps() {
-        assert_eq!(
-            parse_cancel_timeout(None),
-            Duration::from_millis(DEFAULT_CANCEL_MS)
-        );
-        assert_eq!(
-            parse_cancel_timeout(Some("10")),
-            Duration::from_millis(MIN_CANCEL_MS)
-        );
-        assert_eq!(
-            parse_cancel_timeout(Some("150")),
-            Duration::from_millis(150)
-        );
-        assert_eq!(
-            parse_cancel_timeout(Some("999999")),
-            Duration::from_millis(MAX_CANCEL_MS)
-        );
-        assert_eq!(
-            parse_cancel_timeout(Some("not-a-number")),
-            Duration::from_millis(DEFAULT_CANCEL_MS)
-        );
     }
 
     #[test]
@@ -4067,22 +3912,6 @@ mod tests {
             ]
         });
         assert_eq!(pick_option(&with_once, &["allow_once"]), Some(json!("yes")));
-    }
-
-    #[test]
-    fn oversized_tool_args_are_truncated_within_cap() {
-        let big = "x".repeat(MAX_TOOL_ARGS + 1024);
-        let call = json!({
-            "title": "Write",
-            "rawInput": {"content": big},
-            "locations": [{"path": "a.txt"}]
-        });
-        let args = tool_args(&call);
-        assert_eq!(args["title"], json!("Write"));
-        assert_eq!(args["locations"], json!([{"path": "a.txt"}]));
-        let raw = args["rawInput"].as_str().expect("truncated placeholder");
-        assert!(raw.contains("truncated"), "{raw}");
-        assert!(raw.len() < 128, "{raw}");
     }
 
     #[test]

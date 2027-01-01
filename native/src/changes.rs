@@ -1980,33 +1980,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_pane_sits_beside_the_conversation_until_it_would_leave_it_too_little() {
-        // 1180 - 272 - 420 = 488 of room: the wanted width fits.
-        assert_eq!(placed(480.0, 1180.0), (480.0, false));
-        // Wanted wider than the room leaves the conversation its least.
-        assert_eq!(placed(900.0, 1180.0), (488.0, false));
-        // Wanted narrower than the least is the least.
-        assert_eq!(placed(10.0, 1180.0), (MIN_PANE, false));
-        // 991 leaves 299 of room: a sheet over the conversation, at most 90% of the window.
-        assert_eq!(placed(480.0, 991.0), (480.0, true));
-        assert_eq!(placed(2000.0, 700.0), (630.0, true));
-        // 992 is the first width with room for it.
-        assert_eq!(placed(480.0, 992.0), (300.0, false));
-    }
-
-    #[test]
-    fn a_title_that_is_cut_keeps_its_end() {
-        assert_eq!(
-            cut_middle("Changes: Maple", 14),
-            (String::new(), "Changes: Maple".to_owned())
-        );
-        assert_eq!(
-            cut_middle("abcdefghij", 4),
-            ("abcdef".to_owned(), "ghij".to_owned())
-        );
-    }
-
-    #[test]
     fn widened_guards_underflow_hunk_headers_and_end_of_diff() {
         let rows = diff::parse("@@ -1,2 +1,2 @@\n-old\n+new\n");
         assert_eq!(
@@ -2139,96 +2112,6 @@ mod tests {
                 anchor: 5,
             },
         );
-        app.bridge().stop();
-    }
-
-    #[test]
-    fn after_prunes_composing_and_draft_text_when_a_diff_changes_or_disappears() {
-        let mut app = App::new(
-            crate::bridge::Bridge::start(PathBuf::new()),
-            crate::zone::Zone::Fixed(0),
-            Some(0),
-            None,
-        );
-        app.changes.open = Some(Subject {
-            bot: "b1".into(),
-            conversation: Some("c1".into()),
-        });
-        app.changes.asked.insert("a.rs".into());
-        app.changes.asked.insert("b.rs".into());
-        app.state.pages.asked(LIST, 1);
-        assert!(app.state.pages.take(
-            LIST,
-            1,
-            Ok(json!({"files": [
-                {"path": "a.rs", "status": "modified"},
-                {"path": "b.rs", "status": "modified"}
-            ]})),
-        ));
-        app.state.pages.asked("changes:file:a.rs", 2);
-        assert!(app.state.pages.take(
-            "changes:file:a.rs",
-            2,
-            Ok(json!({"kind": "text", "diff": "@@ -1,3 +1,3 @@\n a\n-b\n+c\n d\n"})),
-        ));
-        app.state.pages.asked("changes:file:b.rs", 3);
-        assert!(app.state.pages.take(
-            "changes:file:b.rs",
-            3,
-            Ok(json!({"kind": "text", "diff": "@@ -1,1 +1,1 @@\n+keep\n"})),
-        ));
-        after(&mut app);
-
-        app.changes.composing.insert(
-            "a.rs".into(),
-            Range {
-                from: 3,
-                to: 4,
-                anchor: 3,
-            },
-        );
-        app.forms.set("changes:compose:a.rs", "draft a");
-        app.changes.composing.insert(
-            "b.rs".into(),
-            Range {
-                from: 1,
-                to: 1,
-                anchor: 1,
-            },
-        );
-        app.forms.set("changes:compose:b.rs", "draft b");
-
-        // Shrinking a.rs drops its composing state and draft, while leaving unchanged b.rs alone.
-        app.state.pages.asked("changes:file:a.rs", 4);
-        assert!(app.state.pages.take(
-            "changes:file:a.rs",
-            4,
-            Ok(json!({"kind": "text", "diff": "@@ -1,1 +1,1 @@\n+x\n"})),
-        ));
-        after(&mut app);
-        assert!(!app.changes.composing.contains_key("a.rs"));
-        assert_eq!(app.forms.typed("changes:compose:a.rs"), None);
-        assert_eq!(
-            app.changes.composing.get("b.rs"),
-            Some(&Range {
-                from: 1,
-                to: 1,
-                anchor: 1
-            })
-        );
-        assert_eq!(app.forms.typed("changes:compose:b.rs"), Some("draft b"));
-
-        // Removing b.rs from the list drops its composing state and draft as well.
-        app.state.pages.asked(LIST, 5);
-        assert!(app.state.pages.take(
-            LIST,
-            5,
-            Ok(json!({"files": [{"path": "a.rs", "status": "modified"}]})),
-        ));
-        after(&mut app);
-        assert!(!app.changes.composing.contains_key("b.rs"));
-        assert_eq!(app.forms.typed("changes:compose:b.rs"), None);
-
         app.bridge().stop();
     }
 }

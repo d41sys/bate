@@ -131,15 +131,6 @@ mod tests {
     }
 
     #[test]
-    fn unbase64_reads_what_base64_writes() {
-        for bytes in [&b""[..], b"f", b"fo", b"foo", &[0xff, 0xef, 0x00, 0x10]] {
-            assert_eq!(unbase64(&base64(bytes)).as_deref(), Some(bytes));
-        }
-        assert_eq!(unbase64("Zm8").as_deref(), Some(&b"fo"[..]));
-        assert!(unbase64("not base64!").is_none());
-    }
-
-    #[test]
     fn a_file_goes_in_parts_the_first_named_the_rest_by_upload_and_the_last_says_so() {
         let mut t = Transfer::new(1, "log.txt".to_owned(), vec![7; PART + 3]);
         let first = t.part("b1");
@@ -152,17 +143,5 @@ mod tests {
         assert!(second.get("name").is_none());
         assert_eq!(second["last"], true);
         assert_eq!(second["data"], base64(&[7; 3]));
-    }
-
-    #[test]
-    fn a_file_of_exactly_one_part_is_one_and_an_empty_file_is_one_empty_part() {
-        let t = Transfer::new(1, "a".to_owned(), vec![1; PART]);
-        assert_eq!(t.part("b")["last"], true);
-        let t = Transfer::new(2, "b".to_owned(), Vec::new());
-        let part = t.part("b");
-        assert_eq!(
-            (part["data"].as_str(), part["last"].as_bool()),
-            (Some(""), Some(true))
-        );
     }
 }

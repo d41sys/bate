@@ -8,3 +8,5 @@ window/ui/node_modules/
 window/ui/dist/
 evals/runs/
 evals/__pycache__/
+# Pictures the scripts of native/scripts take, to look at
+native/tests/snapshots/

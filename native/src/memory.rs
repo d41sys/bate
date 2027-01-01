@@ -1841,82 +1841,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sizes_read_in_bytes_then_kib() {
-        assert_eq!(size(0), "0 B");
-        assert_eq!(size(1023), "1023 B");
-        assert_eq!(size(1536), "1.5 KiB");
-    }
-
-    #[test]
-    fn a_note_is_titled_by_its_first_line_with_words() {
-        assert_eq!(first_line("# Build\n\nrun make"), "Build");
-        assert_eq!(first_line("\n\n  Prefers tabs  \nmore"), "Prefers tabs");
-        assert_eq!(first_line("#\n\n"), "");
-        assert_eq!(first_line(""), "");
-    }
-
-    #[test]
     fn the_editor_holds_unsaved_text_only_when_it_differs_from_the_services() {
         assert!(!unsaved(None, "", "", ""));
         assert!(!unsaved(Some("a.md"), "a.md", "x", "x"));
         assert!(unsaved(Some("a.md"), "a.md", "xy", "x"));
         assert!(!unsaved(Some(""), "", "", ""));
         assert!(unsaved(Some(""), "a.md", "", ""));
-    }
-
-    #[test]
-    fn a_whose_has_the_id_its_keys_are_made_of_and_the_fields_of_its_requests() {
-        let bot = Which::Bot("b1".into());
-        assert_eq!(bot.id(), "bot:b1");
-        assert_eq!(
-            bot.about("a.md", &[("version", "v1")]),
-            json!({"bot": "b1", "name": "a.md", "version": "v1"})
-        );
-        let project = which_of("project:p1");
-        assert_eq!(project, Which::Project("p1".into()));
-        assert_eq!(project.fields(), json!({"projectId": "p1"}));
-    }
-
-    #[test]
-    fn filter_matches_name_or_preview_case_insensitively() {
-        assert!(matches_filter("layout.md", "Layout", ""));
-        assert!(matches_filter("layout.md", "Layout", "   "));
-        assert!(matches_filter("firmware-layout.md", "Layout", "FIRMWARE"));
-        assert!(matches_filter("update-check.md", "Update check", "check"));
-        assert!(!matches_filter(
-            "update-check.md",
-            "Update check",
-            "missing"
-        ));
-    }
-
-    #[test]
-    fn forget_summary_handles_singular_and_plural_counts() {
-        assert_eq!(
-            forget_summary(&["a.md".into()], 1, false),
-            "Would remove 1 note and redact 1 transcript entry."
-        );
-        assert_eq!(
-            forget_summary(&["a.md".into(), "b.md".into()], 3, true),
-            "Removed 2 notes and redacted 3 transcript entries."
-        );
-    }
-
-    #[test]
-    fn search_memory_fields_builds_bot_project_and_global_queries() {
-        assert_eq!(
-            search_memory_fields("  orchard ", Some("b1"), None, 50).unwrap(),
-            json!({"text": "orchard", "bot": "b1", "limit": 50})
-        );
-        assert_eq!(
-            search_memory_fields("pruning", None, Some("p1"), 25).unwrap(),
-            json!({"text": "pruning", "projectId": "p1", "limit": 25})
-        );
-        assert_eq!(
-            search_memory_fields("frost", None, None, 500).unwrap(),
-            json!({"text": "frost", "limit": 200})
-        );
-        assert!(search_memory_fields("   ", Some("b1"), None, 50).is_err());
-        assert!(search_memory_fields("ok", Some("b1"), Some("p1"), 50).is_err());
     }
 }

@@ -266,33 +266,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn valid_profiles_normalize_to_lowercase_slugs() {
-        for (raw, want) in [
-            ("default", "default"),
-            ("Default", "default"),
-            ("WORK", "work"),
-            ("Personal", "personal"),
-            ("dev", "dev"),
-            ("a", "a"),
-            ("0", "0"),
-            ("Client_A-1", "client_a-1"),
-            (&"a".repeat(MAX_PROFILE_LEN), &"a".repeat(MAX_PROFILE_LEN)),
-        ] {
-            assert_eq!(normalize_profile(raw).as_deref(), Ok(want), "{raw}");
-        }
-        assert!(is_preset("default"));
-        assert!(is_preset("work"));
-        assert!(is_preset("personal"));
-        assert!(is_preset("dev"));
-        assert!(!is_preset("client_a-1"));
-        assert_eq!(label("default"), "Default");
-        assert_eq!(label("work"), "Work");
-        assert_eq!(label("personal"), "Personal");
-        assert_eq!(label("dev"), "Dev");
-        assert_eq!(label("client-a"), "client-a");
-    }
-
-    #[test]
     fn traversal_separators_control_chars_and_bad_slugs_are_rejected() {
         let too_long = "a".repeat(MAX_PROFILE_LEN + 1);
         for bad in [

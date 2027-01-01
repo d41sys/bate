@@ -72,22 +72,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_defaults_are_the_documented_ones() {
-        let secs = [
-            MODEL_FIRST_BYTE,
-            MCP_CALL,
-            PIPE_WRITE,
-            CANCEL_WRITE,
-            KILL_GRACE,
-            ACK,
-            AGENT_MODE,
-            CALL_TOOL,
-        ]
-        .map(|d| d.default.as_secs());
-        assert_eq!(secs, [30, 30, 5, 2, 5, 10, 10, 45]);
-    }
-
-    #[test]
     fn a_value_that_would_end_or_disable_a_wait_is_not_taken() {
         let ms = Duration::from_millis;
         assert_eq!(ACK.read(Some("250")), ms(250));

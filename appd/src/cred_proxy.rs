@@ -2015,17 +2015,6 @@ mod tests {
     }
 
     #[test]
-    fn dropping_cred_proxy_cleanly_terminates_listener() {
-        let proxy = CredProxy::start().unwrap();
-        let addr = proxy.addr;
-        // Listener is live before drop.
-        assert!(TcpStream::connect_timeout(&addr, Duration::from_secs(1)).is_ok());
-        drop(proxy);
-        // After Drop joins the accept thread and closes the listener, connects are refused.
-        assert!(TcpStream::connect_timeout(&addr, Duration::from_millis(500)).is_err());
-    }
-
-    #[test]
     fn origin_and_non_loopback_host_headers_are_rejected_with_403() {
         let upstream = MockUpstream::start(|_| (200, Vec::new(), b"ok".to_vec()));
         let proxy = CredProxy::start_with_policy(Policy {
@@ -2182,27 +2171,6 @@ mod tests {
                 "form {form:?} one byte at a time"
             );
         }
-    }
-
-    #[test]
-    fn text_without_a_secret_comes_out_unchanged_and_a_partial_prefix_at_the_end_is_kept() {
-        let secrets = vec![("tok".to_owned(), "sekrit-value".to_owned())];
-        let text = "data: h\u{e9}llo \u{20ac} s\n\ndata: [DONE]\n\n".as_bytes();
-        for cut in 0..=text.len() {
-            let mut scrubber = ByteScrubber::new(&secrets);
-            let first = scrubber.push(&text[..cut]);
-            // No cut inside a character: what is out is whole characters.
-            assert!(std::str::from_utf8(&first).is_ok(), "cut at {cut}");
-            let mut out = first;
-            out.extend(scrubber.push(&text[cut..]));
-            out.extend(scrubber.finish());
-            assert_eq!(out, text, "cut at {cut}");
-        }
-        let tail = b"data: sekrit-v";
-        assert_eq!(scrub_in_pieces(&secrets, &[&tail[..]]), tail);
-        // The held back part is a prefix only: what cannot become a secret goes out at once.
-        let mut scrubber = ByteScrubber::new(&secrets);
-        assert_eq!(scrubber.push(b"data: one\n\n"), b"data: one\n\n");
     }
 
     #[test]

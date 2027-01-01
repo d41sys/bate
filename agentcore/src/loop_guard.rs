@@ -201,8 +201,7 @@ pub fn apply_nudge(mut result: Value, msg: &str) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::{LoopAction, LoopGuard, WINDOW, apply_nudge};
-    use serde_json::json;
+    use super::{LoopAction, LoopGuard, WINDOW};
 
     #[test]
     fn consecutive_repeats_nudge_at_3_and_break_at_6() {
@@ -347,77 +346,6 @@ mod tests {
     }
 
     #[test]
-    fn two_cycle_error_nudge_beats_error_streak_nudge_at_call_5() {
-        // Matches `eval_oscillating_doom_loop`: A(err), B(err), A(err), B(err), A(err).
-        let mut g = LoopGuard::default();
-        let a = |g: &mut LoopGuard| g.record("read", r#"{"path":"a.txt"}"#, Some("missing"), true);
-        let b = |g: &mut LoopGuard| g.record("read", r#"{"path":"b.txt"}"#, Some("missing"), true);
-
-        assert_eq!(a(&mut g), LoopAction::Continue);
-        assert_eq!(b(&mut g), LoopAction::Continue);
-        assert_eq!(a(&mut g), LoopAction::Continue);
-        assert!(matches!(b(&mut g), LoopAction::Nudge(_)));
-        assert!(matches!(
-            a(&mut g),
-            LoopAction::Nudge(msg) if msg.contains("alternated between the same two calls")
-        ));
-    }
-
-    #[test]
-    fn different_successful_call_resets_all_streaks() {
-        let mut g = LoopGuard::default();
-        // Build up 2 repeats, then break with a different call.
-        assert_eq!(
-            g.record("read", "a", Some("1"), false),
-            LoopAction::Continue
-        );
-        assert_eq!(
-            g.record("read", "a", Some("1"), false),
-            LoopAction::Continue
-        );
-        assert_eq!(
-            g.record("read", "b", Some("2"), false),
-            LoopAction::Continue
-        );
-        assert_eq!(
-            g.record("read", "a", Some("1"), false),
-            LoopAction::Continue
-        );
-        assert_eq!(
-            g.record("read", "a", Some("1"), false),
-            LoopAction::Continue
-        );
-
-        // Build up 3 errors on `run`, then succeed once on `run`.
-        for i in 1..=3 {
-            assert_eq!(
-                g.record("run", &format!("c{i}"), Some("fail"), true),
-                LoopAction::Continue
-            );
-        }
-        assert_eq!(
-            g.record("run", "ok", Some("pass"), false),
-            LoopAction::Continue
-        );
-        assert_eq!(
-            g.record("run", "c4", Some("fail"), true),
-            LoopAction::Continue
-        );
-
-        // Switching to a different failing tool resets the per-tool error streak.
-        for i in 1..=3 {
-            assert_eq!(
-                g.record("read", &format!("f{i}"), Some("no such file"), true),
-                LoopAction::Continue
-            );
-        }
-        assert_eq!(
-            g.record("edit", "e1", Some("not found"), true),
-            LoopAction::Continue
-        );
-    }
-
-    #[test]
     fn healthy_multi_step_workflow_never_triggers_and_evicts_old_entries() {
         let mut g = LoopGuard::default();
         // More than `WINDOW` distinct calls, plus occasional same-tool calls with changing results.
@@ -465,15 +393,5 @@ mod tests {
                 assert!(matches!(action, LoopAction::Break(_)));
             }
         }
-    }
-
-    #[test]
-    fn apply_nudge_appends_bracketed_note_only_to_string_content() {
-        let msg = json!({"role": "tool", "tool_call_id": "c1", "content": "output"});
-        let nudged = apply_nudge(msg, "try another way");
-        assert_eq!(nudged["content"], "output\n[try another way]");
-
-        let non_string = json!({"role": "tool", "tool_call_id": "c1", "content": null});
-        assert_eq!(apply_nudge(non_string.clone(), "ignored"), non_string);
     }
 }

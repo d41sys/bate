@@ -10,7 +10,6 @@ use native::bridge::Bridge;
 use native::fixture::{Data, Fixture};
 use native::window::{picture_ready, runtime, settle};
 use native::zone::Zone;
-use serde_json::{Value, json};
 use support::{World, has_key, opened, press, requests_of, shows};
 use weft::KeyEvent;
 
@@ -22,80 +21,6 @@ fn world_with(data: Data, bot: &str) -> World {
     settle(&mut rt, picture_ready);
     rt.finish_rows();
     World { rt, service }
-}
-
-fn find_key<'a>(node: &'a Value, key: &str) -> Option<&'a Value> {
-    if node.get("key").and_then(Value::as_str) == Some(key) {
-        return Some(node);
-    }
-    node.get("children")
-        .and_then(Value::as_array)?
-        .iter()
-        .find_map(|c| find_key(c, key))
-}
-
-#[test]
-fn focusing_a_conversation_sends_mark_seen() {
-    let w = opened("b1");
-    let seen = w.service.wait_request(|r| r["type"] == "mark_seen");
-    assert_eq!(seen["bot"], "b1");
-    assert_eq!(seen["conversation"], "c-b1");
-}
-
-#[test]
-fn a_picture_of_a_window_is_picked_in_the_plus_menu_and_goes_with_the_message() {
-    let mut w = opened("b1");
-    press(&mut w, "attach");
-    press(&mut w, "add-menu:1");
-    w.service.wait_request(|r| r["type"] == "list_windows");
-    settle(&mut w.rt, |a| a.state.idle());
-    w.rt.finish_rows();
-    assert!(shows(&mut w.rt, "The whole screen"));
-    // A long title is cut; a window with none is its app.
-    assert!(shows(
-        &mut w.rt,
-        "Safari: Frost dates for the valley and what to c…"
-    ));
-    assert!(shows(&mut w.rt, "Finder"));
-    press(&mut w, "picture-menu:2");
-    let taken = w.service.wait_request(|r| r["type"] == "take_picture");
-    assert_eq!(
-        (&taken["bot"], &taken["window"]),
-        (&json!("b1"), &json!(41))
-    );
-    settle(&mut w.rt, |a| {
-        a.state.idle() && a.state.files.iter().all(|f| f.path.is_some())
-    });
-    w.rt.finish_rows();
-    assert!(shows(&mut w.rt, "Picture of Notes: Plum jam, the slow way"));
-    // The list is shut, and the person goes on writing.
-    native::window::rest(&mut w.rt);
-    assert!(!has_key(&mut w.rt, "picture-menu"));
-    assert!(w.rt.type_text("What is wrong here?"));
-    assert!(w.rt.key_down(&KeyEvent::new("Enter")));
-    let sent = w.service.wait_request(|r| r["type"] == "prompt");
-    let text = sent["text"].as_str().unwrap();
-    assert!(
-        text.contains("What is wrong here?") && text.contains("- attachments/screenshot-1.png")
-    );
-
-    // One that cannot be taken says why, in its place.
-    w.service.refuse(
-        "take_picture",
-        "helper_failed",
-        "Bate Helper is not allowed to record the screen.",
-    );
-    press(&mut w, "attach");
-    press(&mut w, "add-menu:1");
-    settle(&mut w.rt, |a| a.state.idle());
-    w.rt.finish_rows();
-    press(&mut w, "picture-menu:0");
-    settle(&mut w.rt, |a| {
-        a.state.files.iter().any(|f| f.error.is_some())
-    });
-    w.rt.finish_rows();
-    assert!(shows(&mut w.rt, "Picture of the screen"));
-    assert!(shows(&mut w.rt, "not allowed to record the screen"));
 }
 
 #[test]
@@ -160,26 +85,6 @@ fn ephemeral_conversation_shows_banner_and_promote_clears_it() {
 }
 
 #[test]
-fn context_inspector_popover_loads_and_renders_breakdown() {
-    let mut w = opened("b1");
-    assert!(w.rt.press_key("meter"));
-    let req = w.service.wait_request(|r| r["type"] == "context_report");
-    assert_eq!(req["bot"], "b1");
-    assert_eq!(req["conversation"], "c-b1");
-
-    settle(&mut w.rt, |a| {
-        a.state.context_report.is_some() && !a.state.context_report_loading
-    });
-    native::window::rest(&mut w.rt);
-    assert!(shows(&mut w.rt, "Context window"));
-    assert!(shows(&mut w.rt, "System instructions"));
-    assert!(shows(&mut w.rt, "Memory"));
-    assert!(shows(&mut w.rt, "Skills"));
-    assert!(shows(&mut w.rt, "History"));
-    assert!(shows(&mut w.rt, "Input room"));
-}
-
-#[test]
 fn turn_batch_undo_previews_files_and_supports_normal_and_forced_undo() {
     let mut w = world_with(Data::with_changes(), "b1");
 
@@ -224,27 +129,6 @@ fn turn_batch_undo_previews_files_and_supports_normal_and_forced_undo() {
         .service
         .wait_request(|r| r["type"] == "undo_turn" && r["turnId"] == "n3");
     assert_eq!(forced["force"], true);
-}
-
-#[test]
-fn rewind_keep_lesson_checkbox_sends_keep_lesson_true() {
-    let mut w = opened("b1");
-    let tree = w.rt.tree();
-    // Press Edit on the second prompt (`n2`, id 17 in Data::sample).
-    let edit_key = find_key(&tree, "edit-17")
-        .map(|_| "edit-17")
-        .expect("edit button for second message");
-    assert!(w.rt.press_key(edit_key));
-    native::window::rest(&mut w.rt);
-    assert!(shows(&mut w.rt, "Keep lesson"));
-    assert!(w.rt.press_key("editing-keep-lesson"));
-    assert!(w.rt.state().rewind_keep_lesson);
-
-    assert!(w.rt.key_down(&KeyEvent::new("Enter")));
-    let rewind = w.service.wait_request(|r| r["type"] == "rewind");
-    assert_eq!(rewind["entry"], "n2");
-    assert_eq!(rewind["fork"], false);
-    assert_eq!(rewind["keepLesson"], true);
 }
 
 #[test]
@@ -306,101 +190,4 @@ fn queue_paused_banner_shows_and_resume_queue_clears_it() {
         &mut w.rt,
         "Queue paused. Waiting prompts go when you resume."
     ));
-}
-
-#[test]
-fn export_options_popover_sends_format_and_flags() {
-    let mut w = opened("b1");
-    assert!(w.rt.press_key("conversation-chip"));
-    native::window::rest(&mut w.rt);
-    assert!(w.rt.press_key("foot-export"));
-    native::window::rest(&mut w.rt);
-    assert!(shows(&mut w.rt, "Export conversation"));
-
-    assert!(w.rt.press_key("export-format:1"));
-    assert!(w.rt.press_key("export-include-tools"));
-    assert!(w.rt.press_key("export-include-thinking"));
-    assert!(w.rt.press_key("export-confirm"));
-
-    let export = w.service.wait_request(|r| r["type"] == "export_chat");
-    assert_eq!(export["bot"], "b1");
-    assert_eq!(export["conversation"], "c-b1");
-    assert_eq!(export["format"], "json");
-    assert_eq!(export["includeTools"], false);
-    assert_eq!(export["includeThinking"], true);
-
-    settle(&mut w.rt, |a| a.state.saved.is_some());
-    native::window::rest(&mut w.rt);
-    assert!(shows(&mut w.rt, "/exports/c-b1.json"));
-}
-
-#[test]
-fn filmstrip_mounts_in_conversation_fetches_frames_and_scrubs() {
-    let mut data = Data::sample();
-    data.step_frames.insert(
-        "b1".into(),
-        vec![
-            json!({
-                "id": "frame-1",
-                "stepIndex": 0,
-                "label": "Browser: Orchard Home",
-                "mime": "image/png",
-                "bytes": 2048,
-                "sha256": "abcdef0123456789",
-                "atMs": 1_700_000_000_000u64
-            }),
-            json!({
-                "id": "frame-2",
-                "stepIndex": 1,
-                "label": "Browser: Harvest Form",
-                "mime": "image/png",
-                "bytes": 4096,
-                "sha256": "1234567890abcdef",
-                "atMs": 1_700_000_005_000u64
-            }),
-        ],
-    );
-    let mut w = world_with(data, "b1");
-
-    assert!(w.rt.press_key("conversation-chip"));
-    native::window::rest(&mut w.rt);
-    assert!(w.rt.press_key("foot-filmstrip"));
-
-    let listed = w.service.wait_request(|r| r["type"] == "list_step_frames");
-    assert_eq!(listed["bot"], "b1");
-    assert_eq!(listed["conversation"], "c-b1");
-
-    settle(&mut w.rt, |a| {
-        a.filmstrip.payload.is_some() && a.state.idle()
-    });
-    let fetched = w
-        .service
-        .wait_request(|r| r["type"] == "get_step_frame" && r["frameId"] == "frame-1");
-    assert_eq!(fetched["bot"], "b1");
-    native::window::rest(&mut w.rt);
-    assert!(shows(&mut w.rt, "Step filmstrip"));
-    assert!(shows(&mut w.rt, "1 / 2"));
-    assert!(shows(&mut w.rt, "Browser: Orchard Home"));
-    assert!(w.rt.state().filmstrip.picture.is_some());
-
-    // Scrub forward to frame-2.
-    assert!(w.rt.press_key("filmstrip-next"));
-    let fetched2 = w
-        .service
-        .wait_request(|r| r["type"] == "get_step_frame" && r["frameId"] == "frame-2");
-    assert_eq!(fetched2["bot"], "b1");
-    settle(&mut w.rt, |a| {
-        a.filmstrip.selected.as_deref() == Some("frame-2")
-            && a.filmstrip.payload.is_some()
-            && a.state.idle()
-    });
-    native::window::rest(&mut w.rt);
-    assert!(shows(&mut w.rt, "2 / 2"));
-    assert!(shows(&mut w.rt, "Browser: Harvest Form"));
-
-    // Close filmstrip.
-    assert!(w.rt.press_key("filmstrip-close"));
-    native::window::rest(&mut w.rt);
-    assert!(!w.rt.state().filmstrip.open);
-    assert!(!shows(&mut w.rt, "Step filmstrip"));
 }

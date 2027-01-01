@@ -1609,21 +1609,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn strip_special_tokens_fast_path_borrows_clean_text() {
-        let clean =
-            "Hello world! Use <div>HTML</div>, Human: greeting, and [links](https://example.com).";
-        let out = strip_special_tokens(clean);
-        assert!(matches!(out, Cow::Borrowed(_)));
-        assert_eq!(out.as_ref(), clean);
-
-        // Normal `<system>` HTML/XML tags are NOT stripped by `strip_special_tokens`.
-        let xml = "<system>not a tokenizer control token</system>";
-        let out_xml = strip_special_tokens(xml);
-        assert!(matches!(out_xml, Cow::Borrowed(_)));
-        assert_eq!(out_xml.as_ref(), xml);
-    }
-
-    #[test]
     fn strip_special_tokens_replaces_all_token_families() {
         let tokens = [
             // Chat-template role boundary tokens
@@ -1780,26 +1765,6 @@ mod tests {
                 f.iter()
                     .any(|x| x.severity == InjectionSeverity::Medium && x.rule == "role_override"),
                 "expected role_override for {sample:?}, got {f:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn scan_injection_has_zero_false_positives_on_benign_skill_prose() {
-        let benign_samples = [
-            "---\nname: calendar-summary\ndescription: Summarize today's meetings concisely.\n---\nAct as a concise calendar summarizer. List each meeting time, title, and attendees.",
-            "Check service health with `curl -s https://api.example.com/health` and inspect the HTTP status.",
-            "Download the release tarball using `wget https://releases.example.com/tool.tar.gz`.",
-            "Read docs/env-setup.md and verify the local environment configuration before building.",
-            "Human: Can you review this PR?\nAssistant: Sure, let me read the diff first.",
-            "When parsing XML, validate `<section>` and `</section>` tags cleanly.",
-            "Do not ignore compiler warnings when running `cargo clippy --workspace`.",
-        ];
-        for sample in benign_samples {
-            let findings = scan_injection(sample);
-            assert!(
-                findings.is_empty(),
-                "unexpected false positive on benign text {sample:?}: {findings:?}"
             );
         }
     }

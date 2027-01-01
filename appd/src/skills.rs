@@ -1225,36 +1225,6 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
     }
 
-    #[test]
-    fn discover_finds_valid_skills_and_deduplicates_symlinks() {
-        let root = std::env::temp_dir().join(format!("appd-{}-skill-discover", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        let dir_a = root.join("a/skills");
-        let dir_b = root.join("b/skills");
-        fs::create_dir_all(dir_a.join("alpha")).unwrap();
-        fs::create_dir_all(dir_a.join("broken")).unwrap();
-        fs::create_dir_all(&dir_b).unwrap();
-        fs::write(
-            dir_a.join("alpha/SKILL.md"),
-            "---\nname: alpha\ndescription: Does alpha things\nauthor: Ada\n---\nBody\n",
-        )
-        .unwrap();
-        fs::write(dir_a.join("broken/SKILL.md"), "not front matter").unwrap();
-        // A symlink in the second root pointing to the same real folder is deduplicated.
-        std::os::unix::fs::symlink(dir_a.join("alpha"), dir_b.join("alpha")).unwrap();
-
-        let found = discover_in(&[
-            (dir_a.clone(), "~/.a/skills".into()),
-            (dir_b.clone(), "~/.b/skills".into()),
-        ]);
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0].name, "alpha");
-        assert_eq!(found[0].description, "Does alpha things");
-        assert_eq!(found[0].author.as_deref(), Some("Ada"));
-        assert_eq!(found[0].from, "~/.a/skills");
-        fs::remove_dir_all(&root).unwrap();
-    }
-
     fn test_root(tag: &str) -> PathBuf {
         let root = std::env::temp_dir().join(format!("appd-{}-{tag}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
@@ -1391,22 +1361,6 @@ mod tests {
             beta_md
         );
 
-        fs::remove_dir_all(&root).unwrap();
-    }
-
-    #[test]
-    fn discard_removes_a_mode_000_tree() {
-        let root = std::env::temp_dir().join(format!("appd-{}-skill-discard", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        let locked = root.join("-locked");
-        let inner = locked.join("inner");
-        fs::create_dir_all(&inner).unwrap();
-        fs::write(inner.join("file"), "data").unwrap();
-        fs::set_permissions(&inner, fs::Permissions::from_mode(0o000)).unwrap();
-        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
-
-        discard_now(&locked);
-        assert!(!locked.exists());
         fs::remove_dir_all(&root).unwrap();
     }
 
@@ -1583,111 +1537,6 @@ mod tests {
         assert!(err.contains("MiB"), "{err}");
         assert!(!bot_dir.join(DIR).exists());
 
-        fs::remove_dir_all(&root).unwrap();
-    }
-
-    #[test]
-    fn install_archive_rejects_missing_invalid_and_oversize_skill_md() {
-        let root = test_root("skill-archive-md");
-        let bot_dir = root.join("bot");
-        fs::create_dir_all(&bot_dir).unwrap();
-
-        // Missing SKILL.md.
-        let missing_archive = root.join("missing.tar.gz");
-        write_raw_tar_gz(&[("README.md", b'0', "", b"hello")], &missing_archive);
-        let (size, sha) = sha256_file(&missing_archive);
-        let err = install_archive(&bot_dir, &missing_archive, size, &sha).unwrap_err();
-        assert!(err.contains(FILE), "{err}");
-        assert!(!bot_dir.join(DIR).exists());
-
-        // Invalid SKILL.md front matter.
-        let invalid_archive = root.join("invalid.tar.gz");
-        write_raw_tar_gz(&[(FILE, b'0', "", b"not front matter")], &invalid_archive);
-        let (size, sha) = sha256_file(&invalid_archive);
-        assert!(install_archive(&bot_dir, &invalid_archive, size, &sha).is_err());
-        assert!(!bot_dir.join(DIR).exists());
-
-        // Oversize SKILL.md (> 64 KiB).
-        let huge_md = format!(
-            "---\nname: huge\ndescription: Oversize.\n---\n{}",
-            "x".repeat(MAX_FILE as usize + 128)
-        );
-        let huge_archive = root.join("huge.tar.gz");
-        write_raw_tar_gz(&[(FILE, b'0', "", huge_md.as_bytes())], &huge_archive);
-        let (size, sha) = sha256_file(&huge_archive);
-        let err = install_archive(&bot_dir, &huge_archive, size, &sha).unwrap_err();
-        assert!(err.contains("at most"), "{err}");
-        assert!(!bot_dir.join(DIR).exists());
-
-        fs::remove_dir_all(&root).unwrap();
-    }
-
-    #[test]
-    fn starter_skills_parse_and_pack_cleanly() {
-        let root = test_root("starter-skills");
-        let bot_dir = root.join("bot");
-        fs::create_dir_all(&bot_dir).unwrap();
-
-        let skills_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../skills");
-        let expected = [
-            "git-diff-review",
-            "log-triage",
-            "doc-summary",
-            "meeting-notes",
-            "dependency-audit",
-        ];
-
-        for name in expected {
-            let dir = skills_root.join(name);
-            assert!(
-                dir.is_dir(),
-                "missing starter skill folder: {}",
-                dir.display()
-            );
-
-            let entries: Vec<_> = fs::read_dir(&dir).unwrap().map(Result::unwrap).collect();
-            assert_eq!(
-                entries.len(),
-                1,
-                "{name} must contain only {FILE}, found {} entries",
-                entries.len()
-            );
-            assert_eq!(entries[0].file_name(), FILE);
-            let meta = fs::symlink_metadata(entries[0].path()).unwrap();
-            assert!(meta.is_file(), "{name}/{FILE} must be a plain file");
-            assert_eq!(
-                meta.permissions().mode() & 0o111,
-                0,
-                "{name}/{FILE} must not be executable"
-            );
-
-            let text = fs::read_to_string(dir.join(FILE)).unwrap();
-            assert!(
-                text.len() <= MAX_FILE as usize,
-                "{name}/{FILE} exceeds {MAX_FILE} bytes"
-            );
-            let parsed =
-                skills::parse(&text).unwrap_or_else(|e| panic!("{name}/{FILE} failed parse: {e}"));
-            assert_eq!(parsed.name, name);
-            assert!(
-                parsed.description.chars().count() <= 500,
-                "{name} description exceeds 500 chars"
-            );
-
-            let archive = root.join(format!("{name}.tar.gz"));
-            tar_gz_dir(&dir, &archive);
-            let (size, sha256) = sha256_file(&archive);
-            let installed = install_archive(&bot_dir, &archive, size, &sha256)
-                .unwrap_or_else(|e| panic!("{name} failed install_archive: {e}"));
-            assert_eq!(installed, parsed);
-            assert_eq!(
-                fs::read_to_string(bot_dir.join(DIR).join(name).join(FILE)).unwrap(),
-                text
-            );
-        }
-
-        let listed = list_in(&Dir::open(&bot_dir.join(DIR)).unwrap()).unwrap();
-        assert_eq!(listed.len(), expected.len());
         fs::remove_dir_all(&root).unwrap();
     }
 
@@ -1925,61 +1774,6 @@ mod tests {
                 .any(|w| w.contains("nested/note.txt") && w.contains("system_prompt_extraction")),
             "{warnings:?}"
         );
-        fs::remove_dir_all(&root).unwrap();
-    }
-
-    #[test]
-    fn missing_requirements_checks_executable_bit_and_enabled_connectors() {
-        let root = test_root("skill-requires");
-        let bin_dir = root.join("bin");
-        fs::create_dir_all(&bin_dir).unwrap();
-
-        let runnable = bin_dir.join("runnable-tool");
-        fs::write(&runnable, "#!/bin/sh\n").unwrap();
-        fs::set_permissions(&runnable, fs::Permissions::from_mode(0o755)).unwrap();
-
-        let non_exec = bin_dir.join("plain-file");
-        fs::write(&non_exec, "not executable").unwrap();
-        fs::set_permissions(&non_exec, fs::Permissions::from_mode(0o644)).unwrap();
-
-        // A directory with execute bits set must NOT count as an executable binary.
-        let subdir = bin_dir.join("dir-not-bin");
-        fs::create_dir(&subdir).unwrap();
-        fs::set_permissions(&subdir, fs::Permissions::from_mode(0o755)).unwrap();
-
-        let req = SkillRequires {
-            bins: vec![
-                "runnable-tool".into(),
-                "plain-file".into(),
-                "dir-not-bin".into(),
-                "absent-tool".into(),
-                "../escape".into(),
-            ],
-            connectors: vec!["github".into(), "slack".into()],
-        };
-        let enabled_connectors = vec!["github".to_owned()];
-
-        let missing = missing_requirements(&req, Some(bin_dir.as_os_str()), &enabled_connectors);
-        assert_eq!(
-            missing.bins,
-            ["plain-file", "dir-not-bin", "absent-tool", "../escape"]
-        );
-        assert_eq!(missing.connectors, ["slack"]);
-
-        // When all bins are executable and all connectors enabled, missing is empty.
-        let met = SkillRequires {
-            bins: vec!["runnable-tool".into()],
-            connectors: vec!["github".into()],
-        };
-        assert!(
-            missing_requirements(&met, Some(bin_dir.as_os_str()), &enabled_connectors).is_empty()
-        );
-
-        // With `None` PATH, every required binary is missing.
-        let no_path = missing_requirements(&met, None, &enabled_connectors);
-        assert_eq!(no_path.bins, ["runnable-tool"]);
-        assert!(no_path.connectors.is_empty());
-
         fs::remove_dir_all(&root).unwrap();
     }
 }

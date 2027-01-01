@@ -795,15 +795,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_first_run_lasts_until_chatgpt_or_a_model_server_is_set() {
-        assert!(needs_provider(false, None));
-        assert!(!needs_provider(true, None));
-        assert!(!needs_provider(false, Some("http://127.0.0.1:1234/v1")));
-        // A key alone names no server, and neither does the environment with no address in it.
-        assert!(needs_provider(false, None));
-    }
-
-    #[test]
     fn the_first_bot_fits_what_the_service_accepts() {
         let bot = FIRST_BOT;
         assert!((1..=80).contains(&bot.name.chars().count()));

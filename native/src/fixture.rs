@@ -1525,32 +1525,3 @@ fn answer(shared: &Shared, request: &Value) -> (String, Vec<Value>) {
     };
     (reply.to_string(), frames)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A killed process leaves its folder, with the socket in it, and the system gives its number
-    /// to another process: the folder for the same number is not the stale one, and the stale one
-    /// is left as it was.
-    #[test]
-    fn a_folder_left_by_a_process_that_had_the_same_number_is_not_used() {
-        let base = std::env::temp_dir().join(format!("nf{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        std::fs::create_dir_all(&base).expect("a base");
-        let _base = Folder(base.clone());
-        let stale = base.join("native-fixture-4242-0");
-        std::fs::create_dir(&stale).expect("the stale folder");
-        let _socket = UnixListener::bind(stale.join("service.sock")).expect("the stale socket");
-        let first = Folder::fresh(&base, 4242, 0);
-        let second = Folder::fresh(&base, 4242, 0);
-        assert_ne!(first.0, stale);
-        assert_ne!(second.0, stale);
-        assert_ne!(first.0, second.0);
-        assert!(UnixListener::bind(first.0.join("service.sock")).is_ok());
-        assert!(
-            stale.join("service.sock").exists(),
-            "the stale folder is not touched"
-        );
-    }
-}

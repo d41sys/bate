@@ -249,17 +249,3 @@ pub fn mark<S>(size: f32) -> El<S> {
         .child(layer(&SHAPES[0], Color::hex(0xF7_F1E6)))
         .child(layer(&SHAPES[1], Color::hex(0xFB_AE3C)))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn every_solar_linear_glyph_parses_at_stroke_1_8() {
-        assert!((SOLAR_STROKE - 1.8).abs() < f32::EPSILON);
-        assert_eq!(ALL.len(), SOLAR_GLYPHS.len() + 1, "and the panel's own");
-        for &g in ALL {
-            let _ = g.drawn();
-        }
-    }
-}

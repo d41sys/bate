@@ -6,27 +6,25 @@ How this repository keeps a change correct without relying on whoever (or whatev
 
 ## The gate
 
-```sh
-make check
-```
+The checks are packs: `make pack-<name>` in the `Makefile`, one for each part (`page`, `proto`, `engine`, `engine-linux`, `service`, `helper`, `window`) and `build`, clippy over the whole workspace. `ci/packs.py` picks the packs a change needs from the files it touches, and CI runs those, each in a job of its own. `pack-rules` (rustfmt, the invariants of the repository, `PROTOCOL.md` against `proto`) runs for every change.
 
-It builds and tests the window's page (`window/ui`), then runs rustfmt, clippy with warnings as errors, and the tests of the workspace. The `check` job of CI runs it on macOS for every pull request and every push to `main`.
+Nothing runs every pack, also not a push to `main` or a release. What that leaves open: a change of one part that breaks the behaviour, not the types, of another part is found when that other part is next changed.
 
-It is not run on the laptop. A change is pushed on its branch and the result is read from GitHub Actions. Locally, `cargo fmt --all` and `cargo build` are fine.
+Packs are not run on the laptop. A change is pushed on its branch and the result, the job `check`, is read from GitHub Actions. Locally, `cargo fmt --all` and `cargo build` are fine.
 
-The gate proves a change on macOS. The `engine-linux` job proves only that `agentcore` builds for Linux; it runs no test there.
+`engine-linux` proves only that `agentcore` builds for Linux; it runs no test there.
 
 ## The seven layers
 
 | # | Layer | What it is in bate | Enforced by |
 |---|---|---|---|
 | 1 | Codebase shape | Five crates (`proto`, `appd`, `agentcore`, `helper`, `native`); the core thread never waits (`Core::run`); a per-bot table is in `BOT_TABLES` | clippy `dead_code` under `-D warnings`; `docs/adr/`; `GLOSSARY.md` |
-| 2 | Static analysis | rustfmt; clippy on every target with warnings as errors; `disallowed_methods` bans `std::env::set_current_dir` and `std::process::exit` (`clippy.toml`); `undocumented_unsafe_blocks` requires a `// SAFETY:` comment above every `unsafe` block and impl; `tsc --noEmit` for the page; Rust pinned to 1.92.0, Node to 24 | `make fmt`, `make lint`, `make ui` |
-| 3 | Testing | Service behaviour through the socket (`appd/tests/service.rs`); engine behaviour against a model server that replays recorded replies (`agentcore/tests/engine.rs`); UI logic and the stand-in's answers (`window/ui`). No timing, no network, no real secret | `make test`, `make ui` |
+| 2 | Static analysis | rustfmt; clippy on every target with warnings as errors; `disallowed_methods` bans `std::env::set_current_dir` and `std::process::exit` (`clippy.toml`); `undocumented_unsafe_blocks` requires a `// SAFETY:` comment above every `unsafe` block and impl; `tsc --noEmit` for the page; Rust pinned to 1.92.0, Node to 24 | `pack-rules`, each part's pack |
+| 3 | Testing | Service behaviour through the socket (`appd/tests/service.rs`); engine behaviour against a model server that replays recorded replies (`agentcore/tests/engine.rs`); UI logic and the stand-in's answers (`window/ui`). Only what is serious when it breaks. No timing, no network, no real secret | Each part's pack |
 | 4 | Formal methods | None | Nothing |
 | 5 | Runtime | Text from a bot, a connector or a page is bounded and marked as data; a secret is in no frame, row, log or prompt | Review; `docs/agents/contract.md` |
-| 6 | Feedback loop | One command; CI calls the same command; `Cargo.lock` and `package-lock.json` committed, `--locked` and `npm ci` everywhere; evals of the engine in `evals/` | `make check`, `.github/workflows/ci.yml` |
-| 7 | Agent judgment | `AGENTS.md`, `docs/agents/contract.md`, the pull request's Summary, Evidence and Merge Danger | Review of the diff; both checks of the pull request |
+| 6 | Feedback loop | One command for each part; CI calls the same commands; `Cargo.lock` and `package-lock.json` committed, `--locked` and `npm ci` everywhere; evals of the engine in `evals/` | `Makefile`, `ci/packs.py`, `.github/workflows/ci.yml` |
+| 7 | Agent judgment | `AGENTS.md`, `docs/agents/contract.md`, the pull request's Summary, Evidence and Merge Danger | Review of the diff; the `check` of the pull request |
 
 ## Every change
 
@@ -50,10 +48,10 @@ Counted on 2026-12-10 at `2dc7efa`. `main` has passed CI on each of its last fiv
 |---|---|---|---|
 | 1 | Shape | No unconditional `allow(dead_code)` or `allow(unused)` in `src/`. The four that remain are on the shared modules of the `native` integration tests, where each test binary uses a part | `appd/src/core.rs` is 11021 lines and `appd/tests/service.rs` 20533. Six `allow(clippy::too_many_arguments)` and one `allow(clippy::large_enum_variant)` |
 | 2 | Static | rustfmt, clippy, two banned methods, `tsc` | Ten `allow(clippy::disallowed_methods)` at exit points. No linter for the page beyond `tsc`. No `cargo deny` (issue #573) |
-| 3 | Testing | 1468 Rust tests and 146 tests of the page | No property tests for what reads outside text: the frames of `proto`, the model's streamed replies, patches. The ten tests in `evals/test_evals.py` run in no CI job |
+| 3 | Testing | 1638 Rust tests (counted 2027-01-01, after the lesser ones were removed) and the tests of the page | No property tests for what reads outside text: the frames of `proto`, the model's streamed replies, patches. The ten tests in `evals/test_evals.py` run in no CI job |
 | 4 | Formal | Nothing | No fuzz target. No model of the core thread's states (turns, approvals, routines), which is where a mistake costs the most |
 | 5 | Runtime | 102 `unsafe` blocks and impls, each with a `SAFETY` comment that clippy requires | 22 `debug_assert`s outside tests; the invariants of the contract (the core thread never waits, no secret in a frame) are held by review alone |
-| 6 | Feedback | `make check` is the `check` job | The actions of CI are pinned by tag, not by hash (issue #573) |
+| 6 | Feedback | CI runs the packs a change needs | The actions of CI are pinned by tag, not by hash (issue #573) |
 | 7 | Judgment | `AGENTS.md` and the contract | Issue #589 moves four invariants of the contract into tests |
 
 ## Next, in order

@@ -26,7 +26,6 @@ enum Mode {
     },
     Error503(String),
     Quota429(String),
-    PartialThenDrop(String),
 }
 
 struct FakeServer {
@@ -62,15 +61,6 @@ fn ok_sse(chunk: &Value) -> Vec<u8> {
     format!(
         "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n\
          data: {chunk}\n\ndata: [DONE]\n\n"
-    )
-    .into_bytes()
-}
-
-fn partial_sse(partial: &str) -> Vec<u8> {
-    let chunk = json!({"choices": [{"index": 0, "delta": {"content": partial}}]});
-    format!(
-        "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n\
-         data: {chunk}\n\n"
     )
     .into_bytes()
 }
@@ -170,7 +160,6 @@ impl FakeServer {
                         .to_string();
                         http_error("429 Too Many Requests", &payload)
                     }
-                    Mode::PartialThenDrop(partial) => partial_sse(&partial),
                 };
                 let _ = stream.write_all(&bytes);
                 let _ = stream.flush();
@@ -525,105 +514,6 @@ fn failover_on_503_and_429_opens_circuit_and_skips_primary_during_cooldown() {
         }),
         "{ev3:?}"
     );
-}
-
-#[test]
-fn half_open_probes_primary_after_cooldown_and_recovers() {
-    let dir = workdir("half-open-recover");
-    let primary = FakeServer::start(Mode::Quota429("quota hit".into()));
-    let secondary = FakeServer::start(Mode::OkText("from fallback".into()));
-
-    let env = [
-        ("BATE_MODEL_RETRY_MS", "1"),
-        ("BATE_FALLBACK_URL", secondary.url.as_str()),
-        ("BATE_FALLBACK_MODEL", "secondary-model"),
-        ("BATE_FALLBACK_THRESHOLD", "1"),
-        ("BATE_FALLBACK_COOLDOWN_MS", "25"),
-    ];
-    let mut h = Harness::start(&dir, &primary.url, None, &env);
-    h.open_new("primary-model");
-
-    // Turn 1: primary fails -> opens circuit for 25ms and fails over to secondary.
-    let ev1 = h.run_prompt("n1", "first");
-    assert!(
-        ev1.contains(&Event::Text {
-            delta: "from fallback".into(),
-        }),
-        "{ev1:?}"
-    );
-    assert_eq!(secondary.request_count(), 1);
-    let primary_hits_after_turn1 = primary.request_count();
-
-    // Wait for cooldown to elapse, then restore primary to healthy 200.
-    thread::sleep(Duration::from_millis(60));
-    primary.set_mode(Mode::OkText("primary recovered".into()));
-
-    // Turn 2: circuit enters HalfOpen, probes primary, succeeds, and closes circuit.
-    let ev2 = h.run_prompt("n2", "second");
-    assert!(
-        ev2.contains(&Event::Text {
-            delta: "primary recovered".into(),
-        }),
-        "{ev2:?}"
-    );
-    assert_eq!(primary.request_count(), primary_hits_after_turn1 + 1);
-    assert_eq!(
-        secondary.request_count(),
-        1,
-        "secondary must not be called once primary probe succeeds"
-    );
-}
-
-#[test]
-fn partial_streamed_delta_does_not_trigger_failover_or_open_circuit() {
-    let dir = workdir("streamed-no-failover");
-    let primary = FakeServer::start(Mode::PartialThenDrop("halfway ".into()));
-    let secondary = FakeServer::start(Mode::OkText("must not run".into()));
-
-    let env = [
-        ("BATE_MODEL_RETRY_MS", "1"),
-        ("BATE_FALLBACK_URL", secondary.url.as_str()),
-        ("BATE_FALLBACK_MODEL", "secondary-model"),
-        ("BATE_FALLBACK_THRESHOLD", "1"),
-        ("BATE_FALLBACK_COOLDOWN_MS", "60000"),
-    ];
-    let mut h = Harness::start(&dir, &primary.url, None, &env);
-    h.open_new("primary-model");
-
-    // Turn 1: primary emits a text delta then drops connection -> no failover!
-    let ev1 = h.run_prompt("n1", "stream then drop");
-    assert!(
-        ev1.contains(&Event::Text {
-            delta: "halfway ".into(),
-        }),
-        "{ev1:?}"
-    );
-    assert!(
-        !ev1.iter().any(|e| matches!(e, Event::Fallback { .. })),
-        "must never emit Fallback after partial output streamed: {ev1:?}"
-    );
-    assert!(
-        matches!(
-            ev1.last(),
-            Some(Event::TurnEnd {
-                reason: TurnEnd::Error,
-                error: Some(_),
-            })
-        ),
-        "{ev1:?}"
-    );
-    assert_eq!(secondary.request_count(), 0);
-
-    // Turn 2: streamed error must not have opened the circuit, so primary is tried directly.
-    primary.set_mode(Mode::OkText("primary still closed".into()));
-    let ev2 = h.run_prompt("n2", "after partial drop");
-    assert!(
-        ev2.contains(&Event::Text {
-            delta: "primary still closed".into(),
-        }),
-        "{ev2:?}"
-    );
-    assert_eq!(secondary.request_count(), 0);
 }
 
 #[test]

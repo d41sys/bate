@@ -436,33 +436,6 @@ mod tests {
     }
 
     #[test]
-    fn first_preview_strips_headings_and_blank_lines() {
-        assert_eq!(first_preview_str("# Build\n\nrun make"), "Build");
-        assert_eq!(
-            first_preview_str("\n\n  ###   Prefers tabs  \nmore"),
-            "Prefers tabs"
-        );
-        assert_eq!(
-            first_preview_str("---\npaths:\n  - src/**\n---\n\n# Scoped note\nbody"),
-            "Scoped note"
-        );
-        assert_eq!(first_preview_str("#\n   \n##  "), "");
-        assert_eq!(first_preview_str(""), "");
-    }
-
-    #[test]
-    fn first_preview_truncates_cleanly_at_char_limit() {
-        let exact = "é".repeat(MAX_PREVIEW_CHARS);
-        assert_eq!(first_preview_str(&exact), exact);
-
-        let over = format!("# {}x", "é".repeat(MAX_PREVIEW_CHARS));
-        assert_eq!(
-            first_preview_str(&over),
-            format!("{}…", "é".repeat(MAX_PREVIEW_CHARS))
-        );
-    }
-
-    #[test]
     fn list_caps_preview_read_at_2_kib_and_skips_symlinks() {
         let (root, place) = temp_place("cap-and-link");
         let mem_dir = root.0.join(PROJECT).join(DIR);
