@@ -3705,6 +3705,7 @@ fn another_device_pairs_with_a_code_and_then_works_as_a_window() {
         "check_backup",
         "restore_backup",
         "get_restored",
+        "copy_bot",
         // The lists, and what they would install, are for the window on this Mac.
         "list_catalog",
         "preview_catalog",
@@ -16589,6 +16590,101 @@ fn a_bad_bot_file_makes_nothing_and_says_why_and_a_changed_one_is_not_imported()
 }
 
 #[test]
+fn a_copy_of_a_bot_has_its_instructions_model_and_limits_and_no_permission_key_or_running_routine()
+{
+    let home = home("copy-bot");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok(
+        "set_bot",
+        json!({"bot": bot, "name": "Ada", "instructions": "Be brief.", "avatar": "🌼",
+            "about": "Writes briefs", "stepLimit": 7}),
+    );
+    w.ok("set_model", json!({"bot": bot, "model": "deep-1"}));
+    for (kind, level) in [("run", "never"), ("write", "always")] {
+        w.ok(
+            "set_permission",
+            json!({"bot": bot, "kind": kind, "level": level}),
+        );
+    }
+    for (name, transport) in [
+        ("plain", json!({"type": "stdio", "command": "my-server"})),
+        (
+            "keyed",
+            json!({"type": "http", "url": "https://docs.example.com/mcp",
+                "headers": {"Authorization": "Bearer HEADER-SECRET"}}),
+        ),
+    ] {
+        w.ok(
+            "set_connector",
+            json!({"bot": bot, "connector": {"name": name, "enabled": true,
+                "transport": transport}}),
+        );
+    }
+    new_routine(&mut w, &bot, "Brief", daily_at_nine(), None);
+
+    let made = w.ok(
+        "copy_bot",
+        json!({"bot": bot, "name": "Ada for work", "routines": true}),
+    );
+    assert_eq!(made["missing"], json!(["keyed"]));
+    assert_eq!(made["warnings"], json!([]));
+    let copy = &made["bot"];
+    let new = copy["id"].as_str().unwrap().to_owned();
+    assert_ne!(new, bot);
+    for (key, value) in [
+        ("name", json!("Ada for work")),
+        ("instructions", json!("Be brief.")),
+        ("avatar", json!("🌼")),
+        ("about", json!("Writes briefs")),
+        ("stepLimit", json!(7)),
+        ("model", json!("deep-1")),
+    ] {
+        assert_eq!(copy[key], value, "{key}: {copy}");
+    }
+    let levels = w.ok("get_permissions", json!({"bot": new}))["levels"].clone();
+    assert_eq!(levels["run"], "never", "{levels}");
+    assert_ne!(levels["write"], "always", "{levels}");
+    let all = w.ok("list_connectors", json!({"bot": new}));
+    let on: Vec<(&str, bool)> = (all["connectors"].as_array().unwrap().iter())
+        .map(|c| (c["name"].as_str().unwrap(), c["enabled"] == true))
+        .collect();
+    assert_eq!(on, [("keyed", false), ("plain", true)]);
+    assert!(!all.to_string().contains("HEADER-SECRET"));
+    let routines = w.ok("list_routines", json!({"bot": new}))["routines"].clone();
+    assert_eq!(routines[0]["name"], "Brief");
+    assert_eq!(routines[0]["enabled"], false);
+
+    // A change of the copy leaves the first as it is.
+    w.ok(
+        "set_bot",
+        json!({"bot": new, "instructions": "Be long.", "stepLimit": 9}),
+    );
+    let first = w.ok("list_bots", json!({}))["bots"][0].clone();
+    assert_eq!(
+        (&first["instructions"], &first["stepLimit"]),
+        (&json!("Be brief."), &json!(7))
+    );
+
+    // With nothing ticked only its words and its look come along.
+    let bare = w.ok(
+        "copy_bot",
+        json!({"bot": bot, "name": "Bare", "settings": false, "skills": false,
+            "connectors": false}),
+    );
+    assert_eq!(bare["bot"]["instructions"], "Be brief.");
+    assert_ne!(bare["bot"]["stepLimit"], 7);
+    let none = bare["bot"]["id"].clone();
+    for (command, list) in [
+        ("list_connectors", "connectors"),
+        ("list_routines", "routines"),
+    ] {
+        assert_eq!(w.ok(command, json!({"bot": none}))[list], json!([]));
+    }
+}
+
+#[test]
 fn export_bot_scrubs_cached_secrets_and_preview_flags_risky_bot_files() {
     let home = home("bot-file-security");
     let _service = Service::start(&home);
@@ -20892,6 +20988,7 @@ const ANSWERS_LATER: &[&str] = &[
     "make_backup",
     "check_backup",
     "restore_backup",
+    "copy_bot",
     "export_bot",
     "export_chat",
     "attach",
@@ -39466,6 +39563,7 @@ fn a_vault_that_reaches_bates_folders_for_bots_is_refused_and_says_why() {
         ("create_bot", json!({"name": "Bo"})),
         ("add_roles", json!({"projectId": project, "paths": [role]})),
         ("import_bot", json!({"path": role, "sha256": "0"})),
+        ("copy_bot", json!({"bot": bot, "name": "Bo"})),
     ] {
         let said = w.err(command, fields);
         assert_eq!(said["code"], "vault_conflict", "{command}: {said}");

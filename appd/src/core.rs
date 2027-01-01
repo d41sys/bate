@@ -57,8 +57,8 @@ use crate::prices::Billing;
 use crate::proxy::{self, Upstream};
 use crate::store::{
     AnsweredBy, ApprovalScope, BriefClaim, CheckWith, Conversation, CopyState, Decision,
-    DismissOutbox, Kept, Ledger, MailCheck, NewMail, OwnedOwner, Owner, ProviderProfile, Queued,
-    Store, prompt_text_hash,
+    DismissOutbox, Kept, Ledger, Like, MailCheck, NewMail, OwnedOwner, Owner, ProviderProfile,
+    Queued, Store, prompt_text_hash,
 };
 use crate::sys::{self, log, now_ms};
 use crate::tokens;
@@ -231,6 +231,13 @@ pub enum Msg {
         id: Value,
         bot_id: String,
         result: Result<botfile::Checked, Refusal>,
+    },
+    /// A bot was read to be copied, and the copy's folder is there.
+    BotCopied {
+        client: u64,
+        id: Value,
+        bot_id: String,
+        result: Result<Box<botfile::Copy>, Refusal>,
     },
     /// What the files of unfinished changes turned out to hold.
     Recovered(Vec<(Kept, proto::undo::State)>),
@@ -568,6 +575,7 @@ impl Msg {
             Msg::NoteDone { .. } => "NoteDone".into(),
             Msg::VaultScanned(..) => "VaultScanned".into(),
             Msg::BotImported { .. } => "BotImported".into(),
+            Msg::BotCopied { .. } => "BotCopied".into(),
             Msg::Recovered(..) => "Recovered".into(),
             Msg::ChangeUndone { .. } => "ChangeUndone".into(),
             Msg::MemorySearchSynced { .. } => "MemorySearchSynced".into(),
@@ -3444,27 +3452,31 @@ impl Core {
                 result,
             } => {
                 self.importing.remove(&bot_id);
-                let reply = result.and_then(|file| {
-                    match botfile::commit_import(&self.store, &bot_id, file, now_ms()) {
-                        Ok(bot) => {
-                            self.broadcast(&json!({"type": "bots_changed"}));
-                            Ok(json!({
-                                "bot": self.bot_info(
-                                    &bot.id,
-                                    serde_json::to_value(&bot).expect("serializable"),
-                                ),
-                            }))
-                        }
-                        Err(e) => {
-                            let dir = paths::bot_dir(&bot_id);
-                            thread::spawn(move || {
-                                let _ = fs::remove_dir_all(&dir);
-                            });
-                            Err(("invalid_bot_file", e))
-                        }
-                    }
-                });
+                let reply = result
+                    .and_then(|file| self.new_bot_of(&bot_id, file, None))
+                    .map(|bot| json!({"bot": bot}));
                 self.reply(client, &id, "import_bot", reply);
+            }
+            Msg::BotCopied {
+                client,
+                id,
+                bot_id,
+                result,
+            } => {
+                self.importing.remove(&bot_id);
+                let reply = result.and_then(|copy| {
+                    let botfile::Copy {
+                        file,
+                        warnings,
+                        missing,
+                        like,
+                    } = *copy;
+                    // The first bot may be gone by now: then there is nothing to be like.
+                    let bot = (self.new_bot_of(&bot_id, file, Some(&like)))
+                        .map_err(|(_, why)| ("copy_failed", why))?;
+                    Ok(json!({"bot": bot, "missing": missing, "warnings": warnings}))
+                });
+                self.reply(client, &id, "copy_bot", reply);
             }
             Msg::ChangeUndone {
                 client,
@@ -7039,18 +7051,7 @@ impl Core {
                 let path = PathBuf::from(str_field(f, "path")?);
                 let shown = str_field(f, "sha256")?.to_owned();
                 self.vault_refuses_new_bot()?;
-                // Reserve a fresh bot id up front so concurrent imports cannot collide.
-                let bot_id = loop {
-                    let candidate = sys::random_hex(4);
-                    let dir = paths::bot_dir(&candidate);
-                    if !self.importing.contains(&candidate)
-                        && self.store.bot(&candidate).map_err(internal)?.is_none()
-                        && fs::symlink_metadata(&dir).is_err()
-                    {
-                        break candidate;
-                    }
-                };
-                self.importing.insert(bot_id.clone());
+                let bot_id = self.reserve_bot_id()?;
                 let (tx, id) = (self.tx.clone(), id.clone());
                 let now = now_ms();
                 thread::spawn(move || {
@@ -7069,6 +7070,55 @@ impl Core {
                         Ok(file)
                     })();
                     let _ = tx.send(Msg::BotImported {
+                        client,
+                        id,
+                        bot_id,
+                        result,
+                    });
+                });
+                Ok(None)
+            }
+            "copy_bot" => {
+                let bot = self.bot_of(f)?;
+                let name = str_field(f, "name")?.trim().to_owned();
+                check_bot_name(&name).map_err(bad)?;
+                let with = |key: &str, unsaid: bool| match f.get(key) {
+                    None | Some(Value::Null) => Ok(unsaid),
+                    Some(v) => v
+                        .as_bool()
+                        .ok_or_else(|| bad(format!("`{key}` must be true or false"))),
+                };
+                let parts = botfile::Parts {
+                    skills: with("skills", true)?,
+                    connectors: with("connectors", true)?,
+                    routines: with("routines", false)?,
+                    notes: with("notes", false)?,
+                };
+                let settings = with("settings", true)?;
+                self.vault_refuses_new_bot()?;
+                let asked = botfile::CopyOf {
+                    snapshot: botfile::ExportSnapshot::load(&self.store, &bot)
+                        .map_err(|e| ("copy_failed", e))?,
+                    name,
+                    parts,
+                    settings,
+                    with_keys: self.store.connectors_with_keys(&bot).map_err(internal)?,
+                };
+                let secrets: Vec<(String, String)> =
+                    self.secret_cache.get(&bot).cloned().unwrap_or_default();
+                let bot_id = self.reserve_bot_id()?;
+                let (tx, id, now) = (self.tx.clone(), id.clone(), now_ms());
+                thread::spawn(move || {
+                    let refs: Vec<(&str, &str)> = (secrets.iter())
+                        .map(|(name, value)| (name.as_str(), value.as_str()))
+                        .collect();
+                    let result = botfile::copy_of(asked, &refs, now)
+                        .and_then(|copy| {
+                            botfile::write_import_files(&bot_id, &copy.file)?;
+                            Ok(Box::new(copy))
+                        })
+                        .map_err(|e| ("copy_failed", e));
+                    let _ = tx.send(Msg::BotCopied {
                         client,
                         id,
                         bot_id,
@@ -11807,6 +11857,45 @@ impl Core {
     }
 
     /// Whether `bot` is paused. Unreadable counts as paused: no turn starts on a guess.
+    /// A new bot's id, kept from others that are made at the same time until its message is in.
+    fn reserve_bot_id(&mut self) -> Result<String, Refusal> {
+        loop {
+            let candidate = sys::random_hex(4);
+            let dir = paths::bot_dir(&candidate);
+            if !self.importing.contains(&candidate)
+                && self.store.bot(&candidate).map_err(internal)?.is_none()
+                && fs::symlink_metadata(&dir).is_err()
+            {
+                self.importing.insert(candidate.clone());
+                return Ok(candidate);
+            }
+        }
+    }
+
+    /// Makes the bot `id`, whose folder is there, and tells the windows. When that fails the
+    /// folder goes again.
+    fn new_bot_of(
+        &mut self,
+        id: &str,
+        file: botfile::Checked,
+        like: Option<&Like>,
+    ) -> Result<Value, Refusal> {
+        match botfile::commit_import(&self.store, id, file, now_ms(), like) {
+            Ok(bot) => {
+                self.broadcast(&json!({"type": "bots_changed"}));
+                let row = serde_json::to_value(&bot).expect("serializable");
+                Ok(self.bot_info(&bot.id, row))
+            }
+            Err(e) => {
+                let dir = paths::bot_dir(id);
+                thread::spawn(move || {
+                    let _ = fs::remove_dir_all(&dir);
+                });
+                Err(("invalid_bot_file", e))
+            }
+        }
+    }
+
     fn is_paused(&self, bot: &str) -> bool {
         self.store.paused(bot).unwrap_or(true)
     }

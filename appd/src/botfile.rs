@@ -8,7 +8,7 @@ use crate::core::{
     check_instructions, clean_routine,
 };
 use crate::memory::{self, MAX_NOTE, Place};
-use crate::store::{BotRow, Profile, Store};
+use crate::store::{BotRow, Like, Profile, Store};
 use crate::{download, paths, skills, sys};
 use proto::connectors::{Connector, Transport};
 use proto::routines::{ActiveHours, AfterMiss, Routine, Schedule};
@@ -274,16 +274,22 @@ impl ExportSnapshot {
     }
 }
 
-/// Writes the bot's file to `exports/` in the service's home and gives its path, the
-/// connectors whose command went in with arguments (name and the command line as written),
-/// and any redaction warnings produced while scrubbing secrets. What the import would refuse
-/// is refused here too.
-pub fn export_snapshot(
+/// What of a bot goes along.
+#[derive(Clone, Copy)]
+pub struct Parts {
+    pub skills: bool,
+    pub routines: bool,
+    pub notes: bool,
+    pub connectors: bool,
+}
+
+/// The bot with the parts that go along, without a key or a permission, and what was taken out of
+/// its texts for looking like a key.
+fn file_of(
     snapshot: ExportSnapshot,
-    notes: bool,
-    now: u64,
+    parts: Parts,
     secrets: &[(&str, &str)],
-) -> Result<ExportResult, String> {
+) -> Result<(BotFile, Vec<String>), String> {
     let ExportSnapshot {
         bot,
         name,
@@ -298,12 +304,15 @@ pub fn export_snapshot(
         instructions: profile.instructions,
         avatar: profile.avatar,
         color: profile.color,
-        skills: skills_of(&bot)?,
+        skills: match parts.skills {
+            true => skills_of(&bot)?,
+            false => Vec::new(),
+        },
         // A start after another bot names a bot of this Mac: it does not travel, and a routine
         // with nothing else to start it would not load.
         routines: (routines.into_iter())
             // A routine that only a watch starts reads a connector of this Mac: it does not travel.
-            .filter(|r| r.schedule.is_some() || r.webhook || r.chat)
+            .filter(|r| parts.routines && (r.schedule.is_some() || r.webhook || r.chat))
             .map(|r| FileRoutine {
                 after_miss: r.after_miss.filter(|&a| Some(a) != r.default_after_miss()),
                 name: r.name,
@@ -318,8 +327,12 @@ pub fn export_snapshot(
                 reads: r.reads,
             })
             .collect(),
-        notes: if notes { notes_of(&bot)? } else { Vec::new() },
+        notes: match parts.notes {
+            true => notes_of(&bot)?,
+            false => Vec::new(),
+        },
         connectors: (connectors.into_iter())
+            .filter(|_| parts.connectors)
             .map(|c| FileConnector {
                 name: c.name,
                 address: match c.transport {
@@ -334,6 +347,100 @@ pub fn export_snapshot(
             .collect(),
     };
     let warnings = scrub_bot_file(&mut file, secrets);
+    Ok((file, warnings))
+}
+
+/// A copy of a bot, ready to be made (`copy_bot`).
+pub struct Copy {
+    pub file: Checked,
+    /// What was taken out of its texts for looking like a key.
+    pub warnings: Vec<String>,
+    /// The connectors that are off until the person signs in or gives their key again.
+    pub missing: Vec<String>,
+    pub like: Like,
+}
+
+/// What is asked of a copy.
+pub struct CopyOf {
+    pub snapshot: ExportSnapshot,
+    pub name: String,
+    pub parts: Parts,
+    pub settings: bool,
+    /// The connectors that have a key or a sign-in.
+    pub with_keys: Vec<String>,
+}
+
+/// Reads what the copy takes along, by the same rules as a bot file: what an import would refuse
+/// is refused here too, and routines arrive turned off.
+pub fn copy_of(asked: CopyOf, secrets: &[(&str, &str)], now: u64) -> Result<Copy, String> {
+    let CopyOf {
+        mut snapshot,
+        name,
+        parts,
+        settings,
+        with_keys,
+    } = asked;
+    snapshot.name = name;
+    let (bot, about) = (snapshot.bot.clone(), snapshot.profile.about.clone());
+    let first = snapshot.connectors.clone();
+    let (file, warnings) = file_of(snapshot, parts, secrets)?;
+    let mut file = check(file, now)?;
+    file.profile.about = about;
+    let mut missing = Vec::new();
+    for (copy, _) in &mut file.connectors {
+        let Some(own) = first.iter().find(|c| c.name == copy.name) else {
+            continue;
+        };
+        copy.tool_filter = own.tool_filter.clone();
+        // An address or a command that had something taken out is not the one that worked.
+        let same = match (&own.transport, &copy.transport) {
+            (Transport::Http { url: own, .. }, Transport::Http { url, .. }) => own == url,
+            (
+                Transport::Stdio {
+                    command: own_command,
+                    args: own_args,
+                    ..
+                },
+                Transport::Stdio { command, args, .. },
+            ) => own_command == command && own_args == args,
+            _ => false,
+        };
+        if same && !with_keys.contains(&copy.name) {
+            copy.enabled = own.enabled;
+        } else {
+            missing.push(copy.name.clone());
+        }
+    }
+    Ok(Copy {
+        file,
+        warnings,
+        missing,
+        like: Like {
+            bot,
+            settings,
+            skills: parts.skills,
+        },
+    })
+}
+
+/// Writes the bot's file to `exports/` in the service's home and gives its path, the
+/// connectors whose command went in with arguments (name and the command line as written),
+/// and any redaction warnings produced while scrubbing secrets. What the import would refuse
+/// is refused here too.
+pub fn export_snapshot(
+    snapshot: ExportSnapshot,
+    notes: bool,
+    now: u64,
+    secrets: &[(&str, &str)],
+) -> Result<ExportResult, String> {
+    let bot = snapshot.bot.clone();
+    let all = Parts {
+        skills: true,
+        routines: true,
+        notes,
+        connectors: true,
+    };
+    let (file, warnings) = file_of(snapshot, all, secrets)?;
     // Recomputed after scrubbing so `check[*].command` never leaks scrubbed secrets.
     let to_check: Vec<(String, String)> = (file.connectors.iter())
         .filter(|c| matches!(&c.address, Address::Stdio { args, .. } if !args.is_empty()))
@@ -1685,7 +1792,14 @@ pub fn write_import_files(id: &str, file: &Checked) -> Result<(), String> {
 
 /// Inserts an imported bot's rows in one transaction after its files have been staged in
 /// `paths::bot_dir(id)`.
-pub fn commit_import(store: &Store, id: &str, file: Checked, now: u64) -> Result<BotRow, String> {
+/// `like`: the bot whose model and limits it gets, for a copy.
+pub fn commit_import(
+    store: &Store,
+    id: &str,
+    file: Checked,
+    now: u64,
+    like: Option<&Like>,
+) -> Result<BotRow, String> {
     let taken: Vec<String> = (store.bots().map_err(err)?.into_iter())
         .map(|b| b.name.to_lowercase())
         .collect();
@@ -1697,6 +1811,7 @@ pub fn commit_import(store: &Store, id: &str, file: Checked, now: u64) -> Result
             &name,
             now,
             Some((&file.profile, &file.routines, &connectors)),
+            like,
         )
         .map_err(err)
 }
