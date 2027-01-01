@@ -330,7 +330,7 @@ struct Asked {
     first_run: bool,
     /// The picture is Quick Ask's panel.
     quick: bool,
-    /// The picture is the sign of dictation into any app: `listening`, `writing`, `left` or
+    /// The picture is the sign of dictation into any app: `listening`, `transcribing`, `writing`, `left` or
     /// `refused`.
     sign: Option<String>,
     rest: Vec<String>,
@@ -557,6 +557,7 @@ fn sign_picture(says: &str, args: &Args) -> Result<(), String> {
     use crate::dictate::Sign;
     let sign = match says {
         "listening" => Sign::Listening("the late blue plums keep their shape in the pan".into()),
+        "transcribing" => Sign::Transcribing,
         "writing" => Sign::Writing,
         "left" => Sign::Left {
             words: "The late blue plums keep their shape in the pan.".into(),

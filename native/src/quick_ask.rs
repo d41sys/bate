@@ -176,8 +176,9 @@ pub trait Keys {
     /// `hold`, for a key that is told when it goes down and when it comes up (hold to talk).
     fn hold_edges(&mut self, shortcut: &Shortcut, on: Edges) -> Result<Held, String>;
 
-    /// Takes Escape from every app, for as long as the answer is kept.
-    fn hold_escape(&mut self, press: Press) -> Result<Held, String>;
+    /// Takes Escape from every app, for as long as the answer is kept: alone, or pressed while the
+    /// modifiers of `with` are down, which the system takes for another chord.
+    fn hold_escape(&mut self, with: Option<&Shortcut>, press: Press) -> Result<Held, String>;
 }
 
 /// `Ctrl+Alt+Space` as the key event the system's hot key is registered by.
@@ -232,8 +233,12 @@ impl Keys for SystemKeys {
         })
     }
 
-    fn hold_escape(&mut self, press: Press) -> Result<Held, String> {
-        weft_platform::register_hotkey(&KeyEvent::new("Escape"), press).map(Held::new)
+    fn hold_escape(&mut self, with: Option<&Shortcut>, press: Press) -> Result<Held, String> {
+        let mut escape = KeyEvent::new("Escape");
+        if let Some(chord) = with {
+            escape.mods = event_of(chord).mods;
+        }
+        weft_platform::register_hotkey(&escape, press).map(Held::new)
     }
 }
 
@@ -252,7 +257,7 @@ impl Keys for NoKeys {
         Ok(Held::new(()))
     }
 
-    fn hold_escape(&mut self, _: Press) -> Result<Held, String> {
+    fn hold_escape(&mut self, _: Option<&Shortcut>, _: Press) -> Result<Held, String> {
         Ok(Held::new(()))
     }
 }
@@ -344,13 +349,15 @@ impl Keys for RecordedKeys {
         Ok(self.keep(chord, on))
     }
 
-    fn hold_escape(&mut self, press: Press) -> Result<Held, String> {
+    fn hold_escape(&mut self, with: Option<&Shortcut>, press: Press) -> Result<Held, String> {
         let on = move |edge, _| {
             if edge == Edge::Down {
                 press();
             }
         };
-        Ok(self.keep("escape".to_owned(), Box::new(on)))
+        let chord = with.map(weft_chord).unwrap_or_default();
+        let modifiers = chord.rfind('+').map_or("", |at| &chord[..=at]);
+        Ok(self.keep(format!("{modifiers}escape"), Box::new(on)))
     }
 }
 

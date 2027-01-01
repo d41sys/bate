@@ -20,7 +20,8 @@ pub const MAX_TRANSCRIPT_BYTES: usize = 8 * 1024;
 pub const MAX_STDERR_BYTES: usize = 2 * 1024;
 /// Maximum UTF-8 bytes accepted for local read-aloud TTS input.
 pub const MAX_TTS_BYTES: usize = 16 * 1024;
-/// Maximum wall-clock duration a single click-to-dictate capture may stay open before timing out.
+/// Maximum wall-clock duration a single click-to-dictate capture may stay open: then it ends as if the
+/// person had ended it.
 pub const CAPTURE_TIMEOUT: Duration = Duration::from_secs(120);
 /// Maximum time waited after stopping capture for final on-device transcription output.
 pub const FINALIZE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -712,7 +713,7 @@ fn run_subprocess_worker(
             }
         }
         let (lock, cv) = &*control;
-        let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
         if guard.cancelled {
             cancelled = true;
             drop(guard);
@@ -725,11 +726,15 @@ fn run_subprocess_worker(
             finalize_deadline = Some(Instant::now() + finalize_timeout);
         }
         let now = Instant::now();
-        let capture_deadline = started + capture_timeout;
-        let active_deadline = match finalize_deadline {
-            Some(fin) => fin.min(capture_deadline),
-            None => capture_deadline,
-        };
+        let active_deadline = finalize_deadline.unwrap_or(started + capture_timeout);
+        if now >= active_deadline && finalize_deadline.is_none() {
+            // Long enough: it writes down all it heard, as when the person ends it.
+            guard.stop_requested = true;
+            drop(guard.stdin.take());
+            drop(guard);
+            emit(VoiceEvent::Transcribing);
+            continue;
+        }
         if now >= active_deadline {
             timed_out = true;
             drop(guard);
@@ -1104,6 +1109,30 @@ mod tests {
             ev,
             VoiceEvent::Transcript(format!("heard {home} /usr/bin:/bin empty"))
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_capture_at_its_limit_is_asked_to_finish_and_loses_nothing() {
+        let said = "blue plums and ".repeat(60);
+        let backend = SubprocessVoiceBackend::new(
+            "/bin/sh",
+            vec![
+                "-c".to_owned(),
+                "cat >/dev/null; printf '%s' \"$0\"".to_owned(),
+                said.clone(),
+            ],
+        )
+        .with_timeouts(Duration::ZERO, Duration::from_secs(60));
+        let (tx, rx) = mpsc::channel();
+        let _session = backend
+            .start(Box::new(move |ev| {
+                let _ = tx.send(ev);
+            }))
+            .expect("spawn subprocess");
+        let next = || rx.recv_timeout(Duration::from_secs(60)).expect("an event");
+        assert_eq!(next(), VoiceEvent::Transcribing);
+        assert_eq!(next(), VoiceEvent::Transcript(said.trim().to_owned()));
     }
 
     #[cfg(unix)]

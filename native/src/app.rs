@@ -474,6 +474,8 @@ impl App {
         }
         app.settings.look = self.settings.look;
         app.windows = self.windows.clone();
+        app.shell.talk.show(self.shell.talk.shown());
+        app.shell.anywhere.key.show(self.shell.anywhere.key.shown());
         app
     }
 
@@ -514,6 +516,19 @@ impl App {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(proxy);
+    }
+
+    /// Does `what` in the first window, which alone has the system's keys: now when this is it.
+    pub fn in_first(&mut self, what: impl Fn(&mut App) + Clone + Send + 'static) {
+        if self.shell.active {
+            what(self);
+        } else {
+            self.tell_windows(move |app, _| {
+                if app.shell.active {
+                    what(app);
+                }
+            });
+        }
     }
 
     /// Does `what` in every window that joined, each on its own turn.
@@ -1763,7 +1778,7 @@ impl App {
             crate::voice::VoiceState::Idle | crate::voice::VoiceState::Error(_) => {
                 act.focus(COMPOSER);
                 // One microphone.
-                crate::dictate::stop(self);
+                crate::dictate::give_microphone(self);
                 if self.voice_ptt.has_backend() {
                     self.shell.dictation_error = None;
                     if let Some(proxy) = self.proxy.get().cloned() {
@@ -1851,9 +1866,15 @@ impl App {
     /// Bate is no longer in front, so the talk key is let go and its release will not be told: what
     /// a held key was listening for stops, as if it had been let go.
     pub fn talk_lost(&mut self) {
-        if self.talk_down.take().is_some() {
-            self.voice_ptt.stop_listening();
+        if self.talk_down.is_some() {
+            self.stop_talking();
         }
+    }
+
+    /// The box listens no more, and what it heard is written down.
+    pub fn stop_talking(&mut self) {
+        self.talk_down = None;
+        self.voice_ptt.stop_listening();
     }
 
     /// Dismisses an inline voice error and returns to Idle.

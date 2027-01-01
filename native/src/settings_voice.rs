@@ -110,13 +110,33 @@ impl Key {
         }
     }
 
+    /// The chord the person chose.
+    pub fn chord(&self) -> Option<Shortcut> {
+        Shortcut::parse(self.shortcut.as_deref()?).ok()
+    }
+
     /// The chord the system should hold now.
     fn wanted(&self) -> Option<String> {
-        let text = self.shortcut.as_deref()?;
         (self.on && (self.front || self.everywhere))
-            .then(|| Shortcut::parse(text).ok())
+            .then(|| self.chord())
             .flatten()
             .map(|s| s.to_string())
+    }
+
+    /// What Settings shows of it, in every window.
+    pub fn shown(&self) -> Shown {
+        Shown {
+            shortcut: self.shortcut.clone(),
+            on: self.on,
+            error: self.error.clone(),
+        }
+    }
+
+    /// Shows what the window that holds the key said.
+    pub fn show(&mut self, shown: Shown) {
+        self.shortcut = shown.shortcut;
+        self.on = shown.on;
+        self.error = shown.error;
     }
 
     fn holds(&self, text: &str) -> bool {
@@ -132,6 +152,14 @@ impl Key {
     pub fn held(&self) -> Option<String> {
         self.held.as_ref().map(|(text, _)| display(text))
     }
+}
+
+/// A [`Key`] as Settings shows it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Shown {
+    shortcut: Option<String>,
+    on: bool,
+    error: Option<String>,
 }
 
 /// Which of the window's two keys for speaking.
@@ -156,6 +184,23 @@ fn key(app: &mut App, which: Which) -> &mut Key {
 pub fn sync(app: &mut App) {
     sync_one(app, Which::Talk);
     sync_one(app, Which::Anywhere);
+    tell(app);
+}
+
+/// The other windows show the keys as they are: only the first window holds them.
+fn tell(app: &mut App) {
+    let now = [app.shell.talk.shown(), app.shell.anywhere.key.shown()];
+    if !app.shell.active || app.shell.keys_told == now {
+        return;
+    }
+    app.shell.keys_told.clone_from(&now);
+    app.tell_windows(move |app, _| {
+        if !app.shell.active {
+            let [talk, anywhere] = now.clone();
+            app.shell.talk.show(talk);
+            app.shell.anywhere.key.show(anywhere);
+        }
+    });
 }
 
 fn sync_one(app: &mut App, which: Which) {
@@ -228,6 +273,14 @@ fn take(app: &mut App, which: Which, text: &str) -> Result<Held, String> {
 /// a refused key leaves the old one working.
 pub fn set(app: &mut App, which: Which, shortcut: Option<&str>) {
     app.settings.recording_talk = None;
+    let shortcut = shortcut.map(str::to_owned);
+    app.in_first(move |app| {
+        set_here(app, which, shortcut.as_deref());
+        tell(app);
+    });
+}
+
+fn set_here(app: &mut App, which: Which, shortcut: Option<&str>) {
     let parsed = match shortcut.map(Shortcut::parse).transpose() {
         Ok(parsed) => parsed.map(|s| s.to_string()),
         Err(why) => {

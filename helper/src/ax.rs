@@ -14,11 +14,12 @@ use core_foundation::string::CFString;
 use core_foundation_sys::array::{
     CFArrayCreate, CFArrayGetCount, CFArrayGetTypeID, CFArrayGetValueAtIndex,
 };
-use core_foundation_sys::base::{CFGetTypeID, CFIndex, CFRelease, CFTypeID};
+use core_foundation_sys::base::{CFGetTypeID, CFIndex, CFRange, CFRelease, CFTypeID};
 use core_foundation_sys::data::{
     CFDataCreateMutable, CFDataGetBytePtr, CFDataGetLength, CFMutableDataRef,
 };
 use core_foundation_sys::dictionary::CFDictionaryGetValue;
+use core_foundation_sys::string::CFStringGetCharacters;
 use proto::desktop::{
     ActiveContext, Denylist, LOOK_AGAIN, MAX_CONTEXT_BYTES, MAX_TREE_BYTES, MAYBE_PUT_IN, Modifier,
     Permissions, SENSITIVE_APP_ERROR, TRUNCATED_MARKER, pid_exe, truncate_utf8_bytes,
@@ -2223,6 +2224,22 @@ trait Field {
 
 type Place = (Option<(isize, isize)>, Option<String>);
 
+/// The last character of a text that may have been cut in the middle of one, which
+/// `CFString::to_string` panics on: none when half of it is missing.
+fn last_char(text: &CFString) -> Option<char> {
+    let length = text.char_len();
+    let mut units = vec![0; length as usize];
+    // SAFETY: a valid string, its whole range, and room for that many units.
+    unsafe {
+        CFStringGetCharacters(
+            text.as_concrete_TypeRef(),
+            CFRange::init(0, length),
+            units.as_mut_ptr(),
+        );
+    }
+    char::decode_utf16(units).last()?.ok()
+}
+
 impl Field for CFType {
     fn is(&self, other: &CFType) -> bool {
         self == other
@@ -2262,7 +2279,9 @@ impl Field for CFType {
         if start < 1 {
             return None;
         }
-        let range = [start - 1, 1];
+        // Two units of UTF-16: an emoji before the cursor is a pair of them.
+        let units = start.min(2);
+        let range = [start - units, units];
         let name = CFString::new("AXStringForRange");
         let mut value: Raw = null();
         // SAFETY: `range` is laid out as a `CFRange`, which is copied; the element, the name and
@@ -2281,7 +2300,7 @@ impl Field for CFType {
             );
             (error == 0 && !value.is_null()).then(|| CFType::wrap_under_create_rule(value))
         };
-        value?.downcast::<CFString>()?.to_string().chars().last()
+        last_char(&value?.downcast::<CFString>()?)
     }
 
     fn put(&self, text: &str) -> Result<(), String> {
@@ -2537,6 +2556,28 @@ fn encode(image: Raw) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn half_of_an_emoji_before_the_cursor_is_read_as_no_character() {
+        let cut = |units: &[u16]| {
+            // SAFETY: the units are copied, and the string made is owned here.
+            let text = unsafe {
+                CFString::wrap_under_create_rule(
+                    core_foundation_sys::string::CFStringCreateWithCharacters(
+                        null(),
+                        units.as_ptr(),
+                        units.len() as CFIndex,
+                    ),
+                )
+            };
+            last_char(&text)
+        };
+        assert_eq!(cut(&[0xDE00]), None);
+        assert_eq!(cut(&[0xD83D]), None);
+        assert_eq!(cut(&[0xD83D, 0xDE00]), Some('\u{1F600}'));
+        assert_eq!(cut(&[0xDE00, 0x61]), Some('a'));
+        assert_eq!(cut(&[]), None);
+    }
 
     fn win(id: u32, owner: &str, title: &str) -> Win {
         Win {

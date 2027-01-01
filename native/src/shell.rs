@@ -123,6 +123,8 @@ pub struct Shell {
     pub talk: crate::settings_voice::Key,
     /// Dictation into any app.
     pub anywhere: crate::dictate::Anywhere,
+    /// What the other windows were last told of the two keys.
+    pub keys_told: [crate::settings_voice::Shown; 2],
     pub dictation: Box<dyn Dictation>,
     pub first_run: first_run::Page,
     pub claude: crate::claude_key::Page,
@@ -150,6 +152,7 @@ impl Default for Shell {
             quick: Hold::default(),
             talk: crate::settings_voice::Key::default(),
             anywhere: crate::dictate::Anywhere::default(),
+            keys_told: Default::default(),
             dictation: Box::new(NoDictation),
             first_run: first_run::Page::default(),
             claude: crate::claude_key::Page::default(),
@@ -201,6 +204,13 @@ pub fn start(app: &mut App) {
                 }
             });
         }));
+    let away = proxy.clone();
+    app.shell.notifier.watch_away(std::sync::Arc::new(move || {
+        away.send(|app: &mut App, _| {
+            app.shell.anywhere.away();
+            app.tell_windows(|app, _| app.stop_talking());
+        });
+    }));
     app.shell.talk.front = app.shell.notifier.frontmost();
     crate::settings_voice::sync(app);
     app.shell.notifier.listen(std::sync::Arc::new(move |click| {

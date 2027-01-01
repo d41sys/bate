@@ -14,11 +14,12 @@ use crate::quick_ask::{Edge, Held, Press};
 use crate::settings_voice::{self, Key};
 use crate::tokens::*;
 use crate::voice::{
-    Action, PttEvent, PttState, VoiceController, VoiceEvent, VoiceState, ptt_decide,
+    Action, PttEvent, PttState, PttVoice, VoiceController, VoiceEvent, VoiceState, ptt_decide,
 };
 use serde_json::json;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Duration;
 use weft::{
     Act, Align, Anchor, Cx, El, Justify, Proxy, Role, Runtime, SchemeChoice, Window, WindowLevel,
     WindowPlace, col, el, row,
@@ -26,17 +27,23 @@ use weft::{
 
 /// The chord until the person chooses another.
 pub const DEFAULT: &str = "Ctrl+Alt+D";
-const FIELD: &str = "dictate:field";
-const PUT: &str = "dictate:put";
+/// What the service answers is kept under this, the press it is for and what was asked.
+const ASKED: &str = "dictate:";
+/// How long the words wait for an answer before they are left in the sign. The helper writes
+/// nothing by then any more.
+const WAIT: Duration = Duration::from_secs(15);
+const LOST: &str = "The connection to the service was lost.";
 const NO_FIELD: &str = "There is no text field at the cursor that Bate can write into.";
 
 /// Where the field at the cursor is with the service.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Field {
     /// Asked for; the words wait for it.
     Asked,
     /// Its number; none where no text can be put.
     Known(Option<u64>),
+    /// The service went away before it said.
+    Lost,
     /// The words are on their way to it.
     Writing,
 }
@@ -47,8 +54,11 @@ pub struct Anywhere {
     voice: VoiceController,
     /// When the key went down, while it is.
     down: Option<u64>,
-    /// Escape is the whole Mac's only while Bate listens or writes down what it heard.
-    escape: Option<Held>,
+    /// Escape is the whole Mac's only until the words are on their way: alone, and with the
+    /// modifiers that are down while the key is held.
+    escape: Vec<Held>,
+    /// How often the key started: an answer to an earlier press is not taken for this one's.
+    press: u64,
     field: Field,
     /// What was heard, until it is in the field or in the sign.
     words: Option<String>,
@@ -63,7 +73,8 @@ impl Default for Anywhere {
             key: Key::anywhere(),
             voice: VoiceController::default(),
             down: None,
-            escape: None,
+            escape: Vec::new(),
+            press: 0,
             field: Field::Known(None),
             words: None,
             sign: None,
@@ -90,25 +101,52 @@ impl Anywhere {
             self.voice.stop_listening();
         }
     }
-}
 
-/// The person turns it on or off in Settings. Off holds no key, and what was under way ends.
-pub fn turn(app: &mut App, on: bool) {
-    app.shell.anywhere.key.on = on;
-    settings_voice::sync(app);
-    app.shell.anywhere.key.save();
-    if !on {
-        stop(app);
+    /// Nobody is there to see that Bate listens: what was heard is written down.
+    pub fn away(&mut self) {
+        self.down = None;
+        self.voice.stop_listening();
+    }
+
+    fn asked(&self, what: &str) -> String {
+        format!("{ASKED}{}:{what}", self.press)
     }
 }
 
-/// What is under way ends, and what was heard is dropped.
-pub fn stop(app: &mut App) {
-    if app.shell.anywhere.voice.is_active()
-        && let Some(proxy) = app.proxy().cloned()
-    {
-        // At once, and the sign goes with the next turn of the loop: that takes an `Act`.
-        app.shell.anywhere.voice.cancel();
+/// The person turns it on or off in Settings, of whichever window. Off holds no key, and what was
+/// under way ends.
+pub fn turn(app: &mut App, on: bool) {
+    app.in_first(move |app| {
+        app.shell.anywhere.key.on = on;
+        settings_voice::sync(app);
+        app.shell.anywhere.key.save();
+        if !on {
+            stop(app);
+        }
+    });
+}
+
+/// A box of Bate's wants the one microphone.
+pub fn give_microphone(app: &mut App) {
+    app.in_first(|app| {
+        if app.shell.anywhere.voice.is_active() {
+            stop(app);
+        }
+    });
+}
+
+/// What is under way ends, and what was heard is dropped, unless it is on its way into the field.
+fn stop(app: &mut App) {
+    let Some(proxy) = app.proxy().cloned() else {
+        return;
+    };
+    let any = &mut app.shell.anywhere;
+    // Words left in the sign stay there.
+    let under_way = any.voice.is_active() || any.words.is_some() || any.field == Field::Asked;
+    if under_way && any.field != Field::Writing {
+        // At once; the sign goes with the next turn of the loop, which has an `Act`.
+        any.voice.cancel();
+        any.words = None;
         proxy.send(cancel);
     }
 }
@@ -127,17 +165,29 @@ pub fn ask_language(app: &App) {
 /// The key went down or came up, at `at_ms` on the clock of the key's events.
 pub fn edge(app: &mut App, edge: Edge, at_ms: u64, act: &mut Act) {
     let any = &app.shell.anywhere;
-    let idle = !any.voice.is_active() && any.down.is_none();
-    if idle && app.shell.notifier.frontmost() {
-        app.talk_edge(edge, at_ms, act);
-        return;
+    if !any.voice.is_active() && any.down.is_none() && any.words.is_none() {
+        // A tap in Bate may have left its box listening: the next one ends that, wherever it is.
+        let box_hears = *app.voice_state() == VoiceState::Listening;
+        if app.shell.notifier.frontmost() || box_hears {
+            app.talk_edge(edge, at_ms, act);
+            return;
+        }
+        if *app.voice_state() == VoiceState::Transcribing {
+            return;
+        }
     }
     let event = match edge {
         Edge::Down => PttEvent::Press,
         Edge::Up => PttEvent::Release,
     };
+    let waits = any.words.is_some() && any.field != Field::Writing;
     let state = PttState {
-        voice: any.voice.state().into(),
+        // Words that wait for the field are dropped by another press, as unwritten ones are.
+        voice: if waits {
+            PttVoice::Transcribing
+        } else {
+            any.voice.state().into()
+        },
         down_at_ms: any.down,
     };
     match ptt_decide(event, at_ms, &state) {
@@ -175,15 +225,27 @@ fn start(app: &mut App, at_ms: u64, act: &mut Act) {
         leave(app, act, String::new(), UNAVAILABLE);
         return;
     };
-    // One microphone: what Bate's own box was listening for ends.
-    app.cancel_voice_ptt();
-    app.state.unwatch(FIELD);
-    app.state.unwatch(PUT);
-    app.run(FIELD, "dictation_field", json!({}), &[]);
-    let cancel_it = proxy.clone();
-    let escape: Press = Box::new(move || cancel_it.send(cancel));
+    app.state.unwatch(ASKED);
+    app.shell.anywhere.press += 1;
+    let key = app.shell.anywhere.asked("field");
+    app.run(&key, "dictation_field", json!({}), &[]);
+    if !app.state.pages.saves.busy(&key) {
+        let why = app.state.pages.saves.error(&key).unwrap_or(LOST).to_owned();
+        leave(app, act, String::new(), &why);
+        return;
+    }
+    // One microphone: the box of another window that listens writes down what it heard.
+    app.tell_windows(|app, _| app.stop_talking());
     // Without it (another app holds Escape) the key itself still ends what is under way.
-    let escape = app.shell.quick.keys.hold_escape(escape).ok();
+    let chord = app.shell.anywhere.key.chord();
+    let escape = [None, chord]
+        .into_iter()
+        .filter_map(|with| {
+            let proxy = proxy.clone();
+            let press: Press = Box::new(move || proxy.send(cancel));
+            app.shell.quick.keys.hold_escape(with.as_ref(), press).ok()
+        })
+        .collect();
     let any = &mut app.shell.anywhere;
     any.voice.set_backend(backend);
     any.field = Field::Asked;
@@ -196,8 +258,6 @@ fn start(app: &mut App, at_ms: u64, act: &mut Act) {
         Ok(_) => show_state(app, act),
         Err(why) => leave(app, act, String::new(), &why),
     }
-    // Without the service the answer is there already.
-    follow(app, act);
 }
 
 /// What the person sees when there is no recognizer.
@@ -215,16 +275,18 @@ fn heard(app: &mut App, generation: u64, event: VoiceEvent, act: &mut Act) {
         return;
     }
     let unavailable = event == VoiceEvent::Unavailable;
-    // A capture that fails loses nothing of what was heard.
+    // Of a capture that fails, the last words heard are left.
     let partial = voice.partial().to_owned();
     if let Some(transcript) = voice.on_event(generation, event) {
         if transcript.is_empty() {
             end(app, act);
         } else {
-            app.shell.anywhere.escape = None;
             app.shell.anywhere.down = None;
             app.shell.anywhere.words = Some(transcript);
             put(app, act);
+            if app.shell.anywhere.field == Field::Asked {
+                wait(app);
+            }
         }
         return;
     }
@@ -245,49 +307,91 @@ fn put(app: &mut App, act: &mut Act) {
     match any.field {
         Field::Known(Some(field)) => {
             any.field = Field::Writing;
+            any.escape.clear();
+            let key = any.asked("put");
             app.run(
-                PUT,
+                &key,
                 "dictation_put",
                 json!({"field": field, "text": text}),
                 &[],
             );
             show_state(app, act);
+            wait(app);
             follow(app, act);
         }
+        Field::Lost => leave(app, act, text, LOST),
         Field::Known(None) => leave(app, act, text, NO_FIELD),
         Field::Asked | Field::Writing => show_state(app, act),
     }
 }
 
+/// The words do not wait for an answer for ever.
+fn wait(app: &App) {
+    let Some(proxy) = app.proxy().cloned() else {
+        return;
+    };
+    let (press, field) = (app.shell.anywhere.press, app.shell.anywhere.field);
+    // Not a timer of the window's, which stands still while that is closed.
+    std::thread::spawn(move || {
+        std::thread::sleep(WAIT);
+        proxy.send(move |app: &mut App, act| {
+            let any = &app.shell.anywhere;
+            if (any.press, any.field) == (press, field) {
+                give_up(app, act);
+            }
+        });
+    });
+}
+
+/// No answer came in time: the words are left in the sign.
+pub fn give_up(app: &mut App, act: &mut Act) {
+    let any = &app.shell.anywhere;
+    let Some(text) = any.words.clone() else {
+        return;
+    };
+    let why = if any.field == Field::Writing {
+        format!("No answer came. {}", proto::desktop::MAYBE_PUT_IN)
+    } else {
+        "Bate Helper did not answer in time: nothing was put in.".to_owned()
+    };
+    leave(app, act, text, &why);
+}
+
 /// Goes on with what the service answered.
 pub fn follow(app: &mut App, act: &mut Act) {
-    let key = match app.shell.anywhere.field {
-        Field::Asked => FIELD,
-        Field::Writing => PUT,
-        Field::Known(_) => return,
+    let any = &mut app.shell.anywhere;
+    let asked = any.field;
+    let key = match asked {
+        Field::Asked => any.asked("field"),
+        Field::Writing => any.asked("put"),
+        Field::Known(_) | Field::Lost => return,
     };
     let saves = &app.state.pages.saves;
-    if saves.busy(key) {
+    if saves.busy(&key) {
         return;
     }
-    let answer = match saves.output(key) {
-        Some(answer) => Ok(answer["field"].as_u64()),
-        None => Err(saves
-            .error(key)
-            .unwrap_or("The connection to the service was lost.")
-            .to_owned()),
-    };
-    match answer {
-        // A password field or an app Bate keeps out of, most of all: it stops listening at once.
-        Err(why) => {
-            let words = app.shell.anywhere.words.take().unwrap_or_default();
-            leave(app, act, words, &why);
-        }
-        Ok(field) if key == FIELD => {
-            app.shell.anywhere.field = Field::Known(field);
+    if let Some(answer) = saves.output(&key) {
+        if asked == Field::Writing {
+            end(app, act);
+        } else {
+            any.field = Field::Known(answer["field"].as_u64());
             put(app, act);
         }
-        Ok(_) => end(app, act),
+        return;
+    }
+    let why = saves.error(&key).map(str::to_owned);
+    match why {
+        // A password field or an app Bate keeps out of, most of all: it stops listening at once.
+        Some(why) => {
+            let words = any.words.take().unwrap_or_default();
+            leave(app, act, words, &why);
+        }
+        None if asked == Field::Writing => give_up(app, act),
+        // What the person says is not lost with the connection.
+        None => {
+            any.field = Field::Lost;
+            put(app, act);
+        }
     }
 }
 
@@ -302,9 +406,7 @@ fn cancel(app: &mut App, act: &mut Act) {
 /// Nothing is under way any more.
 fn end(app: &mut App, act: &mut Act) {
     rest(app);
-    if let Some((window, _)) = app.shell.anywhere.sign.take()
-        && window.is_open()
-    {
+    if let Some((window, _)) = app.shell.anywhere.sign.take() {
         act.close_window(window.id());
     }
 }
@@ -314,7 +416,7 @@ fn rest(app: &mut App) {
     any.voice.cancel();
     any.voice.dismiss_error();
     any.down = None;
-    any.escape = None;
+    any.escape.clear();
     any.words = None;
     any.field = Field::Known(None);
 }
@@ -336,8 +438,10 @@ fn show_state(app: &mut App, act: &mut Act) {
     let any = &app.shell.anywhere;
     let sign = if any.voice.is_listening() {
         Sign::Listening(any.voice.partial().to_owned())
-    } else {
+    } else if any.field == Field::Writing {
         Sign::Writing
+    } else {
+        Sign::Transcribing
     };
     show(app, act, sign);
 }
@@ -349,7 +453,9 @@ fn show_state(app: &mut App, act: &mut Act) {
 pub enum Sign {
     /// The microphone is open, and these words were heard so far.
     Listening(String),
-    /// What was heard is written down and put in.
+    /// What was heard is written down, or waits for the field.
+    Transcribing,
+    /// The words are on their way into the field, and cannot be called back.
     Writing,
     /// What could not be put in (nothing, when nothing was heard), and why.
     Left { words: String, why: String },
@@ -366,7 +472,9 @@ const TITLE: &str = "Bate Dictation";
 impl Sign {
     pub fn size(&self) -> (f32, f32) {
         let height = match self {
-            Sign::Listening(_) | Sign::Writing => CONTROL_H_SMALL + 2.0 * SPACE_2,
+            Sign::Listening(_) | Sign::Transcribing | Sign::Writing => {
+                CONTROL_H_SMALL + 2.0 * SPACE_2
+            }
             Sign::Left { words, why } if words.is_empty() => {
                 let lines = why.chars().count().div_ceil(WHY_LINE).clamp(1, 6);
                 2.0 * SPACE_3 + lines as f32 * LEADING_SMALL + SPACE_2 + CONTROL_H_SMALL
@@ -380,13 +488,12 @@ impl Sign {
 /// The sign says `sign`: in the window that is open, or in one of another size.
 fn show(app: &mut App, act: &mut Act, sign: Sign) {
     let any = &mut app.shell.anywhere;
-    if let Some((window, proxy)) = &any.sign
-        && window.is_open()
-    {
-        if window.runtime().state().size() == sign.size() {
+    if let Some((window, proxy)) = &any.sign {
+        if window.is_open() && window.runtime().state().size() == sign.size() {
             proxy.send(move |shown: &mut Sign, _| *shown = sign);
             return;
         }
+        // Also one that is only asked for, and not open yet: nothing would close it later.
         act.close_window(window.id());
     }
     any.sign = Some(open(act, sign, app.settings.look.choice()));
@@ -443,7 +550,7 @@ fn view(sign: &Sign, cx: &Cx) -> El<Sign> {
             .fill(k.bg_raised)
             .clip()
     };
-    let line = |mark: El<Sign>, said: String, ink| {
+    let line = |mark: El<Sign>, said: String, ink, cancels: bool| {
         root(SPACE_2).child(
             row()
                 .role(Role::Status)
@@ -458,7 +565,9 @@ fn view(sign: &Sign, cx: &Cx) -> El<Sign> {
                         .w(0.0)
                         .grow(1.0),
                 )
-                .child(words("Esc cancels", SIZE_SMALL, LEADING_SMALL, k.fg_muted).shrink(0.0)),
+                .children(cancels.then(|| {
+                    words("Esc cancels", SIZE_SMALL, LEADING_SMALL, k.fg_muted).shrink(0.0)
+                })),
         )
     };
     let dot = |ink| {
@@ -474,9 +583,10 @@ fn view(sign: &Sign, cx: &Cx) -> El<Sign> {
             } else {
                 tail(heard)
             };
-            line(controls::beat(cx, dot(k.warn), 0), said, k.fg)
+            line(controls::beat(cx, dot(k.warn), 0), said, k.fg, true)
         }
-        Sign::Writing => line(dot(k.fg_muted), "Transcribing…".to_owned(), k.fg_muted),
+        Sign::Transcribing => line(dot(k.fg_muted), "Transcribing…".into(), k.fg_muted, true),
+        Sign::Writing => line(dot(k.fg_muted), "Writing…".into(), k.fg_muted, false),
         Sign::Left { words: text, why } => {
             let close = controls::action(&k, "dictation-close", "Close", Kind::Fill, true, true)
                 .on_press_with(|_: &mut Sign, act: &mut Act| act.close());

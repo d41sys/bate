@@ -947,8 +947,12 @@ fn escape_drops_what_is_heard_and_is_held_only_while_bate_listens() {
     let mut s = shell();
     s.w.service.answer("dictation_field", json!({"field": 3}));
     let mic = dictating(&mut s);
-    assert_eq!(s.keys.held(), [SPACE, DICTATE, "escape"]);
-    s.keys.press("escape");
+    assert_eq!(
+        s.keys.held(),
+        [SPACE, DICTATE, "escape", "ctrl+alt+escape"],
+        "the chord's modifiers are down while it is held"
+    );
+    s.keys.press("ctrl+alt+escape");
     s.w.rt.run_proxied();
     idle(&mut s.w);
     assert_eq!(mic.cancelled_count(), 1);
@@ -1011,6 +1015,101 @@ fn dictation_into_any_app_is_off_until_it_is_turned_on_and_off_again_ends_it() {
     assert_eq!(s.keys.held(), [SPACE]);
     assert_eq!(mic.cancelled_count(), 1);
     assert!(sign_of(&s).is_none());
+}
+
+#[test]
+fn words_that_wait_for_the_field_are_dropped_by_escape_and_by_the_switch() {
+    for off in [false, true] {
+        let mut s = shell();
+        s.w.service.answer("dictation_field", json!({"field": 3}));
+        s.w.service.hold("dictation_field");
+        dictating(&mut s);
+        s.keys.edge(DICTATE, Edge::Up, 2_000);
+        settle(&mut s.w.rt, |a| {
+            *a.shell.anywhere.state() == VoiceState::Idle
+        });
+        let (said, _) = sign_of(&s).expect("the sign");
+        assert!(said.contains(&"Esc cancels".to_owned()), "{said:?}");
+        if off {
+            s.w.rt.update(|app, _| dictate::turn(app, false));
+        } else {
+            s.keys.press("escape");
+        }
+        s.w.rt.run_proxied();
+        s.w.service.release("dictation_field");
+        idle(&mut s.w);
+        assert!(sign_of(&s).is_none());
+        assert!(requests_of(&s.w.service, "dictation_put").is_empty());
+    }
+}
+
+#[test]
+fn words_that_no_answer_came_for_are_left_in_the_sign() {
+    let mut s = shell();
+    s.w.service.answer("dictation_field", json!({"field": 3}));
+    s.w.service.hold("dictation_field");
+    dictating(&mut s);
+    s.keys.edge(DICTATE, Edge::Up, 2_000);
+    settle(&mut s.w.rt, |a| {
+        *a.shell.anywhere.state() == VoiceState::Idle
+    });
+    s.w.rt.update(dictate::give_up);
+    let (said, copy) = sign_of(&s).expect("the sign");
+    assert!(said.contains(&"blue plums".to_owned()), "{said:?}");
+    assert!(copy);
+    s.w.rt.update(|app, _| dictate::turn(app, false));
+    s.w.rt.run_proxied();
+    assert!(
+        sign_of(&s).is_some(),
+        "the switch drops no words left there"
+    );
+    s.w.service.release("dictation_field");
+    idle(&mut s.w);
+    assert!(requests_of(&s.w.service, "dictation_put").is_empty());
+}
+
+#[test]
+fn the_answer_to_a_cancelled_press_is_not_taken_for_the_next_one() {
+    let mut s = shell();
+    s.w.service.answer("dictation_field", json!({"field": 3}));
+    s.w.service.hold("dictation_field");
+    let mic = dictating(&mut s);
+    s.w.service.wait_request(|r| r["type"] == "dictation_field");
+    s.keys.press("escape");
+    s.w.rt.run_proxied();
+    // The second press is in a password field.
+    let why = "Bate does not dictate into a password field.";
+    s.w.service.refuse("dictation_field", "helper_failed", why);
+    s.keys.edge(DICTATE, Edge::Up, 100);
+    s.keys.edge(DICTATE, Edge::Down, 5_000);
+    s.w.rt.run_proxied();
+    assert_eq!(mic.started_count(), 2);
+    s.w.service.release("dictation_field");
+    idle(&mut s.w);
+    let (said, _) = sign_of(&s).expect("the sign");
+    assert!(said.contains(&why.to_owned()), "{said:?}");
+    assert_eq!(mic.cancelled_count(), 2);
+}
+
+#[test]
+fn another_window_turns_the_first_ones_key_on_and_off_and_shows_it() {
+    let mut s = shell();
+    let other = s.w.rt.state().sibling();
+    let mut other = runtime(other, (1200.0, 800.0), 1.0, false);
+    for on in [true, false] {
+        other.update(move |app, _| dictate::turn(app, on));
+        other.run_proxied();
+        s.w.rt.run_proxied();
+        other.run_proxied();
+        assert_eq!(s.keys.held().contains(&DICTATE.to_owned()), on);
+        assert_eq!(other.state().shell.anywhere.key.on, on);
+    }
+    // Its own Dictate button ends what the first one hears: there is one microphone.
+    s.w.service.answer("dictation_field", json!({"field": 3}));
+    let mic = dictating(&mut s);
+    other.update(|app, _| dictate::give_microphone(app));
+    s.w.rt.run_proxied();
+    assert_eq!(mic.cancelled_count(), 1);
 }
 
 // ---- Goldens ----

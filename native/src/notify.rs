@@ -255,6 +255,9 @@ pub trait Notifier {
     /// Tells `on_change` when the window comes to the front (`true`: the app became active, the
     /// window became key or visible) and when it stops being (`false`). Called on any thread.
     fn watch_front(&self, on_change: Arc<dyn Fn(bool) + Send + Sync>);
+    /// Tells `on_away` when the person cannot see the screen any more: the Mac or its screens go
+    /// to sleep, or another user's session comes to the front. Called on any thread.
+    fn watch_away(&self, _on_away: Arc<dyn Fn() + Send + Sync>) {}
 }
 
 /// Says nothing to the system: for a window nobody sits at (a picture, a script).
@@ -511,7 +514,9 @@ mod system {
     use objc2_app_kit::{
         NSApplication, NSApplicationDidBecomeActiveNotification,
         NSApplicationDidResignActiveNotification, NSWindowDidBecomeKeyNotification,
-        NSWindowDidChangeOcclusionStateNotification, NSWindowDidResignKeyNotification,
+        NSWindowDidChangeOcclusionStateNotification, NSWindowDidResignKeyNotification, NSWorkspace,
+        NSWorkspaceScreensDidSleepNotification, NSWorkspaceSessionDidResignActiveNotification,
+        NSWorkspaceWillSleepNotification,
     };
     use objc2_foundation::{
         NSArray, NSBundle, NSError, NSNotification, NSNotificationCenter, NSObject,
@@ -649,6 +654,32 @@ mod system {
                 });
                 // SAFETY: `block` is a valid notification block and is kept by the center; it is
                 // run on the thread that posts the notification.
+                let _ = unsafe {
+                    center.addObserverForName_object_queue_usingBlock(
+                        Some(name),
+                        None,
+                        None,
+                        &block,
+                    )
+                };
+            }
+        }
+
+        fn watch_away(&self, on_away: Arc<dyn Fn() + Send + Sync>) {
+            // The workspace has a centre of its own, which keeps each observer as the other does.
+            let center = NSWorkspace::sharedWorkspace().notificationCenter();
+            // SAFETY: these are AppKit's notification names, constants of the framework.
+            let names = unsafe {
+                [
+                    NSWorkspaceSessionDidResignActiveNotification,
+                    NSWorkspaceWillSleepNotification,
+                    NSWorkspaceScreensDidSleepNotification,
+                ]
+            };
+            for name in names {
+                let on_away = on_away.clone();
+                let block = RcBlock::new(move |_: NonNull<NSNotification>| on_away());
+                // SAFETY: as for the blocks of `watch_front`.
                 let _ = unsafe {
                     center.addObserverForName_object_queue_usingBlock(
                         Some(name),
