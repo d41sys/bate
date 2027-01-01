@@ -29,7 +29,7 @@ fn plan_mode_toggle_sends_mode_plan_on_prompt_and_clears_when_toggled_off() {
     assert!(!w.rt.state().plan_mode && !has_key(&mut w.rt, "plan-mode-toggle"));
     // It is one of the choices of the `+`, and a chip in the box while it is on.
     press(&mut w, "attach");
-    press(&mut w, "add-menu:4");
+    press(&mut w, "add-menu:5");
     assert!(w.rt.state().plan_mode && has_key(&mut w.rt, "plan-mode-toggle"));
     native::window::rest(&mut w.rt);
 
