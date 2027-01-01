@@ -156,7 +156,10 @@ pub fn permission_target(
 ) -> Result<(Kind, String, String), String> {
     let app = app(tool).ok_or_else(|| format!("there is no app `{tool}`"))?;
     let call = app.parse(args)?;
-    let title = format!("{}: {}", app.tool, call.action);
+    // The app as the Mac writes its name: the card is for the person.
+    let (first, rest) = app.tool.split_at(1);
+    let action = call.action.replace('_', " ");
+    let title = format!("{}{rest}: {action}", first.to_ascii_uppercase());
     // The target names the action too, so an "Always" for one read is not one for another.
     let target = format!("{} {}\n{}", app.tool, call.action, call.shown)
         .trim_end()
@@ -370,7 +373,7 @@ mod tests {
             Ok((
                 Kind::AppleChange,
                 "messages send\nto: +49\ntext: hi".to_owned(),
-                "messages: send".to_owned(),
+                "Messages: send".to_owned(),
             ))
         );
         let read = json!({"action": "search", "to": "+49", "query": "lunch", "limit": "5"});
@@ -379,7 +382,7 @@ mod tests {
             Ok((
                 Kind::AppleRead,
                 "messages search\nto: +49\nquery: lunch\nlimit: 5".to_owned(),
-                "messages: search".to_owned(),
+                "Messages: search".to_owned(),
             ))
         );
         let list = json!({"action": "list"});
@@ -388,7 +391,7 @@ mod tests {
             Ok((
                 Kind::AppleRead,
                 "notes list".to_owned(),
-                "notes: list".to_owned(),
+                "Notes: list".to_owned(),
             ))
         );
         assert!(permission_target("safari", list.as_object().unwrap()).is_err());
@@ -404,7 +407,7 @@ mod tests {
             Ok((
                 Kind::AppleRead,
                 "shortcuts list\nquery: Daily".to_owned(),
-                "shortcuts: list".to_owned(),
+                "Shortcuts: list".to_owned(),
             ))
         );
         let run = json!({
@@ -418,7 +421,7 @@ mod tests {
             Ok((
                 Kind::AppleChange,
                 "shortcuts run\nname: Morning Briefing\nid: A5EFA563-9E7E-43AC-860D-43797F5238F8\ninput: line 1\nline 2".to_owned(),
-                "shortcuts: run".to_owned(),
+                "Shortcuts: run".to_owned(),
             ))
         );
 

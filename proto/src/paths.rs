@@ -78,6 +78,10 @@ pub fn run_dir() -> PathBuf {
 /// In the home: a link per bot in a project, named for the bot, to the project's folder.
 pub const WORK: &str = "work";
 
+/// The environment variable that tells a confined engine the person's home folder: its own
+/// `HOME` is the bot's folder.
+pub const PERSON_HOME: &str = "BATE_PERSON_HOME";
+
 /// Where windows connect to the service.
 pub fn socket() -> PathBuf {
     run_dir().join("appd.sock")

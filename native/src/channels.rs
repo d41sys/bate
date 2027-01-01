@@ -56,7 +56,7 @@ pub const SLACK_MANIFEST: &str = r#"{
   },
   "oauth_config": {
     "scopes": {
-      "bot": ["app_mentions:read", "chat:write", "files:read", "im:history", "users:read"]
+      "bot": ["app_mentions:read", "chat:write", "files:read", "files:write", "im:history", "users:read"]
     }
   },
   "settings": {
@@ -704,6 +704,36 @@ fn set_up(cx: &Cx, app: &App, k: &Tokens, bot: &Bot, of: &'static ChatApp, c: &C
     );
     if let Some(why) = saves.error(&groups) {
         card = card.child(addons::error_line(k, why));
+    }
+    if kind == "slack" {
+        card = card.child(
+            row()
+                .gap(SPACE_3)
+                .align(Align::Start)
+                .child(
+                    forms::named(
+                        words("Files and pictures", SIZE_UI, LEADING, k.fg),
+                        vec![addons::small(
+                            k,
+                            "An app connected before Bate could send files needs the new \
+                             manifest. Put it in the app at Slack and install the app again.",
+                        )],
+                    )
+                    .w(0.0)
+                    .grow(1.0),
+                )
+                .child(
+                    forms::action(
+                        k,
+                        "channels-slack-manifest",
+                        "Copy manifest",
+                        Kind::Fill,
+                        true,
+                        true,
+                    )
+                    .on_press_with(|_, act| act.copy(SLACK_MANIFEST.to_owned())),
+                ),
+        );
     }
 
     let (open, toggle) = folded(app, &bot.id, &format!("tokens-{kind}"));

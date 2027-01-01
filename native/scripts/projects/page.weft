@@ -1,0 +1,25 @@
+# An SVG of a bot in the pane, opened from a link in its reply, and its source; then the source of
+# a page, which itself is seen in a window of its own. Light, then dark. Run it with
+# `--projects --scale 1`.
+size 1280 760
+settle
+press m24/b1/link-1
+wait
+settle
+snapshot native-svg-pane-light
+dark on
+settle
+snapshot native-svg-pane-dark
+press pane-other-way
+settle
+snapshot native-svg-source-dark
+dark off
+settle
+snapshot native-svg-source-light
+press m24/b1/link-2
+wait
+settle
+snapshot native-page-pane-light
+dark on
+settle
+snapshot native-page-pane-dark

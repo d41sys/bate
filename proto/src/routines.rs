@@ -494,6 +494,10 @@ pub struct Routine {
     /// Paired chat id on `deliver_channel` to post the routine's final reply to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deliver_chat: Option<String>,
+    /// Whether the routine may send files to that chat without asking. Only Bate's own window
+    /// sets it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub deliver_files: bool,
     /// Optional JSON Schema object that the routine's final structured output must match.
     /// Only Bate's own window sets it, as it does a precheck, watch, or channel delivery.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -622,7 +626,7 @@ pub const PROPOSE_DESCRIPTION: &str = "Set up something that runs on a schedule.
 pub fn proposal_parameters() -> Value {
     serde_json::json!({"type": "object", "properties": {
         "name": {"type": "string", "description": "Short single-line routine name (1 to 80 characters)"},
-        "prompt": {"type": "string", "description": "What you will be asked each time, written so that it needs nothing from this conversation; leave the schedule out of it (1 to 8000 characters)"},
+        "prompt": {"type": "string", "description": "What you will be asked each time, written so that it needs nothing from this conversation; leave the schedule out of it. Each run starts afresh, with what the run before kept with `note_for_next_run`: to find what is new since last time, say to compare with that note and to keep a new one, not to write a file (1 to 8000 characters)"},
         "schedule": {"type": "object", "properties": {
             "frequency": {"type": "string", "enum": ["once", "minutes", "hourly", "daily", "weekly", "monthly", "yearly"]},
             "interval": {"type": "integer", "minimum": 1, "maximum": 1440, "description": "Every N units (default 1; 5 to 1440 for `minutes`, 1 to 99 for other recurring frequencies)"},

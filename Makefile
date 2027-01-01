@@ -28,6 +28,11 @@ pack-build:
 pack-engine:
 	cargo clippy -p agentcore --all-targets --locked -- -D warnings
 	cargo test -p agentcore --locked
+	# The 20 tasks of `evals`, done by the real engine with a scripted model: a reply that the
+	# engine waits for and `evals/driver.py` does not know fails here.
+	cargo build -p agentcore --locked
+	python3 -m unittest discover -s evals
+	python3 evals/run.py --mock --engine target/debug/agentcore --out "$$(mktemp -d)"
 
 # Benchmark tasks run the engine inside Linux containers.
 pack-engine-linux:
