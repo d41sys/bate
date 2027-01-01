@@ -544,6 +544,11 @@ impl App {
         self.voice_ptt.has_backend()
     }
 
+    /// The recognizer, for dictation into another app.
+    pub fn voice_backend(&self) -> Option<std::sync::Arc<dyn crate::voice::VoiceBackend>> {
+        self.voice_ptt.backend()
+    }
+
     /// The words heard so far while listening, shown dimmed until the final text comes.
     pub fn voice_partial(&self) -> &str {
         self.voice_ptt.partial()
@@ -1757,6 +1762,8 @@ impl App {
         match self.voice_ptt.state() {
             crate::voice::VoiceState::Idle | crate::voice::VoiceState::Error(_) => {
                 act.focus(COMPOSER);
+                // One microphone.
+                crate::dictate::stop(self);
                 if self.voice_ptt.has_backend() {
                     self.shell.dictation_error = None;
                     if let Some(proxy) = self.proxy.get().cloned() {

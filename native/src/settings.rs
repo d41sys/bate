@@ -351,7 +351,7 @@ pub struct Page {
     /// The Shortcut button waits for the next chord.
     pub recording: bool,
     /// The Hold to talk Shortcut button waits for the next chord.
-    pub recording_talk: bool,
+    pub recording_talk: Option<voice::Which>,
     /// Counts the times the network was opened or closed: a pairing code of before is not shown.
     pub pairing: u32,
     /// Inline form for creating or editing a named model-server profile.
@@ -373,7 +373,7 @@ impl Default for Page {
             set_store: None,
             glass_store: None,
             recording: false,
-            recording_talk: false,
+            recording_talk: None,
             pairing: 0,
             profile_form: None,
             profile_api_key: String::new(),
@@ -457,7 +457,8 @@ pub fn lan_resource() -> Resource {
 /// The screen is shown: what it needs is asked for (`State::watch`, keys start `settings:`).
 pub fn enter(app: &mut App) -> Vec<String> {
     app.settings.recording = false;
-    app.settings.recording_talk = false;
+    app.settings.recording_talk = None;
+    crate::dictate::ask_language(app);
     app.settings.current = Section::Appearance;
     app.settings.profile_form = None;
     forms::wipe_string(&mut app.settings.profile_api_key);

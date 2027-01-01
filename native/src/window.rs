@@ -330,6 +330,9 @@ struct Asked {
     first_run: bool,
     /// The picture is Quick Ask's panel.
     quick: bool,
+    /// The picture is the sign of dictation into any app: `listening`, `writing`, `left` or
+    /// `refused`.
+    sign: Option<String>,
     rest: Vec<String>,
 }
 
@@ -349,6 +352,7 @@ fn ask(args: impl IntoIterator<Item = String>) -> Result<Asked, String> {
         signed_out: false,
         first_run: false,
         quick: false,
+        sign: None,
         rest: Vec::new(),
     };
     let mut args = args.into_iter();
@@ -367,6 +371,7 @@ fn ask(args: impl IntoIterator<Item = String>) -> Result<Asked, String> {
             "--signed-out" => asked.signed_out = true,
             "--first-run" => asked.first_run = true,
             "--quick" => asked.quick = true,
+            "--sign" => asked.sign = Some(args.next().ok_or("--sign needs what it says")?),
             "--messages" => {
                 let n = args.next().ok_or("--messages needs a number")?;
                 asked.messages = Some(
@@ -500,6 +505,9 @@ pub fn main(args: impl IntoIterator<Item = String>) -> Result<(), String> {
         });
     }
 
+    if let Some(says) = &asked.sign {
+        return sign_picture(says, &args);
+    }
     if !made_up {
         return real_picture(&args, size);
     }
@@ -542,6 +550,36 @@ pub fn main(args: impl IntoIterator<Item = String>) -> Result<(), String> {
         run_script(&mut rt, &source, &options)?;
     }
     output(&mut rt, &args)
+}
+
+/// The script of `args`, over the sign of dictation into any app.
+fn sign_picture(says: &str, args: &Args) -> Result<(), String> {
+    use crate::dictate::Sign;
+    let sign = match says {
+        "listening" => Sign::Listening("the late blue plums keep their shape in the pan".into()),
+        "writing" => Sign::Writing,
+        "left" => Sign::Left {
+            words: "The late blue plums keep their shape in the pan.".into(),
+            why: "Notes is not in front any more: nothing was changed.".into(),
+        },
+        "refused" => Sign::Left {
+            words: String::new(),
+            why: "Bate does not dictate into a password field.".into(),
+        },
+        _ => return Err(format!("--sign knows no `{says}`")),
+    };
+    let path = args.script.as_ref().ok_or("--sign needs a --script")?;
+    let source = std::fs::read_to_string(path)
+        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let snapshots = args
+        .snapshots
+        .clone()
+        .unwrap_or_else(|| default_snapshots(path));
+    let options = Options::from_env(path.display().to_string(), snapshots);
+    let mut rt = crate::dictate::runtime(sign, args.scale, args.dark);
+    script::run(&mut rt, &source, &options)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 /// Runs a script of weft's. A line that is only `wait` is this window's own: the script cannot see

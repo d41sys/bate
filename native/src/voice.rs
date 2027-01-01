@@ -74,6 +74,12 @@ pub trait VoiceSession: Send {
 pub trait VoiceBackend: Send + Sync {
     /// Starts capturing voice strictly off the calling thread and delivers results via `on_event`.
     fn start(&self, on_event: VoiceCallback) -> Result<Box<dyn VoiceSession>, String>;
+
+    /// The language it hears, in words, if it can hear one on this Mac. Opens no microphone;
+    /// blocks: not for the UI thread.
+    fn language(&self) -> Option<String> {
+        None
+    }
 }
 
 /// Terminates an entire Unix process group spawned with `CommandExt::process_group(0)`.
@@ -858,6 +864,18 @@ impl VoiceBackend for MacVoiceBackend {
             }
         }
     }
+
+    fn language(&self) -> Option<String> {
+        let helper = &self.inner.as_ref()?.program;
+        let mut asked = Command::new(helper);
+        let said = safe_env(asked.arg("--language"))
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        let language = sanitize_transcript(&said.stdout);
+        (said.status.success() && !language.is_empty()).then_some(language)
+    }
 }
 
 // ---- Deterministic in-memory mock backend for tests ----
@@ -996,6 +1014,10 @@ impl VoiceBackend for MockVoiceBackend {
             callback,
             ended: false,
         }))
+    }
+
+    fn language(&self) -> Option<String> {
+        Some("English (United States)".to_owned())
     }
 }
 

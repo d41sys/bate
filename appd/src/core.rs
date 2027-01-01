@@ -6200,16 +6200,22 @@ impl Core {
                 });
                 Ok(None)
             }
-            "quick_replace" => {
-                if !self.store.quick_ask().map_err(internal)?.selection {
+            "quick_replace" | "dictation_put" => {
+                let quick = command == "quick_replace";
+                if quick && !self.store.quick_ask().map_err(internal)?.selection {
                     return Err(bad("Use selected text is off in Settings"));
                 }
                 let field = f["field"]
                     .as_u64()
-                    .ok_or_else(|| bad("`field` must be the number of `quick_context`"))?;
+                    .ok_or_else(|| bad("`field` must be a field's number"))?;
                 let text = text_to_put_in(f)?;
                 let helper = self.desktop.clone();
-                self.reply_later(client, id, "quick_replace", move || {
+                let command = if quick {
+                    "quick_replace"
+                } else {
+                    "dictation_put"
+                };
+                self.reply_later(client, id, command, move || {
                     helper.put_in(field, text).map(|()| json!({})).map_err(|e| {
                         let unsure = e.ends_with(proto::desktop::MAYBE_PUT_IN);
                         let code = if unsure {
@@ -6219,6 +6225,18 @@ impl Core {
                         };
                         (code, e)
                     })
+                });
+                Ok(None)
+            }
+            // Dictation into any app: the window asks for the field when the key goes down, and has
+            // the words put there when it comes up. Its switch is the window's own, as its key is.
+            "dictation_field" => {
+                let helper = self.desktop.clone();
+                self.reply_later(client, id, "dictation_field", move || {
+                    helper
+                        .field()
+                        .map(|field| json!({"field": field}))
+                        .map_err(|e| ("helper_failed", e))
                 });
                 Ok(None)
             }

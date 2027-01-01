@@ -241,7 +241,7 @@ pub fn focus_words(cx: &Cx, k: &Tokens, key: &str, said: &str) -> Option<V> {
 }
 
 /// A line of the UI's size, in the colour of the words.
-pub fn words(s: impl Into<String>, size: f32, line: f32, ink: Color) -> V {
+pub fn words<T: 'static>(s: impl Into<String>, size: f32, line: f32, ink: Color) -> El<T> {
     text(s.into()).font_size(size).line_height(line).color(ink)
 }
 
@@ -292,14 +292,14 @@ pub enum Kind {
 
 /// A button of words: [`weft_kit::Button`] in the window's two heights. `enabled` false dims it and
 /// takes its press away.
-pub fn action(
+pub fn action<T: 'static>(
     k: &Tokens,
     key: impl Into<String>,
     words_of: &str,
     kind: Kind,
     small: bool,
     enabled: bool,
-) -> V {
+) -> El<T> {
     // A button that cannot be pressed yet is not faded, which leaves its words hard to read: it
     // keeps its fill, and its words are quiet.
     let waits = !enabled && matches!(kind, Kind::Primary | Kind::Destroy | Kind::Fill);
@@ -544,7 +544,7 @@ pub fn empty(k: &Tokens, key: &str, sign: Dotted, says: &str) -> V {
 /// draws under three frames a second rather than one at every refresh of the screen, and none
 /// while the mark is scrolled out of sight. A hidden window is not drawn, but weft still wakes it
 /// for each step. With reduced motion it holds the middle.
-pub fn beat(cx: &Cx, mark: V, turn: u64) -> V {
+pub fn beat<T: 'static>(cx: &Cx, mark: El<T>, turn: u64) -> El<T> {
     if cx.reduced_motion() {
         return mark.opacity(0.65);
     }

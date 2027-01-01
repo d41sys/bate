@@ -10,12 +10,14 @@ mod support;
 
 use native::app::{App, COMPOSER, picture_now};
 use native::bridge::Bridge;
+use native::dictate;
 use native::fixture::{Data, Fixture};
 use native::notify::Recorder;
-use native::quick_ask::{self, RecordedKeys};
+use native::quick_ask::{self, Edge, RecordedKeys};
 use native::shell::{self, RecordedDictation};
 use native::shell_made_up::{self, Machine, SELECTED, SHOT};
 use native::system::Quiet;
+use native::voice::{VoiceEvent, VoiceState};
 use native::window::{runtime, settle};
 use native::zone::Zone;
 use serde_json::{Value, json};
@@ -77,6 +79,7 @@ fn shell_from(setup: Setup) -> Shell {
     if let Some(home) = setup.home {
         app.shell.quick.keep_in(home.clone());
         app.shell.talk.keep_in(home.clone());
+        app.shell.anywhere.key.keep_in(home.clone());
         app.shell.first_run.keep_in(home);
     }
     let mut rt = runtime(app, setup.size, 1.0, false);
@@ -868,7 +871,7 @@ fn leaving_bate_while_the_key_is_held_stops_listening_and_lets_the_key_go() {
     let mic = mock.clone();
     s.w.rt.update(move |app, _| {
         app.set_voice_backend(std::sync::Arc::new(mock));
-        native::settings_voice::set(app, Some("Ctrl+Alt+T"));
+        native::settings_voice::set(app, native::settings_voice::Which::Talk, Some("Ctrl+Alt+T"));
     });
     in_front(&mut s, true);
     s.keys.edge("ctrl+alt+t", native::quick_ask::Edge::Down, 0);
@@ -881,6 +884,133 @@ fn leaving_bate_while_the_key_is_held_stops_listening_and_lets_the_key_go() {
     });
     assert_eq!(mic.finished_count(), 1);
     assert_eq!(s.keys.held(), [SPACE], "the key is free for other apps");
+}
+
+// ---- Dictation into any app ----
+
+const DICTATE: &str = "ctrl+alt+d";
+
+/// Another app is in front, and the person holds the key of dictation into any app.
+fn dictating(s: &mut Shell) -> native::voice::MockVoiceBackend {
+    let mic = native::voice::MockVoiceBackend::default();
+    mic.set_on_finish(Some(VoiceEvent::Transcript("blue plums".to_owned())));
+    let heard = mic.clone();
+    s.w.rt.update(move |app, _| {
+        app.set_voice_backend(std::sync::Arc::new(heard));
+        dictate::turn(app, true);
+    });
+    assert_eq!(s.keys.held(), [SPACE, DICTATE]);
+    s.keys.edge(DICTATE, Edge::Down, 0);
+    s.w.rt.run_proxied();
+    assert_eq!(mic.started_count(), 1);
+    mic
+}
+
+fn let_go(s: &mut Shell) {
+    s.keys.edge(DICTATE, Edge::Up, 2_000);
+    s.w.rt.run_proxied();
+    idle(&mut s.w);
+}
+
+/// What the sign says, and whether it offers Copy; none when it is not there.
+fn sign_of(s: &Shell) -> Option<(Vec<String>, bool)> {
+    let sign = s.w.rt.state().shell.anywhere.sign()?;
+    let mut rt = sign.runtime();
+    rt.run_proxied();
+    Some((texts(&mut rt), has_key(&mut rt, "dictation-copy")))
+}
+
+#[test]
+fn words_said_while_another_app_is_in_front_go_to_the_field_the_key_went_down_in() {
+    let mut s = shell();
+    s.w.service.answer("dictation_field", json!({"field": 3}));
+    s.w.service.answer("dictation_put", json!({}));
+    dictating(&mut s);
+    let (said, _) = sign_of(&s).expect("the sign");
+    assert!(said.contains(&"Listening…".to_owned()), "{said:?}");
+    let_go(&mut s);
+    let sent = s.w.service.wait_request(|r| r["type"] == "dictation_put");
+    assert_eq!(
+        (&sent["field"], &sent["text"]),
+        (&json!(3), &json!("blue plums"))
+    );
+    settle(&mut s.w.rt, |a| a.shell.anywhere.sign().is_none());
+    assert_eq!(
+        s.keys.held(),
+        [SPACE, DICTATE],
+        "Escape is every app's again"
+    );
+}
+
+#[test]
+fn escape_drops_what_is_heard_and_is_held_only_while_bate_listens() {
+    let mut s = shell();
+    s.w.service.answer("dictation_field", json!({"field": 3}));
+    let mic = dictating(&mut s);
+    assert_eq!(s.keys.held(), [SPACE, DICTATE, "escape"]);
+    s.keys.press("escape");
+    s.w.rt.run_proxied();
+    idle(&mut s.w);
+    assert_eq!(mic.cancelled_count(), 1);
+    assert!(sign_of(&s).is_none());
+    assert_eq!(s.keys.held(), [SPACE, DICTATE]);
+    assert!(requests_of(&s.w.service, "dictation_put").is_empty());
+}
+
+#[test]
+fn words_that_cannot_be_put_in_stay_in_the_sign_with_copy() {
+    let why = "Notes is not in front any more: nothing was changed.";
+    // The app changed while the person spoke, and there was no field to begin with.
+    for (field, why) in [(json!(3), why), (json!(null), "no text field")] {
+        let mut s = shell();
+        s.w.service
+            .answer("dictation_field", json!({"field": field}));
+        s.w.service.refuse("dictation_put", "helper_failed", why);
+        dictating(&mut s);
+        let_go(&mut s);
+        settle(&mut s.w.rt, |a| {
+            a.state.idle() && *a.shell.anywhere.state() == VoiceState::Idle
+        });
+        let (said, copy) = sign_of(&s).expect("the sign");
+        assert!(said.contains(&"blue plums".to_owned()), "{said:?}");
+        assert!(said.iter().any(|t| t.contains(why)), "{said:?}");
+        assert!(copy);
+    }
+}
+
+#[test]
+fn a_password_field_ends_the_listening_at_once() {
+    let mut s = shell();
+    let why = "Bate does not dictate into a password field.";
+    s.w.service.refuse("dictation_field", "helper_failed", why);
+    let mic = dictating(&mut s);
+    idle(&mut s.w);
+    assert_eq!((mic.cancelled_count(), mic.finished_count()), (1, 0));
+    let (said, copy) = sign_of(&s).expect("the sign");
+    assert!(said.contains(&why.to_owned()), "{said:?}");
+    assert!(!copy, "nothing was heard");
+    assert!(requests_of(&s.w.service, "dictation_put").is_empty());
+}
+
+#[test]
+fn dictation_into_any_app_is_off_until_it_is_turned_on_and_off_again_ends_it() {
+    let home = Home::new("dictate-key");
+    let mut s = shell_from(Setup {
+        home: Some(home.0.clone()),
+        ..Setup::new()
+    });
+    s.w.service.answer("dictation_field", json!({"field": 3}));
+    assert_eq!(s.keys.held(), [SPACE], "no key is taken while it is off");
+    let mic = dictating(&mut s);
+    let mut next = native::settings_voice::Key::anywhere();
+    next.keep_in(home.0.clone());
+    assert!(next.on, "the switch is kept");
+
+    s.w.rt.update(|app, _| dictate::turn(app, false));
+    s.w.rt.run_proxied();
+    assert_eq!(s.keys.held(), [SPACE]);
+    assert_eq!(mic.cancelled_count(), 1);
+    assert!(sign_of(&s).is_none());
 }
 
 // ---- Goldens ----

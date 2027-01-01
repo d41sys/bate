@@ -1681,6 +1681,8 @@ mod tests {
         "quick_context",
         "quick_shot",
         "quick_replace",
+        "dictation_field",
+        "dictation_put",
         "list_windows",
         "take_picture",
         "get_channels",

@@ -121,6 +121,8 @@ pub struct Shell {
     pub quick: Hold,
     /// The key that listens while it is held.
     pub talk: crate::settings_voice::Key,
+    /// Dictation into any app.
+    pub anywhere: crate::dictate::Anywhere,
     pub dictation: Box<dyn Dictation>,
     pub first_run: first_run::Page,
     pub claude: crate::claude_key::Page,
@@ -147,6 +149,7 @@ impl Default for Shell {
             notices: notify::Page::default(),
             quick: Hold::default(),
             talk: crate::settings_voice::Key::default(),
+            anywhere: crate::dictate::Anywhere::default(),
             dictation: Box::new(NoDictation),
             first_run: first_run::Page::default(),
             claude: crate::claude_key::Page::default(),
@@ -271,6 +274,7 @@ pub fn install_system(app: &mut App, home: std::path::PathBuf) {
     }
     app.shell.quick.keep_in(home.clone());
     app.shell.talk.keep_in(home.clone());
+    app.shell.anywhere.key.keep_in(home.clone());
     app.shell.first_run.keep_in(home.clone());
     crate::bot_lists::keep_in(app, home);
 }
@@ -291,6 +295,7 @@ pub fn after_lines(app: &mut App, act: &mut Act) {
     } else if app.shell.active {
         notify::after_lines(app, act);
         crate::quick_ask::after_lines(app, act);
+        crate::dictate::follow(app, act);
         first_run::after_lines(app);
         crate::claude_plan::after_lines(app);
     }

@@ -131,8 +131,15 @@ unsafe extern "C" {
     fn AXUIElementCopyAttributeValue(element: Raw, attribute: Raw, value: *mut Raw) -> i32;
     fn AXUIElementSetAttributeValue(element: Raw, attribute: Raw, value: Raw) -> i32;
     fn AXUIElementIsAttributeSettable(element: Raw, attribute: Raw, settable: *mut u8) -> i32;
+    fn AXUIElementCopyParameterizedAttributeValue(
+        element: Raw,
+        attribute: Raw,
+        parameter: Raw,
+        value: *mut Raw,
+    ) -> i32;
     fn AXUIElementPerformAction(element: Raw, action: Raw) -> i32;
     fn AXUIElementSetMessagingTimeout(element: Raw, seconds: f32) -> i32;
+    fn AXValueCreate(value_type: u32, value_ptr: *const c_void) -> Raw;
     fn AXValueGetTypeID() -> CFTypeID;
     fn AXValueGetValue(value: Raw, value_type: u32, value_ptr: *mut c_void) -> bool;
     // Not documented, but what every tool that matches an AX window to a window id uses.
@@ -2209,6 +2216,8 @@ trait Field {
     fn selected(&self) -> Option<String>;
     /// Where the cursor or the selection is, and how long the whole text is.
     fn place(&self) -> Place;
+    /// The character before the cursor or the selection.
+    fn before(&self) -> Option<char>;
     fn put(&self, text: &str) -> Result<(), String>;
 }
 
@@ -2246,6 +2255,33 @@ impl Field for CFType {
             ax_range(self, "AXSelectedTextRange"),
             text(self, "AXNumberOfCharacters"),
         )
+    }
+
+    fn before(&self) -> Option<char> {
+        let (start, _) = ax_range(self, "AXSelectedTextRange")?;
+        if start < 1 {
+            return None;
+        }
+        let range = [start - 1, 1];
+        let name = CFString::new("AXStringForRange");
+        let mut value: Raw = null();
+        // SAFETY: `range` is laid out as a `CFRange`, which is copied; the element, the name and
+        // the made value are valid, and `value` is set only on success.
+        let value = unsafe {
+            let made = AXValueCreate(K_AX_VALUE_CFRANGE, (&raw const range).cast());
+            if made.is_null() {
+                return None;
+            }
+            let range = CFType::wrap_under_create_rule(made);
+            let error = AXUIElementCopyParameterizedAttributeValue(
+                self.as_CFTypeRef(),
+                name.as_concrete_TypeRef().cast(),
+                range.as_CFTypeRef(),
+                &mut value,
+            );
+            (error == 0 && !value.is_null()).then(|| CFType::wrap_under_create_rule(value))
+        };
+        value?.downcast::<CFString>()?.to_string().chars().last()
     }
 
     fn put(&self, text: &str) -> Result<(), String> {
@@ -2309,12 +2345,13 @@ fn focused_element(win: &Win) -> (Option<String>, Option<CFType>) {
     (title, field)
 }
 
-/// A field whose selected text was read, for `put_in`.
+/// A field that text may be put into, for `put_in`.
 pub struct Kept<F = CFType> {
     focus: Focus<F>,
-    selected: String,
-    /// Where it is: the same words can be selected in another place of the field.
-    range: Option<(isize, isize)>,
+    /// The selected text that was read there and is to be replaced, and where it is: the same words
+    /// can be selected in another place of the field. None puts the text at the cursor, as typing
+    /// does.
+    selected: Option<(String, Option<(isize, isize)>)>,
 }
 
 /// The text selected in the app in front of Bate's windows, or none (empty), and the field it is
@@ -2338,15 +2375,44 @@ fn selection_of<F: Field>(focus: Option<Focus<F>>) -> (String, Option<Kept<F>>) 
     let whole =
         !selected.is_empty() && shown.len() == selected.len() && !selected.contains('\u{FFFC}');
     let kept = (whole && focus.field.takes_text()).then(|| Kept {
-        range: focus.field.place().0,
+        selected: Some((selected, focus.field.place().0)),
         focus,
-        selected,
     });
     (shown, kept)
 }
 
-/// Puts `text` in the place of the selected text `kept` was read from, if the same field of the
-/// same app still has the keys and the same text is still selected. Not begun after `until`.
+/// The field at whose cursor the person is: of the app in front, which has the keys. None where
+/// text cannot be put, and while that app is Bate. Nothing in it is read.
+pub fn field(raw_wins: &[Win], denylist: &Denylist) -> Result<Option<Kept>, String> {
+    field_of(typed_into(raw_wins, denylist)?)
+}
+
+/// [`focus_with`], only if nothing else takes what the person types: a window of Bate's, or
+/// another app's panel over the app in front.
+fn typed_into(raw_wins: &[Win], denylist: &Denylist) -> Result<Option<Focus<CFType>>, String> {
+    if raw_wins.first().is_some_and(Win::is_bate) {
+        return Ok(None);
+    }
+    let focus = focus_with(raw_wins, denylist, focused_element)?;
+    Ok(focus.filter(|f| focused_pid().is_none_or(|pid| pid == f.pid)))
+}
+
+fn field_of<F: Field>(focus: Option<Focus<F>>) -> Result<Option<Kept<F>>, String> {
+    match focus {
+        Some(f) if f.field.is_password() => {
+            Err("Bate does not dictate into a password field.".into())
+        }
+        Some(focus) if focus.field.takes_text() => Ok(Some(Kept {
+            focus,
+            selected: None,
+        })),
+        _ => Ok(None),
+    }
+}
+
+/// Puts `text` in the place of the selected text `kept` was read from, or at its cursor, if the
+/// same field of the same app still has the keys and the text that was read is still selected there. Not begun
+/// after `until`.
 pub fn put_in(
     kept: &Kept,
     text: &str,
@@ -2354,7 +2420,12 @@ pub fn put_in(
     raw_wins: &[Win],
     denylist: &Denylist,
 ) -> Result<(), String> {
-    let now = focus_with(raw_wins, denylist, focused_element)?;
+    let now = if kept.selected.is_some() {
+        // Quick Ask's panel has the keys, over the app it was opened from.
+        focus_with(raw_wins, denylist, focused_element)?
+    } else {
+        typed_into(raw_wins, denylist)?
+    };
     put_in_with(kept, text, now, || {
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -2382,23 +2453,35 @@ fn put_in_with<F: Field>(
     if now.field.is_password() {
         return Err("Nothing is put into a password field.".into());
     }
-    let old = &kept.selected;
-    let place = now.field.place();
-    if now.field.selected().as_ref() != Some(old) || place.0 != kept.range {
-        return Err(format!(
-            "Other text is selected in {app} now: nothing was changed."
-        ));
-    }
     if !now.field.takes_text() {
-        return Err(format!("{app} does not let its text be replaced."));
+        return Err(format!("{app} does not let text be put there."));
     }
-    // The white space at its ends was not shown: the text beside it stays as far away as it was.
-    let start = old.len() - old.trim_start().len();
-    let end = old.trim_end().len().max(start);
-    let text = format!("{}{}{}", &old[..start], text.trim(), &old[end..]);
-    if text == *old {
-        return Ok(());
-    }
+    let was = (now.field.selected(), now.field.place());
+    let text = match &kept.selected {
+        Some((old, range)) => {
+            if was.0.as_ref() != Some(old) || was.1.0 != *range {
+                return Err(format!(
+                    "Other text is selected in {app} now: nothing was changed."
+                ));
+            }
+            // The white space at its ends was not shown: the text beside it stays as far away as
+            // it was.
+            let start = old.len() - old.trim_start().len();
+            let end = old.trim_end().len().max(start);
+            let text = format!("{}{}{}", &old[..start], text.trim(), &old[end..]);
+            if text == *old {
+                return Ok(());
+            }
+            text
+        }
+        // As typing does; after a word comes a space.
+        None => {
+            let word = |c: char| !c.is_whitespace() && !"([{“‘«\"'/-".contains(c);
+            let follows = now.field.before().is_some_and(word);
+            let space = follows && text.starts_with(char::is_alphanumeric);
+            format!("{}{text}", if space { " " } else { "" })
+        }
+    };
     if !in_time() {
         return Err("Bate Helper was busy for too long: nothing was changed.".into());
     }
@@ -2407,14 +2490,14 @@ fn put_in_with<F: Field>(
     // that it went in: a read that failed says nothing.
     let end = Instant::now() + Duration::from_secs(1);
     if settled(|| {
-        if differs(&now.field.selected(), &Some(old.clone())) {
+        if differs(&now.field.selected(), &was.0) {
             return true;
         }
         if Instant::now() >= end {
             return false;
         }
         let (range, length) = now.field.place();
-        differs(&range, &place.0) || differs(&length, &place.1)
+        differs(&range, &was.1.0) || differs(&length, &was.1.1)
     }) {
         return Ok(());
     }
@@ -3057,6 +3140,7 @@ mod tests {
         deaf: bool,
         gone: std::rc::Rc<std::cell::Cell<bool>>,
         start: isize,
+        before: Option<char>,
     }
 
     impl MadeUp {
@@ -3069,6 +3153,7 @@ mod tests {
                 deaf: false,
                 gone: Default::default(),
                 start: 0,
+                before: None,
             }
         }
 
@@ -3101,6 +3186,9 @@ mod tests {
         fn place(&self) -> Place {
             let range = (self.start, self.now().len() as isize);
             ((!self.gone.get()).then_some(range), None)
+        }
+        fn before(&self) -> Option<char> {
+            self.before
         }
         fn put(&self, text: &str) -> Result<(), String> {
             if !self.deaf {
@@ -3189,6 +3277,42 @@ mod tests {
         };
         let (read, kept) = selection_of(fixed.focused(1));
         assert!(read == "a page" && kept.is_none());
+    }
+
+    #[test]
+    fn dictated_words_go_to_the_cursor_of_the_same_field_and_never_into_a_password() {
+        let field = MadeUp::holding("");
+        let kept = field_of(field.focused(1)).unwrap().unwrap();
+        let other = MadeUp {
+            id: 2,
+            ..field.clone()
+        };
+        let secret = MadeUp {
+            password: true,
+            ..field.clone()
+        };
+        assert!(field_of(secret.focused(1)).is_err());
+        for now in [None, field.focused(2), other.focused(1), secret.focused(1)] {
+            assert!(put_in_with(&kept, "hello", now, || true).is_err());
+        }
+        assert_eq!(field.now(), "", "nothing was put anywhere");
+        put_in_with(&kept, "hello", field.focused(1), || true).unwrap();
+        assert_eq!(field.now(), "hello");
+
+        // After a word there is a space.
+        let after = MadeUp {
+            before: Some('o'),
+            ..MadeUp::holding("")
+        };
+        let kept = field_of(after.focused(1)).unwrap().unwrap();
+        put_in_with(&kept, "world", after.focused(1), || true).unwrap();
+        assert_eq!(after.now(), " world");
+
+        let fixed = MadeUp {
+            settable: false,
+            ..MadeUp::holding("")
+        };
+        assert!(field_of(fixed.focused(1)).unwrap().is_none());
     }
 
     #[test]

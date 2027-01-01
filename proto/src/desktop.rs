@@ -789,10 +789,14 @@ pub enum Call {
     /// The text selected in the app in front. Not a `desktop` action: Quick Ask's own, which
     /// the service asks for when the person has switched it on. Needs Accessibility.
     Selection,
-    /// Puts `text` into the field of the request's `reading`: in place of the text that a
-    /// `selection` read there, if it is still what is selected in the same field of the app in
-    /// front. Not begun after `until` (milliseconds of the Unix clock): by then the person was told
-    /// that it did not go. Not a `desktop` action. Needs Accessibility.
+    /// Keeps the field that has the keys in the app in front, for dictated words to be put at its
+    /// cursor; nothing in it is read. Not a `desktop` action. Needs Accessibility.
+    Field,
+    /// Puts `text` into the field of the request's `reading`, if it still has the keys in the app
+    /// in front: in place of the text that a `selection` read there, if that is still what is
+    /// selected, or at the cursor of a `field`. Not begun after `until` (milliseconds of the Unix
+    /// clock): by then the person was told that it did not go. Not a `desktop` action. Needs
+    /// Accessibility.
     PutIn { text: String, until: u64 },
     /// The windows on screen, one line each: id, app and title, separated by tabs, for Quick Ask's
     /// picker. Not a
@@ -815,6 +819,7 @@ impl Call {
             // The `desktop` tool is asked about as `desktop`; reading messages is `apple_read`.
             Call::Messages { .. }
             | Call::Selection
+            | Call::Field
             | Call::PutIn { .. }
             | Call::Windows
             | Call::Screen { .. } => {
@@ -932,6 +937,7 @@ impl Call {
             Call::ActiveContext => "context",
             Call::Messages { .. } => "messages",
             Call::Selection => "selection",
+            Call::Field => "field",
             Call::PutIn { .. } => "put_in",
             Call::Windows => "windows",
             Call::Screen { .. } => "screen",
@@ -1001,6 +1007,7 @@ impl Call {
             }
             Call::Messages { .. } => "read messages".to_owned(),
             Call::Selection => "read selected text".to_owned(),
+            Call::Field => "find the cursor".to_owned(),
             Call::PutIn { .. } => "put in text".to_owned(),
             Call::Windows => "list windows".to_owned(),
             Call::Screen { .. } => "take a picture of the screen".to_owned(),
@@ -1460,8 +1467,8 @@ pub enum Frame {
         full_disk_access: bool,
     },
     /// Outcome of the request `id`: `output` (text for the bot) and, for a screenshot, `png`
-    /// (base64); or `error`. A `look` also has the number of its `reading`, and a `selection` one
-    /// while what it read can be replaced.
+    /// (base64); or `error`. A `look` also has the number of its `reading`, and a `selection` or
+    /// a `field` one while text can be put there.
     Reply {
         id: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1506,6 +1513,7 @@ mod tests {
             json!({"action": "messages", "limit": 5}),
             // Nor Quick Ask's own: the selected text, the screen, the list of windows.
             json!({"action": "selection"}),
+            json!({"action": "field"}),
             json!({"action": "put_in", "text": "hi", "until": 1}),
             json!({"action": "windows"}),
             json!({"action": "screen"}),

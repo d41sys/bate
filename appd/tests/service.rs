@@ -3486,6 +3486,8 @@ fn another_device_pairs_with_a_code_and_then_works_as_a_window() {
         "quick_context",
         "quick_shot",
         "quick_replace",
+        "dictation_field",
+        "dictation_put",
         "list_windows",
         "take_picture",
         // Secrets are typed in the window on this Mac: a device can neither read, set nor remove one.
@@ -11379,6 +11381,9 @@ impl FakeHelper {
                     ("selection", _) => {
                         json!({"type": "reply", "id": id, "output": "two words\nand a line", "reading": 7})
                     }
+                    ("field", _) => {
+                        json!({"type": "reply", "id": id, "output": "", "reading": 7})
+                    }
                     ("put_in", _) if call["reading"] != 7 => {
                         json!({"type": "reply", "id": id, "error": "The selected text is another one now: nothing was changed."})
                     }
@@ -18731,6 +18736,14 @@ fn a_quick_prompt_with_a_quote_and_a_picture_goes_through_the_helper_and_starts_
         assert_eq!(refused(&mut w, "quick_replace", bad), "bad_request");
     }
 
+    // Dictation: the field at the cursor is found, then the words go there.
+    assert_eq!(w.ok("dictation_field", json!({}))["field"], 7);
+    w.ok("dictation_put", json!({"field": 7, "text": "Hello."}));
+    assert_eq!(
+        refused(&mut w, "dictation_put", json!({"field": 8, "text": "x"})),
+        "helper_failed"
+    );
+
     // What the helper was asked, and nothing more: the picture is of window 5.
     let asked: Vec<Value> = helper
         .calls
@@ -18758,6 +18771,9 @@ fn a_quick_prompt_with_a_quote_and_a_picture_goes_through_the_helper_and_starts_
             json!({"action": "screen", "window": 5}),
             json!({"action": "put_in", "text": "Two words.", "reading": 7}),
             json!({"action": "put_in", "text": "x", "reading": 8}),
+            json!({"action": "field"}),
+            json!({"action": "put_in", "text": "Hello.", "reading": 7}),
+            json!({"action": "put_in", "text": "x", "reading": 8}),
         ]
     );
 
@@ -18768,6 +18784,7 @@ fn a_quick_prompt_with_a_quote_and_a_picture_goes_through_the_helper_and_starts_
         ("d2", "windows"),
         ("d3", "screen"),
         ("d4", "put_in"),
+        ("d5", "field"),
     ] {
         w.ok(
             "prompt",
@@ -18782,10 +18799,10 @@ fn a_quick_prompt_with_a_quote_and_a_picture_goes_through_the_helper_and_starts_
     let refusals = fs::read_to_string(&log).unwrap();
     assert_eq!(
         refusals.matches("not a desktop action").count(),
-        4,
+        5,
         "{refusals}"
     );
-    assert_eq!(helper.calls.lock().unwrap().len(), 7);
+    assert_eq!(helper.calls.lock().unwrap().len(), 10);
 
     // With the switches off again, no picture is taken and nothing is replaced.
     w.ok("set_quick_ask", json!({"selection": false}));
@@ -20473,6 +20490,8 @@ const ANSWERS_LATER: &[&str] = &[
     "quick_context",
     "quick_shot",
     "quick_replace",
+    "dictation_field",
+    "dictation_put",
     "list_windows",
     "take_picture",
     "claude_code",

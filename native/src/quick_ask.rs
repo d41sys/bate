@@ -175,6 +175,9 @@ pub trait Keys {
 
     /// `hold`, for a key that is told when it goes down and when it comes up (hold to talk).
     fn hold_edges(&mut self, shortcut: &Shortcut, on: Edges) -> Result<Held, String>;
+
+    /// Takes Escape from every app, for as long as the answer is kept.
+    fn hold_escape(&mut self, press: Press) -> Result<Held, String>;
 }
 
 /// `Ctrl+Alt+Space` as the key event the system's hot key is registered by.
@@ -228,6 +231,10 @@ impl Keys for SystemKeys {
             }
         })
     }
+
+    fn hold_escape(&mut self, press: Press) -> Result<Held, String> {
+        weft_platform::register_hotkey(&KeyEvent::new("Escape"), press).map(Held::new)
+    }
 }
 
 /// Milliseconds since the program first asked, on a clock that only goes forward.
@@ -242,6 +249,10 @@ pub struct NoKeys;
 
 impl Keys for NoKeys {
     fn hold_edges(&mut self, _: &Shortcut, _: Edges) -> Result<Held, String> {
+        Ok(Held::new(()))
+    }
+
+    fn hold_escape(&mut self, _: Press) -> Result<Held, String> {
         Ok(Held::new(()))
     }
 }
@@ -276,6 +287,14 @@ impl Drop for Guard {
 impl RecordedKeys {
     fn lock(&self) -> std::sync::MutexGuard<'_, Taken> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn keep(&self, chord: String, on: Edges) -> Held {
+        let mut taken = self.lock();
+        taken.next += 1;
+        let id = taken.next;
+        taken.held.push((id, chord, Arc::new(on)));
+        Held::new(Guard(Arc::clone(&self.0), id))
     }
 
     /// The chords held now, in weft's syntax.
@@ -314,17 +333,24 @@ impl RecordedKeys {
 impl Keys for RecordedKeys {
     fn hold_edges(&mut self, shortcut: &Shortcut, on: Edges) -> Result<Held, String> {
         let chord = weft_chord(shortcut);
-        let mut taken = self.lock();
+        let taken = self.lock();
         if taken.refused.contains(&chord) || taken.held.iter().any(|(_, c, _)| *c == chord) {
             return Err(format!(
                 "{} is used by another app or by macOS: choose another",
                 display(&shortcut.to_string())
             ));
         }
-        taken.next += 1;
-        let id = taken.next;
-        taken.held.push((id, chord, Arc::new(on)));
-        Ok(Held::new(Guard(Arc::clone(&self.0), id)))
+        drop(taken);
+        Ok(self.keep(chord, on))
+    }
+
+    fn hold_escape(&mut self, press: Press) -> Result<Held, String> {
+        let on = move |edge, _| {
+            if edge == Edge::Down {
+                press();
+            }
+        };
+        Ok(self.keep("escape".to_owned(), Box::new(on)))
     }
 }
 
@@ -417,8 +443,9 @@ fn take(app: &mut App, shortcut: Option<&str>) -> Result<(), String> {
     if quick.shortcut() == wanted_text.as_deref() {
         return Ok(());
     }
-    // Quick Ask comes first: the talk key lets go of a chord Quick Ask asks for.
+    // Quick Ask comes first: the keys for speaking let go of a chord Quick Ask asks for.
     app.shell.talk.release();
+    app.shell.anywhere.release();
     let fresh = match wanted {
         Some(shortcut) => {
             let proxy = app

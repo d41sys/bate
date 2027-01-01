@@ -304,6 +304,13 @@ impl Link {
             .map(|answer| (answer.text, answer.reading))
     }
 
+    /// The number `put_in` takes for the field at whose cursor the person is, if text can be put
+    /// there. Blocks: not for the core's thread.
+    pub fn field(&self) -> Result<Option<u64>, String> {
+        self.exchange(Call::Field, None)
+            .map(|answer| answer.reading)
+    }
+
     /// Puts `text` into the field the helper keeps under `field`. Blocks: not for the core's thread.
     pub fn put_in(&self, field: u64, text: String) -> Result<(), String> {
         let until = now_ms() + PUT_IN.as_millis() as u64;
@@ -330,10 +337,14 @@ impl Link {
         let denylist = Denylist::load_local(&paths::home());
         check_call_allowed(&call, &denylist)?;
         let reply_kind = ReplyKind::of(&call);
-        // Quick Ask's own calls start the helper so that each permission is asked for when it is first needed.
+        // The person's own calls start the helper so that each permission is asked for when it is first needed.
         let ask_when_used = matches!(
             call,
-            Call::Selection | Call::PutIn { .. } | Call::Windows | Call::Screen { .. }
+            Call::Selection
+                | Call::Field
+                | Call::PutIn { .. }
+                | Call::Windows
+                | Call::Screen { .. }
         );
         self.start_helper(ask_when_used)?;
         let (waiter, answer) = mpsc::channel();
@@ -440,7 +451,7 @@ pub struct Answer {
     pub text: String,
     /// The PNG of a picture.
     pub png: Option<Vec<u8>>,
-    /// The number of the reading a `look` made, or of the selected text that can be replaced.
+    /// The number of the reading a `look` made, or of a field that text can be put into.
     pub reading: Option<u64>,
 }
 
@@ -547,6 +558,7 @@ fn check_call_allowed(call: &Call, denylist: &Denylist) -> Result<(), String> {
         | Call::ActiveContext
         | Call::Messages { .. }
         | Call::Selection
+        | Call::Field
         | Call::PutIn { .. }
         | Call::Windows
         | Call::Screen { .. } => Ok(()),

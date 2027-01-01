@@ -59,6 +59,8 @@ pub mod controls;
 #[cfg(feature = "gui")]
 pub mod dialog;
 #[cfg(feature = "gui")]
+pub mod dictate;
+#[cfg(feature = "gui")]
 pub mod dots;
 #[cfg(feature = "gui")]
 pub mod filmstrip;
