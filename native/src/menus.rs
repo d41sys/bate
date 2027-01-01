@@ -11,6 +11,7 @@
 
 use crate::app::App;
 use crate::palette::covered;
+use crate::text_size;
 use weft::{Command, Menu, MenuBar, MenuEntry, Standard, Strings, Tray};
 
 /// The status item's mark. macOS draws its shape in the menu bar's own colour, so it is the letter
@@ -28,11 +29,19 @@ fn item(app: &App, title: &str, shortcut: &str) -> MenuEntry<App> {
         .into()
 }
 
+/// The size of a chat's text, a step up or down; off at the last step.
+fn text_step(app: &App, title: &str, shortcut: &str, last: usize) -> MenuEntry<App> {
+    Command::new(title)
+        .shortcut(shortcut)
+        .enabled(!covered(app) && text_size::chosen() != last)
+        .into()
+}
+
 /// The menu bar: Bate (About, Settings…, Services, Hide, Hide Others, Show All, Quit), File (New
 /// Bot, New Window, Close Window), Edit (the field's edits, Find…), View (Command Palette…, Bigger
-/// Text, Smaller Text, Usual Size, Enter Full Screen) and Window (Minimise, Zoom). An item that shows a chord goes to the window that has
-/// the keys when that window has a shortcut for the chord (a second window of the app), else to the
-/// first window (Quick Ask's panel has none).
+/// Text, Smaller Text, Usual Size, Enter Full Screen) and Window (Minimise, Zoom). An item that
+/// shows a chord goes to the window that has the keys when that window has a shortcut for the chord
+/// (a second window of the app), else to the first window (Quick Ask's panel has none).
 pub fn bar(app: &App) -> MenuBar<App> {
     let strings = Strings::new();
     MenuBar::new(NAME)
@@ -54,8 +63,13 @@ pub fn bar(app: &App) -> MenuBar<App> {
             [
                 item(app, "Command Palette…", "palette"),
                 MenuEntry::Separator,
-                item(app, "Bigger Text", "bigger-text"),
-                item(app, "Smaller Text", "smaller-text"),
+                text_step(
+                    app,
+                    "Bigger Text",
+                    "bigger-text",
+                    text_size::STEPS.len() - 1,
+                ),
+                text_step(app, "Smaller Text", "smaller-text", 0),
                 item(app, "Usual Size", "usual-text"),
             ],
         ))
