@@ -1504,6 +1504,7 @@ fn answer(shared: &Shared, request: &Value) -> (String, Vec<Value>) {
         "get_awake" => json!({"enabled": false, "onBattery": false, "holding": false}),
         "list_proposals" => json!({"vault": null, "proposals": []}),
         "get_vault" => json!({"vault": null}),
+        "get_import" => json!({"import": null}),
         "list_changes" => sample_changes(),
         "turn_files" => json!({"files": []}),
         "read_change" => sample_change(request["path"].as_str().unwrap_or_default()),

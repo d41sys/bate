@@ -7,6 +7,8 @@ mod ai_tools;
 mod chat_files;
 #[path = "support/delete_conversation.rs"]
 mod delete_conversation;
+#[path = "support/import_chats.rs"]
+mod import_chats;
 #[path = "support/stand_ins.rs"]
 mod stand_ins;
 
@@ -3514,6 +3516,10 @@ fn another_device_pairs_with_a_code_and_then_works_as_a_window() {
         // So are the files a bot is made from.
         "preview_bot_file",
         "import_bot",
+        "preview_conversations",
+        "import_conversations",
+        "stop_import",
+        "get_import",
         // The lists, and what they would install, are for the window on this Mac.
         "list_catalog",
         "preview_catalog",
@@ -20507,6 +20513,8 @@ const NOT_WALKED: &[(&str, &str)] = &[(
 /// what the service refuses at once.
 const ANSWERS_LATER: &[&str] = &[
     "delete_conversation",
+    "preview_conversations",
+    "import_conversations",
     "ask_aside",
     "prompt",
     "take_over_browser",

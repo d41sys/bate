@@ -76,6 +76,7 @@ mod brief_chat;
 mod chat_files;
 mod chat_later;
 mod forget;
+mod imports;
 mod missed;
 use missed::often;
 mod notes;
@@ -107,6 +108,7 @@ pub struct PreparedRecipeInstall {
 type PlanList = Vec<(String, Option<usize>)>;
 
 pub enum Msg {
+    Import(imports::News),
     ClientConnected {
         id: u64,
         handle: ClientHandle,
@@ -608,6 +610,7 @@ impl Msg {
             Msg::Drain(_) => "Drain".into(),
             Msg::RecoveryWaits(_) => "RecoveryWaits".into(),
             Msg::Shutdown => "Shutdown".into(),
+            Msg::Import(_) => "Import".into(),
         }
     }
 }
@@ -1808,6 +1811,8 @@ struct Running {
     telling: Vec<String>,
     /// The cancelled handovers the prompt of the current turn told of: told once it is done.
     telling_mail: Vec<i64>,
+    /// The nonce of that prompt when it carried what an imported conversation holds.
+    telling_imported: Option<String>,
     /// The browser action the running turn waits on: set when the turn ends, so that an
     /// action still waiting for the user's hand-back is not run.
     browsing: Option<Arc<AtomicBool>>,
@@ -2320,6 +2325,8 @@ pub struct Core {
     forgets: u64,
     /// Fresh bot ids currently being staged off `Core::run` by `import_bot`.
     importing: HashSet<String>,
+    /// The import of conversations that runs, or the last one.
+    imports: imports::Importing,
     /// Bots currently running an off-thread `undo_turn` or `undo_change`.
     undoing: HashSet<String>,
     /// The proxy that holds each limited bot's browser to its hosts. Chrome cannot send a key, so
@@ -2520,6 +2527,7 @@ impl Core {
             deleting: HashSet::new(),
             forgets: 0,
             importing: HashSet::new(),
+            imports: imports::Importing::default(),
             undoing: HashSet::new(),
             browser_proxies: HashMap::new(),
             lan,
@@ -3379,6 +3387,7 @@ impl Core {
                 set,
                 result,
             } => self.on_vault_checked(client, &id, set, result),
+            Msg::Import(news) => self.on_import(news),
             Msg::VaultAnswered { bot, asker, found } => self.on_vault_answered(&bot, asker, found),
             Msg::FileLooked {
                 bot,
@@ -4723,6 +4732,13 @@ impl Core {
                     Op::SetModel { model, effort } => Some((model.clone(), effort.clone())),
                     _ => None,
                 };
+                if let Op::Rewind { entry, .. } = &op
+                    && entry.starts_with(crate::store::imported::NONCE)
+                {
+                    return Err(bad(
+                        "this message came in with an import: the conversation cannot go back to it",
+                    ));
+                }
                 if matches!(command, "rewind" | "compact") {
                     let conversation = self.conversation_of(f, &bot)?;
                     self.focus(&bot, &conversation)?;
@@ -6885,6 +6901,29 @@ impl Core {
                 });
                 Ok(None)
             }
+            "preview_conversations" => {
+                let path = PathBuf::from(str_field(f, "path")?);
+                let now = now_ms();
+                self.reply_later(client, id, "preview_conversations", move || {
+                    imports::preview(&path, now)
+                });
+                Ok(None)
+            }
+            "import_conversations" => {
+                let path = PathBuf::from(str_field(f, "path")?);
+                let shown = str_field(f, "sha256")?.to_owned();
+                let into = match f.get("newBot").filter(|v| !v.is_null()) {
+                    Some(_) => imports::Into::New(str_field(f, "newBot")?.trim().to_owned()),
+                    None => imports::Into::Bot(self.bot_of(f)?),
+                };
+                self.import_conversations(client, id, path, shown, into)?;
+                Ok(None)
+            }
+            "stop_import" => {
+                self.stop_import();
+                Ok(Some(json!({})))
+            }
+            "get_import" => Ok(Some(self.import_status())),
             "set_bot" => {
                 let bot = self.bot_of(f)?;
                 let steps = match f.get("stepLimit").filter(|v| !v.is_null()) {
@@ -9111,6 +9150,9 @@ impl Core {
         } else {
             format!("{notice}\n{original}")
         };
+        let imported = self.with_imported(bot, &conversation, &text)?;
+        let tells_imported = imported.is_some().then(|| nonce.clone());
+        let text = imported.unwrap_or(text);
         // The engine is told too, so that it has nothing that reaches the network.
         if mode == TurnMode::Act && self.waiter_reads_only(bot, &waiter) {
             mode = TurnMode::ReadOnly;
@@ -9165,6 +9207,7 @@ impl Core {
                 if let Some(engine) = self.engines.get_mut(bot) {
                     engine.telling = told.into_iter().map(|(id, ..)| id).collect();
                     engine.telling_mail = cancelled.iter().map(|m| m.seq).collect();
+                    engine.telling_imported = tells_imported;
                 }
                 let ids: Vec<String> = settled.into_iter().map(|(id, _)| id).collect();
                 if let Err(e) = self.store.set_routine_cards_told(&ids) {
@@ -9312,6 +9355,9 @@ impl Core {
             return Err(("limit", why));
         }
         self.ensure_engine(bot, Some(conversation))?;
+        let question = self
+            .with_imported(bot, conversation, &question)?
+            .unwrap_or(question);
         let op = Op::SideAsk {
             text: question,
             session: self.store.session(conversation).map_err(internal)?,
@@ -9770,6 +9816,7 @@ impl Core {
                 said: String::new(),
                 telling: Vec::new(),
                 telling_mail: Vec::new(),
+                telling_imported: None,
                 browsing: None,
                 browser_used: false,
                 typing: None,
@@ -19927,6 +19974,19 @@ impl Core {
                 if !r.busy {
                     let telling = std::mem::take(&mut r.telling);
                     let telling_mail = std::mem::take(&mut r.telling_mail);
+                    // Bate's own engine keeps a prompt however its turn ends.
+                    if let Some(nonce) = r.telling_imported.take()
+                        && (matches!(
+                            ev,
+                            Event::TurnEnd {
+                                reason: proto::TurnEnd::Done,
+                                ..
+                            }
+                        ) || matches!(self.store.agent(bot), Ok(None)))
+                        && let Err(e) = self.store.set_imported_told(&r.conversation, &nonce)
+                    {
+                        log!("bot {bot}: what was imported not marked as told: {e}");
+                    }
                     if matches!(
                         ev,
                         Event::TurnEnd {

@@ -22,6 +22,8 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+pub mod imported;
+
 pub type Result<T, E = rusqlite::Error> = std::result::Result<T, E>;
 
 pub struct Store(Connection);
@@ -750,6 +752,8 @@ CREATE INDEX IF NOT EXISTS mail_to ON mail(to_bot, state, seq);
 CREATE INDEX IF NOT EXISTS mail_from ON mail(from_bot);
 CREATE TABLE IF NOT EXISTS file_copies(n INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, bot TEXT REFERENCES bots(id) ON DELETE CASCADE, project TEXT REFERENCES projects(id) ON DELETE CASCADE, conversation TEXT NOT NULL, path TEXT NOT NULL, earlier BLOB, after_sum TEXT, who TEXT NOT NULL, at INTEGER NOT NULL, undone_at INTEGER, told INTEGER NOT NULL DEFAULT 0, change TEXT, copies INTEGER NOT NULL DEFAULT 1, turn_id TEXT, state TEXT NOT NULL DEFAULT 'done');
 CREATE INDEX IF NOT EXISTS file_copies_path ON file_copies(path);
+CREATE TABLE IF NOT EXISTS imported(conversation TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE, source TEXT NOT NULL, source_id TEXT NOT NULL, messages INTEGER NOT NULL, told TEXT NOT NULL DEFAULT '');
+CREATE INDEX IF NOT EXISTS imported_from ON imported(source, source_id);
 CREATE TABLE IF NOT EXISTS seen(conversation TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE, seq INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS search_items(seq INTEGER PRIMARY KEY, conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, at INTEGER NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS search_items_conversation ON search_items(conversation, seq);
@@ -3036,10 +3040,11 @@ impl Store {
     /// be stored before a file changes), waiting for the writer on `Core::run` instead of
     /// failing. It migrates and resets nothing: only `Store::open` does that.
     pub fn open_writer(path: &Path) -> Result<Store> {
-        let conn = Connection::open_with_flags(
+        let mut conn = Connection::open_with_flags(
             path,
             rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
+        conn.set_transaction_behavior(TransactionBehavior::Immediate);
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.pragma_update(None, "synchronous", "FULL")?;
         conn.pragma_update(None, "secure_delete", true)?;
@@ -4822,6 +4827,8 @@ impl Store {
     }
 
     pub fn clear_session(&self, conversation: &str) -> Result<()> {
+        // What was said before it was imported went with the session.
+        self.set_imported_told(conversation, "")?;
         self.replace_session(conversation, None)
     }
 
@@ -5001,6 +5008,7 @@ impl Store {
              topic, path, at FROM study_handoffs WHERE conversation = ?2",
             params![id, from],
         )?;
+        imported::forked(&tx, from, &id)?;
         give_title(&tx, &id)?;
         tx.commit()?;
         Ok(self.conversation(&id)?.expect("just inserted"))
@@ -5352,11 +5360,12 @@ impl Store {
                 snippet: shown,
             })
         };
-        if parsed.can_use_fts() {
+        // Only the numbers are sorted: the words are read for the hits that are shown. By time and
+        // not by `seq`, which an imported conversation of years ago has the newest of.
+        let found: Vec<i64> = if parsed.can_use_fts() {
             let query = parsed.fts_match_query();
             let mut stmt = self.0.prepare_cached(
-                "SELECT s.seq, s.conversation, c.bot, s.at, s.kind, s.text, \
-                 (SELECT json_extract(t.entry, '$.nonce') FROM transcript t WHERE t.seq = s.seq) \
+                "SELECT s.seq \
                  FROM search_fts f \
                  JOIN search_items s ON s.seq = f.rowid \
                  JOIN conversations c ON c.id = s.conversation \
@@ -5366,29 +5375,16 @@ impl Store {
                    AND (?3 IS NULL OR s.conversation = ?3) \
                    AND (?4 IS NULL OR s.at >= ?4) \
                    AND (?5 IS NULL OR s.at < ?5) \
-                 ORDER BY s.seq DESC",
+                 ORDER BY s.at DESC, s.seq DESC",
             )?;
-            let mut rows = stmt.query(params![query, bot, conversation, after_sql, before_sql])?;
-            while let Some(row) = rows.next()? {
-                if let Some(hit) = make_hit(
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                    row.get(5)?,
-                    row.get(6)?,
-                ) {
-                    hits.push(hit);
-                    if hits.len() >= limit {
-                        break;
-                    }
-                }
-            }
+            stmt.query_map(
+                params![query, bot, conversation, after_sql, before_sql],
+                |r| r.get(0),
+            )?
+            .collect::<Result<_>>()?
         } else {
             let mut stmt = self.0.prepare_cached(
-                "SELECT s.seq, s.conversation, c.bot, s.at, s.kind, s.text, \
-                 (SELECT json_extract(t.entry, '$.nonce') FROM transcript t WHERE t.seq = s.seq) \
+                "SELECT s.seq \
                  FROM search_items s \
                  JOIN conversations c ON c.id = s.conversation \
                  WHERE c.ephemeral = 0 \
@@ -5396,11 +5392,21 @@ impl Store {
                    AND (?2 IS NULL OR s.conversation = ?2) \
                    AND (?3 IS NULL OR s.at >= ?3) \
                    AND (?4 IS NULL OR s.at < ?4) \
-                 ORDER BY s.seq DESC",
+                 ORDER BY s.at DESC, s.seq DESC",
             )?;
-            let mut rows = stmt.query(params![bot, conversation, after_sql, before_sql])?;
-            while let Some(row) = rows.next()? {
-                if let Some(hit) = make_hit(
+            stmt.query_map(params![bot, conversation, after_sql, before_sql], |r| {
+                r.get(0)
+            })?
+            .collect::<Result<_>>()?
+        };
+        let mut read = self.0.prepare_cached(
+            "SELECT s.seq, s.conversation, c.bot, s.at, s.kind, s.text, \
+             (SELECT json_extract(t.entry, '$.nonce') FROM transcript t WHERE t.seq = s.seq) \
+             FROM search_items s JOIN conversations c ON c.id = s.conversation WHERE s.seq = ?1",
+        )?;
+        for seq in found {
+            let hit = read.query_row([seq], |row| {
+                Ok(make_hit(
                     row.get(0)?,
                     row.get(1)?,
                     row.get(2)?,
@@ -5408,12 +5414,11 @@ impl Store {
                     row.get(4)?,
                     row.get(5)?,
                     row.get(6)?,
-                ) {
-                    hits.push(hit);
-                    if hits.len() >= limit {
-                        break;
-                    }
-                }
+                ))
+            })?;
+            hits.extend(hit);
+            if hits.len() >= limit {
+                break;
             }
         }
         Ok(hits)

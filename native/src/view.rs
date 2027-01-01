@@ -1769,8 +1769,8 @@ fn user_message(app: &App, cx: &Cx, said: &Said, ringed: bool, k: &Tokens) -> Ve
         );
     }
     // Retry, Edit and Fork go back in the conversation: not past what it has been taken back to,
-    // and not for an installed agent's.
-    if !said.past && !on_its_way && app.can_go_back() {
+    // not for an installed agent's, and not to what came in with an import.
+    if !said.past && !on_its_way && app.can_go_back() && !said.nonce.starts_with("imported-") {
         let (id, nonce) = (said.id, said.nonce.clone());
         let words = said.text.clone();
         let (retry, edit, fork) = (

@@ -239,6 +239,7 @@ dependencies = [
  "tungstenite",
  "unicode-normalization",
  "ureq",
+ "zip",
 ]
 
 [[package]]
