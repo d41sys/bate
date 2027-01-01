@@ -531,8 +531,14 @@ fn formula_of(formula: &str, sheets: &[String]) -> Result<String, String> {
             return Err(format!("`{c}` has nothing before it"));
         }
         let compares = matches!(c, '=' | '<' | '>');
+        // `<>`, `<=` and `>=` are one sign, with nothing between its two letters.
+        let second = match c {
+            '>' => out.ends_with('<'),
+            '=' => out.ends_with('<') || (out.ends_with('>') && !out.ends_with("<>")),
+            _ => false,
+        };
         if compares
-            && !matches!((last, c), ('<', '>' | '=') | ('>', '='))
+            && !second
             && matches!(
                 last,
                 ' ' | '+' | '-' | '*' | '/' | '^' | '&' | '=' | '<' | '>' | '(' | ','
@@ -705,7 +711,7 @@ fn works_on_ranges(formula: &str) -> bool {
                 let before = before.trim_end_matches(of_cell).chars().next_back();
                 let after = (plain[at + 1..].trim_start_matches(of_cell).chars()).next();
                 if before.is_some_and(sign)
-                    || after.is_some_and(sign)
+                    || after.is_some_and(|c| sign(c) || c == '%')
                     || (within.last()).is_some_and(|(name, given)| !takes_ranges(name, *given))
                 {
                     return true;

@@ -511,23 +511,28 @@ fn may_hold_a_key(words: &[&str]) -> bool {
         || names_its_value(&all)
         || words
             .iter()
-            .filter_map(|word| serde_json::from_str(word).ok())
+            // `--config={…}` too.
+            .flat_map(|word| [Some(*word), word.split_once('=').map(|(_, after)| after)])
+            .filter_map(|json| serde_json::from_str(json?).ok())
             .any(|json| json_has_a_key(&json))
 }
 
 /// Whether `json` gives a value to the name of a secret, as a field or as a pair of its own
 /// (`{"value": "hunter2", "type": "string", "name": "API_KEY"}`).
 fn json_has_a_key(json: &Value) -> bool {
-    let here = |value: &Value| match value {
-        Value::String(said) => {
-            let from_env = said
-                .strip_prefix("${")
-                .and_then(|name| name.strip_suffix('}'));
-            !said.is_empty() && from_env.is_none_or(|name| name.contains(':'))
+    fn here(value: &Value) -> bool {
+        match value {
+            Value::String(said) => {
+                let from_env = said
+                    .strip_prefix("${")
+                    .and_then(|name| name.strip_suffix('}'));
+                !said.is_empty() && from_env.is_none_or(|name| name.contains(':'))
+            }
+            Value::Number(_) => true,
+            Value::Array(all) => all.iter().any(here),
+            _ => false,
         }
-        Value::Number(_) => true,
-        _ => false,
-    };
+    }
     match json {
         Value::Array(all) => all.iter().any(json_has_a_key),
         Value::Object(fields) => {
@@ -584,7 +589,8 @@ fn names_its_value(all: &str) -> bool {
     let mut name = Name::None;
     // What stands before a word, to know a version that is pinned.
     let mut before = None;
-    // A `=` or `:` gave the value that is awaited, so what is in quotes after it is it.
+    // A `=` or `:` gave the value that is awaited, or a flag did that is in no quotes itself: what
+    // is in quotes after it is the value, also when it begins as a flag does.
     let mut signed = false;
     let mut read = 0;
     for piece in all.split_inclusive(parts) {
@@ -592,7 +598,8 @@ fn names_its_value(all: &str) -> bool {
         let end = piece.chars().next_back().filter(|c| parts(*c));
         let word = piece.trim_end_matches(parts);
         if !word.is_empty() {
-            let quoted = signed && matches!(before, Some('"' | '\''));
+            let in_quotes = matches!(before, Some('"' | '\''));
+            let quoted = signed && in_quotes;
             let flag = word.starts_with('-') && !quoted && !matches!(before, Some('=' | ':'));
             // `$API_KEY` and `${API_KEY}`: a value from the environment is not here.
             let taken = word.strip_prefix('$').is_some_and(|name| {
@@ -616,6 +623,7 @@ fn names_its_value(all: &str) -> bool {
                 true => Name::Read,
                 false => Name::None,
             };
+            signed = name == Name::Given && !in_quotes;
         }
         // `{"apiKey": "", "port": 3000}`
         let empty = word.is_empty()
@@ -627,9 +635,6 @@ fn names_its_value(all: &str) -> bool {
                 .chars()
                 .next()
                 .is_none_or(|c| c.is_whitespace() || matches!(c, ',' | '}' | ']'));
-        if !word.is_empty() {
-            signed = false;
-        }
         match end {
             _ if empty => name = Name::None,
             Some('=' | ':') if name == Name::Read => {
@@ -770,6 +775,9 @@ mod tests {
                 "{\"value\":\"hunter2\",\"type\":\"string\",\"name\":\"API_KEY\"}"
             ]),
             json!(["--config", "{\"apiKey\":\"\",\"password\":\"hunter2\"}"]),
+            json!(["--config", "{\"tokens\":[\"\",\"hunter2\"]}"]),
+            json!(["--config={\"value\":\"hunter2\",\"name\":\"API_KEY\"}"]),
+            json!(["-c", "serve --password \"-hunter2\""]),
         ] {
             let found = one("a", json!({"command": "npx", "args": args}));
             assert!(

@@ -374,6 +374,8 @@ mod tests {
                 "=\"_x0022_&_xlfn.WEBSERVICE(B2)&_x0022_\"",
                 "written as itself",
             ),
+            ("=IF(A1> =1,1,2)", "nothing before"),
+            ("=IF(A1<>=1,1,2)", "nothing before"),
             ("=SUM\u{200b}(A1:A2)", "no meaning"),
             ("=A1\u{ff0b}A2", "no meaning"),
             ("=WEBSERVICE\u{fffe}(\"https://x.example\")", "cannot be"),
@@ -423,7 +425,7 @@ mod tests {
                 {"name": "Q1", "formats": ["#,##0 \"AED\""], "rows": [["x"], [
                     "=2025!B2+Q1!A1", "=SUM(IF(A2:A9=\"x\",B2:B9))", "=_xlfn.T.INV.2T(0.1,2)", "=SUM(A2:A9)",
                     "=SUM(1/COUNTIF(A2:A9,A2:A9))", "=SUM(LEN(A2:A9))", "=SUM  (A2:A9,\u{a0}1)",
-                    "=COUNTIFS(A2:A9,\"x\",B2:B9,1)", "=VLOOKUP(A2,A2:B9,2)", "=NETWORKDAYS.INTL(A2,B2,1,A3:A9)",
+                    "=COUNTIFS(A2:A9,\"x\",B2:B9,1)", "=SUM(A2:A9%)", "=IF(A2<>B2,A2>=1,A2<=1)", "=VLOOKUP(A2,A2:B9,2)", "=NETWORKDAYS.INTL(A2,B2,1,A3:A9)",
                 ]]},
             ]}),
         )
@@ -449,6 +451,8 @@ mod tests {
             r#"<f t="array" ref="F2">SUM(LEN(A2:A9))</f>"#,
             "<f>SUM(A2:A9, 1)</f>",
             "<f>COUNTIFS(A2:A9,&quot;x&quot;,B2:B9,1)</f>",
+            r#"<f t="array" ref="I2">SUM(A2:A9%)</f>"#,
+            "<f>IF(A2&lt;&gt;B2,A2&gt;=1,A2&lt;=1)</f>",
             "<f>VLOOKUP(A2,A2:B9,2)</f>",
             "<f>NETWORKDAYS.INTL(A2,B2,1,A3:A9)</f>",
         ] {
