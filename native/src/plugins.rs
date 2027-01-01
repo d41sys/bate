@@ -1062,6 +1062,8 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
                             "Replace and Install"
                         }
                         Some(_) => "Allow and Install",
+                        // As wide as with a tick, so that the first one moves nothing.
+                        None if r.pick => "Allow and Install",
                         None => "Install",
                     };
                     let (rid, grant) = (r.id.clone(), r.reads.clone());
