@@ -12,7 +12,7 @@ use crate::document::HEAD;
 use crate::tools::{Control, lock};
 use proto::Event;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
@@ -55,21 +55,53 @@ fn line(page: Option<usize>, text: &str) -> String {
     serde_json::to_string(&Line { page, text }).expect("plain fields")
 }
 
-const PICTURE: (&str, &str) = ("[page ", ": no text; it may be a picture of a page]");
+/// What the line of a page without text says of it.
+const PICTURE: &str = ": no text; it may be a picture of a page]";
+const EMPTY: &str = ": empty]";
 
 /// What stands for a page without text.
 pub fn picture(page: usize) -> String {
-    format!("{}{page}{}\n", PICTURE.0, PICTURE.1)
+    format!("[page {page}{PICTURE}\n")
+}
+
+/// The page of which the line says `what`.
+fn page_that(line: &str, what: &str) -> Option<usize> {
+    let page = line.trim_end().strip_prefix("[page ")?;
+    page.strip_suffix(what)?.parse().ok()
 }
 
 fn picture_page(line: &str) -> Option<usize> {
-    let page = line.trim_end().strip_prefix(PICTURE.0)?;
-    page.strip_suffix(PICTURE.1)?.parse().ok()
+    page_that(line, PICTURE)
 }
 
 /// Whether the text of a PDF names a page without text.
 pub fn has_pictures(text: &str) -> bool {
     text.lines().any(|line| picture_page(line).is_some())
+}
+
+/// The text of a PDF that says which of its pages are `empty`: their numbers, one a line. `Err`
+/// when all are.
+pub fn with_empty(text: String, empty: &str) -> Result<String, String> {
+    let empty: BTreeSet<usize> = empty.lines().filter_map(|n| n.parse().ok()).collect();
+    if empty.is_empty() {
+        return Ok(text);
+    }
+    let (head, body) = text.split_once('\n').unwrap_or((&text, ""));
+    let mut out = format!("{head}\n");
+    let mut nothing = true;
+    for line in body.split_inclusive('\n') {
+        match picture_page(line).filter(|page| empty.contains(page)) {
+            Some(page) => out.push_str(&format!("[page {page}{EMPTY}\n")),
+            None => {
+                nothing = false;
+                out.push_str(line);
+            }
+        }
+    }
+    match nothing {
+        true => Err("the PDF has only empty pages".to_owned()),
+        false => Ok(out),
+    }
 }
 
 /// The text of a PDF with the words `found` in its pictures, or why there are none, put where
@@ -91,7 +123,12 @@ pub fn with_pictures(text: &str, found: Result<&str, &str>) -> Result<String, St
     }
     let (head, body) = text.split_once('\n').unwrap_or((text, ""));
     let recognised = pages.values().any(|words| !words.is_empty());
-    if !recognised && body.lines().all(|line| picture_page(line).is_some()) {
+    let no_text = |line| {
+        picture_page(line)
+            .or_else(|| page_that(line, EMPTY))
+            .is_some()
+    };
+    if !recognised && body.lines().all(no_text) {
         let why = match (found, rest) {
             (Err(why), _) => format!("those could not be read: {why}"),
             (_, Some(why)) => format!("no words were found in them. {why}"),
@@ -229,6 +266,18 @@ pub fn confine() -> Result<(), String> {
     crate::document::confine_to(&mac::profile()?, false)
 }
 
+/// Prints the number of each page that has no text and, drawn small, shows nothing: no picture, no
+/// line. Each is out before the next page is drawn, so that it counts when the process is stopped.
+#[cfg(target_os = "macos")]
+pub fn empty(bytes: &[u8]) -> Result<(), String> {
+    mac::empty(bytes)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn empty(_bytes: &[u8]) -> Result<(), String> {
+    Err("PDF files can only be read on macOS".to_owned())
+}
+
 #[cfg(target_os = "macos")]
 mod mac {
     use super::{MAX_FOUND, MAX_PICTURES, PAGES, left, line};
@@ -237,8 +286,9 @@ mod mac {
     use objc2::rc::{Retained, autoreleasepool};
     use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize};
     use objc2_core_graphics::{
-        CGBitmapContextCreate, CGBitmapContextCreateImage, CGColorSpace, CGContext,
-        CGImageAlphaInfo,
+        CGBitmapContextCreate, CGBitmapContextCreateImage, CGBitmapContextGetBytesPerRow,
+        CGBitmapContextGetData, CGBitmapContextGetHeight, CGBitmapContextGetWidth, CGColorSpace,
+        CGContext, CGImageAlphaInfo,
     };
     use objc2_foundation::{NSArray, NSData, NSDictionary, NSString};
     use objc2_pdf_kit::{PDFDisplayBox, PDFDocument, PDFPage};
@@ -249,6 +299,8 @@ mod mac {
 
     /// Each page is drawn with this many pixels, whatever size it claims: 200 to the inch on A4.
     const PIXELS: f64 = 4e6;
+    /// The same where it only matters whether there is anything on the page.
+    const GLANCE: f64 = 2e5;
     /// The most pixels along one side.
     const SIDE: f64 = 10_000.0;
     const FAILED: &str = "the text recognition of macOS did not work";
@@ -374,9 +426,30 @@ mod mac {
         })
     }
 
-    /// The pixels across and down for a page of this size, and how much larger it is drawn.
-    fn scaled(width: f64, height: f64) -> Option<(usize, usize, f64)> {
-        let scale = (PIXELS / (width * height))
+    /// Whether all of the picture is one shade.
+    fn blank(canvas: &CGContext) -> bool {
+        let canvas = Some(canvas);
+        let (across, down) = (
+            CGBitmapContextGetWidth(canvas),
+            CGBitmapContextGetHeight(canvas),
+        );
+        let row = CGBitmapContextGetBytesPerRow(canvas);
+        let data = CGBitmapContextGetData(canvas).cast::<u8>();
+        if data.is_null() || across == 0 || down == 0 {
+            return false;
+        }
+        // SAFETY: the canvas is alive and not drawn in meanwhile; it has `down` rows, `row` bytes
+        // apart, of `across` pixels of one byte each.
+        let pixels = unsafe { std::slice::from_raw_parts(data, row * (down - 1) + across) };
+        let first = &pixels[..across];
+        first.iter().all(|shade| *shade == first[0])
+            && pixels.chunks(row).all(|line| &line[..across] == first)
+    }
+
+    /// The pixels across and down for a page of this size drawn with `pixels` of them, and how
+    /// much larger it is drawn.
+    fn scaled(width: f64, height: f64, pixels: f64) -> Option<(usize, usize, f64)> {
+        let scale = (pixels / (width * height))
             .sqrt()
             .min(SIDE / width.max(height));
         // A page can claim any size: none, one without end, or less than nothing.
@@ -386,8 +459,8 @@ mod mac {
         })
     }
 
-    /// The words in the picture of the page; none for one with no size.
-    fn words(page: &PDFPage) -> Result<String, String> {
+    /// The page, drawn with that many pixels; `None` for one with no size.
+    fn drawn(page: &PDFPage, pixels: f64) -> Result<Option<CFRetained<CGContext>>, String> {
         let whole = PDFDisplayBox::CropBox;
         // SAFETY: plain readers of a live page.
         let (size, turned) = unsafe { (page.boundsForBox(whole).size, page.rotation() % 180 != 0) };
@@ -395,25 +468,21 @@ mod mac {
             true => (size.height, size.width),
             false => (size.width, size.height),
         };
-        let Some((across, down, scale)) = scaled(width, height) else {
-            return Ok(String::new());
+        let Some((across, down, scale)) = scaled(width, height, pixels) else {
+            return Ok(None);
         };
         let canvas = canvas(across, down).ok_or(FAILED)?;
         CGContext::scale_ctm(Some(&canvas), scale, scale);
         // SAFETY: both live; it draws the page as it is turned.
         unsafe { page.drawWithBox_toContext(whole, &canvas) };
-        recognise(&canvas)
+        Ok(Some(canvas))
     }
 
-    /// Prints what is on each page without text. Each line is out before the next page is drawn, so
-    /// that it counts when the process is stopped there.
-    pub fn look(bytes: &[u8]) -> Result<(), String> {
-        let started = Instant::now();
-        let mut out = io::stdout().lock();
-        let mut say = |line: &str| {
-            (writeln!(out, "{line}").and_then(|()| out.flush()))
-                .map_err(|e| format!("the words could not be handed over: {e}"))
-        };
+    /// Goes through the pages without text and their numbers, from 1, until `each` gives `false`.
+    fn without_text(
+        bytes: &[u8],
+        mut each: impl FnMut(usize, &PDFPage) -> Result<bool, String>,
+    ) -> Result<(), String> {
         autoreleasepool(|_| {
             let data = NSData::with_bytes(bytes);
             // SAFETY: a new object initialised with data that outlives the call.
@@ -422,51 +491,79 @@ mod mac {
                     .ok_or("the file is not a PDF that can be read")?;
             // SAFETY: a plain reader of a live document.
             let pages = unsafe { document.pageCount() };
-            let (mut looked, mut printed) = (0, 0);
             for i in 0..pages.min(MAX_PAGES) {
-                let stop = autoreleasepool(|_| {
+                let on = autoreleasepool(|_| {
                     // SAFETY: `i` is below the page count.
                     let Some(page) = (unsafe { document.pageAtIndex(i) }) else {
-                        return Ok(None);
+                        return Ok(true);
                     };
                     // SAFETY: a plain reader of a live page.
                     let text = unsafe { page.string() }.map(|s| s.to_string());
                     if text.is_some_and(|text| !text.trim().is_empty()) {
-                        return Ok(None);
+                        return Ok(true);
                     }
-                    if looked == MAX_PICTURES {
-                        return Ok(Some(format!(
-                            "Bate looks at the first {MAX_PICTURES} such pages."
-                        )));
-                    }
-                    if started.elapsed() > PAGES {
-                        return Ok(Some(format!(
-                            "looking at the pages took more than {} s, so Bate stopped at page {}.",
-                            PAGES.as_secs(),
-                            i + 1
-                        )));
-                    }
-                    let words = match words(&page) {
-                        Ok(words) => words,
-                        Err(why) if looked == 0 => return Err(why),
-                        Err(why) => return Ok(Some(format!("{why} on page {}.", i + 1))),
-                    };
-                    let line = line(Some(i + 1), &words);
-                    printed += line.len() + 1;
-                    if printed > MAX_FOUND {
-                        return Ok(Some(format!(
-                            "the pictures have more text than Bate reads, so it stopped at page {}.",
-                            i + 1
-                        )));
-                    }
-                    looked += 1;
-                    say(&line).map(|()| None)
+                    each(i + 1, &page)
                 })?;
-                if let Some(why) = stop {
-                    return say(&left(&why));
+                if !on {
+                    break;
                 }
             }
             Ok(())
+        })
+    }
+
+    fn say(line: &str) -> Result<(), String> {
+        let mut out = io::stdout().lock();
+        (writeln!(out, "{line}").and_then(|()| out.flush()))
+            .map_err(|e| format!("what was found could not be handed over: {e}"))
+    }
+
+    pub fn empty(bytes: &[u8]) -> Result<(), String> {
+        without_text(bytes, |number, page| {
+            if drawn(page, GLANCE)?.is_some_and(|canvas| blank(&canvas)) {
+                say(&number.to_string())?;
+            }
+            Ok(true)
+        })
+    }
+
+    /// Prints what is on each page without text. Each line is out before the next page is drawn, so
+    /// that it counts when the process is stopped there.
+    pub fn look(bytes: &[u8]) -> Result<(), String> {
+        let started = Instant::now();
+        let (mut looked, mut printed) = (0, 0);
+        without_text(bytes, |number, page| {
+            let stop = |why: String| say(&left(&why)).map(|()| false);
+            if looked == MAX_PICTURES {
+                return stop(format!(
+                    "Bate looks at the first {MAX_PICTURES} such pages."
+                ));
+            }
+            if started.elapsed() > PAGES {
+                return stop(format!(
+                    "looking at the pages took more than {} s, so Bate stopped at page {number}.",
+                    PAGES.as_secs()
+                ));
+            }
+            let canvas = drawn(page, PIXELS)?.filter(|canvas| !blank(canvas));
+            let words = match canvas.as_deref().map(recognise) {
+                // An empty page is not one of those that are counted.
+                None => String::new(),
+                Some(Ok(words)) => {
+                    looked += 1;
+                    words
+                }
+                Some(Err(why)) if printed == 0 => return Err(why),
+                Some(Err(why)) => return stop(format!("{why} on page {number}.")),
+            };
+            let line = line(Some(number), &words);
+            printed += line.len() + 1;
+            if printed > MAX_FOUND {
+                return stop(format!(
+                    "the pictures have more text than Bate reads, so it stopped at page {number}."
+                ));
+            }
+            say(&line).map(|()| true)
         })
     }
 }
@@ -502,6 +599,13 @@ mod tests {
              [page 4: no text; not looked at as a picture]\n\
              [Not every page without text was read: too long.]\n"
         );
+        // A page that shows nothing is no picture, and a PDF of such pages alone is refused.
+        let some = with_empty(text.clone(), "2\n3\n4\n").unwrap();
+        assert!(!has_pictures(&some) && some.contains("words\n[page 2: empty]\n"));
+        let pages = format!("{HEAD}PDF.]\n{}{}", picture(1), picture(2));
+        assert!(with_empty(pages.clone(), "1\n2\n").is_err());
+        let one = with_empty(pages, "1\n").unwrap();
+        assert!(has_pictures(&one) && with_pictures(&one, Err("no service")).is_err());
         // Without the recognition the text of the file is still given.
         let without = with_pictures(&text, Err("no service")).unwrap();
         assert!(without.contains("Real [page 2] words\n") && without.contains("no service"));

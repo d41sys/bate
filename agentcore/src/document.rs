@@ -42,6 +42,8 @@ const MAX_DEPTH: usize = 256;
 pub const MAX_PAGES: usize = 5_000;
 /// The most memory the reading process may hold.
 const MAX_MEMORY: u64 = 512 << 20;
+/// How long the look for empty pages in a PDF may take.
+const WAIT_EMPTY: Duration = Duration::from_secs(5);
 /// How long the reading of one document may take.
 const WAIT: Duration = Duration::from_secs(30);
 /// How long the listening to one recording may take: hours of speech on a busy Mac.
@@ -61,6 +63,8 @@ pub enum Kind {
     Pdf,
     /// The pages of a PDF that have no text, looked at as pictures: what the service asks for.
     Scan,
+    /// Which pages of a PDF without text show nothing either.
+    Empty,
     Docx,
     Xlsx,
     Pptx,
@@ -75,6 +79,7 @@ impl Kind {
         match self {
             Kind::Pdf => "pdf",
             Kind::Scan => "scan",
+            Kind::Empty => "empty",
             Kind::Docx => "docx",
             Kind::Xlsx => "xlsx",
             Kind::Pptx => "pptx",
@@ -87,6 +92,7 @@ impl Kind {
         [
             Kind::Pdf,
             Kind::Scan,
+            Kind::Empty,
             Kind::Docx,
             Kind::Xlsx,
             Kind::Pptx,
@@ -106,13 +112,14 @@ impl Kind {
                 MEMORY_RECORDING,
             ),
             Kind::Scan => (MAX_FILE, scan::WAIT, MAX_MEMORY),
+            Kind::Empty => (MAX_FILE, WAIT_EMPTY, MAX_MEMORY),
             _ => (MAX_FILE, WAIT, MAX_MEMORY),
         }
     }
 
     fn name(self) -> &'static str {
         match self {
-            Kind::Pdf | Kind::Scan => "PDF",
+            Kind::Pdf | Kind::Scan | Kind::Empty => "PDF",
             Kind::Docx => "Word document",
             Kind::Xlsx => "Excel workbook",
             Kind::Pptx => "PowerPoint presentation",
@@ -152,8 +159,9 @@ pub fn read(file: File, path: &Path, kind: Kind, control: &Control) -> Result<St
     // Listening to a recording and looking at a scan take a while, and their words are read in
     // parts: those of the last one are kept. The lock is held meanwhile, so that two parts asked
     // for at once are one piece of work.
-    static HEARD: Last = Mutex::new(None);
-    static SEEN: Last = Mutex::new(None);
+    static HEARD: Last<String> = Mutex::new(None);
+    // Also why a scan could not be looked at: the next part would wait as long for the same.
+    static SEEN: Last<Result<String, String>> = Mutex::new(None);
     if !matches!(kind, Kind::Recording | Kind::Pdf) {
         return read_anew(file, kind, control);
     }
@@ -164,52 +172,68 @@ pub fn read(file: File, path: &Path, kind: Kind, control: &Control) -> Result<St
     if kind == Kind::Recording {
         return kept(&HEARD, id, || read_anew(file, kind, control));
     }
+    let again = file.try_clone();
     let text = read_anew(file, kind, control)?;
     if !scan::has_pictures(&text) {
         return Ok(text);
     }
-    match kept(&SEEN, id, || scan::ask(path, control)) {
-        Err(why) if control.aborted() => Err(why),
-        found => {
-            let found = found.as_deref().map_err(String::as_str);
-            scan::with_pictures(&text, found).map(folded)
-        }
+    // In a process of its own: a page that cannot be drawn, or not in time, must not cost the text
+    // of the others. It is then taken for a picture, as is every page after it.
+    let empty = match again.map(|file| attempt(file, Kind::Empty, control)) {
+        Ok(Ok(empty) | Err((_, empty))) => empty,
+        Err(_) => String::new(),
+    };
+    let text = scan::with_empty(text, &empty)?;
+    if !scan::has_pictures(&text) {
+        return Ok(text);
     }
+    let found = kept(&SEEN, id, || match scan::ask(path, control) {
+        Err(why) if control.aborted() => Err(why),
+        found => Ok(found),
+    })?;
+    let found = found.as_deref().map_err(String::as_str);
+    scan::with_pictures(&text, found).map(folded)
 }
 
 /// A file as it is now: device, number, size, and the time of its last change.
 type FileId = (u64, u64, u64, i64, i64);
 /// The file whose words took a while to find, and what was found.
-type Last = Mutex<Option<(FileId, String)>>;
+type Last<T> = Mutex<Option<(FileId, T)>>;
 
 /// What `last` holds of the file `id`, or else what `find` gives, which it then holds.
-fn kept(
-    last: &Last,
+fn kept<T: Clone>(
+    last: &Last<T>,
     id: FileId,
-    find: impl FnOnce() -> Result<String, String>,
-) -> Result<String, String> {
+    find: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
     let mut last = lock(last);
-    if let Some((of, text)) = last.as_ref()
+    if let Some((of, found)) = last.as_ref()
         && *of == id
     {
-        return Ok(text.clone());
+        return Ok(found.clone());
     }
-    let text = find()?;
-    *last = Some((id, text.clone()));
-    Ok(text)
+    let found = find()?;
+    *last = Some((id, found.clone()));
+    Ok(found)
 }
 
-fn read_anew(mut file: File, kind: Kind, control: &Control) -> Result<String, String> {
-    let failed = |e: io::Error| format!("the document could not be read: {e}");
+fn read_anew(file: File, kind: Kind, control: &Control) -> Result<String, String> {
+    attempt(file, kind, control).map_err(|(why, _)| why)
+}
+
+/// As [`supervise`] gives it.
+fn attempt(mut file: File, kind: Kind, control: &Control) -> Result<String, (String, String)> {
+    let nothing = |why: String| (why, String::new());
+    let failed = |e: io::Error| nothing(format!("the document could not be read: {e}"));
     let bytes = file.metadata().map_err(failed)?.len();
     let (most, wait, memory) = kind.limits();
     if bytes > most {
-        return Err(format!(
+        return Err(nothing(format!(
             "the file is {} MiB; Bate reads a {} up to {} MiB",
             bytes.div_ceil(1 << 20),
             kind.name(),
             most >> 20
-        ));
+        )));
     }
     io::Seek::rewind(&mut file).map_err(failed)?;
     let mut reader = Command::new(std::env::current_exe().map_err(failed)?);
@@ -219,7 +243,7 @@ fn read_anew(mut file: File, kind: Kind, control: &Control) -> Result<String, St
         .env_clear()
         .current_dir("/")
         .stdin(Stdio::from(file));
-    supervise(&mut reader, wait, memory, control).map_err(|(why, _)| why)
+    supervise(&mut reader, wait, memory, control)
 }
 
 /// Has a process of its own look at the pages without text of the PDF on stdin, for the service,
@@ -381,10 +405,16 @@ pub fn child(arg: Option<&str>) -> i32 {
         .read_to_end(&mut bytes);
     // The file is in memory and stdout is open: from here on nothing else is needed.
     let (code, text) = match (read, confine()) {
-        (Ok(_), Ok(())) => match extract(kind, &bytes) {
-            Ok(text) => (0, text),
-            Err(why) => (REFUSED, why),
-        },
+        (Ok(_), Ok(())) => {
+            let done = match kind {
+                Kind::Empty => scan::empty(&bytes).map(|()| String::new()),
+                _ => extract(kind, &bytes),
+            };
+            match done {
+                Ok(text) => (0, text),
+                Err(why) => (REFUSED, why),
+            }
+        }
         (Err(e), _) => (REFUSED, format!("the file could not be read: {e}")),
         (_, Err(why)) => (REFUSED, why),
     };
@@ -559,7 +589,7 @@ pub fn extract(kind: Kind, bytes: &[u8]) -> Result<String, String> {
                 .to_owned(),
         );
     }
-    if matches!(kind, Kind::Recording | Kind::Scan) {
+    if matches!(kind, Kind::Recording | Kind::Scan | Kind::Empty) {
         return Err("it is listened to or looked at, not read".to_owned());
     }
     if bytes.len() as u64 > MAX_FILE {

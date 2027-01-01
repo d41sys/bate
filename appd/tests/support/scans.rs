@@ -2,8 +2,8 @@
 
 use super::*;
 
-/// A PDF of two pages: one of text, and one that is a picture of the words `TILE HILL` and claims
-/// to be 2,000,000 points wide.
+/// A PDF of three pages: one of text, one that is a picture of the words `TILE HILL` and claims to
+/// be 2,000,000 points wide, and one that is empty.
 fn scan() -> Vec<u8> {
     let (width, height) = (400usize, 100usize);
     let mut pixels = vec![b'f'; width * height * 2];
@@ -42,7 +42,7 @@ fn scan() -> Vec<u8> {
     };
     let objects: Vec<Vec<u8>> = vec![
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
-        b"<< /Type /Pages /Kids [3 0 R 6 0 R] /Count 2 >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 6 0 R 9 0 R] /Count 3 >>".to_vec(),
         b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R /Resources << /Font << /F 5 0 R >> >> >>".to_vec(),
         stream("", b"BT /F 14 Tf 60 700 Td (Real words, kestrel 4471) Tj ET"),
         b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
@@ -52,6 +52,7 @@ fn scan() -> Vec<u8> {
             &format!("/Type /XObject /Subtype /Image /Width {width} /Height {height} /BitsPerComponent 8 /ColorSpace /DeviceGray /Filter /ASCIIHexDecode"),
             &pixels,
         ),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] >>".to_vec(),
     ];
     let mut pdf = b"%PDF-1.4\n".to_vec();
     let mut table = String::from("0000000000 65535 f \n");
@@ -92,6 +93,7 @@ fn a_bot_in_its_folder_reads_the_picture_in_a_pdf_and_keeps_the_text_of_the_othe
     w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": "go"}));
     let said = result(&requests);
     assert!(said.contains("Real words, kestrel 4471"), "{said}");
+    assert!(said.contains("[page 3: empty]"), "{said}");
     // A Mac with no neural engine (a virtual one) recognises nothing, and says so.
     let recognised = said.contains("[page 2: read from a picture") && said.contains("HILL");
     let refused = said.contains("the text recognition of macOS did not work");

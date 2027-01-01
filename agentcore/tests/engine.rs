@@ -8652,18 +8652,32 @@ fn read_gives_a_documents_text_as_untrusted_data_and_a_hostile_one_does_not_stop
          trailer << /Root 1 0 R >>\n%%EOF\n",
     )
     .unwrap();
+    // A page of text and an empty one: nobody is asked to recognise anything.
+    fs::write(
+        dir.join("back.pdf"),
+        "%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+         2 0 obj << /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >> endobj\n\
+         3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 5 0 R \
+         /Resources << /Font << /F 6 0 R >> >> >> endobj\n\
+         4 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] >> endobj\n\
+         5 0 obj << /Length 44 >> stream\nBT /F 14 Tf 60 700 Td (Water the fern) Tj ET\nendstream endobj\n\
+         6 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n\
+         trailer << /Root 1 0 R >>\n%%EOF\n",
+    )
+    .unwrap();
     let read = |id: &str, path: &str| vec![call(id, "read", json!({"path": path}))];
     let model = Model::serve(vec![
         read("c1", "letter.docx"),
         read("c2", "bomb.docx"),
         read("c3", "loop.pdf"),
+        read("c4", "back.pdf"),
         vec![text("Done.")],
     ]);
     let mut engine = Engine::start(&dir, &model);
     engine.open_new();
     engine.prompt("read them");
     let mut outputs = Vec::new();
-    for _ in 0..3 {
+    for _ in 0..4 {
         answer(&mut engine, "Approve");
         let events = engine.until(|e| matches!(e, Event::ToolEnd { .. }));
         let Some(Event::ToolEnd {
@@ -8694,6 +8708,11 @@ fn read_gives_a_documents_text_as_untrusted_data_and_a_hostile_one_does_not_stop
     assert!(*failed && bomb.contains("when unzipped"), "{bomb}");
     let (endless, failed) = &outputs[2];
     assert!(*failed && endless.contains("loop.pdf: "), "{endless}");
+    if cfg!(target_os = "macos") {
+        let (back, failed) = &outputs[3];
+        assert!(!failed && back.contains("Water the fern"), "{back}");
+        assert!(back.contains("[page 2: empty]"), "{back}");
+    }
 
     let requests = model.requests();
     let told = requests[1]["messages"].as_array().unwrap().last().unwrap();
