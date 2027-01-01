@@ -548,10 +548,7 @@ fn the_draft_of_a_conversation_does_not_go_to_the_one_that_is_current_now() {
         press(&mut w, "bot-b1");
         settle(&mut w.rt, |a| a.state.loaded && a.state.idle());
         // Another device started a new conversation: that one is what opens.
-        w.service.answer(
-            "open_bot",
-            json!({"conversation": "c-b2-new", "history": [], "draft": "Of the new one"}),
-        );
+        another_is_current(&w, "Of the new one");
         w.service.hold("open_bot");
         press(&mut w, "bot-b2");
         assert_eq!(w.rt.state().text, "A thought");
@@ -568,19 +565,33 @@ fn the_draft_of_a_conversation_does_not_go_to_the_one_that_is_current_now() {
     }
 }
 
+/// Another device made the conversation `c-b2-new` of `b2`, with `draft` in it: it is the current
+/// one now, and listed beside the old one.
+fn another_is_current(w: &World, draft: &str) {
+    w.service.answer(
+        "open_bot",
+        json!({"conversation": "c-b2-new", "history": [], "draft": draft}),
+    );
+    let talk = |id: &str| {
+        json!({"id": id, "bot": "b2", "createdAt": 0, "touchedAt": 0, "title": "", "name": "",
+            "pinned": false, "archived": false, "busy": false})
+    };
+    w.service.answer(
+        "list_conversations",
+        json!({"conversations": [talk("c-b2-new"), talk("c-b2")], "current": "c-b2-new"}),
+    );
+}
+
 #[test]
 fn words_too_long_to_be_saved_stay_in_the_box_when_another_conversation_is_current() {
     let mut w = opened("b2");
     drafted(&mut w, "A thought");
     press(&mut w, "bot-b1");
     settle(&mut w.rt, |a| a.state.loaded && a.state.idle());
-    w.service.answer(
-        "open_bot",
-        json!({"conversation": "c-b2-new", "history": []}),
-    );
+    another_is_current(&w, "");
     w.service.hold("open_bot");
     // In lines: an answer that comes late lets the box be drawn, and a paragraph of this length
-    // takes minutes to lay out.
+    // takes half a minute to lay out.
     let long = "word word word word\n".repeat(5_000);
     let kept = long.clone();
     w.rt.update(|app, _| {
@@ -603,6 +614,22 @@ fn a_wait_for_an_answer_that_never_comes_ends_though_a_bot_is_at_work() {
     let error = wait_within(&mut w.rt, limit, |_| false).unwrap_err();
     assert!(error.ends_with("no answer yet to [Bots]"), "{error}");
     assert!(began.elapsed() >= limit);
+}
+
+#[test]
+fn a_wait_ends_though_the_window_and_the_service_never_stop_talking() {
+    let mut w = opened("b2");
+    // A service that contradicts itself: it opens a conversation that is not in its list, so the
+    // window opens the listed one, and is given the other again.
+    w.service.answer(
+        "open_bot",
+        json!({"conversation": "c-b2-new", "history": []}),
+    );
+    press(&mut w, "bot-b1");
+    w.rt.update(|app, _| app.open("b2"));
+    let limit = std::time::Duration::from_millis(500);
+    let error = wait_within(&mut w.rt, limit, |_| false).unwrap_err();
+    assert!(error.contains("went on talking"), "{error}");
 }
 
 #[test]

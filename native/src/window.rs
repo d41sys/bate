@@ -236,7 +236,8 @@ pub fn wait_until(rt: &mut Runtime<App>, done: impl Fn(&App) -> bool) -> Result<
     wait_within(rt, SETTLE_LIMIT, done)
 }
 
-/// `wait_until`, with at most `limit` of silence by the clock on the wall.
+/// `wait_until`, with at most `limit` of silence by the clock on the wall, and four times that in
+/// all: a window and a service that answer each other for ever are never silent.
 pub fn wait_within(
     rt: &mut Runtime<App>,
     limit: Duration,
@@ -252,7 +253,8 @@ pub fn wait_within(
             opened.1.notify_all();
         }),
     );
-    let mut heard = Instant::now();
+    let began = Instant::now();
+    let mut heard = began;
     loop {
         rt.run_proxied();
         if done(rt.state()) {
@@ -273,6 +275,12 @@ pub fn wait_within(
         drop(woken);
         if said {
             heard = Instant::now();
+            if heard - began > limit * 4 {
+                return Err(format!(
+                    "the window and the service went on talking, and what was waited for did not come; no answer yet to {:?}",
+                    rt.state().state.unanswered()
+                ));
+            }
             continue;
         }
         match due {
