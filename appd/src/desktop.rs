@@ -32,6 +32,9 @@ const CALL: Duration = Duration::from_secs(30);
 /// How long a text to put in may wait for the helper to get to it: well within `CALL`, so that it
 /// never goes in after the person was told that it did not.
 const PUT_IN: Duration = Duration::from_secs(10);
+/// How long after the key went down the field at the cursor may still be looked for: a helper that
+/// has to start has the time, and a person who goes to another field of the same app seldom.
+const FIELD: Duration = Duration::from_secs(3);
 
 /// The helper program: `$APPD_HELPER`, else inside `Bate Helper.app` in `Bate.app`'s
 /// `Contents/Helpers` when the service runs from the app, else in the user's Applications folder.
@@ -304,10 +307,11 @@ impl Link {
             .map(|answer| (answer.text, answer.reading))
     }
 
-    /// The number `put_in` takes for the field at whose cursor the person is, if text can be put
-    /// there. Blocks: not for the core's thread.
-    pub fn field(&self) -> Result<Option<u64>, String> {
-        self.exchange(Call::Field, None)
+    /// The number `put_in` takes for the field at whose cursor the person is in the app `pid`, if
+    /// text can be put there. Blocks: not for the core's thread.
+    pub fn field(&self, pid: i32) -> Result<Option<u64>, String> {
+        let until = now_ms() + FIELD.as_millis() as u64;
+        self.exchange(Call::Field { pid, until }, None)
             .map(|answer| answer.reading)
     }
 
@@ -341,7 +345,7 @@ impl Link {
         let ask_when_used = matches!(
             call,
             Call::Selection
-                | Call::Field
+                | Call::Field { .. }
                 | Call::PutIn { .. }
                 | Call::Windows
                 | Call::Screen { .. }
@@ -558,7 +562,7 @@ fn check_call_allowed(call: &Call, denylist: &Denylist) -> Result<(), String> {
         | Call::ActiveContext
         | Call::Messages { .. }
         | Call::Selection
-        | Call::Field
+        | Call::Field { .. }
         | Call::PutIn { .. }
         | Call::Windows
         | Call::Screen { .. } => Ok(()),

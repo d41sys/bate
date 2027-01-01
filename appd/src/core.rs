@@ -6299,10 +6299,15 @@ impl Core {
             // Dictation into any app: the window asks for the field when the key goes down, and has
             // the words put there when it comes up. Its switch is the window's own, as its key is.
             "dictation_field" => {
+                let pid = f["pid"]
+                    .as_i64()
+                    .and_then(|pid| i32::try_from(pid).ok())
+                    .filter(|pid| *pid > 0)
+                    .ok_or_else(|| bad("`pid` must be the process in front"))?;
                 let helper = self.desktop.clone();
                 self.reply_later(client, id, "dictation_field", move || {
                     helper
-                        .field()
+                        .field(pid)
                         .map(|field| json!({"field": field}))
                         .map_err(|e| ("helper_failed", e))
                 });

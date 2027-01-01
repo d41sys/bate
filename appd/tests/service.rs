@@ -18743,7 +18743,8 @@ fn a_quick_prompt_with_a_quote_and_a_picture_goes_through_the_helper_and_starts_
     }
 
     // Dictation: the field at the cursor is found, then the words go there.
-    assert_eq!(w.ok("dictation_field", json!({}))["field"], 7);
+    assert_eq!(w.ok("dictation_field", json!({"pid": 501}))["field"], 7);
+    assert_eq!(refused(&mut w, "dictation_field", json!({})), "bad_request");
     w.ok("dictation_put", json!({"field": 7, "text": "Hello."}));
     assert_eq!(
         refused(&mut w, "dictation_put", json!({"field": 8, "text": "x"})),
@@ -18760,9 +18761,10 @@ fn a_quick_prompt_with_a_quote_and_a_picture_goes_through_the_helper_and_starts_
             let mut c = c.clone();
             let fields = c.as_object_mut().unwrap();
             fields.remove("id");
-            // A text that waits too long for the helper is not put in after all.
+            // What waits too long for the helper is not done after all.
             let until = fields.remove("until").and_then(|until| until.as_u64());
-            assert_eq!(until.is_some_and(|ms| ms > 0), fields["action"] == "put_in");
+            let waits = fields["action"] == "put_in" || fields["action"] == "field";
+            assert_eq!(until.is_some_and(|ms| ms > 0), waits);
             c
         })
         .collect();
@@ -18777,7 +18779,7 @@ fn a_quick_prompt_with_a_quote_and_a_picture_goes_through_the_helper_and_starts_
             json!({"action": "screen", "window": 5}),
             json!({"action": "put_in", "text": "Two words.", "reading": 7}),
             json!({"action": "put_in", "text": "x", "reading": 8}),
-            json!({"action": "field"}),
+            json!({"action": "field", "pid": 501}),
             json!({"action": "put_in", "text": "Hello.", "reading": 7}),
             json!({"action": "put_in", "text": "x", "reading": 8}),
         ]

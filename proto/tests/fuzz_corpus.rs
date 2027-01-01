@@ -835,7 +835,7 @@ fn fuzz_desktop_call_and_history_parsers() {
     for forbidden in [
         json!({"action": "messages", "limit": 5}),
         json!({"action": "selection"}),
-        json!({"action": "field"}),
+        json!({"action": "field", "pid": 1, "until": 1}),
         json!({"action": "put_in", "text": "hi", "until": 1}),
         json!({"action": "windows"}),
         json!({"action": "screen"}),
@@ -892,7 +892,7 @@ fn fuzz_desktop_call_and_history_parsers() {
                     call,
                     Call::Messages { .. }
                         | Call::Selection
-                        | Call::Field
+                        | Call::Field { .. }
                         | Call::PutIn { .. }
                         | Call::Windows
                         | Call::Screen { .. }
