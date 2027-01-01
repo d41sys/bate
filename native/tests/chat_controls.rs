@@ -127,6 +127,33 @@ fn a_conversation_is_deleted_only_when_the_question_is_answered_with_delete() {
 }
 
 #[test]
+fn a_delete_that_left_something_says_so_and_cannot_be_asked_for_again() {
+    let mut w = opened("b1");
+    w.service.refuse(
+        "delete_conversation",
+        "not_all_deleted",
+        "/Users/sam/Library/Application Support/Bate/bots/b1/.agentcore/sessions/3f2a9c51.jsonl was not removed: Permission denied (os error 13)",
+    );
+    w.service.hold("delete_conversation");
+    press(&mut w, "conversation-chip");
+    press(&mut w, "talk-more-c-b1-plums");
+    press(&mut w, "talk-delete-c-b1-plums");
+    press(&mut w, "conversation-delete-go");
+    native::window::rest(&mut w.rt);
+    // It is on its way: a second press asks for nothing.
+    assert!(shows(&mut w.rt, "Deleting…") && !shows(&mut w.rt, "Cancel"));
+    w.rt.press_key("conversation-delete-go");
+    w.service.release("delete_conversation");
+    settle(&mut w.rt, |a| a.state.idle());
+    native::window::rest(&mut w.rt);
+    assert!(shows(&mut w.rt, "The conversation is deleted") && shows(&mut w.rt, "Close"));
+    assert!(!has_key(&mut w.rt, "conversation-delete-go"));
+    assert_eq!(requests_of(&w.service, "delete_conversation").len(), 1);
+    press(&mut w, "conversation-delete-cancel");
+    assert!(w.rt.state().deleting.is_none());
+}
+
+#[test]
 fn turn_batch_undo_previews_files_and_supports_normal_and_forced_undo() {
     let mut w = world_with(Data::with_changes(), "b1");
 

@@ -103,7 +103,12 @@ pub fn dialog(app: &App, cx: &Cx, k: &Tokens) -> Vec<El<App>> {
     };
     let cancel = "conversation-delete-cancel";
     let free = !saves.busy(&asked.key());
-    let word = if left.is_some() { "Close" } else { "Cancel" };
+    // Nothing is left to cancel once it is being deleted.
+    let word = if left.is_some() || !free {
+        "Close"
+    } else {
+        "Cancel"
+    };
     let actions = row()
         .gap(SPACE_2)
         .child(forms::action(k, cancel, word, forms::Kind::Fill, false, true).on_press(close))
