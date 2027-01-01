@@ -19236,6 +19236,17 @@ fn bot_of_chat_7(w: &mut Window, telegram: &Telegram) -> String {
     bot
 }
 
+/// Kills the service once it has stored that what it sent is sent: before that it rightly sends
+/// it again when it is back.
+fn kill_once_sent(service: &mut Service, home: &Path) {
+    eventually("the outbox is empty", || {
+        let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+        let left = "SELECT count(*) FROM delivery_outbox WHERE dead_lettered = 0";
+        db.query_row(left, [], |r| r.get::<_, i64>(0)).unwrap() == 0
+    });
+    service.kill();
+}
+
 #[test]
 fn a_later_turn_set_from_a_chat_answers_there_once_late_or_not() {
     let (home, telegram) = (home("later-chat"), Telegram::start());
@@ -19253,7 +19264,7 @@ fn a_later_turn_set_from_a_chat_answers_there_once_late_or_not() {
     assert_eq!(later_rows(&mut w, &bot).len(), 1);
 
     // On time, though the first try to send it fails.
-    service.kill();
+    kill_once_sent(&mut service, &home);
     move_later(&home, now_ms());
     telegram
         .fail_send
@@ -19276,7 +19287,7 @@ fn a_later_turn_set_from_a_chat_answers_there_once_late_or_not() {
     telegram.say(7, "check_back 5 say cake");
     told(&home, &bot, 2);
     telegram.heard(7, 4);
-    service.kill();
+    kill_once_sent(&mut service, &home);
     move_later(&home, now_ms() - 3_600_000);
     let mut service = telegram_service(&home, &telegram);
     let late = telegram.heard(7, 5);
@@ -19286,7 +19297,7 @@ fn a_later_turn_set_from_a_chat_answers_there_once_late_or_not() {
     );
 
     // Nothing of it is left to be said again.
-    service.kill();
+    kill_once_sent(&mut service, &home);
     let _service = telegram_service(&home, &telegram);
     telegram.say(7, "say ok");
     assert_eq!(telegram.heard(7, 6), "ok");
@@ -19304,7 +19315,7 @@ fn a_later_turn_cut_off_by_a_stop_is_told_to_its_chat_and_not_run_again() {
     telegram.heard(7, 2);
     let id = later_rows(&mut w, &bot)[0]["id"].as_i64().unwrap();
     let nonce = format!("later-{id}");
-    service.kill();
+    kill_once_sent(&mut service, &home);
     move_later(&home, now_ms());
     let mut service = telegram_service(&home, &telegram);
     let mut w = Window::connect(&home);
@@ -19318,7 +19329,7 @@ fn a_later_turn_cut_off_by_a_stop_is_told_to_its_chat_and_not_run_again() {
         stopped.starts_with("No reply: ") && stopped.ends_with("The note was: ask"),
         "{stopped}"
     );
-    service.kill();
+    kill_once_sent(&mut service, &home);
     let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
     // As a service that is killed before the turn ends leaves it.
     db.execute(
@@ -19334,7 +19345,7 @@ fn a_later_turn_cut_off_by_a_stop_is_told_to_its_chat_and_not_run_again() {
         cut.contains("does not run it twice") && cut.ends_with("The note was: ask"),
         "{cut}"
     );
-    service.kill();
+    kill_once_sent(&mut service, &home);
     let _service = telegram_service(&home, &telegram);
     let mut w = Window::connect(&home);
     w.ok("set_paused", json!({"bot": bot, "paused": false}));
@@ -19352,7 +19363,7 @@ fn a_later_turn_that_fails_says_so_in_its_chat_with_the_note() {
     telegram.say(7, "check_back 5 say tea");
     told(&home, &bot, 1);
     telegram.heard(7, 2);
-    service.kill();
+    kill_once_sent(&mut service, &home);
     move_later(&home, now_ms());
     stop_by_plan(&home, &bot, Some(now_ms() / 1000 + 3600));
     let _service = telegram_service(&home, &telegram);
@@ -19379,7 +19390,7 @@ fn a_later_turn_whose_chat_is_no_longer_paired_stays_in_the_conversation() {
         "remove_chat",
         json!({"bot": bot, "kind": "telegram", "chat": "7"}),
     );
-    service.kill();
+    kill_once_sent(&mut service, &home);
     move_later(&home, now_ms());
     let _service = telegram_service(&home, &telegram);
     let mut w = Window::connect(&home);
