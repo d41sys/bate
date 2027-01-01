@@ -52,6 +52,7 @@ mod recipes;
 mod report;
 mod roles;
 mod run_diff;
+mod scan;
 mod schedule;
 mod skills;
 mod store;

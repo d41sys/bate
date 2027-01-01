@@ -23,6 +23,9 @@ pub struct Recipe {
     /// The Apple apps it reads without asking, once the person grants that at install.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reads: Vec<String>,
+    /// The person picks which of `reads` it gets; the others it is not given.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pick: bool,
     /// Its routine only reads when nobody started the run.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub read_only: bool,
@@ -74,7 +77,8 @@ pub fn engine_can(agent: Option<&[String]>, recipe: &Recipe) -> bool {
                 .flatten()
                 .any(|t| t["name"] == name)
     };
-    recipe.needs.iter().all(|tool| has(tool))
+    // The same holds for one that only reads them.
+    recipe.reads.is_empty() && recipe.needs.iter().all(|tool| has(tool))
 }
 
 /// Puts the person's answer to what `recipe` asks into the routine it makes.
@@ -238,6 +242,7 @@ pub fn parse(text: &str) -> Result<Recipe, String> {
     let mut needs = Vec::new();
     let mut asks = None;
     let mut read_only = false;
+    let mut pick = false;
     let mut sched_freq: Option<Frequency> = None;
     let mut sched_time: Option<String> = None;
     let mut sched_interval: u32 = 1;
@@ -310,6 +315,9 @@ pub fn parse(text: &str) -> Result<Recipe, String> {
                     .parse()
                     .map_err(|_| "`readOnly` must be true or false")?;
             }
+            (Section::Top, "pick") => {
+                pick = val.parse().map_err(|_| "`pick` must be true or false")?;
+            }
             (Section::Top, "schedule") => sec = Section::Schedule,
             (Section::Top, "watch") => sec = Section::Watch,
             (Section::Schedule, "frequency") => {
@@ -336,10 +344,10 @@ pub fn parse(text: &str) -> Result<Recipe, String> {
     }
     if let Some(other) = reads
         .iter()
-        .find(|r| !["mail", "calendar"].contains(&r.as_str()))
+        .find(|r| !["mail", "calendar", "reminders"].contains(&r.as_str()))
     {
         return Err(format!(
-            "`reads` holds `mail` and `calendar`, not `{other}`"
+            "`reads` holds `mail`, `calendar` and `reminders`, not `{other}`"
         ));
     }
     let schedule = match (sched_freq, sched_time) {
@@ -372,6 +380,7 @@ pub fn parse(text: &str) -> Result<Recipe, String> {
         prompt,
         plugins,
         reads,
+        pick,
         read_only,
         schedule,
         watch,
@@ -411,12 +420,33 @@ fn parse_freq(s: &str) -> Result<Frequency, String> {
     }
 }
 
+/// The line of a prompt that tells a run which apps the person picked.
+fn picked(reads: &[String]) -> String {
+    let apps = match reads {
+        [] => "none".to_owned(),
+        reads => reads.join(", "),
+    };
+    format!("\nApps you may read: {apps}.")
+}
+
+/// Puts what the person picks now into a routine whose prompt they changed; nothing else of it.
+pub fn pick_again(recipe: &Recipe, routine: &mut Routine) {
+    if recipe.pick {
+        let (old, new) = (picked(&routine.reads), picked(&recipe.reads));
+        routine.prompt = routine.prompt.replacen(&old, &new, 1);
+    }
+}
+
 /// Converts a parsed `Recipe` into an enabled `Routine` ready to save onto a bot.
 pub fn to_routine(recipe: &Recipe) -> Routine {
+    let mut prompt = recipe.prompt.clone();
+    if recipe.pick {
+        prompt.push_str(&picked(&recipe.reads));
+    }
     Routine {
         id: None,
         name: recipe.name.clone(),
-        prompt: recipe.prompt.clone(),
+        prompt,
         enabled: true,
         schedule: recipe.schedule.clone(),
         watch: recipe.watch.clone(),

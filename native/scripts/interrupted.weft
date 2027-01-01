@@ -1,0 +1,20 @@
+# A turn that the service cut off, with Continue and the notice that came after it: light and dark,
+# then in a narrow window, and after Continue was pressed. Run it with `--scale 1`.
+size 900 720
+settle
+press conversation-chip
+settle
+press talk-pick-c-b1-pears
+wait
+settle
+snapshot native-interrupted-light
+dark on
+settle
+snapshot native-interrupted-dark
+size 560 720
+settle
+snapshot native-interrupted-narrow
+press continue-turn
+wait
+settle
+snapshot native-interrupted-continued

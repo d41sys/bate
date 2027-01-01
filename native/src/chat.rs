@@ -196,6 +196,21 @@ pub struct PlanLimit {
     pub mode: String,
 }
 
+/// What the end of a turn says when the service stopped in the middle of it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Interrupted {
+    /// The turn's mode: `act`, `plan` or `read_only`.
+    pub mode: String,
+}
+
+impl Interrupted {
+    /// Whether Continue is offered: a run that only read, since nobody started it, is not gone on
+    /// with by a turn that may act.
+    pub fn goes_on(&self) -> bool {
+        matches!(self.mode.as_str(), "act" | "plan")
+    }
+}
+
 /// One entry of the transcript. An entry of a type this version does not know is `Unknown`: it makes nothing in the conversation.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -261,6 +276,7 @@ pub enum Entry {
         reason: String,
         error: Option<String>,
         plan_limit: Option<PlanLimit>,
+        interrupted: Option<Interrupted>,
     },
     Steered {
         text: String,
@@ -375,6 +391,8 @@ pub enum Item {
         error: Option<String>,
         /// Set when the limit of the person's own plan stopped it.
         plan_limit: Option<PlanLimit>,
+        /// Set when the service stopped in the middle of it.
+        interrupted: Option<Interrupted>,
     },
     /// A message the user put into the running turn; the bot saw it at this point.
     Steered {
@@ -759,6 +777,7 @@ fn put(items: &mut Vec<Item>, row: &Row) -> bool {
             reason,
             error,
             plan_limit,
+            interrupted,
         } => {
             // A turn that ended as it should needs no line of its own.
             if reason != "done" {
@@ -767,6 +786,7 @@ fn put(items: &mut Vec<Item>, row: &Row) -> bool {
                     reason: reason.clone(),
                     error: error.clone(),
                     plan_limit: plan_limit.clone(),
+                    interrupted: interrupted.clone(),
                 });
             }
         }
