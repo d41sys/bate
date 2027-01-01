@@ -2923,6 +2923,58 @@ fn now_ms() -> i64 {
 }
 
 #[test]
+fn only_a_meeting_bate_recorded_is_deleted_and_never_through_a_link() {
+    let home = home("recordings");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let ours = "meeting-2026-11-30-214509.aac";
+    for name in [ours, ours, "interview.aac", "meeting-notes.aac"] {
+        w.ok(
+            "attach",
+            json!({"bot": bot, "name": name, "data": "eA==", "last": true}),
+        );
+    }
+    let folder = home.join("bots").join(&bot);
+    let listed = |w: &mut Window| {
+        let found = w.ok("list_recordings", json!({"bot": bot}));
+        let mut names: Vec<String> = (found["recordings"].as_array().unwrap().iter())
+            .map(|r| r["name"].as_str().unwrap().to_owned())
+            .collect();
+        names.sort();
+        names
+    };
+    assert_eq!(listed(&mut w), [format!("1-{ours}"), ours.to_owned()]);
+    let refused = |w: &mut Window, name: &str| {
+        let id = w.send("delete_recording", json!({"bot": bot, "name": name}));
+        w.wait_for(|f| f["type"] == "response" && f["id"] == id.as_str())["code"].clone()
+    };
+    for name in [
+        "interview.aac",
+        "meeting-notes.aac",
+        "../attachments/meeting-2026-11-30-214509.aac",
+        "",
+    ] {
+        assert_eq!(refused(&mut w, name), "bad_request", "{name}");
+    }
+    // Both are copies of one recording: nothing of it stays.
+    let copy = format!("1-{ours}");
+    w.ok("delete_recording", json!({"bot": bot, "name": copy}));
+    assert!(listed(&mut w).is_empty());
+    assert_eq!(refused(&mut w, ours), "no_such_recording");
+    assert!(folder.join("attachments/interview.aac").exists());
+
+    // The bot made `attachments` a link to another folder that has such a file.
+    let outside = home.join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join(ours), "x").unwrap();
+    fs::rename(folder.join("attachments"), folder.join("kept")).unwrap();
+    std::os::unix::fs::symlink(&outside, folder.join("attachments")).unwrap();
+    assert_eq!(refused(&mut w, ours), "internal");
+    assert!(outside.join(ours).exists());
+}
+
+#[test]
 fn a_file_comes_in_parts_into_the_bots_folder_and_a_chat_exports_as_markdown() {
     let home = home("attach");
     let _service = Service::start(&home);
@@ -3489,8 +3541,14 @@ fn another_device_pairs_with_a_code_and_then_works_as_a_window() {
         "set_shortcuts_folder",
         "quick_context",
         "quick_shot",
+        "quick_replace",
+        "dictation_field",
+        "dictation_put",
         "list_windows",
         "take_picture",
+        // A recorded meeting is listed and deleted in the window on this Mac.
+        "list_recordings",
+        "delete_recording",
         // Secrets are typed in the window on this Mac: a device can neither read, set nor remove one.
         "answer_secret",
         "list_secrets",
@@ -11384,7 +11442,13 @@ impl FakeHelper {
                         json!({"type": "reply", "id": id, "output": "A picture of window 5.", "png": "aGVsbG8="})
                     }
                     ("selection", _) => {
-                        json!({"type": "reply", "id": id, "output": "two words\nand a line"})
+                        json!({"type": "reply", "id": id, "output": "two words\nand a line", "reading": 7})
+                    }
+                    ("field", _) => {
+                        json!({"type": "reply", "id": id, "output": "", "reading": 7})
+                    }
+                    ("put_in", _) if call["reading"] != 7 => {
+                        json!({"type": "reply", "id": id, "error": "The selected text is another one now: nothing was changed."})
                     }
                     ("windows", _) => {
                         json!({"type": "reply", "id": id, "output": "5\tTextEdit\tUntitled\n7\tFinder\t\n"})
@@ -18755,6 +18819,7 @@ fn a_quick_prompt_with_a_quote_and_a_picture_goes_through_the_helper_and_starts_
     let helper = FakeHelper::connect(&home, true, true, false);
     let context = w.wait_for(|f| f["type"] == "response" && f["id"] == id.as_str())["data"].clone();
     assert_eq!(context["quote"], "two words\nand a line");
+    assert_eq!(context["field"], 7);
     assert_eq!(
         context["windows"],
         json!([{"id": 5, "app": "TextEdit", "title": "Untitled"}, {"id": 7, "app": "Finder", "title": ""}])
@@ -18819,6 +18884,29 @@ fn a_quick_prompt_with_a_quote_and_a_picture_goes_through_the_helper_and_starts_
     let got = fs::read_to_string(home.join("bots").join(&bot).join("prompts.log")).unwrap();
     assert!(got.contains("Why is this?") && got.contains("> two words") && got.contains(&path));
 
+    // Replace: the answer goes to the field the quote came from, and a refusal says why.
+    w.ok("quick_replace", json!({"field": 7, "text": "Two words."}));
+    assert_eq!(
+        refused(&mut w, "quick_replace", json!({"field": 8, "text": "x"})),
+        "helper_failed"
+    );
+    for bad in [
+        json!({"field": 7, "text": " "}),
+        json!({"field": 7, "text": "x".repeat(10_001)}),
+        json!({"text": "x"}),
+    ] {
+        assert_eq!(refused(&mut w, "quick_replace", bad), "bad_request");
+    }
+
+    // Dictation: the field at the cursor is found, then the words go there.
+    assert_eq!(w.ok("dictation_field", json!({"pid": 501}))["field"], 7);
+    assert_eq!(refused(&mut w, "dictation_field", json!({})), "bad_request");
+    w.ok("dictation_put", json!({"field": 7, "text": "Hello."}));
+    assert_eq!(
+        refused(&mut w, "dictation_put", json!({"field": 8, "text": "x"})),
+        "helper_failed"
+    );
+
     // What the helper was asked, and nothing more: the picture is of window 5.
     let asked: Vec<Value> = helper
         .calls
@@ -18827,7 +18915,12 @@ fn a_quick_prompt_with_a_quote_and_a_picture_goes_through_the_helper_and_starts_
         .iter()
         .map(|c| {
             let mut c = c.clone();
-            c.as_object_mut().unwrap().remove("id");
+            let fields = c.as_object_mut().unwrap();
+            fields.remove("id");
+            // What waits too long for the helper is not done after all.
+            let until = fields.remove("until").and_then(|until| until.as_u64());
+            let waits = fields["action"] == "put_in" || fields["action"] == "field";
+            assert_eq!(until.is_some_and(|ms| ms > 0), waits);
             c
         })
         .collect();
@@ -18840,12 +18933,23 @@ fn a_quick_prompt_with_a_quote_and_a_picture_goes_through_the_helper_and_starts_
             json!({"action": "windows"}),
             json!({"action": "screen", "window": 5}),
             json!({"action": "screen", "window": 5}),
+            json!({"action": "put_in", "text": "Two words.", "reading": 7}),
+            json!({"action": "put_in", "text": "x", "reading": 8}),
+            json!({"action": "field", "pid": 501}),
+            json!({"action": "put_in", "text": "Hello.", "reading": 7}),
+            json!({"action": "put_in", "text": "x", "reading": 8}),
         ]
     );
 
     // The same calls are not a bot's to make: they are refused here and never reach the helper.
     let log = home.join("bots").join(&bot).join("desktop.log");
-    for (nonce, what) in [("d1", "selection"), ("d2", "windows"), ("d3", "screen")] {
+    for (nonce, what) in [
+        ("d1", "selection"),
+        ("d2", "windows"),
+        ("d3", "screen"),
+        ("d4", "put_in"),
+        ("d5", "field"),
+    ] {
         w.ok(
             "prompt",
             json!({"bot": bot, "nonce": nonce, "text": format!("desktop {what}")}),
@@ -18859,12 +18963,17 @@ fn a_quick_prompt_with_a_quote_and_a_picture_goes_through_the_helper_and_starts_
     let refusals = fs::read_to_string(&log).unwrap();
     assert_eq!(
         refusals.matches("not a desktop action").count(),
-        3,
+        5,
         "{refusals}"
     );
-    assert_eq!(helper.calls.lock().unwrap().len(), 5);
+    assert_eq!(helper.calls.lock().unwrap().len(), 10);
 
-    // With the switch off again, no picture is taken.
+    // With the switches off again, no picture is taken and nothing is replaced.
+    w.ok("set_quick_ask", json!({"selection": false}));
+    assert_eq!(
+        refused(&mut w, "quick_replace", json!({"field": 7, "text": "x"})),
+        "bad_request"
+    );
     w.ok("set_quick_ask", json!({"screenshot": false}));
     assert_eq!(
         refused(&mut w, "quick_shot", json!({"bot": bot})),
@@ -20545,6 +20654,9 @@ const ANSWERS_LATER: &[&str] = &[
     "turn_file",
     "quick_context",
     "quick_shot",
+    "quick_replace",
+    "dictation_field",
+    "dictation_put",
     "list_windows",
     "take_picture",
     "claude_code",
@@ -20567,6 +20679,8 @@ const ANSWERS_LATER: &[&str] = &[
     "export_bot",
     "export_chat",
     "attach",
+    "list_recordings",
+    "delete_recording",
     "undo_change",
     "approve_workplace",
     "preview_workplace",

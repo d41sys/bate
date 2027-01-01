@@ -1,0 +1,16 @@
+# Dictation into any app in Settings, Voice: off, on with its shortcut, then dark. Run it with
+# `--shell --voice --scale 1`.
+size 1180 760
+press settings
+wait
+press settings-nav-quick
+wait
+settle
+snapshot native-dictation-setting-off-light
+press settings-dictate
+wait
+settle
+snapshot native-dictation-setting-light
+dark on
+settle
+snapshot native-dictation-setting-dark

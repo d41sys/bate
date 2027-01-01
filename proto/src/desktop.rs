@@ -789,6 +789,18 @@ pub enum Call {
     /// The text selected in the app in front. Not a `desktop` action: Quick Ask's own, which
     /// the service asks for when the person has switched it on. Needs Accessibility.
     Selection,
+    /// Keeps the field that has the keys in the app in front, for dictated words to be put at its
+    /// cursor; nothing in it is read. Refused ([`NO_CURSOR_IN_TIME`]) when that app is not the
+    /// process `pid`, which was in front when the person began, or after `until` (as for
+    /// `put_in`): the cursor may be in another field by then. Not a `desktop` action. Needs
+    /// Accessibility.
+    Field { pid: i32, until: u64 },
+    /// Puts `text` into the field of the request's `reading`, if it still has the keys in the app
+    /// in front: in place of the text that a `selection` read there, if that is still what is
+    /// selected, or at the cursor of a `field`. Not begun after `until` (milliseconds of the Unix
+    /// clock): by then the person was told that it did not go. Not a `desktop` action. Needs
+    /// Accessibility.
+    PutIn { text: String, until: u64 },
     /// The windows on screen, one line each: id, app and title, separated by tabs, for Quick Ask's
     /// picker. Not a
     /// `desktop` action.
@@ -808,7 +820,12 @@ impl Call {
             .map_err(|e| format!("not a desktop action: {e}"))?;
         match &mut call {
             // The `desktop` tool is asked about as `desktop`; reading messages is `apple_read`.
-            Call::Messages { .. } | Call::Selection | Call::Windows | Call::Screen { .. } => {
+            Call::Messages { .. }
+            | Call::Selection
+            | Call::Field { .. }
+            | Call::PutIn { .. }
+            | Call::Windows
+            | Call::Screen { .. } => {
                 return Err("not a desktop action: it is not one a bot may ask for".into());
             }
             Call::Apps | Call::ActiveContext => {}
@@ -923,6 +940,8 @@ impl Call {
             Call::ActiveContext => "context",
             Call::Messages { .. } => "messages",
             Call::Selection => "selection",
+            Call::Field { .. } => "field",
+            Call::PutIn { .. } => "put_in",
             Call::Windows => "windows",
             Call::Screen { .. } => "screen",
             Call::Look { app, .. }
@@ -991,6 +1010,8 @@ impl Call {
             }
             Call::Messages { .. } => "read messages".to_owned(),
             Call::Selection => "read selected text".to_owned(),
+            Call::Field { .. } => "find the cursor".to_owned(),
+            Call::PutIn { .. } => "put in text".to_owned(),
             Call::Windows => "list windows".to_owned(),
             Call::Screen { .. } => "take a picture of the screen".to_owned(),
         }
@@ -1412,6 +1433,13 @@ pub fn is_service(exe: &Path) -> bool {
     exe.file_name() == Some(OsStr::new("appd"))
 }
 
+/// Said last of a `put_in` whose end nobody saw: the service knows it by this very text.
+pub const MAYBE_PUT_IN: &str =
+    "The text may still have been put in: look there before you paste it.";
+
+/// Why a `field` was not kept: the window knows it by this very text, and goes on listening.
+pub const NO_CURSOR_IN_TIME: &str = "Bate could not find the cursor before the app or the field may have changed: nothing was put in.";
+
 /// Why the helper does nothing for an action on an element: its number is not of the helper's
 /// latest reading, or that reading is of another window. Said before anything is touched, so the
 /// service knows from this very text that the action was not done.
@@ -1422,8 +1450,8 @@ pub const LOOK_AGAIN: &str = "Nothing was done: the element number is not from t
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Request {
     pub id: u64,
-    /// The reading that an action's element was shown from. Beside the call, not in it: a bot
-    /// gives the call, and only the service says what it was shown.
+    /// The reading that an action's element was shown from, or a `put_in`'s field. Beside the
+    /// call, not in it: a bot gives the call, and only the service says what it was shown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reading: Option<u64>,
     #[serde(flatten)]
@@ -1445,7 +1473,8 @@ pub enum Frame {
         full_disk_access: bool,
     },
     /// Outcome of the request `id`: `output` (text for the bot) and, for a screenshot, `png`
-    /// (base64); or `error`. A `look` also has the number of its `reading`.
+    /// (base64); or `error`. A `look` also has the number of its `reading`, and a `selection` or
+    /// a `field` one while text can be put there.
     Reply {
         id: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1490,6 +1519,8 @@ mod tests {
             json!({"action": "messages", "limit": 5}),
             // Nor Quick Ask's own: the selected text, the screen, the list of windows.
             json!({"action": "selection"}),
+            json!({"action": "field", "pid": 1, "until": 1}),
+            json!({"action": "put_in", "text": "hi", "until": 1}),
             json!({"action": "windows"}),
             json!({"action": "screen"}),
         ] {

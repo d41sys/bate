@@ -14,14 +14,16 @@ use core_foundation::string::CFString;
 use core_foundation_sys::array::{
     CFArrayCreate, CFArrayGetCount, CFArrayGetTypeID, CFArrayGetValueAtIndex,
 };
-use core_foundation_sys::base::{CFGetTypeID, CFIndex, CFRelease, CFTypeID};
+use core_foundation_sys::base::{CFGetTypeID, CFIndex, CFRange, CFRelease, CFTypeID};
 use core_foundation_sys::data::{
     CFDataCreateMutable, CFDataGetBytePtr, CFDataGetLength, CFMutableDataRef,
 };
 use core_foundation_sys::dictionary::CFDictionaryGetValue;
+use core_foundation_sys::string::CFStringGetCharacters;
 use proto::desktop::{
-    ActiveContext, Denylist, LOOK_AGAIN, MAX_CONTEXT_BYTES, MAX_TREE_BYTES, Modifier, Permissions,
-    SENSITIVE_APP_ERROR, TRUNCATED_MARKER, pid_exe, truncate_utf8_bytes,
+    ActiveContext, Denylist, LOOK_AGAIN, MAX_CONTEXT_BYTES, MAX_TREE_BYTES, MAYBE_PUT_IN, Modifier,
+    NO_CURSOR_IN_TIME, Permissions, SENSITIVE_APP_ERROR, TRUNCATED_MARKER, pid_exe,
+    truncate_utf8_bytes,
 };
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString, c_void};
@@ -51,6 +53,7 @@ const TYPE_CHUNK_PAUSE: Duration = Duration::from_millis(8);
 
 const K_AX_VALUE_CGPOINT: u32 = 1;
 const K_AX_VALUE_CGSIZE: u32 = 2;
+const K_AX_VALUE_CFRANGE: u32 = 4;
 const K_CG_HID_EVENT_TAP: u32 = 0;
 const K_CG_SCROLL_EVENT_UNIT_PIXEL: u32 = 0;
 const K_CG_MOUSE_BUTTON_LEFT: u32 = 0;
@@ -129,8 +132,16 @@ unsafe extern "C" {
     fn AXUIElementCopyElementAtPosition(app: Raw, x: f32, y: f32, element: *mut Raw) -> i32;
     fn AXUIElementCopyAttributeValue(element: Raw, attribute: Raw, value: *mut Raw) -> i32;
     fn AXUIElementSetAttributeValue(element: Raw, attribute: Raw, value: Raw) -> i32;
+    fn AXUIElementIsAttributeSettable(element: Raw, attribute: Raw, settable: *mut u8) -> i32;
+    fn AXUIElementCopyParameterizedAttributeValue(
+        element: Raw,
+        attribute: Raw,
+        parameter: Raw,
+        value: *mut Raw,
+    ) -> i32;
     fn AXUIElementPerformAction(element: Raw, action: Raw) -> i32;
     fn AXUIElementSetMessagingTimeout(element: Raw, seconds: f32) -> i32;
+    fn AXValueCreate(value_type: u32, value_ptr: *const c_void) -> Raw;
     fn AXValueGetTypeID() -> CFTypeID;
     fn AXValueGetValue(value: Raw, value_type: u32, value_ptr: *mut c_void) -> bool;
     // Not documented, but what every tool that matches an AX window to a window id uses.
@@ -580,11 +591,14 @@ fn children(element: &CFType, name: &str) -> Vec<CFType> {
     }
 }
 
+/// `kAXErrorCannotComplete`: an app that did not answer in time.
+const CANNOT_COMPLETE: i32 = -25204;
+
 fn why(error: i32) -> String {
     match error {
         -25211 => "Accessibility is not allowed for Bate Helper.".into(),
         -25202 | -25201 => "The element is gone: look again.".into(),
-        -25204 => "The app did not answer.".into(),
+        CANNOT_COMPLETE => "The app did not answer.".into(),
         -25205 => "The element has no such attribute.".into(),
         -25206 => "The element cannot do that.".into(),
         n => format!("macOS refused (accessibility error {n})."),
@@ -596,6 +610,9 @@ fn why(error: i32) -> String {
 pub struct Readings {
     number: u64,
     tree: Option<Tree>,
+    /// The latest field that text may be put into, under a number of its own: Quick Ask takes no
+    /// bot's reading away.
+    field: (u64, Option<Kept>),
 }
 
 impl Readings {
@@ -603,10 +620,28 @@ impl Readings {
     /// this one's.
     pub fn start() -> Readings {
         let now = SystemTime::now().duration_since(UNIX_EPOCH);
+        let number = now.map_or(0, |d| d.as_millis() as u64);
         Readings {
-            number: now.map_or(0, |d| d.as_millis() as u64),
+            number,
             tree: None,
+            field: (number, None),
         }
+    }
+
+    pub fn keep_field(&mut self, field: Option<Kept>) {
+        self.field = (self.field.0 + 1, field);
+    }
+
+    /// The number of the field that text may be put into now.
+    pub fn latest_field(&self) -> Option<u64> {
+        self.field.1.as_ref().map(|_| self.field.0)
+    }
+
+    /// The field that had `number`, if none was read since.
+    pub fn field(&self, number: Option<u64>) -> Result<&Kept, String> {
+        (self.field.1.as_ref())
+            .filter(|_| number == Some(self.field.0))
+            .ok_or_else(|| "The selected text was read again since: nothing was changed.".into())
     }
 
     pub fn keep(&mut self, tree: Tree) {
@@ -738,15 +773,19 @@ fn focus_window(win: &Win) -> Result<CFType, String> {
 }
 
 /// Waits up to a second for `ready`: focusing lands only once the window server caught up.
-/// False when it did not, so nothing is sent to whatever is in front instead.
+/// False when it did not, so nothing is sent to whatever is in front instead. By the clock: an app
+/// that hangs makes each look take seconds.
 fn settled(ready: impl Fn() -> bool) -> bool {
-    for _ in 0..20 {
+    let end = Instant::now() + Duration::from_secs(1);
+    loop {
         if ready() {
             return true;
         }
+        if Instant::now() >= end {
+            return false;
+        }
         thread::sleep(Duration::from_millis(50));
     }
-    ready()
 }
 
 /// The window an event at `point` lands on: the frontmost of `wins` (front to back) holding it.
@@ -903,6 +942,25 @@ fn ax_size(element: &CFType, name: &str) -> Option<CGSize> {
         )
     };
     ok.then_some(size)
+}
+
+/// Where a piece of text starts and how long it is.
+fn ax_range(element: &CFType, name: &str) -> Option<(isize, isize)> {
+    let value = attr(element, name)?;
+    // SAFETY: verify CFTypeID is AXValue before unpacking.
+    if unsafe { CFGetTypeID(value.as_CFTypeRef()) != AXValueGetTypeID() } {
+        return None;
+    }
+    let mut range: [isize; 2] = [0; 2];
+    // SAFETY: `value` is a valid AXValue and `range` is laid out as `kAXValueTypeCFRange`.
+    let ok = unsafe {
+        AXValueGetValue(
+            value.as_CFTypeRef(),
+            K_AX_VALUE_CFRANGE,
+            (&raw mut range).cast(),
+        )
+    };
+    ok.then_some((range[0], range[1]))
 }
 
 fn ax_bounds(element: &CFType) -> Option<(CGPoint, CGSize)> {
@@ -2150,35 +2208,358 @@ pub fn windows_list(wins: &[Win], denylist: &Denylist) -> String {
         .collect()
 }
 
-/// The text selected in the app in front of Bate's windows, or none (empty). Refuses fail-closed
-/// if the frontmost non-Bate app or window is denylisted. Never reads a password field.
-pub fn selection(raw_wins: &[Win], denylist: &Denylist) -> Result<String, String> {
+/// A field of another app, as far as putting text into it needs to know it: a trait, so that a
+/// test puts a made-up one in the place of the accessibility API's.
+trait Field {
+    fn is(&self, other: &Self) -> bool;
+    fn is_password(&self) -> bool;
+    /// Whether the app lets its selected text be set.
+    fn takes_text(&self) -> bool;
+    fn selected(&self) -> Option<String>;
+    /// Where the cursor or the selection is, and how long the whole text is.
+    fn place(&self) -> Place;
+    /// The character before the cursor or the selection.
+    fn before(&self) -> Option<char>;
+    fn put(&self, text: &str) -> Result<(), String>;
+}
+
+type Place = (Option<(isize, isize)>, Option<String>);
+
+/// The last character of a text that may have been cut in the middle of one, which
+/// `CFString::to_string` panics on: none when half of it is missing.
+fn last_char(text: &CFString) -> Option<char> {
+    let length = text.char_len();
+    let mut units = vec![0; length as usize];
+    // SAFETY: a valid string, its whole range, and room for that many units.
+    unsafe {
+        CFStringGetCharacters(
+            text.as_concrete_TypeRef(),
+            CFRange::init(0, length),
+            units.as_mut_ptr(),
+        );
+    }
+    char::decode_utf16(units).last()?.ok()
+}
+
+impl Field for CFType {
+    fn is(&self, other: &CFType) -> bool {
+        self == other
+    }
+
+    fn is_password(&self) -> bool {
+        text(self, "AXSubrole").as_deref() == Some("AXSecureTextField")
+    }
+
+    fn takes_text(&self) -> bool {
+        let name = CFString::new("AXSelectedText");
+        let mut settable = 0;
+        // SAFETY: valid element and name, and an out-pointer to one `Boolean`.
+        let error = unsafe {
+            AXUIElementIsAttributeSettable(
+                self.as_CFTypeRef(),
+                name.as_concrete_TypeRef().cast(),
+                &mut settable,
+            )
+        };
+        error == 0 && settable != 0
+    }
+
+    fn selected(&self) -> Option<String> {
+        text(self, "AXSelectedText")
+    }
+
+    fn place(&self) -> Place {
+        (
+            ax_range(self, "AXSelectedTextRange"),
+            text(self, "AXNumberOfCharacters"),
+        )
+    }
+
+    fn before(&self) -> Option<char> {
+        let (start, _) = ax_range(self, "AXSelectedTextRange")?;
+        if start < 1 {
+            return None;
+        }
+        // Two units of UTF-16: an emoji before the cursor is a pair of them.
+        let units = start.min(2);
+        let range = [start - units, units];
+        let name = CFString::new("AXStringForRange");
+        let mut value: Raw = null();
+        // SAFETY: `range` is laid out as a `CFRange`, which is copied; the element, the name and
+        // the made value are valid, and `value` is set only on success.
+        let value = unsafe {
+            let made = AXValueCreate(K_AX_VALUE_CFRANGE, (&raw const range).cast());
+            if made.is_null() {
+                return None;
+            }
+            let range = CFType::wrap_under_create_rule(made);
+            let error = AXUIElementCopyParameterizedAttributeValue(
+                self.as_CFTypeRef(),
+                name.as_concrete_TypeRef().cast(),
+                range.as_CFTypeRef(),
+                &mut value,
+            );
+            (error == 0 && !value.is_null()).then(|| CFType::wrap_under_create_rule(value))
+        };
+        last_char(&value?.downcast::<CFString>()?)
+    }
+
+    fn put(&self, text: &str) -> Result<(), String> {
+        set(self, "AXSelectedText", &CFString::new(text).as_CFType()).map_err(|e| {
+            // It was asked, and may do it once it gets to it.
+            if e == why(CANNOT_COMPLETE) {
+                format!("{e} {MAYBE_PUT_IN}")
+            } else {
+                e
+            }
+        })
+    }
+}
+
+/// What has the keys in the app in front.
+struct Focus<F> {
+    pid: i32,
+    app: String,
+    field: F,
+}
+
+/// What has the keys in the app in front of Bate's windows, if anything does. Refuses fail-closed
+/// if that app or its window is denylisted. `look` gives the title of the window with the keys
+/// and the element in it.
+fn focus_with<F>(
+    raw_wins: &[Win],
+    denylist: &Denylist,
+    look: impl FnOnce(&Win) -> (Option<String>, Option<F>),
+) -> Result<Option<Focus<F>>, String> {
     let Some(front) = raw_wins.iter().find(|w| !w.is_bate()) else {
-        return Ok(String::new());
+        return Ok(None);
     };
     check_window_allowed(front, denylist)?;
+    let (title, field) = look(front);
+    check_live_title_allowed(
+        &front.owner,
+        front.bundle_id.as_deref(),
+        title.as_deref(),
+        denylist,
+    )?;
+    Ok(field.map(|field| Focus {
+        pid: front.pid,
+        app: front.owner.clone(),
+        field,
+    }))
+}
+
+/// The title of the window with the keys in `win`'s app, and the element that has them.
+fn focused_element(win: &Win) -> (Option<String>, Option<CFType>) {
     // SAFETY: plain call; the application element is ours (create rule).
-    let app = unsafe { CFType::wrap_under_create_rule(AXUIElementCreateApplication(front.pid)) };
+    let app = unsafe { CFType::wrap_under_create_rule(AXUIElementCreateApplication(win.pid)) };
     // An app that hangs must not hang the helper with it.
     // SAFETY: valid element.
     unsafe { AXUIElementSetMessagingTimeout(app.as_CFTypeRef(), 2.0) };
-    if let Some(focused_win) = attr(&app, "AXFocusedWindow")
-        && let Some(live_title) = text(&focused_win, "AXTitle")
-        && denylist.is_sensitive_app(&front.owner, front.bundle_id.as_deref(), Some(&live_title))
-    {
-        return Err(SENSITIVE_APP_ERROR.into());
+    let title = attr(&app, "AXFocusedWindow").and_then(|w| text(&w, "AXTitle"));
+    let field = attr(&app, "AXFocusedUIElement");
+    if let Some(field) = &field {
+        // SAFETY: valid element.
+        unsafe { AXUIElementSetMessagingTimeout(field.as_CFTypeRef(), 2.0) };
     }
-    let Some(focus) = attr(&app, "AXFocusedUIElement") else {
-        return Ok(String::new());
+    (title, field)
+}
+
+/// A field that text may be put into, for `put_in`.
+pub struct Kept<F = CFType> {
+    focus: Focus<F>,
+    /// The selected text that was read there and is to be replaced, and where it is: the same words
+    /// can be selected in another place of the field. None puts the text at the cursor, as typing
+    /// does.
+    selected: Option<(String, Option<(isize, isize)>)>,
+}
+
+/// The text selected in the app in front of Bate's windows, or none (empty), and the field it is
+/// in while it can be replaced. Never reads a password field.
+pub fn selection(raw_wins: &[Win], denylist: &Denylist) -> Result<(String, Option<Kept>), String> {
+    Ok(selection_of(focus_with(
+        raw_wins,
+        denylist,
+        focused_element,
+    )?))
+}
+
+fn selection_of<F: Field>(focus: Option<Focus<F>>) -> (String, Option<Kept<F>>) {
+    let Some(focus) = focus.filter(|f| !f.field.is_password()) else {
+        return (String::new(), None);
     };
-    if text(&focus, "AXSubrole").as_deref() == Some("AXSecureTextField") {
-        return Ok(String::new());
+    let selected = focus.field.selected().unwrap_or_default();
+    let shown: String = selected.chars().take(proto::desktop::MAX_TEXT).collect();
+    // What was cut is not known to who answers: to replace it all would lose the rest.
+    // Nor is a picture or an attachment, which stands in the text as this one character.
+    let whole =
+        !selected.is_empty() && shown.len() == selected.len() && !selected.contains('\u{FFFC}');
+    let kept = (whole && focus.field.takes_text()).then(|| Kept {
+        selected: Some((selected, focus.field.place().0)),
+        focus,
+    });
+    (shown, kept)
+}
+
+/// The field at whose cursor the person is: of the app in front, which has the keys. None where
+/// text cannot be put, and while that app is Bate. Refused when the app in front is not `pid` any
+/// more, or after `until`. Nothing in it is read.
+pub fn field(
+    pid: i32,
+    until: u64,
+    raw_wins: &[Win],
+    denylist: &Denylist,
+) -> Result<Option<Kept>, String> {
+    let focus = typed_into(raw_wins, denylist)?;
+    field_of(focus, pid, || in_time(until))
+}
+
+/// Whether `until` (milliseconds of the Unix clock) is not over.
+fn in_time(until: u64) -> bool {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .is_ok_and(|now| now.as_millis() as u64 <= until)
+}
+
+/// [`focus_with`], only if nothing else takes what the person types: a window of Bate's, or
+/// another app's panel over the app in front.
+fn typed_into(raw_wins: &[Win], denylist: &Denylist) -> Result<Option<Focus<CFType>>, String> {
+    if raw_wins.first().is_some_and(Win::is_bate) {
+        return Ok(None);
     }
-    Ok(text(&focus, "AXSelectedText")
-        .unwrap_or_default()
-        .chars()
-        .take(proto::desktop::MAX_TEXT)
-        .collect())
+    let focus = focus_with(raw_wins, denylist, focused_element)?;
+    Ok(focus.filter(|f| focused_pid().is_none_or(|pid| pid == f.pid)))
+}
+
+fn field_of<F: Field>(
+    focus: Option<Focus<F>>,
+    pid: i32,
+    in_time: impl Fn() -> bool,
+) -> Result<Option<Kept<F>>, String> {
+    match focus {
+        Some(f) if f.pid != pid => Err(NO_CURSOR_IN_TIME.into()),
+        Some(f) if f.field.is_password() => {
+            Err("Bate does not dictate into a password field.".into())
+        }
+        _ if !in_time() => Err(NO_CURSOR_IN_TIME.into()),
+        Some(focus) if focus.field.takes_text() => Ok(Some(Kept {
+            focus,
+            selected: None,
+        })),
+        _ => Ok(None),
+    }
+}
+
+/// Puts `text` in the place of the selected text `kept` was read from, or at its cursor, if the
+/// same field of the same app still has the keys and the text that was read is still selected there. Not begun
+/// after `until`.
+pub fn put_in(
+    kept: &Kept,
+    text: &str,
+    until: u64,
+    raw_wins: &[Win],
+    denylist: &Denylist,
+) -> Result<(), String> {
+    let now = if kept.selected.is_some() {
+        // Quick Ask's panel has the keys, over the app it was opened from.
+        focus_with(raw_wins, denylist, focused_element)?
+    } else {
+        typed_into(raw_wins, denylist)?
+    };
+    put_in_with(kept, text, now, || in_time(until))
+}
+
+fn put_in_with<F: Field>(
+    kept: &Kept<F>,
+    text: &str,
+    now: Option<Focus<F>>,
+    in_time: impl FnOnce() -> bool,
+) -> Result<(), String> {
+    let app = clip(&kept.focus.app);
+    let Some(now) = now.filter(|now| now.pid == kept.focus.pid) else {
+        return Err(format!(
+            "{app} is not in front any more: nothing was changed."
+        ));
+    };
+    if !now.field.is(&kept.focus.field) {
+        return Err(format!(
+            "The cursor is in another field of {app} now: nothing was changed."
+        ));
+    }
+    if now.field.is_password() {
+        return Err("Nothing is put into a password field.".into());
+    }
+    if !now.field.takes_text() {
+        return Err(format!("{app} does not let text be put there."));
+    }
+    let was = (now.field.selected(), now.field.place());
+    let text = match &kept.selected {
+        Some((old, range)) => {
+            if was.0.as_ref() != Some(old) || was.1.0 != *range {
+                return Err(format!(
+                    "Other text is selected in {app} now: nothing was changed."
+                ));
+            }
+            // The white space at its ends was not shown: the text beside it stays as far away as
+            // it was.
+            let start = old.len() - old.trim_start().len();
+            let end = old.trim_end().len().max(start);
+            let text = format!("{}{}{}", &old[..start], text.trim(), &old[end..]);
+            if text == *old {
+                return Ok(());
+            }
+            text
+        }
+        // As typing does; after a word comes a space, in a script that has them.
+        None => {
+            let word = |c: char| !c.is_whitespace() && !"([{“‘«\"'/-".contains(c) && !unspaced(c);
+            let follows = now.field.before().is_some_and(word);
+            let space = follows && text.starts_with(|c: char| c.is_alphanumeric() && !unspaced(c));
+            format!("{}{text}", if space { " " } else { "" })
+        }
+    };
+    if !in_time() {
+        return Err("Bate Helper was busy for too long: nothing was changed.".into());
+    }
+    now.field.put(&text)?;
+    // Some apps answer that they did it, and do nothing. Only what was read and is another says
+    // that it went in: a read that failed says nothing.
+    let end = Instant::now() + Duration::from_secs(1);
+    if settled(|| {
+        if differs(&now.field.selected(), &was.0) {
+            return true;
+        }
+        if Instant::now() >= end {
+            return false;
+        }
+        let (range, length) = now.field.place();
+        differs(&range, &was.1.0) || differs(&length, &was.1.1)
+    }) {
+        return Ok(());
+    }
+    Err(format!("{app} shows no change. {MAYBE_PUT_IN}"))
+}
+
+/// A character of a script that is written with no space between words: Thai and Lao, Burmese,
+/// Khmer, Chinese and Japanese, with their punctuation.
+fn unspaced(c: char) -> bool {
+    matches!(
+        c,
+        '\u{0E00}'..='\u{0EFF}'
+            | '\u{1000}'..='\u{109F}'
+            | '\u{1780}'..='\u{17FF}'
+            | '\u{2E80}'..='\u{312F}'
+            | '\u{31F0}'..='\u{31FF}'
+            | '\u{3400}'..='\u{4DBF}'
+            | '\u{4E00}'..='\u{9FFF}'
+            | '\u{F900}'..='\u{FAFF}'
+            | '\u{FF00}'..='\u{FF9F}'
+            | '\u{20000}'..='\u{3FFFF}'
+    )
+}
+
+fn differs<T: PartialEq>(now: &Option<T>, before: &Option<T>) -> bool {
+    matches!((now, before), (Some(now), Some(before)) if now != before)
 }
 
 /// Takes `image` (which it releases) as a PNG.
@@ -2210,6 +2591,28 @@ fn encode(image: Raw) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn half_of_an_emoji_before_the_cursor_is_read_as_no_character() {
+        let cut = |units: &[u16]| {
+            // SAFETY: the units are copied, and the string made is owned here.
+            let text = unsafe {
+                CFString::wrap_under_create_rule(
+                    core_foundation_sys::string::CFStringCreateWithCharacters(
+                        null(),
+                        units.as_ptr(),
+                        units.len() as CFIndex,
+                    ),
+                )
+            };
+            last_char(&text)
+        };
+        assert_eq!(cut(&[0xDE00]), None);
+        assert_eq!(cut(&[0xD83D]), None);
+        assert_eq!(cut(&[0xD83D, 0xDE00]), Some('\u{1F600}'));
+        assert_eq!(cut(&[0xDE00, 0x61]), Some('a'));
+        assert_eq!(cut(&[]), None);
+    }
 
     fn win(id: u32, owner: &str, title: &str) -> Win {
         Win {
@@ -2510,7 +2913,7 @@ mod tests {
         );
 
         // Frontmost window is 1Password -> selection refuses fail-closed rather than reading behind it.
-        assert_eq!(selection(&mixed, &dl).unwrap_err(), SENSITIVE_APP_ERROR);
+        assert_eq!(selection(&mixed, &dl).err().unwrap(), SENSITIVE_APP_ERROR);
 
         // Whole-screen capture check refuses if ANY visible sensitive window is present.
         assert_eq!(
@@ -2800,6 +3203,225 @@ mod tests {
         seen.keep(tree(5, "Send"));
         assert!(refused(&seen, Some(shown), 5));
         assert!(seen.tree(Some(seen.latest()), &inbox).is_ok());
+    }
+
+    /// A made-up field of `app`, which keeps what is put into it.
+    #[derive(Clone)]
+    struct MadeUp {
+        id: u32,
+        selected: std::rc::Rc<std::cell::RefCell<String>>,
+        password: bool,
+        settable: bool,
+        /// It answers that it took the text, and does nothing; then nothing in it can be read.
+        deaf: bool,
+        gone: std::rc::Rc<std::cell::Cell<bool>>,
+        start: isize,
+        before: Option<char>,
+    }
+
+    impl MadeUp {
+        fn holding(selected: &str) -> MadeUp {
+            MadeUp {
+                id: 1,
+                selected: std::rc::Rc::new(std::cell::RefCell::new(selected.into())),
+                password: false,
+                settable: true,
+                deaf: false,
+                gone: Default::default(),
+                start: 0,
+                before: None,
+            }
+        }
+
+        fn focused(&self, pid: i32) -> Option<Focus<MadeUp>> {
+            Some(Focus {
+                pid,
+                app: "Notes".into(),
+                field: self.clone(),
+            })
+        }
+
+        fn now(&self) -> String {
+            self.selected.borrow().clone()
+        }
+    }
+
+    impl Field for MadeUp {
+        fn is(&self, other: &MadeUp) -> bool {
+            self.id == other.id
+        }
+        fn is_password(&self) -> bool {
+            self.password
+        }
+        fn takes_text(&self) -> bool {
+            self.settable
+        }
+        fn selected(&self) -> Option<String> {
+            (!self.gone.get()).then(|| self.now())
+        }
+        fn place(&self) -> Place {
+            let range = (self.start, self.now().len() as isize);
+            ((!self.gone.get()).then_some(range), None)
+        }
+        fn before(&self) -> Option<char> {
+            self.before
+        }
+        fn put(&self, text: &str) -> Result<(), String> {
+            if !self.deaf {
+                *self.selected.borrow_mut() = text.into();
+            }
+            self.gone.set(self.deaf);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_selection_is_replaced_only_where_it_was_read_and_while_it_is_the_same() {
+        let field = MadeUp::holding("  old words\n");
+        let (read, kept) = selection_of(field.focused(1));
+        let kept = kept.unwrap();
+        assert_eq!(read, "  old words\n");
+
+        // Another app in front, another field, another text, a field that became a password's.
+        let other = MadeUp {
+            id: 2,
+            ..field.clone()
+        };
+        let secret = MadeUp {
+            password: true,
+            ..field.clone()
+        };
+        // The same words, further on.
+        let elsewhere = MadeUp {
+            start: 40,
+            ..field.clone()
+        };
+        for now in [
+            None,
+            field.focused(2),
+            other.focused(1),
+            secret.focused(1),
+            elsewhere.focused(1),
+        ] {
+            assert!(put_in_with(&kept, "new", now, || true).is_err());
+        }
+        *field.selected.borrow_mut() = "other words".into();
+        assert!(put_in_with(&kept, "new", field.focused(1), || true).is_err());
+        assert_eq!(field.now(), "other words");
+
+        // The service gave up before it was this call's turn.
+        *field.selected.borrow_mut() = "  old words\n".into();
+        assert!(put_in_with(&kept, "new", field.focused(1), || false).is_err());
+        assert_eq!(field.now(), "  old words\n");
+
+        // In time: the white space round it stays.
+        put_in_with(&kept, "new words", field.focused(1), || true).unwrap();
+        assert_eq!(field.now(), "  new words\n");
+
+        // An app that says yes, does nothing and then cannot be read is not taken at its word.
+        let deaf = MadeUp {
+            deaf: true,
+            ..MadeUp::holding("old")
+        };
+        let (_, kept) = selection_of(deaf.focused(1));
+        assert!(put_in_with(&kept.unwrap(), "new", deaf.focused(1), || true).is_err());
+    }
+
+    #[test]
+    fn a_password_a_cut_selection_and_a_field_that_cannot_be_set_are_not_offered_for_replacing() {
+        let secret = MadeUp {
+            password: true,
+            ..MadeUp::holding("hidden")
+        };
+        let (read, kept) = selection_of(secret.focused(1));
+        assert!(read.is_empty() && kept.is_none());
+
+        let most = proto::desktop::MAX_TEXT;
+        for (length, whole) in [(most, true), (most + 1, false)] {
+            let (read, kept) = selection_of(MadeUp::holding(&"é".repeat(length)).focused(1));
+            assert_eq!(read.chars().count(), most);
+            assert_eq!(kept.is_some(), whole);
+        }
+
+        // A picture in the text would be lost.
+        let (_, kept) = selection_of(MadeUp::holding("a \u{FFFC} b").focused(1));
+        assert!(kept.is_none());
+
+        let fixed = MadeUp {
+            settable: false,
+            ..MadeUp::holding("a page")
+        };
+        let (read, kept) = selection_of(fixed.focused(1));
+        assert!(read == "a page" && kept.is_none());
+    }
+
+    #[test]
+    fn dictated_words_go_to_the_cursor_of_the_same_field_and_never_into_a_password() {
+        let field = MadeUp::holding("");
+        let kept = field_of(field.focused(1), 1, || true).unwrap().unwrap();
+        let other = MadeUp {
+            id: 2,
+            ..field.clone()
+        };
+        let secret = MadeUp {
+            password: true,
+            ..field.clone()
+        };
+        assert!(field_of(secret.focused(1), 1, || true).is_err());
+        for now in [None, field.focused(2), other.focused(1), secret.focused(1)] {
+            assert!(put_in_with(&kept, "hello", now, || true).is_err());
+        }
+        assert_eq!(field.now(), "", "nothing was put anywhere");
+        put_in_with(&kept, "hello", field.focused(1), || true).unwrap();
+        assert_eq!(field.now(), "hello");
+
+        // After a word there is a space, but not where the script has none.
+        for (before, text, now) in [
+            ('o', "world", " world"),
+            ('好', "世界", "世界"),
+            ('。', "world", "world"),
+        ] {
+            let after = MadeUp {
+                before: Some(before),
+                ..MadeUp::holding("")
+            };
+            let kept = field_of(after.focused(1), 1, || true).unwrap().unwrap();
+            put_in_with(&kept, text, after.focused(1), || true).unwrap();
+            assert_eq!(after.now(), now);
+        }
+
+        let fixed = MadeUp {
+            settable: false,
+            ..MadeUp::holding("")
+        };
+        assert!(field_of(fixed.focused(1), 1, || true).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_field_looked_for_after_the_app_changed_or_too_late_is_not_kept() {
+        let field = MadeUp::holding("");
+        // The key went down in app 1; the helper got to it when app 2 was in front.
+        let other = field_of(field.focused(2), 1, || true);
+        assert_eq!(other.err().unwrap(), NO_CURSOR_IN_TIME);
+        // The same app, but the cursor may be in another of its fields by now.
+        let late = field_of(field.focused(1), 1, || false);
+        assert_eq!(late.err().unwrap(), NO_CURSOR_IN_TIME);
+    }
+
+    #[test]
+    fn a_denylisted_app_or_window_gives_no_field_to_put_text_into() {
+        let dl = Denylist::new();
+        let focus = |win: Win, title: &str| {
+            let title = Some(title.to_owned());
+            focus_with(&[win], &dl, |_| (title, Some(MadeUp::holding("old"))))
+        };
+        assert!(focus(win(1, "Notes", ""), "Shopping").unwrap().is_some());
+        for refused in [
+            focus(win(1, "1Password", ""), "Vault"),
+            focus(win(1, "Safari", ""), "Chase - Sign in"),
+        ] {
+            assert_eq!(refused.err().unwrap(), SENSITIVE_APP_ERROR);
+        }
     }
 
     #[test]

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Builds and signs Bate.app (#37, #355): the native window (copied as bate), the service (appd)
 # and the engine (agentcore) in Contents/MacOS, the service's login item in
-# Contents/Library/LaunchAgents, the dictation helper (window/voice-helper) as bate-voice next to
+# Contents/Library/LaunchAgents, the listening helper (window/voice-helper) as bate-voice next to
 # the window, and Bate Helper.app (helper/bundle.sh) in Contents/Helpers.
 # The web page (window/ui) is still built first so appd can serve it to other devices.
 #
