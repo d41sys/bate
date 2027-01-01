@@ -369,7 +369,7 @@ impl Core {
             kind,
             group: file.group,
             turn: None,
-            conversation: None,
+            conversation: row.conversation,
             chat: row.chat,
             reply_to: row.reply_to,
             routine: row.routine_id,

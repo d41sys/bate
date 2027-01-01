@@ -149,7 +149,7 @@ impl Core {
             ),
             false => text,
         };
-        self.settle_later(bot, due.id, &chat, &text);
+        self.settle_later(bot, due.id, &due.conversation, &chat, &text);
     }
 
     /// Whether the bot already had the later turn `row`, set in a chat. It may still be at it.
@@ -180,7 +180,7 @@ impl Core {
             row.note
         );
         match self.paired(bot, &chat.kind, &chat.chat) {
-            true => self.settle_later(bot, row.id, chat, &text),
+            true => self.settle_later(bot, row.id, &row.conversation, chat, &text),
             false => self.keep_here(bot, row.id, &row.conversation, &text),
         }
         true
@@ -197,7 +197,14 @@ impl Core {
 
     /// Takes the later turn off the list and puts `text` in the outbox, in one step: whatever
     /// stops the service, the chat hears of it once.
-    fn settle_later(&mut self, bot: &str, id: i64, chat: &LaterChat, text: &str) {
+    fn settle_later(
+        &mut self,
+        bot: &str,
+        id: i64,
+        conversation: &str,
+        chat: &LaterChat,
+        text: &str,
+    ) {
         let mut text = self.scrub_outbound_for_bot(bot, text).0;
         if let Ok(Some(token)) = self.store.channel(bot, &chat.kind) {
             text = channels::scrub_token(text, &token);
@@ -210,8 +217,7 @@ impl Core {
             reply_to: chat.reply_to.as_deref(),
             text: &text,
             file: None,
-            // The one it was set in, as the store knows it.
-            conversation: None,
+            conversation: Some(conversation),
         };
         if let Err(e) = self.store.answer_later(id, &delivery, now_ms()) {
             return log!("bot {bot}: the answer of later turn {id} not stored: {e}");

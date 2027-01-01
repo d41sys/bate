@@ -2595,7 +2595,7 @@ impl Core {
         let _ = self.sweep_expired_ephemeral();
         // A delete that a stop of the service cut off.
         if self.store.deleting().is_ok_and(|left| !left.is_empty()) {
-            thread::spawn(|| _ = forget::remove_words());
+            thread::spawn(|| _ = forget::remove_words(None));
         }
         let mut bots = self.store.queued_bots().unwrap_or_default();
         let inboxes = self.store.mail_in("waiting", None).unwrap_or_default();
@@ -24091,7 +24091,7 @@ impl Core {
             changed_bots.insert(gone.bot.clone());
         }
         if !swept.is_empty() {
-            thread::spawn(|| _ = forget::remove_words());
+            thread::spawn(|| _ = forget::remove_words(None));
         }
         if !changed_bots.is_empty() {
             // Their note changes went with them.

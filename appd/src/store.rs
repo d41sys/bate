@@ -8788,18 +8788,11 @@ impl Store {
     /// The later turn `id`, set in a chat, is over: it goes, and its answer goes out.
     pub fn answer_later(&self, id: i64, delivery: &NewDelivery, now_ms: u64) -> Result<()> {
         let tx = self.0.unchecked_transaction()?;
-        let conversation: Option<String> = tx
-            .query_row(
-                "DELETE FROM later WHERE bot = ?1 AND id = ?2 RETURNING conversation",
-                params![delivery.bot, id],
-                |r| r.get(0),
-            )
-            .optional()?;
-        let delivery = NewDelivery {
-            conversation: conversation.as_deref(),
-            ..*delivery
-        };
-        put_delivery(&tx, &delivery, now_ms)?;
+        tx.execute(
+            "DELETE FROM later WHERE bot = ?1 AND id = ?2",
+            params![delivery.bot, id],
+        )?;
+        put_delivery(&tx, delivery, now_ms)?;
         tx.commit()
     }
 
@@ -8807,7 +8800,7 @@ impl Store {
     pub fn outbox_row(&self, id: i64) -> Result<Option<OutboxRow>> {
         self.0
             .query_row(
-                "SELECT id, bot, routine_id, kind, chat, text, attempts, next_retry_ms, last_error, dead_lettered, created_at, reply_to, file \
+                "SELECT id, bot, routine_id, kind, chat, text, attempts, next_retry_ms, last_error, dead_lettered, created_at, reply_to, file, conversation \
                  FROM delivery_outbox WHERE id = ?1",
                 [id],
                 outbox_row_from,
@@ -8821,7 +8814,7 @@ impl Store {
             return Ok(Vec::new());
         }
         let mut stmt = self.0.prepare_cached(
-            "SELECT id, bot, routine_id, kind, chat, text, attempts, next_retry_ms, last_error, dead_lettered, created_at, reply_to, file \
+            "SELECT id, bot, routine_id, kind, chat, text, attempts, next_retry_ms, last_error, dead_lettered, created_at, reply_to, file, conversation \
              FROM delivery_outbox \
              WHERE dead_lettered = 0 AND next_retry_ms <= ?1 \
              ORDER BY next_retry_ms ASC, id ASC \
@@ -8929,7 +8922,7 @@ impl Store {
         match (bot, dead_only) {
             (Some(bot), true) => {
                 let mut stmt = self.0.prepare_cached(
-                    "SELECT id, bot, routine_id, kind, chat, text, attempts, next_retry_ms, last_error, dead_lettered, created_at, reply_to, file \
+                    "SELECT id, bot, routine_id, kind, chat, text, attempts, next_retry_ms, last_error, dead_lettered, created_at, reply_to, file, conversation \
                      FROM delivery_outbox WHERE bot = ?1 AND dead_lettered = 1 ORDER BY id ASC",
                 )?;
                 let rows = stmt.query_map([bot], outbox_row_from)?;
@@ -8937,7 +8930,7 @@ impl Store {
             }
             (Some(bot), false) => {
                 let mut stmt = self.0.prepare_cached(
-                    "SELECT id, bot, routine_id, kind, chat, text, attempts, next_retry_ms, last_error, dead_lettered, created_at, reply_to, file \
+                    "SELECT id, bot, routine_id, kind, chat, text, attempts, next_retry_ms, last_error, dead_lettered, created_at, reply_to, file, conversation \
                      FROM delivery_outbox WHERE bot = ?1 ORDER BY id ASC",
                 )?;
                 let rows = stmt.query_map([bot], outbox_row_from)?;
@@ -8945,7 +8938,7 @@ impl Store {
             }
             (None, true) => {
                 let mut stmt = self.0.prepare_cached(
-                    "SELECT id, bot, routine_id, kind, chat, text, attempts, next_retry_ms, last_error, dead_lettered, created_at, reply_to, file \
+                    "SELECT id, bot, routine_id, kind, chat, text, attempts, next_retry_ms, last_error, dead_lettered, created_at, reply_to, file, conversation \
                      FROM delivery_outbox WHERE dead_lettered = 1 ORDER BY id ASC",
                 )?;
                 let rows = stmt.query_map([], outbox_row_from)?;
@@ -8953,7 +8946,7 @@ impl Store {
             }
             (None, false) => {
                 let mut stmt = self.0.prepare_cached(
-                    "SELECT id, bot, routine_id, kind, chat, text, attempts, next_retry_ms, last_error, dead_lettered, created_at, reply_to, file \
+                    "SELECT id, bot, routine_id, kind, chat, text, attempts, next_retry_ms, last_error, dead_lettered, created_at, reply_to, file, conversation \
                      FROM delivery_outbox ORDER BY id ASC",
                 )?;
                 let rows = stmt.query_map([], outbox_row_from)?;
@@ -9091,6 +9084,7 @@ pub struct OutboxRow {
     pub created_at: u64,
     pub reply_to: Option<String>,
     pub file: Option<SentFile>,
+    pub conversation: Option<String>,
 }
 
 /// Puts a delivery in the outbox, which holds at most `MAX_OUTBOX_PER_BOT` of a bot: its oldest
@@ -9148,6 +9142,7 @@ fn outbox_row_from(r: &rusqlite::Row<'_>) -> Result<OutboxRow> {
         created_at: r.get(10)?,
         reply_to: r.get(11)?,
         file: (r.get::<_, Option<String>>(12)?).map(parse).transpose()?,
+        conversation: r.get(13)?,
     })
 }
 

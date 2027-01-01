@@ -55,8 +55,9 @@ impl Core {
         }
         self.broadcast(&json!({"type": "conversations_changed", "bot": bot}));
         let current = self.current_conversation(bot)?;
+        let gone = conversation.to_owned();
         self.reply_later(client, id, "delete_conversation", move || {
-            remove_words().map_err(|e| ("not_all_deleted", e))?;
+            remove_words(Some(&gone)).map_err(|e| ("not_all_deleted", e))?;
             Ok(json!({"current": current}))
         });
         Ok(())
@@ -89,27 +90,33 @@ impl Core {
 
 /// Removes the files of the deleted conversations that still have some, then what the search index
 /// and the write-ahead log hold of their words. Slow: never on `Core::run`. What could not be
-/// removed is said, and tried again at the next delete or start.
-pub(super) fn remove_words() -> Result<(), String> {
+/// removed is logged, and tried again at the next delete or start; an error is what is left of
+/// `conversation`.
+pub(super) fn remove_words(conversation: Option<&str>) -> Result<(), String> {
     let mut left = Vec::new();
     if let Err(e) = remove_all(&mut left) {
-        left.push(format!("the search index was not cleared: {e}"));
+        let of = conversation.unwrap_or_default().to_owned();
+        left.push((of, format!("the search index was not cleared: {e}")));
     }
-    match left.is_empty() {
+    for (of, why) in &left {
+        log!("the deleted conversation {of} left something behind: {why}");
+    }
+    let own: Vec<String> = (left.into_iter())
+        .filter(|(of, _)| Some(of.as_str()) == conversation)
+        .map(|(_, why)| why)
+        .collect();
+    match own.is_empty() {
         true => Ok(()),
-        false => {
-            let left = left.join("; ");
-            log!("a deleted conversation left something behind: {left}");
-            Err(left)
-        }
+        false => Err(own.join("; ")),
     }
 }
 
-fn remove_all(left: &mut Vec<String>) -> Result<(), String> {
+/// Puts what could not be removed in `all_left`, with the conversation it is of.
+fn remove_all(all_left: &mut Vec<(String, String)>) -> Result<(), String> {
     let store = Store::open_writer(&paths::home().join("app.db")).map_err(|e| e.to_string())?;
     let mut done = Vec::new();
     for one in store.deleting().map_err(|e| e.to_string())? {
-        let before = left.len();
+        let mut left = Vec::new();
         let bot_dir = paths::bot_dir(&one.bot);
         left.extend(crate::filmstrip::remove_files(&bot_dir, &one.frames));
         for session in &one.sessions {
@@ -129,8 +136,10 @@ fn remove_all(left: &mut Vec<String>) -> Result<(), String> {
             let folder = bot_dir.join(".omp-sessions").join(session);
             left.extend(still_there(&folder, fs::remove_dir_all(&folder)));
         }
-        if left.len() == before {
+        if left.is_empty() {
             done.push(one.conversation);
+        } else {
+            all_left.extend(left.into_iter().map(|why| (one.conversation.clone(), why)));
         }
     }
     store.clear_deleted_words()?;
