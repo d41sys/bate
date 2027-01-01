@@ -217,6 +217,7 @@ pub fn sheet(app: &App, cx: &Cx, k: &Tokens, bot: &str) -> Content {
             (ids.iter())
                 .map(|bot| Step {
                     who: bot.clone(),
+                    what: None,
                     command: "save_skill",
                     fields: json!({
                         "bot": bot, "name": name, "description": description, "text": text,
