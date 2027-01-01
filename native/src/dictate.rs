@@ -466,8 +466,6 @@ const WIDTH: f32 = 360.0;
 const TAIL: usize = 34;
 /// The least of a reason that fits in a line of it.
 const WHY_LINE: usize = 48;
-/// What its window is found by.
-const TITLE: &str = "Bate Dictation";
 
 impl Sign {
     pub fn size(&self) -> (f32, f32) {
@@ -502,9 +500,10 @@ fn show(app: &mut App, act: &mut Act, sign: Sign) {
 /// Opens the sign's window, which leaves the keys and the app in front as they are.
 pub fn open(act: &mut Act, sign: Sign, scheme: SchemeChoice) -> (Rc<Window<Sign>>, Proxy<Sign>) {
     let size = sign.size();
-    let window = Window::new(TITLE, size, sign, view as fn(&Sign, &Cx) -> El<Sign>)
+    let window = Window::new("Bate Dictation", size, sign, view as fn(&Sign, &Cx) -> El<Sign>)
         .level(WindowLevel::Status)
         .borderless()
+        .takes_no_keys()
         .resizable(false)
         // Over the foot of the screen, out of the way of what is written.
         .place(WindowPlace::PointerScreenAnchored {
@@ -518,10 +517,6 @@ pub fn open(act: &mut Act, sign: Sign, scheme: SchemeChoice) -> (Rc<Window<Sign>
         rt.set_scheme(scheme);
         rt.proxy()
     };
-    // weft takes in what was sent before the window was open once it is made and before it is
-    // shown: the one moment in which the keys can be kept from it.
-    #[cfg(target_os = "macos")]
-    proxy.send(|_: &mut Sign, _| system::take_no_keys());
     act.open_window(&window);
     (Rc::new(window), proxy)
 }
@@ -644,84 +639,4 @@ fn tail(heard: &str) -> String {
 /// The file the choice is kept in, in the window's folder.
 pub(crate) fn file(home: &std::path::Path) -> PathBuf {
     home.join("dictate-key.json")
-}
-
-#[cfg(target_os = "macos")]
-mod system {
-    use super::TITLE;
-    use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, Sel};
-    use objc2::{MainThreadMarker, msg_send, sel};
-    use objc2_app_kit::NSApplication;
-    use std::sync::OnceLock;
-
-    /// What the class of the window says itself when it is asked whether a window of it can be
-    /// key, and whether it can be main.
-    static SAID: OnceLock<[Imp; 2]> = OnceLock::new();
-
-    type Can = extern "C-unwind" fn(&AnyObject, Sel) -> Bool;
-
-    extern "C-unwind" fn can_be_key(window: &AnyObject, ask: Sel) -> Bool {
-        can(window, ask, 0)
-    }
-
-    extern "C-unwind" fn can_be_main(window: &AnyObject, ask: Sel) -> Bool {
-        can(window, ask, 1)
-    }
-
-    fn can(window: &AnyObject, ask: Sel, which: usize) -> Bool {
-        // SAFETY: a plain getter of a window; what was there before has the same arguments and
-        // result.
-        unsafe {
-            let title: objc2::rc::Retained<objc2_foundation::NSString> = msg_send![window, title];
-            match SAID.get() {
-                Some(said) if title.to_string() != TITLE => {
-                    std::mem::transmute::<Imp, Can>(said[which])(window, ask)
-                }
-                _ => Bool::NO,
-            }
-        }
-    }
-
-    /// The style of a panel whose clicks do not bring its app forward.
-    const NONACTIVATING: usize = 1 << 7;
-
-    /// The sign's window takes no keys and does not bring Bate forward, shown or clicked. It keeps
-    /// its class: AppKit and winit observe the window, and both throw when they stop observing one
-    /// whose class is another by then. So its class is asked first here for every window, and is a
-    /// panel's only while the style is set that a window of another class does not take.
-    pub(super) fn take_no_keys() {
-        let (Some(main), Some(panel)) = (MainThreadMarker::new(), AnyClass::get(c"NSPanel")) else {
-            return;
-        };
-        for window in &NSApplication::sharedApplication(main).windows() {
-            if window.title().to_string() != TITLE {
-                continue;
-            }
-            let window: &AnyObject = window.as_ref();
-            // SAFETY: plain messages to a window on the main thread. The functions given to its
-            // class have the arguments and the result both selectors have. `NSPanel` is a subclass
-            // of `NSWindow`, needs no more room than the object has, and is its class for one
-            // setter alone.
-            unsafe {
-                SAID.get_or_init(|| {
-                    let class: &AnyClass = msg_send![window, class];
-                    let give = |ask: Sel, answer: Can| {
-                        let method = class.instance_method(ask).expect("a window's own question");
-                        method.set_implementation(std::mem::transmute::<Can, Imp>(answer))
-                    };
-                    [
-                        give(sel!(canBecomeKeyWindow), can_be_key),
-                        give(sel!(canBecomeMainWindow), can_be_main),
-                    ]
-                });
-                let own = window.class();
-                if panel.instance_size() <= own.instance_size() {
-                    AnyObject::set_class(window, panel);
-                    let style: usize = msg_send![window, styleMask];
-                    let _: () = msg_send![window, setStyleMask: style | NONACTIVATING];
-                    AnyObject::set_class(window, own);
-                }
-            }
-        }
-    }
 }
