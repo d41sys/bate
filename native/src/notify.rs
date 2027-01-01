@@ -427,7 +427,13 @@ fn told(app: &App, line: &str) -> bool {
         title: String,
         message: String,
     }
-    const KINDS: [&str; 4] = ["routine_failed", "routine_missed", "question", "several"];
+    const KINDS: [&str; 5] = [
+        "routine_failed",
+        "routine_missed",
+        "routine_limit",
+        "question",
+        "several",
+    ];
     let Ok(frame) = serde_json::from_str::<Frame>(line) else {
         return false;
     };

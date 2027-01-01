@@ -5,15 +5,20 @@
 //! What quiet hours or a snooze hold back is kept without its text and told when they end, if it
 //! still holds then; several at once are told as one.
 
+use super::spend::DAY_MS;
 use super::*;
 use crate::notify::{EventKind, When};
-use proto::routines::{ENDED_RESTART, Miss, MissWhy};
+use proto::routines::{ENDED_RESTART, Miss, MissWhy, REASON_ROUTINE_LIMIT};
 
 /// Whether `run` is one the person has to be told of: `Some(true)` it is, `Some(false)` the
 /// routine works, `None` it says nothing (it never ran, still runs, was stopped or paused, or
 /// whoever started it, at the window or from a chat, saw it fail).
 fn trouble(run: &RoutineRun) -> Option<bool> {
     let lost = run.reason.as_deref() == Some(ENDED_RESTART);
+    // Told once a day of its own: see `tell_of_routine_limit`.
+    if run.outcome == RunOutcome::Limit && run.reason.as_deref() == Some(REASON_ROUTINE_LIMIT) {
+        return None;
+    }
     let bad = match run.outcome {
         RunOutcome::Limit => true,
         RunOutcome::Failed if lost => true,
@@ -115,6 +120,22 @@ impl Core {
         self.hold(bot, "failed", "", routine);
     }
 
+    /// `routine` met its own limit of `limit` tokens: told once a day, however many of its
+    /// starts and requests are refused.
+    pub(super) fn tell_of_routine_limit(&mut self, bot: &str, routine: &str, limit: u64) {
+        let day = tokens::days(now_ms(), &TimeZone::system()).0;
+        match self.store.tell_routine_limit_once(bot, routine, &day) {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(e) => return log!("bot {bot}: routine {routine}: {e}"),
+        }
+        let why = format!(
+            "It used its token limit of {limit} for today and runs again tomorrow. Your other routines and your chat go on. To change the limit, open Bate, the bot's Routines, and Edit this routine."
+        );
+        self.tell_its_chat(bot, routine, "limit", &why);
+        self.hold(bot, "routine_limit", "", routine);
+    }
+
     /// `routine` did not run: told if the person has not heard so since they last answered or it
     /// last ran well. `miss` keeps that they have.
     pub(super) fn tell_of_miss(
@@ -199,7 +220,7 @@ impl Core {
 
     /// The runs the service's own end cut short, once at its start.
     pub(super) fn tell_of_lost_runs(&mut self) {
-        for lost in self.store.take_held_notices(true).unwrap_or_default() {
+        for (_, lost) in self.store.take_held_notices(true).unwrap_or_default() {
             let runs = self.store.runs(&lost.bot, &lost.about).unwrap_or_default();
             let cut = |r: &&RoutineRun| r.reason.as_deref() == Some(ENDED_RESTART);
             if let Some(run) = runs.iter().find(cut) {
@@ -242,7 +263,10 @@ impl Core {
         if when == When::Never {
             return;
         }
-        let mut told: Vec<Told> = held.iter().filter_map(|h| self.still_so(h)).collect();
+        let mut told: Vec<Told> = held
+            .iter()
+            .filter_map(|(at, h)| self.still_so(h, *at))
+            .collect();
         let Told { bot, kind, payload } = match told.len() {
             0 => return,
             1 => told.remove(0),
@@ -264,7 +288,7 @@ impl Core {
 
     /// What to say of `held`, if it is still so: the question waits, the routine's last run is
     /// the one that went wrong, the time it did not run is not answered.
-    fn still_so(&self, held: &store::HeldNotice) -> Option<Told> {
+    fn still_so(&self, held: &store::HeldNotice, held_at: u64) -> Option<Told> {
         let bot = held.bot.as_str();
         let name = self.name_of(bot);
         let routine = || {
@@ -303,6 +327,29 @@ impl Core {
                 };
                 let why = run.error.as_deref().unwrap_or("No reason given.");
                 ("routine_failed", trouble_payload(what, why)?)
+            }
+            "routine_limit" => {
+                let all = self.store.routines_without_tokens(bot).ok()?;
+                let r = all
+                    .into_iter()
+                    .find(|r| r.id.as_deref() == Some(&*held.about))?;
+                // Judged by the day it was held, which may be over by now. Raised or removed
+                // since: nothing to tell.
+                let zone = TimeZone::system();
+                let day = tokens::days(held_at, &zone).0;
+                let limit = self.routine_over(bot, &r, &day)?;
+                let on = if day == tokens::days(now_ms(), &zone).0 {
+                    "today".to_owned()
+                } else if day == tokens::days(now_ms().saturating_sub(DAY_MS), &zone).0 {
+                    "yesterday".to_owned()
+                } else {
+                    format!("on {day}")
+                };
+                let why = format!(
+                    "It used its token limit of {limit} {on}. Change the limit in Routines, under Edit."
+                );
+                let what = "reached its token limit";
+                ("routine_limit", trouble_payload(what, &why)?)
             }
             "missed" => {
                 let miss = self.store.miss(bot, &held.about).ok()??;
