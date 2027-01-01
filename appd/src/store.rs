@@ -1403,11 +1403,14 @@ fn interrupted_briefs(conn: &Connection) -> Result<()> {
 const CUT_OFF: &str = "Bate stopped before the bot was done.";
 
 /// What `bot`'s engine, or every one, had not answered when it stopped is uncertain. A Continue is
-/// forgotten: its nonce is always the same, and the person could not press it again.
+/// forgotten: its nonce is always the same, and the person could not press it again. Not while it
+/// is in the queue, which would send it again by itself: `dequeue` forgets that one.
 fn stopped_while_sending(conn: &Connection, bot: Option<&str>) -> Result<()> {
     conn.execute(
         "DELETE FROM ledger WHERE (?1 IS NULL OR bot = ?1) AND state = 'sending' \
-         AND nonce GLOB 'continue-*'",
+         AND nonce GLOB 'continue-*' AND NOT EXISTS (SELECT 1 FROM queue q \
+         JOIN conversations c ON c.id = q.conversation \
+         WHERE c.bot = ledger.bot AND q.nonce = ledger.nonce)",
         [bot],
     )?;
     conn.execute(
@@ -6020,16 +6023,23 @@ impl Store {
     }
 
     /// Removes a waiting prompt of the bot; the conversation it waited in, or `None` if it was
-    /// not waiting.
+    /// not waiting. A Continue that may have been sent can be pressed again then.
     pub fn dequeue(&self, bot: &str, nonce: &str) -> Result<Option<String>> {
-        self.0
+        let conversation = self
+            .0
             .query_row(
                 "DELETE FROM queue WHERE nonce = ?2 AND conversation IN (SELECT id FROM conversations WHERE bot = ?1) \
                  RETURNING conversation",
                 [bot, nonce],
                 |r| r.get(0),
             )
-            .optional()
+            .optional()?;
+        self.0.execute(
+            "DELETE FROM ledger WHERE bot = ?1 AND nonce = ?2 AND state = 'uncertain' \
+             AND nonce GLOB 'continue-*'",
+            [bot, nonce],
+        )?;
+        Ok(conversation)
     }
 
     /// Reads the saved draft text and last-updated timestamp for `conversation`, if any.
@@ -10522,12 +10532,28 @@ mod tests {
         let store = Store::open(&dir.join("app.db")).unwrap();
         assert_eq!(state(&store, "continue-c-1"), None);
 
+        // One that waits in the queue is not sent again by itself, and goes with its place there.
+        store
+            .enqueue(&c, "continue-c-1", "t", proto::TurnMode::Act, false, true)
+            .unwrap();
+        set(&store, "continue-c-1", Ledger::Sending);
+        store.ledger_engine_stopped("a").unwrap();
+        assert_eq!(state(&store, "continue-c-1"), Some(Ledger::Uncertain));
+        set(&store, "continue-c-1", Ledger::Sending);
+        drop(store);
+        let store = Store::open(&dir.join("app.db")).unwrap();
+        assert_eq!(state(&store, "continue-c-1"), Some(Ledger::Uncertain));
+        store.dequeue("a", "continue-c-1").unwrap();
+        assert_eq!(state(&store, "continue-c-1"), None);
+
         for nonce in ["continue-c-1", "n2", "continue-c-2"] {
             set(&store, nonce, Ledger::Sent);
             let prompt = serde_json::json!({"type": "prompt", "nonce": nonce, "text": "t"});
             store.append(&c, 1, &prompt).unwrap();
         }
         store.rewind_transcript(&c, "n2").unwrap();
+        // One that arrived stays known when it leaves the queue.
+        store.dequeue("a", "continue-c-1").unwrap();
         assert_eq!(state(&store, "continue-c-1"), Some(Ledger::Sent));
         assert_eq!(state(&store, "n2"), Some(Ledger::Sent));
         assert_eq!(state(&store, "continue-c-2"), None);
