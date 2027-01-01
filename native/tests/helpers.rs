@@ -379,6 +379,7 @@ fn pictures() {
                 w.service
                     .refuse("stop_agent", "engine_error", "the engine did not answer");
                 press(&mut w, "strip-helper-stop-agent1");
+                settle(&mut w.rt, |a| a.state.idle());
                 picture(&mut w, &name("nested-and-refused"));
                 say(
                     &mut w,

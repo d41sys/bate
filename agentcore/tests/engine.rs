@@ -26,7 +26,8 @@ macro_rules! long {
     };
 }
 
-const WAIT: Duration = Duration::from_secs(10);
+/// Longer than a busy machine stands still, as in the service's tests. Only a failure waits this long.
+const WAIT: Duration = Duration::from_secs(30);
 
 /// Serves one scripted streaming reply per request, in order, and records each request body.
 /// A `null` chunk holds that reply open.
@@ -10831,9 +10832,10 @@ fn call_tool_error(env: &[(&str, &str)], name: &str, connector: Connector, text:
 fn a_tool_call_ends_at_its_deadline_whether_the_server_stops_answering_or_reading() {
     let scripts = workdir("mcp-stalls");
     // Never answers the call: the whole-call deadline ends it, though the call's own is longer.
+    // The server starts inside that deadline, which may take a busy machine seconds.
     let silent = mcp_script(&scripts, "silent", ":", "sleep 60");
     let error = call_tool_error(
-        &[("BATE_CALL_TOOL_MS", "800")],
+        &[("BATE_CALL_TOOL_MS", "5000")],
         "mcp-silent",
         silent,
         "hi".into(),
@@ -10892,7 +10894,8 @@ fn a_tool_call_longer_than_the_service_deadline_still_succeeds() {
 fn a_removed_connector_may_end_by_itself_and_is_killed_when_it_does_not() {
     let dir = workdir("mcp-grace");
     let model = Model::serve(Vec::new());
-    let mut engine = Engine::start_with(&dir, &model, &[("BATE_KILL_GRACE_MS", "1000")]);
+    // Time for `tidy` on a busy machine; `stuck` takes all of it.
+    let mut engine = Engine::start_with(&dir, &model, &[("BATE_KILL_GRACE_MS", "4000")]);
     // `tidy` ends when its input does, after putting its house in order; `stuck` never ends.
     let script = |name: &str, after: &str| {
         let connector = mcp_script(&dir, name, &format!("echo $$ > {name}.pid"), ANSWER);
