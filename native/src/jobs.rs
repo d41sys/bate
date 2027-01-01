@@ -238,7 +238,8 @@ fn job(app: &App, cx: &Cx, k: &Tokens, recipe: &Recipe, bot: &str, choose: bool)
                         .placeholder(example)
                         .max_len(2000)
                         .build(cx),
-                ),
+                )
+                .children(recipe.question_note().map(|note| small(k, note))),
         );
     }
     if choose && app.state.bots.len() > 1 {

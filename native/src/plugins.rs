@@ -184,11 +184,18 @@ impl Recipe {
             Some("url") => Some(("The web page to watch", "https://")),
             Some("question") if self.pick => Some((
                 "What should it look for?",
-                "Bills due, replies I owe, new files in ~/Invoices",
+                "Bills due, replies I owe, changed meetings",
             )),
             Some("question") => Some(("Your question", "What should it find out?")),
             _ => None,
         }
+    }
+
+    /// What is said under that field.
+    pub(crate) fn question_note(&self) -> Option<&'static str> {
+        self.pick.then_some(
+            "To have it look in a folder, first add the folder in the bot's settings, under Files and network.",
+        )
     }
 
     /// What installing it allows, said before the person does: `None` for one that asks for
@@ -199,9 +206,7 @@ impl Recipe {
         }
         let apps: Vec<String> = self.reads.iter().map(|app| label(app)).collect();
         let runs = match self.read_only {
-            true => {
-                " When it runs on its own, Bate lets nothing act or reach the web through it. An installed agent's own tool servers, and what it does without asking, are not stopped by Bate."
-            }
+            true => " When it runs on its own, it cannot act or reach the web.",
             false => "",
         };
         Some(format!(
@@ -1041,6 +1046,7 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
                                     .max_len(2000)
                                     .build(cx),
                             )
+                            .children(r.question_note().map(|note| addons::small(k, note)))
                     });
                     let asked = r.question().map(|_| field);
                     let send = asks_chat(r, &target_bot).then(|| chat_field(&r.id));

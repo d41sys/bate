@@ -77,7 +77,8 @@ pub fn engine_can(agent: Option<&[String]>, recipe: &Recipe) -> bool {
                 .flatten()
                 .any(|t| t["name"] == name)
     };
-    recipe.needs.iter().all(|tool| has(tool))
+    // The same holds for one that only reads them.
+    recipe.reads.is_empty() && recipe.needs.iter().all(|tool| has(tool))
 }
 
 /// Puts the person's answer to what `recipe` asks into the routine it makes.

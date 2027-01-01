@@ -18140,9 +18140,14 @@ impl Core {
         tool: String,
         args: serde_json::Map<String, Value>,
     ) {
-        let Some((generation, cut_read, seen, stop)) = (self.engines.get(bot))
-            .map(|r| (r.generation, r.cut_read.clone(), r.seen.clone(), r.stop_apps.clone()))
-        else {
+        let Some((generation, cut_read, seen, stop)) = (self.engines.get(bot)).map(|r| {
+            (
+                r.generation,
+                r.cut_read.clone(),
+                r.seen.clone(),
+                r.stop_apps.clone(),
+            )
+        }) else {
             return;
         };
         let authorized = proto::apple::permission_target(&tool, &args)
@@ -19980,15 +19985,21 @@ impl Core {
                     Caller::Chat { kind, chat, .. } => Some((*kind, chat.clone())),
                     _ => None,
                 });
+                // Whether the person gets words of the run: one that failed as an app could not be
+                // read still says what it found in the others.
+                let mut told = false;
                 if let (Some(run), Event::TurnEnd { reason, .. }) = (&routine, &ev) {
                     let done = *reason == proto::TurnEnd::Done;
                     if done && silent.is_some() && blocked.is_none() {
                         blocked = self.not_looked(bot, &run.routine, &seen);
                     }
-                    // Kept only now: what a failed run found was not told, so the next one finds
-                    // it again.
+                    let said = ended.as_ref().is_some_and(|(s, ..)| !s.trim().is_empty());
+                    told = done && silent.is_none() && (said || !cards.is_empty());
+                    // Kept only now: what a run found and did not tell is for the next one to
+                    // find again.
                     if let Some(note) = note
-                        && ((done && blocked.is_none()) || *reason == proto::TurnEnd::Limit)
+                        && done
+                        && (blocked.is_none() || told)
                     {
                         self.keep_run_note(bot, &run.routine, &note);
                     }
@@ -20000,7 +20011,7 @@ impl Core {
                             reason: proto::TurnEnd::Done,
                             ..
                         },
-                    ) if blocked.is_none() => {
+                    ) if blocked.is_none() || told => {
                         self.brief_for_chat(bot, run, &cards, silent.is_some(), reads_only)
                     }
                     _ => None,
@@ -20089,10 +20100,17 @@ impl Core {
                             ended.structured_output = output;
                         });
                     }
-                    if let Some(why) = failed {
+                    if let Some(why) = failed.as_ref().filter(|_| routine_webhook || !told) {
+                        let said = ended.as_ref().map(|(s, ..)| s.trim()).unwrap_or("");
+                        let mut detail = why.clone();
+                        if told {
+                            let scrubbed = self.scrub_outbound_for_bot(bot, said);
+                            self.push_done(bot, scrubbed.as_str());
+                            detail = format!("{why}\n\n{}", brief.as_deref().unwrap_or(said));
+                        }
                         if routine_webhook {
                             self.deliver_webhook_routine_finished(
-                                bot, id, "failed", &why, None, reads_only,
+                                bot, id, "failed", &detail, None, reads_only,
                             );
                         }
                     } else if let Some(brief) = brief {
