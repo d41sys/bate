@@ -8273,10 +8273,11 @@ impl Core {
                             row
                         })
                         .collect();
-                    let (active, count) = sup
-                        .try_lock()
-                        .map(|s| (s.active_ids(), s.active_count()))
-                        .unwrap_or_default();
+                    // Waited for: a busy supervisor is not one that runs nothing.
+                    let (active, count) = {
+                        let sup = sup.lock().unwrap_or_else(|e| e.into_inner());
+                        (sup.active_ids(), sup.active_count())
+                    };
                     Ok(json!({
                         "plugins": installed,
                         "running": active,
