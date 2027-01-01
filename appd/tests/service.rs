@@ -5,6 +5,8 @@
 mod ai_tools;
 #[path = "support/chat_files.rs"]
 mod chat_files;
+#[path = "support/delete_conversation.rs"]
+mod delete_conversation;
 #[path = "support/stand_ins.rs"]
 mod stand_ins;
 
@@ -17720,10 +17722,10 @@ fn a_watch_starts_its_routine_once_per_change_and_an_error_never_does() {
         sent.find("Say what changed.").unwrap(),
     );
     assert!(
-        sent.contains("watch called a connector tool") && at_answer < at_prompt,
+        sent.contains("What the routine watches") && at_answer < at_prompt,
         "{sent}"
     );
-    assert!(!sent.contains("three open"), "{sent}");
+    assert!(sent.contains("gone:\\nthree open"), "{sent}");
     let run = runs_of(&mut w, &bot, &id)[0].clone();
     assert_eq!(
         (&run["outcome"], &run["by"]),
@@ -17771,7 +17773,7 @@ fn a_watch_starts_its_routine_once_per_change_and_an_error_never_does() {
     assert_eq!(prompt_count(&home, &bot), 1);
 
     // The whole answer is compared, not the first 4 KiB: a list that grows at its end starts it.
-    let long = |tail: &str| format!("{}{tail}", "open ".repeat(1500));
+    let long = |tail: &str| format!("{}{tail}", "open ".repeat(4000));
     fs::write(folder.join("answer"), long("tail-a")).unwrap();
     look_again(&home, &mut service, &mut w, &bot, &id, 0);
     eventually("the long answer's prompt", || {
@@ -17783,12 +17785,54 @@ fn a_watch_starts_its_routine_once_per_change_and_an_error_never_does() {
     fs::write(folder.join("answer"), long("tail-b")).unwrap();
     let row = look_again(&home, &mut service, &mut w, &bot, &id, 0);
     assert_eq!(row["lastCheck"]["changed"], true);
-    assert_eq!(row["lastCheck"]["last"].as_str().unwrap().len(), 4096);
+    assert_eq!(row["lastCheck"]["last"].as_str().unwrap().len(), 16 << 10);
     eventually("the tail's prompt", || prompt_count(&home, &bot) == 3);
     turns_ended(&mut w, &bot, "done", 3);
     let row = look_again(&home, &mut service, &mut w, &bot, &id, 0);
     assert_eq!(row["lastCheck"]["changed"], false);
     assert_eq!(prompt_count(&home, &bot), 3);
+}
+
+/// A new Mac has no add-on, and the ready-made jobs are offered on it.
+#[test]
+fn a_page_is_watched_with_no_add_on_and_the_bot_is_told_what_changed() {
+    let home = home("watch-page");
+    let mut service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let folder = home.join("bots").join(&bot);
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("answer"), "Price: 29.90").unwrap();
+    let install =
+        json!({"bot": bot, "recipeId": "page-watch", "answer": "https://shop.example/chair"});
+    let id = w.ok("install_recipe", install)["routine"]["id"].clone();
+    let id = id.as_str().unwrap().to_owned();
+    eventually("the first check", || {
+        !routine_row(&mut w, &bot, &id)["lastCheck"].is_null()
+    });
+    let log = fs::read_to_string(folder.join("calls.log")).unwrap();
+    assert!(
+        log.contains("web_fetch") && log.contains("https://shop.example/chair"),
+        "{log}"
+    );
+    fs::write(folder.join("answer"), "Price: 19.90").unwrap();
+    look_again(&home, &mut service, &mut w, &bot, &id, 0);
+    eventually("the changed page's prompt", || {
+        prompt_count(&home, &bot) == 1
+    });
+    let sent = fs::read_to_string(folder.join("prompts.log")).unwrap();
+    for said in ["29.90", "19.90", "page https://shop.example/chair"] {
+        assert!(sent.contains(said), "{sent}");
+    }
+    // What the bot may not read, the service does not read for it.
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "read", "level": "never"}),
+    );
+    let calls = calls_made(&folder);
+    let row = look_again(&home, &mut service, &mut w, &bot, &id, 0);
+    assert!(row["lastCheck"]["error"].is_string(), "{row}");
+    assert_eq!(calls_made(&folder), calls);
 }
 
 #[test]
@@ -20409,6 +20453,7 @@ const NOT_WALKED: &[(&str, &str)] = &[(
 /// The walk holds their frames to "answered at last", and to the order of answers only for
 /// what the service refuses at once.
 const ANSWERS_LATER: &[&str] = &[
+    "delete_conversation",
     "ask_aside",
     "prompt",
     "take_over_browser",
@@ -33575,6 +33620,61 @@ fn a_bot_lists_and_searches_its_own_folder() {
             "{tool}: {end}"
         );
     }
+}
+
+/// `osascript` waits while macOS asks whether Bate may use the app. Once the turn is stopped, or
+/// the service ends, nothing may come of an answer to that.
+#[test]
+#[cfg(target_os = "macos")]
+fn an_action_in_an_app_ends_with_the_turn_and_with_the_service() {
+    let home = home("apple-stop");
+    let fake = home.join("fake-osascript");
+    fs::write(
+        &fake,
+        "#!/bin/sh\necho $$ >> \"$(dirname \"$0\")/osascript.pids\"\nexec sleep 100\n",
+    )
+    .unwrap();
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+    let create = json!({"action": "create", "title": "Call home"});
+    let (url, _requests) = scripted_model(vec![
+        tool_call_chunk("c1", "reminders", create.clone()),
+        tool_call_chunk("c2", "reminders", create),
+    ]);
+    build_engine();
+    let mut service = Service::start_with(&home, |c| {
+        c.env_remove("APPD_ENGINE")
+            .env_remove("BATE_MODEL_API_KEY")
+            .env("BATE_MODEL_BASE_URL", &url)
+            .env("BATE_OSASCRIPT", &fake);
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok("set_model", json!({"bot": bot, "model": "m1"}));
+    let started = |w: &mut Window, nth: usize| {
+        let prompt = json!({"bot": bot, "nonce": format!("n{nth}"), "text": "Remind me."});
+        w.ok("prompt", prompt);
+        let card = w.wait_for(|f| f["entry"]["type"] == "question")["entry"].clone();
+        w.ok(
+            "answer",
+            json!({"bot": bot, "question": card["question"], "choice": "Approve"}),
+        );
+        let pids = || fs::read_to_string(home.join("osascript.pids")).unwrap_or_default();
+        eventually("the script to run", || pids().matches('\n').count() > nth);
+        pids().lines().nth(nth).unwrap().parse::<i32>().unwrap()
+    };
+    // SAFETY: signal 0 only asks whether the process is there.
+    let gone = |pid: i32| unsafe { libc::kill(pid, 0) } != 0;
+
+    let first = started(&mut w, 0);
+    w.ok("abort", json!({"bot": bot}));
+    eventually("the script to end with the turn", || gone(first));
+    w.wait_for(|f| f["entry"]["type"] == "turn_end");
+
+    let second = started(&mut w, 1);
+    // SAFETY: the service is this test's child, and not reaped.
+    unsafe { libc::kill(service.0.id() as i32, libc::SIGTERM) };
+    service.0.wait().unwrap();
+    eventually("the script to end with the service", || gone(second));
 }
 
 /// The person writes on before they answer the card: that goes first, and the task the folder was

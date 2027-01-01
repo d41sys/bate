@@ -515,8 +515,8 @@ fn daemon_lazy_boot_mcpb_hibernation_recipes_spend_cap_forget_and_mcp_sidecar() 
     assert_eq!(installed["routine"]["name"], "Morning Brief");
     assert_eq!(installed["routine"]["enabled"], true);
 
-    // `research-scout` needs bundles that are not installed: nothing of it is installed.
-    let scout = json!({"bot": bot, "recipeId": "research-scout", "answer": "How do tides work?"});
+    // A recipe of the person's own that needs a bundle that is not there: nothing of it is installed.
+    let scout = json!({"bot": bot, "markdown": "---\nid: my-scout\nname: My Scout\ndescription: d\nplugins:\n  - web-search-fetch\n  - browser\n---\nLook it up.\n"});
     let refused = c.call("install_recipe", scout.clone());
     assert_eq!(refused["code"], "missing_dependency", "{refused}");
     let connectors = c.ok("list_connectors", json!({"bot": bot}));

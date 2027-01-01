@@ -333,6 +333,12 @@ fn step(app: &mut App, by: isize) -> bool {
     moved
 }
 
+/// A picture is shown large: one that was pressed, while its row is still there.
+pub fn is_large(app: &App) -> bool {
+    (app.call_pictures.large.as_ref())
+        .is_some_and(|frame| beside(app, frame).iter().any(|(_, f)| *f == frame))
+}
+
 /// The picture that was pressed, as large as the window lets it, with the way to the others of its
 /// row: the two buttons under it, or the arrow keys.
 pub fn large(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {

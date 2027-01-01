@@ -266,13 +266,30 @@ pub struct After {
     pub outcome: AfterOutcome,
 }
 
+/// What a watch of a web page names: no connector, but Bate itself, and its own tool. A connector
+/// may not be called `bate`.
+pub const PAGE_CONNECTOR: &str = "bate";
+pub const PAGE_TOOL: &str = "web_fetch";
+
+/// Whether `url` is a whole address of a web page.
+pub fn whole_address(url: &str) -> bool {
+    let host = (url.strip_prefix("https://"))
+        .or_else(|| url.strip_prefix("http://"))
+        .unwrap_or_default();
+    !host.is_empty()
+        && !host.starts_with('/')
+        && !url.contains(|c: char| c.is_whitespace() || c.is_control())
+        && url.len() <= 2000
+}
+
 /// The service itself calls a tool of one of the bot's connectors, with no model, every `every`
 /// minutes; the routine starts when the answer is not the one before, and the run it makes has
 /// `by` `watch`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Watch {
-    /// A connector the bot has and that is on.
+    /// A connector the bot has and that is on, or `bate` with the tool `web_fetch` and the argument
+    /// `url`: a web page.
     pub connector: String,
     /// The connector's own name for the tool, not `<connector>__<tool>`. The bot must be able to
     /// call it without asking, and it must not be blocked.
@@ -281,6 +298,15 @@ pub struct Watch {
     pub arguments: Map<String, Value>,
     /// Minutes between checks, 5 to 1440.
     pub every: u32,
+}
+
+impl Watch {
+    /// The address, when it is a web page that is watched.
+    pub fn page(&self) -> Option<&str> {
+        (self.connector == PAGE_CONNECTOR && self.tool == PAGE_TOOL)
+            .then(|| self.arguments.get("url")?.as_str())
+            .flatten()
+    }
 }
 
 /// Output only: the last check of a `watch`, and the answer the next one is compared with.
@@ -299,7 +325,7 @@ pub struct Check {
     /// SHA-256 (hex) of the whole answer; empty until the first call was answered.
     #[serde(default)]
     pub hash: String,
-    /// The last answer, cut to 4096 bytes.
+    /// The last answer, cut to 16 KiB.
     #[serde(default)]
     pub last: String,
 }
