@@ -126,6 +126,7 @@ pub mod starters;
 pub mod steady;
 #[cfg(feature = "gui")]
 pub mod talk;
+pub mod talk_back;
 #[cfg(feature = "gui")]
 pub mod text_size;
 #[cfg(feature = "gui")]

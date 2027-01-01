@@ -509,7 +509,10 @@ fn start(app: &mut App) {
     app.meeting.quit = Quit::No;
     // A reply that is read aloud, in any window, would be in the recording.
     app.stop_reading();
-    app.tell_windows(|app, _| app.stop_reading());
+    app.tell_windows(|app, _| {
+        crate::talk_back::off(app);
+        app.stop_reading();
+    });
     let now = app.now_ms();
     let minutes = app.zone.minutes(now);
     let clock = format!(

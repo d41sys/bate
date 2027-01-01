@@ -2641,6 +2641,31 @@ fn plan_chip(app: &App, k: &Tokens) -> Option<V> {
     })
 }
 
+/// Talk back and forth, said while it is on: pressed, it is off again.
+fn talk_chip(app: &App, k: &Tokens) -> Option<V> {
+    crate::talk_back::on(app).then(|| {
+        controls::button(
+            k,
+            crate::talk_back::SWITCH.to_owned(),
+            "Talking back and forth",
+            false,
+        )
+        .role(Role::Checkbox)
+        .checked(true)
+        .h(FIELD_H)
+        .pad_xy(SPACE_2, 0.0)
+        .gap(SPACE_1)
+        .radius(RADIUS_PILL)
+        .fill(k.tile_fill())
+        .hover_fill(k.tile_fill_hover())
+        .tip("Talking back and forth: what you say is sent, and the reply is read aloud. Click or press Esc to stop.")
+        .on_press(crate::talk_back::off)
+        .child(sign(Glyph::Speaker, ICON, k.fg))
+        .child(controls::words("Talk", SIZE_SMALL, LEADING_SMALL, k.fg).weight(500))
+        .child(sign(Glyph::X, SIZE_SMALL, k.fg_muted))
+    })
+}
+
 /// `.composer`: the message box at the log's foot.
 fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
     let working = app.working();
@@ -2651,6 +2676,12 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
         "Resume the bot to send a message".to_owned()
     } else if !app.state.questions.is_empty() && !agent {
         "Or say what to do instead: that denies the request".to_owned()
+    } else if crate::talk_back::speaks(app) {
+        "Speaking… Press the microphone to speak yourself".to_owned()
+    } else if crate::talk_back::on(app) && app.voice_active() {
+        "Speak: it is sent when you pause".to_owned()
+    } else if crate::talk_back::on(app) && !working {
+        "Press the microphone to speak, or type".to_owned()
     } else if working && agent {
         "Enter queues it for later".to_owned()
     } else if working {
@@ -2808,6 +2839,7 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
     let mut tools = vec![attach];
     tools.extend(add_list);
     tools.extend(plan_chip(app, k).filter(|_| !agent));
+    tools.extend(talk_chip(app, k));
     tools.push(
         row()
             .grow(1.0)
@@ -2840,7 +2872,8 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
 /// The button, and the list it opens.
 fn add_menu(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> (V, Option<V>) {
     let shown = app.forms.is_open(ADD_MENU);
-    let label = "Attach files or a picture, teach a task, plan first or ask aside";
+    let label =
+        "Attach files or a picture, teach a task, plan first, talk back and forth or ask aside";
     let mut button = controls::icon(k, ATTACH, label, Glyph::Plus, false, false)
         .radius(RADIUS_PILL)
         .tip(ATTACH_TIP)
@@ -2880,6 +2913,16 @@ fn add_menu(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> (V, Option<V>) {
                     .on_press(|app: &mut App| app.toggle_plan_mode()),
             );
         }
+        let refused = crate::talk_back::refused(app);
+        items.push(
+            weft::MenuItem::new(match refused {
+                Some(why) => format!("Talk back and forth ({why})"),
+                None => "Talk back and forth".to_owned(),
+            })
+            .checked(crate::talk_back::on(app))
+            .disabled(refused.is_some())
+            .on_press_with(crate::talk_back::toggle),
+        );
         let refused = talk::aside_refused(app);
         items.push(
             weft::MenuItem::new(match refused {

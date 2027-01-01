@@ -241,7 +241,10 @@ fn start(app: &mut App, at_ms: u64, act: &mut Act) {
         return;
     }
     // One microphone: the box of another window that listens writes down what it heard.
-    app.tell_windows(|app, _| app.stop_talking());
+    app.tell_windows(|app, _| {
+        crate::talk_back::end(app);
+        app.stop_talking();
+    });
     // Without it (another app holds Escape) the key itself still ends what is under way.
     let chord = app.shell.anywhere.key.chord();
     let escape = [None, chord]
