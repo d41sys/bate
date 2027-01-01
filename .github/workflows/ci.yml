@@ -4,7 +4,9 @@ on:
   push:
     branches: [main]
     tags: ["v*", "wp-*"]
+  # A draft is work that goes on: nothing runs for it until it is marked ready.
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
   contents: read
@@ -17,6 +19,7 @@ concurrency:
 jobs:
   # Which packs of the Makefile the change needs (ci/packs.py), and the checks every change gets.
   rules:
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     outputs:
       packs: ${{ steps.pick.outputs.packs }}
@@ -25,14 +28,16 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      # A pull request is compared with the `main` it is merged into, a push with what was there
-      # before it, and a tag with the last commit of `main` it holds: that one had its own run.
+      # A pull request is compared with the `main` it is merged into, and a tag with the last
+      # commit of `main` it holds. A merge to `main` whose files are those of the branch it took
+      # in has nothing that was not checked on that branch. Where `main` had moved on, or for any
+      # other push, it is compared with what was there before.
       - id: pick
         run: |
           case "$GITHUB_REF" in
             refs/pull/*) base=HEAD^1 ;;
             refs/tags/*) base=$(git merge-base origin/main HEAD) ;;
-            *) base=$BEFORE ;;
+            *) if git diff --quiet HEAD^2 HEAD 2>/dev/null; then base=HEAD; else base=$BEFORE; fi ;;
           esac
           packs=$(python3 ci/packs.py "$base")
           echo "packs=$packs" | tee -a "$GITHUB_OUTPUT"
@@ -65,7 +70,7 @@ jobs:
   # The one result to wait for: the rules passed, and so did every pack that was picked.
   check:
     needs: [rules, pack]
-    if: always()
+    if: ${{ always() && !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     steps:
       - run: test "$RULES" = success && { test "$PACKS" = success || test "$PACKS" = skipped; }
