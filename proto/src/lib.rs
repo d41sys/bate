@@ -922,6 +922,10 @@ pub enum TurnEnd {
     Limit,
 }
 
+/// Words in front of what was said in an imported conversation, where the bot is given it. An
+/// engine that finds them in a session makes no memory notes of that session by itself.
+pub const IMPORTED_RECORD: &str = "the record of an imported conversation";
+
 /// Writes one frame. Frames over `limit` (newline included) are refused, not split.
 pub fn write_frame(out: &mut impl Write, frame: &impl Serialize, limit: usize) -> io::Result<()> {
     let mut line = serde_json::to_vec(frame)?;

@@ -1695,6 +1695,16 @@ fn compact_cut(
     cut
 }
 
+/// Whether `messages` holds what was said in an imported conversation, or a summary of it.
+fn holds_imported(messages: &[Value]) -> bool {
+    let marked = |v: &Value| (v.as_str()).is_some_and(|s| s.contains(proto::IMPORTED_RECORD));
+    messages.iter().any(|m| {
+        let content = &m["content"];
+        let mut parts = content.as_array().into_iter().flatten();
+        marked(content) || parts.any(|part| marked(&part["text"]))
+    })
+}
+
 /// Whether `messages` holds substantive non-empty turns worth durable note extraction
 /// (at least one non-empty user message and one non-empty assistant or tool message).
 fn has_substantive_turns(messages: &[Value]) -> bool {
@@ -3523,10 +3533,13 @@ impl Run<'_> {
         } else {
             &messages[..cut]
         };
+        // What came in with an import is no reason for a note.
+        let imported = holds_imported(older);
         let extract_notes = !self.ephemeral
             // Notes are a write: Plan writes nothing, and nobody started a run that only reads.
             && self.mode == TurnMode::Act
             && has_substantive_turns(older)
+            && !imported
             && crate::memory::is_writable_memory_dir(&self.dir);
         let base_prompt = if session.starts_with_summary() {
             SUMMARISE_MERGE
@@ -3555,6 +3568,12 @@ impl Run<'_> {
         } else {
             stripped
         };
+        // The next summary is of this one, and makes no note either.
+        let marked = format!(
+            "This sums up {} too.\n\n{base_summary}",
+            proto::IMPORTED_RECORD
+        );
+        let base_summary = if imported { &marked } else { base_summary };
         let summary =
             match crate::outline::build_touched_outline(&self.work, &session.touched_files) {
                 Some(outline) => {
