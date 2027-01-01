@@ -37817,6 +37817,37 @@ fn a_run_from_a_chat_of_a_read_only_routine_asks_nobody_and_acts_on_nothing() {
 }
 
 #[test]
+fn a_job_that_reads_apple_apps_does_not_run_alone_after_its_bot_moves_to_an_installed_agent() {
+    let home = home("recipe-moved");
+    let _service = brief_service(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let routine =
+        install_markdown(&mut w, &bot, &reading_recipe("say hello", &[]))["routine"].clone();
+    let id = routine["id"].as_str().unwrap();
+    let url = hook_of(&mut w, &bot, &routine);
+    // With the whole disk, so that nothing else keeps the agent from starting.
+    w.ok(
+        "set_agent",
+        json!({"bot": bot, "command": ["some-agent"], "wholeDisk": true}),
+    );
+    assert_eq!(post(&url), 503);
+    let run = runs_of(&mut w, &bot, id)[0].clone();
+    assert_eq!(run["outcome"], "failed", "{run}");
+    let why = run["error"].as_str().unwrap();
+    assert!(why.contains("reads your Apple apps"), "{run}");
+
+    // On Bate's own engine it runs again.
+    w.ok("set_agent", json!({"bot": bot, "command": null}));
+    assert_eq!(post(&url), 202);
+    eventually("the run to end", || {
+        runs_of(&mut w, &bot, id)
+            .iter()
+            .any(|run| run["outcome"] == "done")
+    });
+}
+
+#[test]
 fn a_run_nobody_started_sets_no_later_turn_and_asks_for_no_secret() {
     let home = home("recipe-no-later");
     let _service = brief_service(&home);

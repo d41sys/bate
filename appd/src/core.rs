@@ -2149,17 +2149,25 @@ fn step_args(args: &serde_json::Map<String, Value>) -> Value {
 /// or a chat of a channel), not a routine's, the service's or another bot's.
 /// Whether the turn is a run of a routine.
 fn runs_routine(waiter: &Waiter) -> bool {
-    matches!(
-        waiter,
-        Waiter::Routine { .. }
-            | Waiter::Peer {
-                caller: Caller::Chat {
-                    routine: Some(_),
+    run_carried(waiter).is_some()
+}
+
+/// The routine the prompt that `waiter` carries is a run of, and the prompt's nonce.
+fn run_carried(waiter: &Waiter) -> Option<(&str, &str)> {
+    match waiter {
+        Waiter::Routine {
+            routine, prompt, ..
+        }
+        | Waiter::Peer {
+            caller:
+                Caller::Chat {
+                    routine: Some(routine),
                     ..
                 },
-                ..
-            }
-    )
+            prompt,
+        } => Some((&routine.routine, &prompt.nonce)),
+        _ => None,
+    }
 }
 
 fn person_started(waiter: &Waiter) -> bool {
@@ -9195,6 +9203,18 @@ impl Core {
         };
         // The engine is told too, so that it has nothing that reaches the network.
         if mode == TurnMode::Act && self.waiter_reads_only(bot, &waiter) {
+            if self.waiter_reads_apps(bot, &waiter)
+                && self.store.agent(bot).map_err(internal)?.is_some()
+            {
+                let _ = self.store.forget_ledger(bot, &nonce);
+                return Err((
+                    "not_supported",
+                    "this job reads your Apple apps while nobody is there, and Bate cannot hold an \
+                     installed agent to reading, so the run is not started. Give the job to a bot \
+                     on Bate's own engine, or press Run to run it yourself."
+                        .into(),
+                ));
+            }
             mode = TurnMode::ReadOnly;
         }
         match self.cannot_ask(bot, &waiter).map_err(internal)? {
@@ -21034,18 +21054,12 @@ impl Core {
 
     /// Whether the run that the prompt `waiter` carries starts only reads.
     fn waiter_reads_only(&self, bot: &str, waiter: &Waiter) -> bool {
-        match waiter {
-            Waiter::Routine {
-                routine, prompt, ..
-            } => self.run_reads_only(bot, &routine.routine, &prompt.nonce),
-            Waiter::Peer {
-                caller: Caller::Chat {
-                    routine: Some(at), ..
-                },
-                prompt,
-            } => self.run_reads_only(bot, &at.routine, &prompt.nonce),
-            _ => false,
-        }
+        run_carried(waiter).is_some_and(|(id, nonce)| self.run_reads_only(bot, id, nonce))
+    }
+
+    /// Whether the routine of that run came with leave to read Apple apps.
+    fn waiter_reads_apps(&self, bot: &str, waiter: &Waiter) -> bool {
+        run_carried(waiter).is_some_and(|(id, _)| !self.routine_reads(bot, id).is_empty())
     }
 
     /// The Apple apps the recipe of the running read-only run reads.
@@ -21053,13 +21067,16 @@ impl Core {
         let id = (self.engines.get(bot))
             .filter(|r| r.reads_only)
             .and_then(|r| r.routine.as_ref().map(|r| r.routine.clone()));
-        let Some(id) = id else {
-            return Vec::new();
-        };
+        id.map(|id| self.routine_reads(bot, &id))
+            .unwrap_or_default()
+    }
+
+    /// The Apple apps the recipe of routine `id` reads.
+    fn routine_reads(&self, bot: &str, id: &str) -> Vec<String> {
         self.store
             .routines_without_tokens(bot)
             .ok()
-            .and_then(|all| all.into_iter().find(|r| r.id.as_deref() == Some(&id)))
+            .and_then(|all| all.into_iter().find(|r| r.id.as_deref() == Some(id)))
             .map(|r| r.reads)
             .unwrap_or_default()
     }

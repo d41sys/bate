@@ -223,6 +223,9 @@ pub enum Entry {
         text: String,
         #[serde(default)]
         own: bool,
+        /// None for `act`.
+        #[serde(default)]
+        mode: Option<String>,
     },
     TurnStart {
         nonce: String,
@@ -342,6 +345,9 @@ pub struct Said {
     pub past: bool,
     /// The person wrote it themselves: no routine, bot or chat sent it.
     pub own: bool,
+    /// It started a run that only reads, since nobody started it: it is not sent again as a turn
+    /// that may act.
+    pub only_reads: bool,
     pub at: Option<i64>,
     pub began: Option<i64>,
     pub took: Option<i64>,
@@ -662,8 +668,14 @@ fn put(items: &mut Vec<Item>, row: &Row) -> bool {
     let at = row.at;
     let placed = late(items, row).unwrap_or(true);
     match &row.entry {
-        Entry::Prompt { nonce, text, own } => items.push(Item::User(Said {
+        Entry::Prompt {
+            nonce,
+            text,
+            own,
+            mode,
+        } => items.push(Item::User(Said {
             own: *own,
+            only_reads: mode.as_deref() == Some("read_only"),
             id,
             text: text.clone(),
             nonce: nonce.clone(),

@@ -411,6 +411,43 @@ fn node(rt: &mut Runtime<App>, key: &str) -> Option<Value> {
 const SECOND_MESSAGE: &str = "Yes, please. Start with the plums and keep it short.";
 
 #[test]
+fn a_run_that_only_read_is_not_sent_again_or_gone_on_with_as_a_turn_that_may_act() {
+    let mut w = opened("b5");
+    assert!(node(&mut w.rt, "retry-turn").is_some());
+    let before = tray_keys(&mut w.rt, "retry-").len();
+    let ends = [
+        ("error", "retry-turn"),
+        ("aborted", "retry-turn"),
+        ("limit", "continue-turn"),
+    ];
+    for (mode, offered) in [(Some("read_only"), false), (None, true)] {
+        for (n, (reason, button)) in ends.into_iter().enumerate() {
+            let nonce = format!("run-{mode:?}-{n}");
+            let mut prompt = json!({"type": "prompt", "nonce": nonce, "text": "Look at the mail."});
+            if let Some(mode) = mode {
+                prompt["mode"] = json!(mode);
+            }
+            w.service.say("b5", prompt);
+            w.service
+                .say("b5", json!({"type": "turn_start", "nonce": nonce}));
+            w.service.say(
+                "b5",
+                json!({"type": "turn_end", "reason": reason, "error": "It stopped."}),
+            );
+            settle(&mut w.rt, |a| {
+                prompts_of(a).iter().any(|(said, _)| *said == nonce) && !a.state.running
+            });
+            native::window::rest(&mut w.rt);
+            let shown = node(&mut w.rt, button).is_some();
+            assert_eq!(shown, offered, "{mode:?} {reason}");
+        }
+        if !offered {
+            assert_eq!(tray_keys(&mut w.rt, "retry-").len(), before);
+        }
+    }
+}
+
+#[test]
 fn retry_on_a_message_goes_back_to_before_it_and_sends_it_again() {
     let mut w = opened("b1");
     let key = tray_keys(&mut w.rt, "retry-")

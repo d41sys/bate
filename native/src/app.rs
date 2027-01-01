@@ -1458,11 +1458,20 @@ impl App {
         }
         self.state.items.iter().rev().find_map(|item| match item {
             Item::User(said) => Some(
-                (!said.past && crate::handover::carried(&said.nonce).is_none())
+                (!said.past && !said.only_reads && crate::handover::carried(&said.nonce).is_none())
                     .then(|| (said.nonce.clone(), said.text.clone())),
             ),
             _ => None,
         })?
+    }
+
+    /// Whether the newest turn is a run that only reads: no turn that may act goes on with it.
+    pub fn last_only_read(&self) -> bool {
+        let said = self.state.items.iter().rev().find_map(|item| match item {
+            Item::User(said) => Some(said.only_reads),
+            _ => None,
+        });
+        said == Some(true)
     }
 
     /// Continue, after a turn that stopped at its step limit, or that was `interrupted`: that one
