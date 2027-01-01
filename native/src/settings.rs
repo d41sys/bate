@@ -215,7 +215,7 @@ impl Topic {
 
 impl Section {
     /// Every section, as the pages list them.
-    pub const ALL: [Section; 17] = [
+    pub const ALL: [Section; 18] = [
         Section::Appearance,
         Section::About,
         Section::Prompts,
