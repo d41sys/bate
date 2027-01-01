@@ -2859,6 +2859,17 @@ fn add_menu(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> (V, Option<V>) {
                 .disabled(off.is_some())
                 .on_press(move |app: &mut App| crate::skills::teach(app, &id)),
         ];
+        if bot.agent.as_ref().is_none_or(Vec::is_empty) {
+            let refused = talk::aside_refused(app);
+            items.push(
+                weft::MenuItem::new(match refused {
+                    Some(why) => format!("Make a skill from this chat… ({why})"),
+                    None => "Make a skill from this chat…".to_owned(),
+                })
+                .disabled(refused.is_some())
+                .on_press(crate::skill_draft::begin),
+            );
+        }
         // An agent run by itself has its own way to plan.
         if bot.agent.as_ref().is_none_or(Vec::is_empty) {
             items.push(

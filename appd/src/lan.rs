@@ -1642,6 +1642,9 @@ mod tests {
         "show_browser",
         "stop_recording",
         "save_recorded_skill",
+        // So is one made from a chat.
+        "draft_skill",
+        "save_skill",
         "preview_bot_file",
         "import_bot",
         "preview_workplace",

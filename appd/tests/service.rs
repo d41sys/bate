@@ -7,6 +7,8 @@ mod ai_tools;
 mod chat_files;
 #[path = "support/delete_conversation.rs"]
 mod delete_conversation;
+#[path = "support/skill_draft.rs"]
+mod skill_draft;
 #[path = "support/stand_ins.rs"]
 mod stand_ins;
 
@@ -411,7 +413,8 @@ while IFS= read -r line; do
       # One that says `hold` is answered only by its stop.
       case "$line" in *'"text":"hold"'*) continue ;; esac
       text=$(printf '%s' "$line" | sed 's/.*"text":"\([^"]*\)".*/\1/')
-      echo "{\"type\":\"side_answer\",\"request\":\"$id\",\"text\":\"side-reply: $text\"}"
+      reply="side-reply: $text"; [ -e side-answer ] && reply=$(cat side-answer)
+      printf '%s\n' "{\"type\":\"side_answer\",\"request\":\"$id\",\"text\":\"$reply\"}"
       echo '{"type":"usage","reported":true,"input":30,"cached":0,"output":12}'
       echo "$ok" ;;
     *'"type":"stop_side_ask"'*)
@@ -20621,6 +20624,7 @@ const NOT_WALKED: &[(&str, &str)] = &[(
 const ANSWERS_LATER: &[&str] = &[
     "delete_conversation",
     "ask_aside",
+    "draft_skill",
     "prompt",
     "take_over_browser",
     "show_browser",

@@ -397,6 +397,18 @@ pub fn answer(
             frames.push(json!({"type": "skills_changed", "bot": bot}));
             json!({"skill": {"name": "recorded-workflow", "description": "Repeatable browser workflow recorded in Bate."}})
         }
+        "save_skill" => {
+            let list = a.skills.entry(bot.clone()).or_default();
+            if named(list, &name).is_some() {
+                return Some(Err("the bot has a skill of that name; choose another name"));
+            }
+            let skill = json!({
+                "name": name, "description": request["description"], "enabled": true,
+            });
+            list.push(skill.clone());
+            frames.push(json!({"type": "skills_changed", "bot": bot}));
+            json!({"skill": skill})
+        }
         "set_skill_enabled" => {
             match named(a.skills.entry(bot.clone()).or_default(), &name) {
                 Some(s) => s["enabled"] = request["enabled"].clone(),

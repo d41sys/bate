@@ -233,6 +233,8 @@ pub enum Do {
     NewBot,
     NewProject,
     NewWindow,
+    /// The open conversation is made into a skill.
+    SkillFromChat,
     /// Record a skill in the open bot's browser.
     Teach(String),
     /// A conversation of the open bot that expires unless it is kept.
@@ -366,6 +368,11 @@ pub fn choices(bots: &[Bot], projects: &[Project], front: Front<'_>) -> Vec<Choi
     if let Some(bot) = front.bot {
         if crate::talk::aside_refused_by(bot).is_none() {
             all.push(Choice::new(COMMANDS, "Ask aside…", Do::Aside).keys("⌘J"));
+            all.push(Choice::new(
+                COMMANDS,
+                "Make a skill from this chat…",
+                Do::SkillFromChat,
+            ));
         }
         // What is otherwise only in a conversation's list and the message box's `+`.
         // A second recording would drop the first, and a turn drives the same browser.
