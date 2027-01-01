@@ -61,7 +61,7 @@ pub fn filled_today() -> Value {
             run("r4", "Mail", json!({"atMs": at(29, 23, 30), "outcome": "failed", "runId": "4",
                 "error": "The model server refused the request."})),
             run("r5", "Backup", json!({"atMs": at(29, 23, 0), "outcome": "skipped", "reason": "busy"})),
-            run("r6", "Harvest notes", json!({"atMs": at(29, 19, 0), "outcome": "missed",
+            run("r6", "Harvest notes for everyone who helps in the orchard and for the water board", json!({"atMs": at(29, 19, 0), "outcome": "missed",
                 "missedCount": 3, "firstMissedAtMs": at(29, 17, 0)})),
         ],
         "spend": [
