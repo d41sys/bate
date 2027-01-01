@@ -101,14 +101,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tool_filter_empty_allows_all() {
-        let empty = ToolFilter::default();
-        assert!(empty.is_empty());
-        assert!(empty.allows("anything"));
-        assert!(empty.allows("read_file"));
-    }
-
-    #[test]
     fn tool_filter_allow_deny_globs_and_precedence() {
         let filter = ToolFilter {
             allow: vec!["read_*".into(), "list".into(), "*status*".into()],

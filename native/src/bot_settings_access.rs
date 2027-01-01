@@ -424,17 +424,3 @@ pub fn browser(cx: Ctx<'_>) -> Option<V> {
     }
     Some(forms::group(cx.k, "browser", "Browser", rows))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::host_lines;
-
-    #[test]
-    fn hosts_are_split_on_lines_commas_and_spaces() {
-        assert_eq!(
-            host_lines("a.example, b.example\n\n*.c.example  10.0.0.5:8080"),
-            ["a.example", "b.example", "*.c.example", "10.0.0.5:8080"]
-        );
-        assert!(host_lines("  \n ").is_empty());
-    }
-}

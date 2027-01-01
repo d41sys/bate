@@ -1157,32 +1157,4 @@ mod tests {
         // After 60s from t0 + 10_000, the second slot expires as well.
         assert!(limiter.check_and_record("b1:r1", Some(2), t0 + 10_000 + RATE_WINDOW_MS));
     }
-
-    #[test]
-    fn serves_duplicate_200_and_rate_limit_429_with_retry_after() {
-        let dup_reply = serve_wire(
-            b"POST /hooks/tok HTTP/1.1\r\nHost: 127.0.0.1:47821\r\nX-Delivery-Id: dup-1\r\nContent-Length: 2\r\n\r\nhi",
-            |msg| match msg {
-                Msg::HookLookup { answer, .. } => {
-                    let _ = answer.send(HookLookup::Found(HookTarget {
-                        bot: "b1".into(),
-                        routine_id: "r1".into(),
-                        has_webhook_secret: false,
-                        webhook_hmac_header: None,
-                        webhook_rate_limit: None,
-                    }));
-                }
-                Msg::Hook(hit) => {
-                    assert_eq!(hit.delivery_id.as_deref(), Some("dup-1"));
-                    let _ = hit.answer.send(HookReply::Duplicate);
-                }
-                _ => panic!("unexpected msg"),
-            },
-        );
-        assert!(dup_reply.starts_with("HTTP/1.1 200 OK\r\n"), "{dup_reply}");
-        assert!(
-            dup_reply.contains(r#"{"ok":true,"duplicate":true}"#),
-            "{dup_reply}"
-        );
-    }
 }

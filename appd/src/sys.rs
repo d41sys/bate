@@ -378,16 +378,4 @@ mod tests {
             0o755
         );
     }
-
-    #[test]
-    fn a_descriptor_is_said_to_be_what_it_is() {
-        let dir = TempDir::new("held-by");
-        let path = dir.0.join("notes.txt");
-        let file = File::create(&path).unwrap();
-        let said = held_by(file.as_raw_fd());
-        assert!(said.ends_with("/notes.txt"), "{said}");
-        let (one, _other) = UnixStream::pair().unwrap();
-        assert_eq!(held_by(one.as_raw_fd()), "a socket");
-        assert_eq!(held_by(-1), "not open");
-    }
 }

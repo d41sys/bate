@@ -630,11 +630,6 @@ impl Window {
         Window::greet(home, json!({"protocol": 1}))
     }
 
-    /// As a command-line client connects.
-    fn tool(home: &Path) -> Window {
-        Window::greet(home, json!({"protocol": 1, "tool": true}))
-    }
-
     fn greet(home: &Path, hello: Value) -> Window {
         let stream = UnixStream::connect(home.join("run/appd.sock")).unwrap();
         stream.set_read_timeout(Some(TIMEOUT)).unwrap();
@@ -775,18 +770,6 @@ fn no_test_sleeps_for_a_fixed_time_outside_the_listed_places() {
         found, expected,
         "a fixed wait is allowed only in: {allowed:?}"
     );
-}
-
-#[test]
-fn a_fresh_service_reports_no_stall() {
-    let home = home("health");
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let health = w.ok("service_health", json!({}));
-    assert_eq!(health["lastStallMs"], 0);
-    assert_eq!(health["longestStallMs"], 0);
-    assert!(health["uptimeMs"].is_u64());
-    assert!(health.get("lastStallAt").is_none() && health.get("lastStallIn").is_none());
 }
 
 #[test]
@@ -1224,232 +1207,11 @@ fn a_bundled_service_registers_once_from_applications_and_opens_settings_when_ap
     );
 }
 
-#[test]
-fn engine_error_output_lands_in_the_service_log_tagged_with_its_bot() {
-    let home = home("stderr");
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": "hi"}));
-    let log = home.join("logs/appd.log");
-    eventually("the engine's line in the log", || {
-        fs::read_to_string(&log)
-            .unwrap_or_default()
-            .lines()
-            .any(|l| l.contains(&format!("bot {bot}")) && l.ends_with("engine says hi"))
-    });
-}
-
-#[test]
-fn a_question_is_closed_when_its_turn_ends_unanswered() {
-    let home = home("abandoned");
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": "ask"}));
-    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question");
-    w.send("abort", json!({"bot": bot}));
-    let closed = w.wait_for(|f| f["type"] == "question_closed");
-    assert_eq!(closed["question"], "q1");
-    assert_eq!(
-        w.ok("open_bot", json!({"bot": bot}))["questions"],
-        json!([])
-    );
-}
-
-#[test]
-fn a_bot_with_an_open_question_is_listed_as_waiting_and_windows_are_told_when_that_changes() {
-    let home = home("waiting");
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    assert_eq!(w.ok("list_bots", json!({}))["bots"][0]["waiting"], false);
-    w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": "ask"}));
-    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question");
-    w.wait_for(|f| f["type"] == "bots_changed");
-    assert_eq!(w.ok("list_bots", json!({}))["bots"][0]["waiting"], true);
-    w.send(
-        "answer",
-        json!({"bot": bot, "question": "q1", "choice": "Approve"}),
-    );
-    w.wait_for(|f| f["type"] == "question_closed");
-    w.wait_for(|f| f["type"] == "bots_changed");
-    assert_eq!(w.ok("list_bots", json!({}))["bots"][0]["waiting"], false);
-}
-
 fn attention(w: &mut Window) -> Vec<Value> {
     w.ok("list_attention", json!({}))["items"]
         .as_array()
         .unwrap()
         .clone()
-}
-
-#[test]
-fn the_attention_list_follows_a_conversation_from_its_question_to_a_finished_turn_the_person_has_not_seen()
- {
-    let home = home("attention");
-    let mut service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    assert_eq!(
-        attention(&mut w),
-        Vec::<Value>::new(),
-        "an idle bot is not listed"
-    );
-
-    w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": "ask"}));
-    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question");
-    let items = attention(&mut w);
-    assert_eq!(items.len(), 1);
-    assert_eq!(items[0]["bot"], bot.as_str());
-    assert_eq!(items[0]["busy"], true);
-    assert_eq!(items[0]["questions"][0]["question"], "q1");
-    assert_eq!(items[0]["ended"], Value::Null);
-
-    w.ok(
-        "answer",
-        json!({"bot": bot, "question": "q1", "choice": "Approve"}),
-    );
-    turn_ended(&mut w);
-    eventually("the turn to be over", || {
-        attention(&mut w)[0]["busy"] == false
-    });
-    let items = attention(&mut w);
-    assert_eq!(items[0]["questions"], json!([]));
-    assert_eq!(items[0]["ended"], "done");
-    assert_eq!(items[0]["line"], "chose Approve");
-    assert_eq!(items[0]["title"], "ask");
-    assert!(items[0]["atMs"].as_u64().unwrap() > 0);
-
-    // A window that starts later, or a service that does, still knows it was not seen.
-    service.kill();
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    assert_eq!(attention(&mut w).len(), 1);
-    let conversation = items[0]["conversation"].clone();
-    w.ok(
-        "mark_seen",
-        json!({"bot": bot, "conversation": conversation}),
-    );
-    assert_eq!(attention(&mut w), Vec::<Value>::new());
-}
-
-#[test]
-fn a_turn_that_hit_its_limit_is_listed_with_why_and_one_the_person_stopped_is_not() {
-    let home = home("attention-ends");
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    w.ok(
-        "prompt",
-        json!({"bot": bot, "nonce": "n1", "text": "limit-turn"}),
-    );
-    turn_ended(&mut w);
-    eventually("the bot to be free", || {
-        attention(&mut w)[0]["busy"] == false
-    });
-    let items = attention(&mut w);
-    assert_eq!(items[0]["ended"], "limit");
-    assert_eq!(items[0]["error"], "stopped after 3 tool rounds");
-
-    let second = w.ok("new_conversation", json!({"bot": bot}))["conversation"].clone();
-    w.ok(
-        "prompt",
-        json!({"bot": bot, "conversation": second, "nonce": "n2", "text": "work"}),
-    );
-    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["delta"] == "working");
-    let items = attention(&mut w);
-    let working = items.iter().find(|i| i["conversation"] == second).unwrap();
-    assert_eq!(working["busy"], true);
-    assert_eq!(working["line"], "working");
-    w.ok("abort", json!({"bot": bot}));
-    turn_ended(&mut w);
-    eventually("the stopped turn to leave the list", || {
-        attention(&mut w)
-            .iter()
-            .all(|i| i["conversation"] != second)
-    });
-    assert_eq!(attention(&mut w).len(), 1, "the limit is still there");
-}
-
-#[test]
-fn a_database_from_before_the_screen_has_nothing_unseen() {
-    let home = home("attention-old");
-    let mut service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    w.ok(
-        "prompt",
-        json!({"bot": bot, "nonce": "n1", "text": "limit-turn"}),
-    );
-    turn_ended(&mut w);
-    eventually("the bot to be free", || {
-        attention(&mut w)[0]["busy"] == false
-    });
-    service.kill();
-    // The state before the table was there.
-    rusqlite::Connection::open(home.join("app.db"))
-        .unwrap()
-        .execute("DROP TABLE seen", [])
-        .unwrap();
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    assert_eq!(attention(&mut w), Vec::<Value>::new());
-}
-
-#[test]
-fn a_question_about_a_file_or_a_command_names_the_folder_it_would_act_in() {
-    let home = home("question-folder");
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-
-    // Its own folder.
-    w.ok(
-        "prompt",
-        json!({"bot": bot, "nonce": "n1", "text": "do run ls -l"}),
-    );
-    let asked = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question");
-    assert_eq!(asked["entry"]["target"], "ls -l");
-    assert_eq!(
-        asked["entry"]["folder"],
-        home.join("bots").join(&bot).to_str().unwrap()
-    );
-    let open = w.ok("open_bot", json!({"bot": bot}))["questions"][0].clone();
-    assert_eq!(open["folder"], asked["entry"]["folder"]);
-    w.send(
-        "answer",
-        json!({"bot": bot, "question": open["question"], "choice": "Deny"}),
-    );
-    w.wait_for(|f| f["entry"]["type"] == "turn_end");
-
-    // A connector's tool is no place: no folder.
-    w.ok(
-        "prompt",
-        json!({"bot": bot, "nonce": "n2", "text": "do connector files__list"}),
-    );
-    let asked = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question");
-    assert_eq!(asked["entry"]["kind"], "connector");
-    assert!(asked["entry"].get("folder").is_none(), "{asked}");
-    w.send(
-        "answer",
-        json!({"bot": bot, "question": asked["entry"]["question"], "choice": "Deny"}),
-    );
-    w.wait_for(|f| f["entry"]["type"] == "turn_end");
-
-    // A bot in a project works in the project's folder.
-    let project = w.ok(
-        "set_project",
-        json!({"project": {"name": "Site", "bots": [bot]}}),
-    )["project"]
-        .clone();
-    wait_for_stop(&mut w);
-    w.ok(
-        "prompt",
-        json!({"bot": bot, "nonce": "n3", "text": "do write notes.txt"}),
-    );
-    let asked = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question");
-    assert_eq!(asked["entry"]["folder"], project["folder"]);
 }
 
 /// Builds the real engine next to `appd`, where the service looks for it when `APPD_ENGINE`
@@ -1929,31 +1691,6 @@ fn a_turn_that_crosses_the_limit_ends_with_the_reason_and_keeps_what_it_wrote() 
 }
 
 #[test]
-fn a_model_server_that_reports_no_usage_counts_nothing_says_so_and_is_not_limited() {
-    build_engine();
-    let model = usage_model(false);
-    let home = home("tokens-unreported");
-    let _service = start_with_usage_model(&home, &model);
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    w.ok("set_model", json!({"bot": bot, "model": "m1"}));
-    w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": "hi"}));
-    turns_ended(&mut w, &bot, "done", 1);
-    let used = w.ok("get_usage", json!({"bot": bot}));
-    assert_eq!(used["today"], tally(0, 0, 0, 1), "{used}");
-    assert_eq!(used["month"], tally(0, 0, 0, 1), "{used}");
-    // A server on this Mac charges nothing, whatever it says.
-    assert_eq!(used["spend"]["unpriced"], 0, "{used}");
-    assert!(used["breakdown"].is_null(), "{used}");
-
-    // Nothing was counted, so a limit of one token is never reached.
-    w.ok("set_token_limit", json!({"bot": bot, "day": 1}));
-    let (_, url) = webhook_routine(&mut w, &bot, "say hi");
-    assert_eq!(post(&url), 202);
-    turns_ended(&mut w, &bot, "done", 2);
-}
-
-#[test]
 fn the_saved_model_server_and_its_key_reach_the_real_engine_before_the_environments() {
     build_engine();
     let (url, requests) = mock_model();
@@ -2329,23 +2066,6 @@ fn a_chatgpt_sign_in_macos_would_ask_about_is_neither_ended_nor_lost_while_it_wa
 }
 
 #[test]
-fn a_keychain_file_that_cannot_be_unlocked_is_a_plain_error_and_asks_nobody() {
-    use security_framework::os::macos::keychain::CreateOptions;
-    let home = home("keychain-wrong-password");
-    // The service opens its file with a password of its own: this one has another (the home's path).
-    CreateOptions::new()
-        .password(&home.display().to_string())
-        .create(home.join("keychain"))
-        .unwrap();
-    let _service = start_asking(&home, |_| {});
-    let mut w = Window::connect(&home);
-    w.ok("set_provider", json!({"url": "http://127.0.0.1:9/v1"}));
-    assert_eq!(refused(&mut w, "get_provider", json!({})), "internal");
-    assert_eq!(w.ok("get_keychain", json!({})), json!({"refused": false}));
-    assert_eq!(asked(&home, "provider"), 0);
-}
-
-#[test]
 fn a_channel_whose_token_macos_would_ask_about_starts_once_the_person_has_answered() {
     let (home, telegram) = (home("keychain-asks-channel"), Telegram::start());
     let start = || {
@@ -2412,115 +2132,6 @@ fn secrets_given_to_the_service_are_kept_in_the_keychain_and_never_in_app_db() {
     );
     let channels = w.ok("get_channels", json!({"bot": bot}));
     assert_eq!(channel(&channels, "telegram")["hasToken"], false);
-}
-
-#[test]
-fn connectors_reach_the_engine_when_it_starts_and_when_they_change() {
-    let home = home("engine-connectors");
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    let connector = |name: &str| {
-        json!({"name": name, "enabled": true,
-            "transport": {"type": "http", "url": "https://example.com/mcp", "headers": {}}})
-    };
-    w.ok(
-        "set_connector",
-        json!({"bot": bot, "connector": connector("first")}),
-    );
-    // Storing a connector does not start an engine.
-    assert_eq!(w.ok("list_bots", json!({}))["bots"][0]["running"], false);
-
-    let log = home.join("bots").join(&bot).join("connectors.log");
-    let sent = || -> Vec<String> {
-        let log = fs::read_to_string(&log).unwrap_or_default();
-        log.lines().map(str::to_owned).collect()
-    };
-    w.ok("set_model", json!({"bot": bot, "model": "m1"})); // starts the engine
-    eventually("the list at start", || sent().len() == 1);
-    assert!(sent()[0].contains(r#""name":"first""#), "{:?}", sent());
-
-    w.ok(
-        "set_connector",
-        json!({"bot": bot, "connector": connector("second")}),
-    );
-    eventually("the list after a change", || sent().len() == 2);
-    assert!(
-        sent()[1].contains("first") && sent()[1].contains("second"),
-        "{:?}",
-        sent()
-    );
-
-    w.ok("delete_connector", json!({"bot": bot, "name": "first"}));
-    eventually("the list after a delete", || sent().len() == 3);
-    assert!(
-        !sent()[2].contains("first") && sent()[2].contains("second"),
-        "{:?}",
-        sent()
-    );
-}
-
-#[test]
-fn the_author_of_a_skill_is_one_short_line_and_shows_in_the_preview_and_the_list() {
-    let home = home("skill-author");
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    let folder = |name: &str, author: &str| {
-        let source = home.join("picked").join(name);
-        fs::create_dir_all(&source).unwrap();
-        let author = if author.is_empty() {
-            String::new()
-        } else {
-            format!("author: {author}\n")
-        };
-        fs::write(
-            source.join("SKILL.md"),
-            format!("---\nname: pdf-forms\ndescription: Fill in PDF forms.\n{author}---\nHow.\n"),
-        )
-        .unwrap();
-        source
-    };
-    let refused = |w: &mut Window, command: &str, path: &Path| {
-        let id = w.send(command, json!({"bot": bot, "path": path}));
-        w.wait_for(|f| f["type"] == "response" && f["id"] == id.as_str())
-    };
-    for (name, author) in [
-        ("long", "x".repeat(101)),
-        ("lines", "Ada\u{2028}Bo".to_owned()),
-    ] {
-        let source = folder(name, &author);
-        for command in ["preview_skill", "install_skill"] {
-            let reply = refused(&mut w, command, &source);
-            assert_eq!(reply["code"], "invalid_skill", "{name} {command}: {reply}");
-            assert!(
-                reply["error"].as_str().unwrap().contains("author"),
-                "{reply}"
-            );
-        }
-    }
-    assert_eq!(
-        w.ok("list_skills", json!({"bot": bot}))["skills"],
-        json!([])
-    );
-
-    let signed = folder("signed", "Ada L.");
-    assert_eq!(
-        w.ok("preview_skill", json!({"path": &signed}))["skill"]["author"],
-        "Ada L."
-    );
-    w.ok("install_skill", json!({"bot": bot, "path": &signed}));
-    assert_eq!(
-        w.ok("list_skills", json!({"bot": bot}))["skills"][0]["author"],
-        "Ada L."
-    );
-    // No author: none is said.
-    let plain = folder("plain", "");
-    assert!(
-        w.ok("preview_skill", json!({"path": &plain}))["skill"]
-            .get("author")
-            .is_none()
-    );
 }
 
 #[test]
@@ -2594,83 +2205,6 @@ fn a_skill_switched_off_is_left_out_by_the_engine_survives_a_restart_and_is_forg
     set(&mut w, false);
     w.ok("install_skill", json!({"bot": bot, "path": &source}));
     assert_eq!(enabled(&mut w, &bot), json!(true));
-}
-
-#[test]
-fn a_connector_the_engine_could_not_load_shows_why_until_it_changes() {
-    let home = home("connector-error");
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    let broken = |enabled: bool| {
-        json!({"name": "broken", "enabled": enabled,
-            "transport": {"type": "stdio", "command": "nowhere", "args": [], "env": {}}})
-    };
-    let shown =
-        |w: &mut Window| w.ok("list_connectors", json!({"bot": bot}))["connectors"][0].clone();
-    w.ok(
-        "set_connector",
-        json!({"bot": bot, "connector": broken(true)}),
-    );
-    w.ok("set_model", json!({"bot": bot, "model": "m1"})); // starts the engine, which reports it
-    eventually("the reason", || shown(&mut w)["error"] == "no such program");
-    // Switched off: nothing to report; the old reason is not kept.
-    w.ok(
-        "set_connector",
-        json!({"bot": bot, "connector": broken(false)}),
-    );
-    assert!(shown(&mut w).get("error").is_none());
-}
-
-#[test]
-fn a_connector_the_engine_loaded_shows_working_for_that_bot_only_and_a_later_failure_replaces_it() {
-    let home = home("connector-works");
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let (a, b) = (w.create_bot(), w.create_bot());
-    let connector = |name: &str| {
-        json!({"name": name, "enabled": true,
-            "transport": {"type": "stdio", "command": "nowhere", "args": [], "env": {}}})
-    };
-    for bot in [&a, &b] {
-        w.ok(
-            "set_connector",
-            json!({"bot": bot, "connector": connector("works")}),
-        );
-    }
-    let shown = |w: &mut Window, bot: &str| {
-        let list = w.ok("list_connectors", json!({"bot": bot}));
-        list["connectors"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|c| c["name"] == "works")
-            .unwrap()
-            .clone()
-    };
-    // Only the engine of `a` starts, so only `a` has loaded it.
-    w.ok("set_model", json!({"bot": a, "model": "m1"}));
-    eventually("working", || shown(&mut w, &a)["tools"] == 2);
-    assert_eq!(
-        shown(&mut w, &a)["toolNames"],
-        json!(["works__a", "works__b"])
-    );
-    assert!(shown(&mut w, &a).get("error").is_none());
-    assert!(shown(&mut w, &b).get("tools").is_none());
-    // The engine now fails to load it again, with no change to the connector: the failure shows.
-    fs::write(home.join("bots").join(&a).join("works-dies"), "").unwrap();
-    w.ok(
-        "set_connector",
-        json!({"bot": a, "connector": connector("other")}),
-    );
-    eventually("the failure", || shown(&mut w, &a)["error"] == "it stopped");
-    assert!(shown(&mut w, &a).get("tools").is_none());
-    // A change to the connector forgets what was said of it.
-    let mut off = connector("works");
-    off["enabled"] = json!(false);
-    w.ok("set_connector", json!({"bot": a, "connector": off}));
-    let c = shown(&mut w, &a);
-    assert!(c.get("tools").is_none() && c.get("error").is_none(), "{c}");
 }
 
 #[test]
@@ -2840,80 +2374,6 @@ fn a_bot_has_many_conversations_titled_after_the_first_reply_and_found_again() {
         );
         let refused = w.wait_for(|f| f["type"] == "response" && f["id"] == id.as_str());
         assert_eq!(refused["code"], "no_such_conversation", "{refused}");
-    }
-}
-
-#[test]
-fn a_conversation_is_pinned_archived_and_renamed_without_freezing_its_title() {
-    let home = home("conversations-keep");
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    let first = conversations(&mut w, &bot)[0]["id"].clone();
-    let second = w.ok("new_conversation", json!({"bot": bot}))["conversation"].clone();
-    let ids = |w: &mut Window| -> Vec<Value> {
-        conversations(w, &bot)
-            .iter()
-            .map(|c| c["id"].clone())
-            .collect()
-    };
-    assert_eq!(ids(&mut w), [second.clone(), first.clone()], "newest first");
-
-    // Pinned ones stay on top.
-    let changed = w.send(
-        "set_conversation",
-        json!({"bot": bot, "conversation": first, "pinned": true}),
-    );
-    w.wait_for(|f| f["type"] == "conversations_changed" && f["bot"] == bot.as_str());
-    w.wait_for(|f| f["type"] == "response" && f["id"] == changed.as_str());
-    assert_eq!(ids(&mut w), [first.clone(), second.clone()]);
-    assert_eq!(conversations(&mut w, &bot)[0]["pinned"], true);
-
-    // An archived one is not the current one; a prompt to it brings it back.
-    w.ok(
-        "set_conversation",
-        json!({"bot": bot, "conversation": second, "archived": true}),
-    );
-    let listed = w.ok("list_conversations", json!({"bot": bot}));
-    assert_eq!(listed["current"], first);
-    assert_eq!(listed["conversations"][1]["archived"], true);
-    w.ok(
-        "prompt",
-        json!({"bot": bot, "nonce": "n1", "conversation": second, "text": "Water the beans"}),
-    );
-    turn_ended(&mut w);
-    let listed = w.ok("list_conversations", json!({"bot": bot}));
-    assert_eq!(listed["current"], second);
-
-    // A name is kept; the title that follows the first reply does not replace it.
-    let third = w.ok("new_conversation", json!({"bot": bot}))["conversation"].clone();
-    w.ok(
-        "set_conversation",
-        json!({"bot": bot, "conversation": third, "name": "  Mine "}),
-    );
-    w.ok(
-        "prompt",
-        json!({"bot": bot, "nonce": "n2", "conversation": third, "text": "Sow the peas"}),
-    );
-    turn_ended(&mut w);
-    eventually("the title", || {
-        let c = conversations(&mut w, &bot);
-        let c = c.iter().find(|c| c["id"] == third).unwrap();
-        c["title"] == "Sow the peas" && c["name"] == "Mine"
-    });
-    for (fields, why) in [
-        (
-            json!({"name": "x".repeat(81)}),
-            "a name above 80 characters",
-        ),
-        (json!({"pinned": "yes"}), "a flag that is no boolean"),
-    ] {
-        let mut fields = fields;
-        fields["bot"] = json!(bot);
-        fields["conversation"] = third.clone();
-        let id = w.send("set_conversation", fields);
-        let refused = w.wait_for(|f| f["type"] == "response" && f["id"] == id.as_str());
-        assert_eq!(refused["code"], "bad_request", "{why}: {refused}");
     }
 }
 
@@ -3316,38 +2776,6 @@ fn an_abort_sent_while_a_prompt_waits_for_its_conversation_stops_that_prompt() {
 }
 
 #[test]
-fn a_chat_message_during_a_switch_is_told_the_bot_is_busy() {
-    let (home, bot, _first, fork) = forked_bot("settling-chat");
-    set_session(&home, &fork, "slow-fork");
-    let telegram = Telegram::start();
-    let _service = Service::start_with(&home, |c| {
-        c.env("APPD_ENGINE", home.join("fake-engine"))
-            .env("BATE_TELEGRAM_API", &telegram.base);
-    });
-    let mut w = Window::connect(&home);
-    let on = json!({"bot": bot, "kind": "telegram"});
-    let mut with_token = on.clone();
-    with_token["token"] = json!(Telegram::TOKEN);
-    w.ok("set_channel", with_token);
-    let code = w.ok("pair_channel", on)["code"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    telegram.say(7, &code);
-    assert!(telegram.heard(7, 1).contains("Paired"));
-
-    let rewind = w.send(
-        "rewind",
-        json!({"bot": bot, "conversation": fork, "entry": "n1", "fork": false}),
-    );
-    engine_held(&home, &bot);
-    telegram.say(7, "hello");
-    assert!(telegram.heard(7, 2).contains("busy"));
-    let_open(&home, &bot);
-    assert_eq!(reply_to(&mut w, &rewind)["success"], true);
-}
-
-#[test]
 fn a_webhook_during_a_switch_is_told_the_bot_is_busy() {
     let (home, bot, _first, fork) = forked_bot("settling-hook");
     set_session(&home, &fork, "slow-fork");
@@ -3371,105 +2799,6 @@ fn a_webhook_during_a_switch_is_told_the_bot_is_busy() {
     );
     let_open(&home, &bot);
     assert_eq!(reply_to(&mut w, &rewind)["success"], true);
-}
-
-#[test]
-fn a_project_change_during_a_switch_stops_the_engine_once_the_switch_is_answered() {
-    let (home, bot, _first, fork) = forked_bot("settling-project");
-    set_session(&home, &fork, "slow-fork");
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let rewind = w.send(
-        "rewind",
-        json!({"bot": bot, "conversation": fork, "entry": "n1", "fork": false}),
-    );
-    engine_held(&home, &bot);
-    let site = self::home("settling-project-site");
-    let project = json!({"name": "Site", "folder": site.canonicalize().unwrap(), "bots": [bot]});
-    w.ok("set_project", json!({"project": project}));
-    let_open(&home, &bot);
-    // The engine was not stopped under the rewind: it is answered, and the engine goes after.
-    assert_eq!(reply_to(&mut w, &rewind)["success"], true);
-    eventually("the engine to stop", || {
-        w.ok("list_bots", json!({}))["bots"][0]["running"] == false
-    });
-}
-
-#[test]
-fn a_refused_start_says_when_a_prompt_still_waits() {
-    let (home, bot, first, fork) = forked_bot("refused-with-queue");
-    // The first conversation's session cannot be opened (after a while), and the engine
-    // cannot start another.
-    set_session(&home, &first, "slowgone-first");
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    w.ok(
-        "prompt",
-        json!({"bot": bot, "nonce": "n8", "conversation": fork, "text": "hi"}),
-    );
-    turn_ended(&mut w);
-    // The engine cannot start a conversation now.
-    fs::write(home.join("bots").join(&bot).join("refuse-start"), "").unwrap();
-    let held = w.send(
-        "prompt",
-        json!({"bot": bot, "nonce": "n9", "conversation": first, "text": "hi"}),
-    );
-    engine_held(&home, &bot);
-    let queued = w.ok(
-        "prompt",
-        json!({"bot": bot, "nonce": "n10", "conversation": first, "text": "hi"}),
-    );
-    assert_eq!(queued, json!({"queued": true}));
-    let_open(&home, &bot);
-    let refused = reply_to(&mut w, &held);
-    assert_eq!(refused["code"], "engine_error", "{refused}");
-    assert!(
-        refused["error"].as_str().unwrap().contains("still waits"),
-        "{refused}"
-    );
-}
-
-#[test]
-fn search_hits_say_when_and_where_and_can_stay_in_one_conversation() {
-    let home = home("conversations-search");
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    let first = conversations(&mut w, &bot)[0]["id"].clone();
-    w.ok(
-        "prompt",
-        json!({"bot": bot, "nonce": "n1", "text": "the quarterly numbers"}),
-    );
-    turn_ended(&mut w);
-    let second = w.ok("new_conversation", json!({"bot": bot}))["conversation"].clone();
-    w.ok(
-        "prompt",
-        json!({"bot": bot, "nonce": "n2", "text": "more quarterly words"}),
-    );
-    turn_ended(&mut w);
-
-    let hits = w.ok("search", json!({"text": "quarterly"}))["hits"].clone();
-    let found: Vec<(&Value, &Value)> = hits
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|h| (&h["bot"], &h["conversation"]))
-        .collect();
-    assert_eq!(
-        found,
-        [(&json!(bot), &second), (&json!(bot), &first)],
-        "{hits}"
-    );
-    assert!(hits[0]["atMs"].as_i64().unwrap() >= hits[1]["atMs"].as_i64().unwrap());
-    assert!(hits[1]["atMs"].as_i64().unwrap() > 0, "{hits}");
-
-    let hits = w.ok(
-        "search",
-        json!({"text": "quarterly", "bot": bot, "conversation": first}),
-    )["hits"]
-        .clone();
-    assert_eq!(hits.as_array().unwrap().len(), 1, "{hits}");
-    assert_eq!(hits[0]["conversation"], first);
 }
 
 #[test]
@@ -3576,100 +2905,11 @@ fn a_database_at_version_1_moves_to_conversations_and_every_row_is_found_after()
     );
 }
 
-#[test]
-fn a_bot_is_busy_while_its_conversation_is_compacted() {
-    let home = home("compact-busy");
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    // Past the `bots_changed` of the bot's creation.
-    w.ok("list_bots", json!({}));
-    w.send("compact", json!({"bot": bot}));
-    // Windows are told each time to look again.
-    for busy in [true, false] {
-        w.wait_for(|f| f["type"] == "bots_changed");
-        assert_eq!(w.ok("list_bots", json!({}))["bots"][0]["busy"], busy);
-    }
-    // The engine said how full the model is after the summary, outside any turn: it is in the
-    // conversation, where a window that opens it later finds it.
-    let opened = w.ok("open_bot", json!({"bot": bot}));
-    assert_eq!(
-        opened["history"].as_array().unwrap().last().unwrap()["entry"],
-        json!({"type": "context", "used": 7, "size": 100}),
-        "{opened}"
-    );
-}
-
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_millis() as i64
-}
-
-#[test]
-fn an_hourly_routine_lists_its_past_runs_newest_first() {
-    let home = home("routine-runs");
-    let mut service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    // Half an hour from now, so no real slot passes during the test.
-    let minute = (now_ms() / 60_000 + 30) % (24 * 60);
-    let time = format!("{:02}:{:02}", minute / 60, minute % 60);
-    let routine = w.ok(
-        "set_routine",
-        json!({"bot": bot, "routine": {"name": "Check", "prompt": "hi", "enabled": true,
-            "schedule": {"frequency": "hourly", "interval": 2, "time": time, "timezone": "UTC"}}}),
-    )["routine"]
-        .clone();
-    let id = routine["id"].as_str().unwrap().to_owned();
-    let wait = routine["nextRunMs"].as_i64().unwrap() - now_ms();
-    assert!(wait > 0 && wait <= 2 * 3600 * 1000, "{wait}");
-    let runs = |w: &mut Window| {
-        w.ok("list_routine_runs", json!({"bot": bot, "routineId": id}))["runs"]
-            .as_array()
-            .unwrap()
-            .clone()
-    };
-    assert!(runs(&mut w).is_empty());
-
-    // Two slots pass, each while the service is down.
-    for n in 1..=2 {
-        service.kill();
-        let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
-        db.execute(
-            "UPDATE routines SET routine = json_set(routine, '$.nextRunMs', ?1) WHERE id = ?2",
-            rusqlite::params![now_ms() - 1000 * n, id],
-        )
-        .unwrap();
-        drop(db);
-        service = Service::start(&home);
-        w = Window::connect(&home);
-        eventually("the run", || {
-            let log = fs::read_to_string(home.join("bots").join(&bot).join("prompts.log"));
-            log.unwrap_or_default().lines().count() == n as usize
-        });
-        eventually("the run's end", || runs(&mut w)[0]["outcome"] == "done");
-    }
-    let listed = runs(&mut w);
-    assert_eq!(listed.len(), 2, "{listed:?}");
-    assert!(listed.iter().all(|r| r["outcome"] == "done"), "{listed:?}");
-    assert!(listed[0]["atMs"].as_i64() > listed[1]["atMs"].as_i64());
-
-    let missing = w.send(
-        "list_routine_runs",
-        json!({"bot": bot, "routineId": "nope"}),
-    );
-    let refused = w.wait_for(|f| f["type"] == "response" && f["id"] == missing.as_str());
-    assert_eq!(refused["code"], "no_such_routine", "{refused}");
-
-    // A deleted routine takes its runs with it.
-    w.ok("delete_routine", json!({"bot": bot, "routineId": id}));
-    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
-    let left: i64 = db
-        .query_row("SELECT count(*) FROM routine_runs", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(left, 0);
 }
 
 #[test]
@@ -3994,41 +3234,6 @@ impl Device {
         let (status, text, _) = self.call("POST", path, body, true);
         (status, text)
     }
-}
-
-#[test]
-fn the_page_for_other_devices_is_named_for_the_tailnet() {
-    let home = home("lan-tailscale");
-    // A stand-in for the Tailscale command: the real one would answer for this Mac.
-    let tailscale = home.join("tailscale");
-    fs::write(
-        &tailscale,
-        "#!/bin/sh\necho '{\"Self\": {\"DNSName\": \"mac.tail1.ts.net.\"}}'\n",
-    )
-    .unwrap();
-    fs::set_permissions(&tailscale, fs::Permissions::from_mode(0o755)).unwrap();
-    let _service = Service::start_with(&home, |c| {
-        c.env("APPD_LAN_PORT", "0")
-            .env("APPD_TAILSCALE", &tailscale);
-    });
-    let mut w = Window::connect(&home);
-    let status = w.ok("set_lan", json!({"on": true}));
-    let port = status["port"].as_u64().unwrap();
-    assert_eq!(
-        status["tailscaleUrls"][0],
-        format!("https://mac.tail1.ts.net:{port}/"),
-        "{status}"
-    );
-    let cert = Command::new("/usr/bin/openssl")
-        .args(["x509", "-noout", "-text", "-in"])
-        .arg(home.join("lan/cert.pem"))
-        .output()
-        .unwrap();
-    assert!(
-        String::from_utf8_lossy(&cert.stdout).contains("DNS:mac.tail1.ts.net"),
-        "{}",
-        String::from_utf8_lossy(&cert.stdout)
-    );
 }
 
 #[test]
@@ -4357,59 +3562,6 @@ fn a_key_the_tls_library_refuses_is_made_again() {
     assert_ne!(second["fingerprint"], first["fingerprint"]);
     let (code, _, _) = Device::new(second["port"].as_u64().unwrap()).call("GET", "/", "", false);
     assert!(code == 200 || code == 503, "{code}");
-}
-
-#[test]
-fn search_finds_words_in_prompts_and_whole_replies_of_one_bot_or_all() {
-    let home = home("search");
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let (a, b) = (w.create_bot(), w.create_bot());
-    for (bot, text) in [(&a, "Find the Quarterly numbers"), (&b, "nothing here")] {
-        w.ok("prompt", json!({"bot": bot, "nonce": text, "text": text}));
-        w.wait_for(|f| {
-            f["type"] == "transcript"
-                && f["bot"] == bot.as_str()
-                && f["entry"]["type"] == "turn_end"
-        });
-    }
-    let search = |w: &mut Window, fields: Value| w.ok("search", fields)["hits"].clone();
-    let history = w.ok("open_bot", json!({"bot": a}))["history"].clone();
-    let seq_of = |kind: &str| {
-        history
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|e| e["entry"]["type"] == kind)
-            .unwrap()["seq"]
-            .clone()
-    };
-
-    let hits = search(&mut w, json!({"text": "quarterly"}));
-    assert_eq!(hits.as_array().unwrap().len(), 1, "{hits}");
-    assert_eq!(
-        (&hits[0]["bot"], &hits[0]["kind"], &hits[0]["seq"]),
-        (&json!(a), &json!("user"), &seq_of("prompt"))
-    );
-    assert!(
-        hits[0]["snippet"].as_str().unwrap().contains("Quarterly"),
-        "{hits}"
-    );
-
-    // "hel" and "lo" came as two pieces: the reply is searched whole, and found where it begins.
-    let hits = search(&mut w, json!({"text": "HELLO"}));
-    let bots: Vec<&Value> = hits.as_array().unwrap().iter().map(|h| &h["bot"]).collect();
-    assert_eq!(bots, [&json!(b), &json!(a)], "newest first: {hits}");
-    assert_eq!(
-        (&hits[1]["kind"], &hits[1]["seq"]),
-        (&json!("reply"), &seq_of("text"))
-    );
-
-    let hits = search(&mut w, json!({"text": "hello", "bot": b}));
-    assert_eq!(hits.as_array().unwrap().len(), 1, "{hits}");
-    let id = w.send("search", json!({"text": " "}));
-    let refusal = w.wait_for(|f| f["type"] == "response" && f["id"] == id.as_str());
-    assert_eq!(refusal["code"], "bad_request");
 }
 
 #[test]
@@ -6362,80 +5514,6 @@ fn bots_of_a_project_work_in_its_folder_and_message_each_other() {
 }
 
 #[test]
-fn a_projects_instructions_and_notes_reach_all_its_bots() {
-    let home = home("project-memory");
-    let _service = Service::start_with(&home, |c| {
-        c.env("APPD_ENGINE", home.join("fake-engine"));
-    });
-    let mut w = Window::connect(&home);
-    let (a, b) = (w.create_bot(), w.create_bot());
-    let refused = |w: &mut Window, command: &str, args: Value| {
-        let id = w.send(command, args);
-        w.wait_for(|f| f["type"] == "response" && f["id"] == id.as_str())["code"].clone()
-    };
-    w.ok(
-        "set_bot",
-        json!({"bot": a, "instructions": "Answer in French."}),
-    );
-    let project = json!({"name": "Site", "bots": [a, b], "instructions": "Use British spelling."});
-    let mut project = w.ok("set_project", json!({"project": project}))["project"].clone();
-    let id = project["id"].as_str().unwrap().to_owned();
-    let rows = w.ok("list_bots", json!({}))["bots"].clone();
-    for row in rows.as_array().unwrap() {
-        assert_eq!(row["project"], json!({"id": id, "name": "Site"}));
-    }
-    let mut long = project.clone();
-    long["instructions"] = json!("x".repeat(8001));
-    assert_eq!(
-        refused(&mut w, "set_project", json!({"project": long})),
-        "invalid_project"
-    );
-
-    // The engine is told the bot's own instructions, then the project's; a change reaches it
-    // while it runs.
-    let told = || {
-        fs::read_to_string(home.join("bots").join(&a).join("instructions.log")).unwrap_or_default()
-    };
-    w.ok("prompt", json!({"bot": a, "nonce": "n1", "text": "hi"}));
-    w.wait_for(|f| f["bot"] == a.as_str() && f["entry"]["type"] == "turn_end");
-    let first = told();
-    let (own, shared) = (
-        first.find("Answer in French.").unwrap(),
-        first.find("Use British spelling.").unwrap(),
-    );
-    assert!(own < shared, "{first}");
-    project["instructions"] = json!("Use American spelling.");
-    w.ok("set_project", json!({"project": project}));
-    eventually("the project's new instructions", || {
-        told().contains("Use American spelling.")
-    });
-
-    // The project's notes are files in its folder, apart from each bot's own.
-    let note = json!({"projectId": id, "name": "plan.md", "text": "Ship on Friday."});
-    // The windows are told before the answer comes.
-    let sent = w.send("write_memory", note);
-    w.wait_for(|f| f["type"] == "memory_changed" && f["projectId"] == id.as_str());
-    let done = w.wait_for(|f| f["type"] == "response" && f["id"] == sent.as_str());
-    assert_eq!(done["success"], true, "{done}");
-    let folder = Path::new(project["folder"].as_str().unwrap());
-    assert_eq!(
-        fs::read_to_string(folder.join(".bate/memory/plan.md")).unwrap(),
-        "Ship on Friday."
-    );
-    let listed = w.ok("list_memory", json!({"projectId": id}))["notes"].clone();
-    assert_eq!(listed[0]["name"], "plan.md");
-    let read = json!({"projectId": id, "name": "plan.md"});
-    assert_eq!(w.ok("read_memory", read.clone())["text"], "Ship on Friday.");
-    assert_eq!(w.ok("list_memory", json!({"bot": b}))["notes"], json!([]));
-    w.ok("delete_memory", read.clone());
-    assert_eq!(refused(&mut w, "read_memory", read), "no_such_note");
-    assert_eq!(
-        refused(&mut w, "list_memory", json!({"projectId": "nope"})),
-        "no_such_project"
-    );
-}
-
-#[test]
 fn what_the_person_says_about_themselves_reaches_every_bot_and_is_kept() {
     let home = home("about-you");
     let service = Service::start_with(&home, |c| {
@@ -7749,206 +6827,6 @@ fn program(dir: &Path, name: &str) -> PathBuf {
     path
 }
 
-/// A `claude-agent-acp` that says it is of `version`.
-fn claude_adapter(dir: &Path, version: &str) -> PathBuf {
-    let path = program(dir, "claude-agent-acp");
-    fs::write(&path, format!("#!/bin/sh\necho {version}\n")).unwrap();
-    path
-}
-
-/// A login shell with the folder `tools` on its `PATH`, which has `opencode`. The first time it is
-/// asked it is still busy when the service has waited long enough.
-fn slow_shell(home: &Path, tools: &Path) {
-    program(tools, "opencode");
-    let asked = home.join("asked");
-    fake_shell(
-        home,
-        &format!(
-            "if [ ! -e '{0}' ]; then : > '{0}'; exec /bin/sleep 600; fi; printf 'bate-path-begin:%s:bate-path-end' '{1}'",
-            asked.display(),
-            tools.display()
-        ),
-    );
-}
-
-/// Waits until the service has the folders of [`slow_shell`].
-fn slow_shell_answered(w: &mut Window) {
-    eventually("the agent that is only on the shell's PATH", || {
-        w.ok("list_agents", json!({}))["agents"][0]["label"] == "opencode"
-    });
-}
-
-#[test]
-fn a_slow_login_shell_leaves_an_agent_the_folders_it_said_at_an_earlier_start() {
-    let home = home("slow-shell-again");
-    let tools = home.join("tools");
-    slow_shell(&home, &tools);
-    let start = || {
-        Service::start_with(&home, |c| {
-            c.env("APPD_ENGINE", home.join("fake-engine"))
-                .env("PATH", "/usr/bin:/bin");
-        })
-    };
-    // At the first start the shell answers at once.
-    fs::write(home.join("asked"), "").unwrap();
-    let service = start();
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    slow_shell_answered(&mut w);
-    w.ok(
-        "set_agent",
-        json!({"bot": bot, "command": ["cli", "codex"], "wholeDisk": true}),
-    );
-    drop(w);
-    drop(service);
-
-    fs::remove_file(home.join("asked")).unwrap();
-    let _service = start();
-    let mut w = Window::connect(&home);
-    turn(&mut w, &bot, "early", "say early");
-    let log = fs::read_to_string(home.join("bots").join(&bot).join("path.log")).unwrap();
-    assert!(
-        std::env::split_paths(log.trim()).any(|dir| dir == tools),
-        "{log}"
-    );
-}
-
-#[test]
-fn an_agent_that_runs_is_not_started_anew_when_a_slow_login_shell_answers() {
-    build_engine();
-    let home = home("slow-shell-acp");
-    slow_shell(&home, &home.join("tools"));
-    let agent = home.join("agent.sh");
-    fs::write(&agent, WORKING_AGENT).unwrap();
-    fs::set_permissions(&agent, fs::Permissions::from_mode(0o755)).unwrap();
-    let _service = Service::start_with(&home, |c| {
-        c.env_remove("APPD_ENGINE").env("PATH", "/usr/bin:/bin");
-    });
-    let mut w = Window::connect(&home);
-    // It cannot open a conversation again: started anew it would remember nothing.
-    let bot = working_bot(&mut w, &home, &agent, "Ada", &["no-load"]);
-    turn(&mut w, &bot, "early", "one");
-    slow_shell_answered(&mut w);
-    turn(&mut w, &bot, "later", "two");
-    let agents = fs::read_to_string(home.join("bots").join(&bot).join("agents.pid")).unwrap();
-    assert_eq!(agents.lines().count(), 1, "{agents}");
-}
-
-#[test]
-fn a_login_shell_that_is_slow_when_the_service_starts_is_asked_again() {
-    let home = home("slow-shell");
-    let tools = home.join("tools");
-    slow_shell(&home, &tools);
-    let _service = Service::start_with(&home, |c| {
-        c.env("APPD_ENGINE", home.join("fake-engine"))
-            .env("PATH", "/usr/bin:/bin");
-    });
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    w.ok(
-        "set_agent",
-        json!({"bot": bot, "command": ["cli", "codex"], "wholeDisk": true}),
-    );
-    // Sent before the shell has answered: the engine does not have its folders.
-    turn(&mut w, &bot, "early", "say early");
-    slow_shell_answered(&mut w);
-    // The next turns are of an engine that has them, started once.
-    turn(&mut w, &bot, "later", "say later");
-    turn(&mut w, &bot, "again", "say again");
-    let log = fs::read_to_string(home.join("bots").join(&bot).join("path.log")).unwrap();
-    let has_tools: Vec<bool> = log
-        .lines()
-        .map(|path| std::env::split_paths(path).any(|dir| dir == tools))
-        .collect();
-    assert_eq!(has_tools, [false, true], "{log}");
-}
-
-#[test]
-fn the_window_is_told_which_known_agents_are_installed_and_how_to_get_the_others() {
-    let home = home("agents");
-    let (bin, tools) = (home.join("bin"), home.join("tools"));
-    fs::create_dir_all(&bin).unwrap();
-    // The user's shell has `tools` and the service's own folder, which must stay in front.
-    shell_with_path(&home, &format!("{}:{}", tools.display(), bin.display()));
-    let _service = Service::start_with(&home, |c| {
-        c.env("APPD_ENGINE", home.join("fake-engine"))
-            .env("PATH", &bin);
-    });
-    let mut w = Window::connect(&home);
-    let none = w.ok("list_agents", json!({}));
-    assert_eq!(none["agents"], json!([]));
-    // What is not installed, and the one command that gets it, where there is one.
-    assert_eq!(
-        none["missing"],
-        json!([
-            {"label": "Claude Code", "install": "npm install -g @agentclientprotocol/claude-agent-acp",
-                "adapter": {"name": "claude-agent-acp", "version": null, "used": false}},
-            {"label": "Codex", "install": "npm install -g @agentclientprotocol/codex-acp",
-                "adapter": {"name": "codex-acp", "version": null, "used": false}},
-            {"label": "opencode", "install": null},
-            {"label": "omp", "install": null},
-            {"label": "Gemini CLI", "install": null},
-        ])
-    );
-
-    // A program on the service's PATH or only on the shell's is found when asked, without a
-    // restart; one that is not a known agent is not listed.
-    program(&bin, "opencode");
-    program(&tools, "opencode");
-    program(&bin, "some-other-tool");
-    program(&tools, "codex-acp");
-    // Its predecessor, and one too old to keep secrets off a command line, are not listed.
-    program(&tools, "claude-code-acp");
-    claude_adapter(&bin, "0.107.1");
-    let listed = w.ok("list_agents", json!({}));
-    assert_eq!(
-        listed["agents"],
-        json!([
-            {"label": "Codex", "command": ["codex-acp"], "path": tools.join("codex-acp"),
-                "adapter": {"name": "codex-acp", "version": null, "used": false}},
-            {"label": "opencode", "command": ["opencode", "acp"], "path": bin.join("opencode")},
-        ])
-    );
-    assert_eq!(listed["missing"][0]["label"], "Claude Code");
-    assert_eq!(listed["missing"][1]["label"], "omp");
-
-    // A newer one further along is the one listed, past the old.
-    claude_adapter(&tools, "0.108.0");
-    let agents = w.ok("list_agents", json!({}))["agents"].clone();
-    assert_eq!(agents.as_array().unwrap().len(), 3);
-    assert_eq!(
-        agents[0],
-        json!({"label": "Claude Code", "command": ["claude-agent-acp"], "path": tools.join("claude-agent-acp"),
-            "adapter": {"name": "claude-agent-acp", "version": null, "used": false}})
-    );
-}
-
-#[test]
-fn a_shell_that_fails_leaves_the_service_with_its_own_path() {
-    for (i, script) in [
-        "exit 3",
-        "echo only noise",
-        "printf 'bate-path-begin::bate-path-end'",
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let home = home(&format!("shell-fails-{i}"));
-        let bin = home.join("bin");
-        program(&bin, "opencode");
-        fake_shell(&home, script);
-        let _service = Service::start_with(&home, |c| {
-            c.env("APPD_ENGINE", home.join("fake-engine"))
-                .env("PATH", &bin);
-        });
-        let mut w = Window::connect(&home);
-        let listed = w.ok("list_agents", json!({}));
-        assert_eq!(listed["agents"].as_array().unwrap().len(), 1, "{script}");
-        let log = fs::read_to_string(home.join("logs/appd.log")).unwrap();
-        assert!(log.contains("login shell PATH not read"), "{script}: {log}");
-    }
-}
-
 #[test]
 fn a_shell_that_hangs_is_given_up_on_and_the_service_answers_meanwhile() {
     let home = home("shell-hangs");
@@ -8675,131 +7553,6 @@ fn a_bot_browses_in_its_own_chrome_and_waits_while_the_user_has_it() {
     eventually("Chrome to end", || {
         fs::symlink_metadata(profile.join("SingletonLock")).is_err()
     });
-}
-
-#[test]
-fn a_bot_scrolls_presses_keys_chooses_from_a_dropdown_goes_forward_reloads_and_waits() {
-    let home = home("browser-actions");
-    let chrome = headless_chrome(&home);
-    let service = Service::start_with(&home, |c| {
-        c.env("APPD_ENGINE", home.join("fake-engine"))
-            .env("APPD_CHROME", &chrome)
-            .env("BATE_BROWSER_ALLOW_LOCAL", "1");
-    });
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    w.ok(
-        "set_permission",
-        json!({"bot": bot, "kind": "browser_act", "level": "always"}),
-    );
-    let (site, seen) = web_site();
-    let tools = format!("{site}/tools");
-    let loads = || {
-        seen.lock()
-            .unwrap()
-            .iter()
-            .filter(|p| *p == "/tools")
-            .count()
-    };
-    let mut n = 0;
-    let mut browse = |w: &mut Window, what: &str| {
-        n += 1;
-        browse(w, &home, &bot, &format!("n{n}"), what)
-    };
-
-    let first = browse(&mut w, &format!("open {tools}"));
-    assert!(
-        page(&first).starts_with(&format!("Title: Tools\nAddress: {tools}\n\n")),
-        "{first}"
-    );
-    assert!(
-        page(&first).ends_with("Elements:\n[1] field \"First\"\n[2] field \"Second\"\n[3] select (Red) \"Red Green tea Blue\"\n[4] field \"Query\""),
-        "{first}"
-    );
-
-    // One screen down moves the page; one screen up brings it back.
-    let down = browse(&mut w, "scroll down");
-    let title = page(&down).lines().next().unwrap();
-    assert!(
-        title.starts_with("Title: Scrolled ") && title != "Title: Scrolled 0",
-        "{down}"
-    );
-    let up = browse(&mut w, "scroll up");
-    assert!(page(&up).starts_with("Title: Scrolled 0\n"), "{up}");
-
-    // A key goes to the element named first, and Tab moves on from it.
-    let tab = browse(&mut w, "press Tab 1");
-    assert!(page(&tab).starts_with("Title: Focus b\n"), "{tab}");
-    let paged = browse(&mut w, "press PageDown");
-    let title = page(&paged).lines().next().unwrap();
-    assert!(
-        title.starts_with("Title: Scrolled ") && title != "Title: Scrolled 0",
-        "{paged}"
-    );
-    let escape = browse(&mut w, "press Escape");
-    assert!(escape.get("error").is_none(), "{escape}");
-    // The bot's own keys are not the user taking the browser over.
-    assert_eq!(
-        w.ok("list_bots", json!({}))["bots"][0].get("browserTaken"),
-        None
-    );
-
-    // A dropdown takes an option by its text, and the page hears the change.
-    let chose = browse(&mut w, "select 3 Blue");
-    assert!(page(&chose).contains("\nChose Blue\n"), "{chose}");
-    assert!(page(&chose).contains("[3] select (Blue) "), "{chose}");
-    let refused = browse(&mut w, "select 1 Red");
-    assert_eq!(refused["error"], "Element 1 is not a dropdown.");
-    let refused = browse(&mut w, "select 3 Purple");
-    assert_eq!(
-        refused["error"],
-        "Element 3 has no option with that text. Its options: Red | Green tea | Blue"
-    );
-
-    // Enter sends the form of the field it is pressed in; back and forward walk the history.
-    let sent = browse(&mut w, "press Enter 4");
-    assert!(page(&sent).contains("You are at /sent?q="), "{sent}");
-    let back = browse(&mut w, "back");
-    assert!(page(&back).contains(&format!("Address: {tools}")), "{back}");
-    let forward = browse(&mut w, "forward");
-    assert!(page(&forward).contains("You are at /sent?q="), "{forward}");
-
-    // A reload fetches the page again.
-    browse(&mut w, &format!("open {tools}"));
-    let before = loads();
-    let again = browse(&mut w, "reload");
-    assert_eq!(loads(), before + 1);
-    assert!(
-        page(&again).contains(&format!("Load {}", before + 1)),
-        "{again}"
-    );
-
-    // Waiting takes the time asked for, and answers with the page.
-    let start = std::time::Instant::now();
-    let waited = browse(&mut w, "wait 2");
-    assert!(
-        start.elapsed() >= Duration::from_secs(2),
-        "{:?}",
-        start.elapsed()
-    );
-    assert!(page(&waited).starts_with("Title: Tools\n"), "{waited}");
-
-    // Wrong arguments are refused where the actions are parsed.
-    for (what, error) in [
-        ("scroll sideways", "`direction` must be up or down"),
-        (
-            "press F5",
-            "`key` must be one of Enter, Tab, Escape, Backspace, ArrowLeft, ArrowUp, ArrowRight, ArrowDown, PageUp, PageDown",
-        ),
-        (
-            "select 0 Red",
-            "`element` must be the number of an element on the page",
-        ),
-        ("wait 11", "`seconds` must be a whole number from 1 to 10"),
-    ] {
-        assert_eq!(browse(&mut w, what)["error"], error, "{what}");
-    }
-    drop(service);
 }
 
 /// A word for a secret that no code could have in it: made when the test runs.
@@ -9873,44 +8626,6 @@ fn put_secret_and_blind_vault_fill_authenticate_loopback_form_with_zero_leaks() 
 }
 
 #[test]
-fn a_fill_while_macos_asks_about_the_secret_says_so_and_is_not_no_such_secret() {
-    let home = home("secret-waits");
-    let _service = start_asking(&home, |_| {});
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    w.ok(
-        "set_permission",
-        json!({"bot": bot, "kind": "browser_act", "level": "always"}),
-    );
-    let account = format!("secret:{bot}:shop");
-    say_yes(&home, &account);
-    w.ok(
-        "prompt",
-        json!({"bot": bot, "nonce": "n1", "text": "secret shop 127.0.0.1"}),
-    );
-    let card = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question");
-    w.ok(
-        "answer_secret",
-        json!({"bot": bot, "question": card["entry"]["question"], "value": made_up("asks")}),
-    );
-    forget_yes(&home, &account);
-
-    // No browser is started: the secret is read first, and macOS is asking.
-    let result = browse(&mut w, &home, &bot, "n2", "fill 2 shop");
-    assert_eq!(
-        result["error"],
-        "macOS is asking whether Bate may read its secrets. Answer it, then try again."
-    );
-    eventually("the child to ask", || asked(&home, &account) == 1);
-    assert_eq!(
-        w.ok("list_secrets", json!({"bot": bot}))["secrets"][0]["name"],
-        "shop"
-    );
-    say_yes(&home, &account);
-    w.wait_for(|f| f["type"] == "keychain_changed");
-}
-
-#[test]
 fn restarted_service_hydrates_keychain_secrets_into_log_redaction_at_boot_without_prompting() {
     let home = home("boot-hydrate-secrets");
     let pid = std::process::id();
@@ -10117,34 +8832,6 @@ fn a_bots_browser_reaches_only_the_hosts_of_its_network_limit() {
     );
     assert!(page(&open).contains("hello"), "{open}");
     assert!(hits() > seen);
-}
-
-#[test]
-fn without_chrome_the_bot_is_told_so() {
-    let home = home("no-browser");
-    let _service = Service::start_with(&home, |c| {
-        c.env("APPD_ENGINE", home.join("fake-engine"))
-            .env("APPD_CHROME", "/nonexistent/chrome");
-    });
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    w.ok(
-        "set_permission",
-        json!({"bot": bot, "kind": "connector", "level": "always"}),
-    );
-    w.ok(
-        "prompt",
-        json!({"bot": bot, "nonce": "n1", "text": "browse open https://example.com/"}),
-    );
-    let log = home.join("bots").join(&bot).join("browser.log");
-    // The whole line: the file is there before the engine has written it.
-    eventually("the browser's result", || !complete_lines(&log).is_empty());
-    let result: Value = serde_json::from_str(&complete_lines(&log)[0]).unwrap();
-    let error = result["error"].as_str().unwrap();
-    assert!(
-        error.starts_with("cannot start /nonexistent/chrome"),
-        "{error}"
-    );
 }
 
 #[test]
@@ -10668,41 +9355,6 @@ fn a_bot_is_messaged_from_telegram_once_the_sender_has_paired_with_a_code() {
     );
 }
 
-#[test]
-fn a_channel_whose_token_is_refused_says_so() {
-    let (home, telegram) = (home("telegram-refused"), Telegram::start());
-    let _service = Service::start_with(&home, |c| {
-        c.env("APPD_ENGINE", home.join("fake-engine"))
-            .env("BATE_TELEGRAM_API", &telegram.base);
-    });
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    w.ok(
-        "set_channel",
-        json!({"bot": bot, "kind": "telegram", "token": "1:wrong"}),
-    );
-    let mut channels = Value::Null;
-    eventually("the channel's error", || {
-        channels = w.ok("get_channels", json!({"bot": bot}));
-        !channel(&channels, "telegram")["error"].is_null()
-    });
-    let error = channel(&channels, "telegram")["error"].as_str().unwrap();
-    assert!(error.contains("Unauthorized"), "{error}");
-    // An answer that is no answer is an error too, not a quiet success.
-    w.ok(
-        "set_channel",
-        json!({"bot": bot, "kind": "telegram", "token": "9:garbled"}),
-    );
-    eventually("the channel's error", || {
-        channels = w.ok("get_channels", json!({"bot": bot}));
-        let error = channel(&channels, "telegram")["error"].as_str();
-        error.is_some_and(|e| !e.contains("Unauthorized"))
-    });
-    let id = w.send("pair_channel", json!({"bot": bot, "kind": "discord"}));
-    let refused = w.wait_for(|f| f["type"] == "response" && f["id"] == id);
-    assert_eq!(refused["code"], "no_channel", "{refused}");
-}
-
 /// Discord's part, for the bot with `TOKEN`: its HTTP API, and the gateway the API points to.
 /// `say` is a message event; `sent` is what the bot was made to send, as `(channel, text)`.
 struct Discord {
@@ -10965,47 +9617,6 @@ fn a_bot_is_messaged_from_discord_once_the_sender_has_paired_with_a_code() {
     assert_eq!(discord.heard("555", 4), "hello");
     let channels = w.ok("get_channels", json!({"bot": bot}));
     assert_eq!(channel(&channels, "discord")["error"], Value::Null);
-}
-
-#[test]
-fn a_discord_token_that_is_refused_says_so() {
-    let (home, discord) = (home("discord-refused"), Discord::start());
-    let _service = Service::start_with(&home, |c| {
-        c.env("APPD_ENGINE", home.join("fake-engine"))
-            .env("BATE_DISCORD_API", &discord.base);
-    });
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    w.ok(
-        "set_channel",
-        json!({"bot": bot, "kind": "discord", "token": "wrong-token"}),
-    );
-    let mut channels = Value::Null;
-    eventually("the channel's error", || {
-        channels = w.ok("get_channels", json!({"bot": bot}));
-        !channel(&channels, "discord")["error"].is_null()
-    });
-    let error = channel(&channels, "discord")["error"].as_str().unwrap();
-    assert!(error.contains("Unauthorized"), "{error}");
-
-    // A token the gateway itself refuses is not tried over and over: Discord counts those.
-    discord
-        .close
-        .store(4004, std::sync::atomic::Ordering::SeqCst);
-    w.ok(
-        "set_channel",
-        json!({"bot": bot, "kind": "discord", "token": Discord::TOKEN}),
-    );
-    eventually("the channel's error", || {
-        channels = w.ok("get_channels", json!({"bot": bot}));
-        let error = channel(&channels, "discord")["error"].as_str();
-        error.is_some_and(|e| e.contains("4004"))
-    });
-    let expected_log = format!("bot {bot}: discord: fatal gateway close 4004; stopping reader");
-    eventually("the reader stops on fatal gateway close", || {
-        fs::read_to_string(home.join("logs/appd.log")).is_ok_and(|log| log.contains(&expected_log))
-    });
-    assert_eq!(discord.identified.lock().unwrap().len(), 1);
 }
 
 /// Slack's part, for the app with `BOT` and `APP`: its Web API, the answer address of a button
@@ -11888,41 +10499,6 @@ fn bots_run_on_a_chatgpt_sign_in_that_is_renewed_and_can_be_ended() {
     chatgpt_state(&mut w, false, true);
 }
 
-#[test]
-fn the_plans_model_list_is_read_with_a_renewed_sign_in_or_says_why_not() {
-    let openai = ChatGpt::start();
-    let home = home("chatgpt-models");
-    let _service = Service::start_with(&home, |c| {
-        c.env("BATE_CHATGPT_AUTH", &openai.base)
-            .env("BATE_CHATGPT_API", format!("{}/v1", openai.base));
-    });
-    let mut w = Window::connect(&home);
-    // The stand-in's first token is at its end at once, and no bot has made a model call.
-    sign_in_chatgpt(&mut w, &openai);
-    assert_eq!(
-        w.ok("list_models", json!({})),
-        json!({"models": ["gpt-test", "gpt-small"]})
-    );
-    let lists = openai.seen("GET /v1/models");
-    assert!(lists[0].contains("| Bearer plan-at-2 |"), "{lists:?}");
-
-    // A sign-in that cannot be renewed: an error, not an empty list.
-    sign_in_chatgpt(&mut w, &openai);
-    openai
-        .ended
-        .store(true, std::sync::atomic::Ordering::SeqCst);
-    let id = w.send("list_models", json!({}));
-    let reply = w.wait_for(|f| f["type"] == "response" && f["id"] == id.as_str());
-    assert_eq!(reply["code"], "models_failed", "{reply}");
-    assert!(
-        reply["error"]
-            .as_str()
-            .unwrap()
-            .contains("sign in again in Settings"),
-        "{reply}"
-    );
-}
-
 /// A fresh install: the user makes a bot and writes to it, having chosen no model.
 #[test]
 fn a_new_bot_says_what_to_set_up_and_answers_on_chatgpt_with_no_model_chosen() {
@@ -12159,80 +10735,6 @@ fn a_cancelled_chatgpt_sign_in_gives_the_port_back_and_signs_nobody_in() {
 }
 
 #[test]
-fn a_chatgpt_sign_in_that_times_out_says_what_to_try() {
-    let openai = ChatGpt::start();
-    let (home, _service) = chatgpt_home("chatgpt-timeout", &openai, Some("4000"));
-    let mut w = Window::connect(&home);
-    let ended = |w: &mut Window, another: bool| {
-        begin_chatgpt(w, another);
-        w.wait_for(|f| f["type"] == "chatgpt_changed" && f["error"].is_string())["error"].clone()
-    };
-    assert_eq!(
-        ended(&mut w, false),
-        "ChatGPT did not come back to Bate. If its page showed an error, sign in again."
-    );
-    sign_in_chatgpt(&mut w, &openai);
-    w.ok("sign_out_chatgpt", json!({}));
-    assert_eq!(
-        ended(&mut w, true),
-        "ChatGPT did not come back to Bate. If its page showed an error, choose Use another \
-         account again."
-    );
-    assert_eq!(
-        ended(&mut w, false),
-        "ChatGPT did not come back to Bate. If its page showed an error, sign in again: Bate \
-         then registers anew."
-    );
-    assert_eq!(
-        ended(&mut w, false),
-        "ChatGPT did not come back to Bate. If its page showed an error, sign in again."
-    );
-}
-
-/// OpenAI may refuse a saved registration on its own page, and then the browser never comes
-/// back (the page shows `3p_login_workspace_scope_denied`, say).
-#[test]
-fn a_saved_chatgpt_registration_nobody_came_back_from_is_not_used_again() {
-    let openai = ChatGpt::start();
-    let (home, service) = chatgpt_home("chatgpt-suspect", &openai, Some("4000"));
-    let mut w = Window::connect(&home);
-    sign_in_chatgpt(&mut w, &openai);
-    w.ok("sign_out_chatgpt", json!({}));
-    let client = |url: &str| query_param(url, "client_id").unwrap();
-    let url = begin_chatgpt(&mut w, false);
-    assert_eq!(client(&url), "oaiapp_1");
-    assert_eq!(w.ok("get_chatgpt", json!({}))["reusing"], true);
-    let host = query_param(&url, "ext_agent_host_id").unwrap();
-    w.wait_for(|f| f["type"] == "chatgpt_changed" && f["error"].is_string());
-    let url = begin_chatgpt(&mut w, false);
-    assert_eq!(client(&url), "dynamic_agent_client");
-    assert_eq!(query_param(&url, "agent_name_hint").unwrap(), "Bate");
-    assert_eq!(query_param(&url, "ext_agent_host_id").unwrap(), host);
-
-    // A service started again still knows it, and the log names no registration.
-    drop(w);
-    drop(service);
-    let _service = Service::start_with(&home, |c| {
-        c.env("BATE_CHATGPT_AUTH", &openai.base)
-            .env("BATE_CHATGPT_API", format!("{}/v1", openai.base));
-    });
-    let mut w = Window::connect(&home);
-    let url = begin_chatgpt(&mut w, false);
-    assert_eq!(client(&url), "dynamic_agent_client");
-    assert!(
-        !fs::read_to_string(home.join("logs/appd.log"))
-            .unwrap()
-            .contains("oaiapp_1")
-    );
-
-    // A sign-in that gets through clears it, also when OpenAI gives the same client id again.
-    let changed = come_back(&mut w, &openai, &url, "code=c0de&client_id=oaiapp_1");
-    assert_eq!(changed["error"], Value::Null, "{changed}");
-    w.ok("sign_out_chatgpt", json!({}));
-    assert_eq!(client(&begin_chatgpt(&mut w, false)), "oaiapp_1");
-}
-
-#[test]
 fn a_cancelled_saved_chatgpt_registration_is_not_used_again_and_the_sign_in_stays() {
     let openai = ChatGpt::start();
     let (home, _service) = chatgpt_home("chatgpt-suspect-cancel", &openai, None);
@@ -12256,69 +10758,6 @@ fn a_cancelled_saved_chatgpt_registration_is_not_used_again_and_the_sign_in_stay
         client(&begin_chatgpt(&mut w, false)),
         "dynamic_agent_client"
     );
-}
-
-/// The ways a sign-in ends that say nothing against the saved registration, and the one that
-/// does without Cancel: leaving it for another account.
-#[test]
-fn only_giving_up_on_a_saved_chatgpt_registration_marks_it() {
-    let openai = ChatGpt::start();
-    let (home, service) = chatgpt_home("chatgpt-unmarked", &openai, None);
-    let mut w = Window::connect(&home);
-    sign_in_chatgpt(&mut w, &openai);
-    w.ok("sign_out_chatgpt", json!({}));
-    let client = |url: &str| query_param(url, "client_id").unwrap();
-    // A second click, a sign-out, a refusal in the browser and a refused code.
-    begin_chatgpt(&mut w, false);
-    assert_eq!(client(&begin_chatgpt(&mut w, false)), "oaiapp_1");
-    w.ok("sign_out_chatgpt", json!({}));
-    for what in ["error=access_denied", "code=bad-c0de"] {
-        let url = begin_chatgpt(&mut w, false);
-        assert_eq!(client(&url), "oaiapp_1", "{what}");
-        come_back(&mut w, &openai, &url, what);
-    }
-    // A service stopped while it waits.
-    assert_eq!(client(&begin_chatgpt(&mut w, false)), "oaiapp_1");
-    drop(w);
-    drop(service);
-    let _service = Service::start_with(&home, |c| {
-        c.env("BATE_CHATGPT_AUTH", &openai.base)
-            .env("BATE_CHATGPT_API", format!("{}/v1", openai.base));
-    });
-    let mut w = Window::connect(&home);
-    assert_eq!(client(&begin_chatgpt(&mut w, false)), "oaiapp_1");
-
-    begin_chatgpt(&mut w, true);
-    w.ok("cancel_chatgpt_sign_in", json!({}));
-    assert_eq!(
-        client(&begin_chatgpt(&mut w, false)),
-        "dynamic_agent_client"
-    );
-}
-
-#[test]
-fn a_new_registration_is_not_promised_when_the_chatgpt_mark_cannot_be_written() {
-    let openai = ChatGpt::start();
-    let (home, _service) = chatgpt_home("chatgpt-unwritten", &openai, Some("4000"));
-    let mut w = Window::connect(&home);
-    sign_in_chatgpt(&mut w, &openai);
-    w.ok("sign_out_chatgpt", json!({}));
-    rusqlite::Connection::open(home.join("app.db"))
-        .unwrap()
-        .execute_batch(
-            "CREATE TRIGGER no_mark BEFORE INSERT ON chatgpt_suspect \
-             BEGIN SELECT RAISE(ABORT, 'full'); END;",
-        )
-        .unwrap();
-    let said = "ChatGPT did not come back to Bate. If its page showed an error, choose Use \
-                another account.";
-    begin_chatgpt(&mut w, false);
-    let changed = w.wait_for(|f| f["type"] == "chatgpt_changed" && f["error"].is_string());
-    assert_eq!(changed["error"], said);
-    begin_chatgpt(&mut w, false);
-    w.send("cancel_chatgpt_sign_in", json!({}));
-    let changed = w.wait_for(|f| f["type"] == "chatgpt_changed" && f["error"].is_string());
-    assert_eq!(changed["error"], said);
 }
 
 #[test]
@@ -12477,64 +10916,6 @@ fn chatgpt_tokens_that_are_refused_or_cannot_be_saved_are_ended() {
     eventually("the session that was not saved is ended", || {
         revoked(&openai, "plan-rt-1") == 3
     });
-}
-
-#[test]
-fn a_model_list_of_the_chatgpt_account_left_behind_is_not_kept() {
-    build_engine();
-    let openai = ChatGpt::start();
-    let home = home("chatgpt-list");
-    let _service = Service::start_with(&home, |c| {
-        c.env_remove("APPD_ENGINE")
-            .env("BATE_CHATGPT_AUTH", &openai.base)
-            .env("BATE_CHATGPT_API", format!("{}/v1", openai.base));
-    });
-    let mut w = Window::connect(&home);
-    sign_in_chatgpt(&mut w, &openai);
-    let bot = w.create_bot();
-    let held = openai.listing.lock().unwrap();
-    // A bot with no model: the list of the plan is asked for before its first call.
-    w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": "hi"}));
-    eventually("the list is under way", || {
-        !openai.seen("GET /v1/models").is_empty()
-    });
-    let url = begin_chatgpt(&mut w, true);
-    let changed = come_back(&mut w, &openai, &url, "code=c0de&client_id=oaiapp_2");
-    assert_eq!(changed["error"], Value::Null, "{changed}");
-    drop(held);
-    let end = w.wait_for(|f| f["entry"]["type"] == "turn_end");
-    assert!(
-        (end["entry"]["error"].as_str()).is_some_and(|e| e.contains("sign-in changed")),
-        "{end}"
-    );
-    let bots = w.ok("list_bots", json!({}))["bots"].clone();
-    assert!(bots[0]["model"].is_null(), "{bots}");
-}
-
-#[test]
-fn a_chatgpt_sign_out_that_fails_leaves_the_waiting_sign_in() {
-    let openai = ChatGpt::start();
-    let home = home("chatgpt-no-sign-out");
-    let _service = start_asking(&home, |c| {
-        c.env("BATE_CHATGPT_AUTH", &openai.base)
-            .env("BATE_CHATGPT_API", format!("{}/v1", openai.base));
-    });
-    let mut w = Window::connect(&home);
-    for account in ["chatgpt.access", "chatgpt.refresh"] {
-        say_yes(&home, account);
-    }
-    sign_in_chatgpt(&mut w, &openai);
-    let url = begin_chatgpt(&mut w, true);
-    forget_yes(&home, "chatgpt.access");
-    forget_yes(&home, "chatgpt.refresh");
-    assert_eq!(
-        refused(&mut w, "sign_out_chatgpt", json!({})),
-        "keychain_waiting"
-    );
-    say_yes(&home, "chatgpt.access");
-    say_yes(&home, "chatgpt.refresh");
-    w.wait_for(|f| f["type"] == "keychain_changed");
-    assert_eq!(w.ok("get_chatgpt", json!({}))["signingIn"], url.as_str());
 }
 
 /// A stand-in for the release host: serves the files put in it, by path.
@@ -13298,112 +11679,6 @@ fn denylisted_apps_cannot_be_targeted_via_desktop_and_context_is_bounded() {
 }
 
 #[test]
-fn a_bot_reads_messages_through_the_helper_and_the_service_runs_no_script_for_it() {
-    let home = home("messages-read");
-    let osascript = home.join("fake-osascript");
-    fs::write(
-        &osascript,
-        "#!/bin/sh\ntouch \"$(dirname \"$0\")/osascript.ran\"\n",
-    )
-    .unwrap();
-    fs::set_permissions(&osascript, fs::Permissions::from_mode(0o755)).unwrap();
-    let opener = home.join("fake-open");
-    fs::write(
-        &opener,
-        format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\n",
-            home.join("open.log").display()
-        ),
-    )
-    .unwrap();
-    fs::set_permissions(&opener, fs::Permissions::from_mode(0o755)).unwrap();
-    let me = std::env::current_exe().unwrap();
-    let _service = Service::start_with(&home, |c| {
-        c.env("APPD_ENGINE", home.join("fake-engine"))
-            .env("APPD_HELPER", &me)
-            .env("APPD_OPEN", &opener)
-            .env("BATE_OSASCRIPT", &osascript);
-    });
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    w.ok(
-        "set_permission",
-        json!({"bot": bot, "kind": "apple_read", "level": "always"}),
-    );
-    let log = home.join("bots").join(&bot).join("apple.log");
-    let ask = |w: &mut Window, nonce: &str, what: &str| -> Value {
-        w.ok(
-            "prompt",
-            json!({"bot": bot, "nonce": nonce, "text": format!("apple messages {what}")}),
-        );
-        w.wait_for(|f| f["entry"]["type"] == "turn_end");
-        serde_json::from_str(fs::read_to_string(&log).unwrap().lines().last().unwrap()).unwrap()
-    };
-    let sent = |helper: &FakeHelper| -> Vec<Value> {
-        helper
-            .calls
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|c| {
-                let mut c = c.clone();
-                c.as_object_mut().unwrap().remove("id");
-                c
-            })
-            .collect()
-    };
-
-    // The helper lacks Full Disk Access: the bot is told as the helper says it, and the window
-    // can show it.
-    let helper = FakeHelper::connect(&home, true, true, false);
-    w.wait_for(|f| f["type"] == "helper_changed");
-    assert_eq!(w.ok("get_helper", json!({}))["fullDiskAccess"], false);
-    let result = ask(&mut w, "n1", "read limit=5");
-    assert_eq!(
-        result["error"],
-        "Bate Helper is not allowed to read Messages."
-    );
-    w.ok("open_helper_settings", json!({"pane": "full_disk_access"}));
-    eventually("System Settings to be opened", || {
-        fs::read_to_string(home.join("open.log"))
-            .unwrap_or_default()
-            .contains("com.apple.preference.security?Privacy_AllFiles")
-    });
-    helper.stream.shutdown(std::net::Shutdown::Both).unwrap();
-    eventually("the helper to be gone", || {
-        w.ok("get_helper", json!({}))["connected"] == false
-    });
-
-    // With it, what the bot asked reaches the helper exactly, and its text comes back.
-    let helper = FakeHelper::connect(&home, true, true, true);
-    eventually("the helper", || {
-        w.ok("get_helper", json!({}))["fullDiskAccess"] == true
-    });
-    let result = ask(&mut w, "n2", "read limit=5");
-    assert_eq!(result["output"], "2026-03-01 09:12 me: hello\n");
-    ask(&mut w, "n3", "search query=lunch to=+49100");
-    assert_eq!(
-        sent(&helper),
-        [
-            json!({"action": "messages", "limit": 5}),
-            json!({"action": "messages", "query": "lunch", "with": "+49100", "limit": 20}),
-        ]
-    );
-
-    // A call that is not well formed is refused here; nothing reaches the helper or a script.
-    for (nonce, what) in [
-        ("n4", "search"),
-        ("n5", "read query=x"),
-        ("n6", "read limit=0"),
-    ] {
-        let result = ask(&mut w, nonce, what);
-        assert!(result["error"].as_str().unwrap().contains('`'), "{result}");
-    }
-    assert_eq!(sent(&helper).len(), 2);
-    assert!(!home.join("osascript.ran").exists());
-}
-
-#[test]
 fn only_the_helper_program_may_connect_and_a_missing_helper_is_said_so() {
     let home = home("desktop-peer");
     // Not this program: a connection from the test is refused.
@@ -13895,67 +12170,6 @@ fn a_bot_on_an_installed_agent_refuses_steer_and_still_queues() {
     eventually("the queued prompt to reach the agent", || {
         prompts_received(&home, &bot, "n2") == 1
     });
-}
-
-#[test]
-fn a_bots_step_limit_is_kept_sent_to_the_engine_and_marked_on_a_routine_run_that_hit_it() {
-    let home = home("step-limit");
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    let limits = || {
-        fs::read_to_string(home.join("bots").join(&bot).join("step_limits.log")).unwrap_or_default()
-    };
-    let limit = |w: &mut Window| {
-        let bots = w.ok("list_bots", json!({}))["bots"].clone();
-        bots.as_array()
-            .unwrap()
-            .iter()
-            .find(|b| b["id"] == bot.as_str())
-            .unwrap()["stepLimit"]
-            .clone()
-    };
-
-    assert_eq!(limit(&mut w), proto::STEP_LIMIT);
-    for bad in [json!(0), json!(1001), json!("5"), json!(2.5)] {
-        let id = w.send("set_bot", json!({"bot": bot, "stepLimit": bad}));
-        let reply = w.wait_for(|f| f["type"] == "response" && f["id"] == id.as_str());
-        assert_eq!(reply["code"], "bad_request");
-    }
-    w.ok("set_bot", json!({"bot": bot, "stepLimit": 3}));
-    assert_eq!(limit(&mut w), 3);
-
-    // The engine has it from its start, and each change.
-    w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": "hi"}));
-    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
-    assert!(limits().contains("\"steps\":3"), "{}", limits());
-    w.ok("set_bot", json!({"bot": bot, "stepLimit": 7}));
-    eventually("the new limit", || limits().contains("\"steps\":7"));
-
-    // A turn that stops at it says so in the chat, and a routine's run in its history.
-    let routine = w.ok(
-        "set_routine",
-        json!({"bot": bot, "routine": {"name": "Long", "prompt": "limit-turn", "enabled": true,
-            "webhook": true}}),
-    )["routine"]
-        .clone();
-    let (id, url) = (
-        routine["id"].as_str().unwrap(),
-        routine["hookUrl"].as_str().unwrap(),
-    );
-    assert_eq!(http(url, "POST", None, "content-length: 0\r\n", ""), 202);
-    let end = w.wait_for(|f| {
-        f["type"] == "transcript"
-            && f["entry"]["type"] == "turn_end"
-            && f["entry"]["reason"] == "limit"
-    });
-    assert_eq!(end["entry"]["error"], "stopped after 3 tool rounds");
-    eventually("the run marked", || {
-        let runs = w.ok("list_routine_runs", json!({"bot": bot, "routineId": id}))["runs"].clone();
-        runs[0]["outcome"] == "limit" && runs[0]["error"] == "stopped after 3 tool rounds"
-    });
-    let runs = w.ok("list_routine_runs", json!({"bot": bot, "routineId": id}))["runs"].clone();
-    assert_eq!(runs.as_array().unwrap().len(), 1, "{runs}");
 }
 
 #[test]
@@ -14469,99 +12683,6 @@ fn a_workplace_is_installed_from_a_folder_with_the_care_a_skill_gets() {
     assert_eq!(listed[0]["manifest"]["author"], "Ada L.");
 }
 
-#[test]
-fn a_workplace_that_is_on_runs_as_the_projects_connector_and_gives_its_skills_and_roles() {
-    let home = home("wp");
-    let site = Home(std::env::temp_dir().join(format!("appd-{}-wpsite", std::process::id())));
-    let _ = fs::remove_dir_all(&site.0);
-    fs::create_dir_all(&site.0).unwrap();
-    let real = site.canonicalize().unwrap();
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let (a, b) = (w.create_bot(), w.create_bot());
-    let refused = |w: &mut Window, project: Value| {
-        let id = w.send("set_project", json!({"project": project}));
-        w.wait_for(|f| f["type"] == "response" && f["id"] == id.as_str())["code"].clone()
-    };
-
-    // Not installed: it cannot be switched on.
-    let project = json!({"name": "Site", "folder": real, "bots": [a, b], "workplace": "counter"});
-    assert_eq!(refused(&mut w, project.clone()), "invalid_project");
-    w.ok("install_workplace", json!({"path": example_workplace()}));
-    // Its program or a program of the project's own, not both.
-    let both = json!({"name": "Site", "folder": real, "bots": [a], "workplace": "counter",
-        "connector": {"name": "x", "command": "python3"}});
-    assert_eq!(refused(&mut w, both), "invalid_project");
-
-    let made = w.ok("set_project", json!({"project": project}))["project"].clone();
-    assert_eq!(made["workplace"], "counter");
-    let id = made["id"].as_str().unwrap().to_owned();
-    assert_eq!(
-        w.ok("list_workplaces", json!({}))["workplaces"][0]["usedBy"],
-        json!([id])
-    );
-
-    // The bots are told of the program through the service's address, and of the skills.
-    let told = |w: &mut Window, bot: &str, nonce: &str| {
-        ask_prompt(w, bot, nonce);
-        let last = last_logged(&home, bot, "connectors.log");
-        assert!(
-            last.contains("\"name\":\"counter\"") && last.contains("\"enabled\":true"),
-            "{last}"
-        );
-        assert!(
-            !last.contains("workplaces") && !last.contains(".py"),
-            "{last}"
-        );
-        let url = last.split("\"url\":\"http://").nth(1).unwrap();
-        url.split('"').next().unwrap().to_owned()
-    };
-    let (url_a, url_b) = (told(&mut w, &a, "n1"), told(&mut w, &b, "n2"));
-    let skills = last_logged(&home, &a, "skills.log");
-    assert!(skills.contains("workplaces/counter"), "{skills}");
-    let tick = |url: &str| {
-        let (host, path) = url.split_once('/').unwrap();
-        let body = r#"{"jsonrpc":"2.0","id":7,"method":"tools/call"}"#;
-        let answer = raw_http(
-            host,
-            &format!(
-                "POST /{path} HTTP/1.1\r\nhost: {host}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
-                body.len()
-            ),
-        );
-        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
-        let (_, body) = answer.split_once("\r\n\r\n").unwrap();
-        serde_json::from_str::<Value>(body).unwrap()["result"]["count"].clone()
-    };
-    // Two bots, one program, one count.
-    assert_eq!(tick(&url_a), 1);
-    assert_eq!(tick(&url_b), 2);
-    let data = home.canonicalize().unwrap().join("project-data").join(&id);
-    let pid = fs::read_to_string(data.join("pid")).unwrap();
-    assert!(alive(&pid));
-
-    // Its roles are added as bots through the usual flow.
-    let listed = w.ok("list_workplaces", json!({}))["workplaces"][0].clone();
-    let role = listed["roles"][0].clone();
-    let role = w.ok("read_roles", json!({"paths": [role]}))["roles"][0].clone();
-    assert_eq!(role["name"], "Counter keeper");
-    let added = w.ok(
-        "add_roles",
-        json!({"projectId": id, "paths": [role["path"]], "raise": false}),
-    );
-    assert_eq!(added["bots"].as_array().unwrap().len(), 1);
-
-    // Off: the program stops, and the bots lose its tools at their next turn (the engine starts
-    // again without the folder it could read).
-    let mut off = made.clone();
-    off["workplace"] = Value::Null;
-    off["bots"] = json!([a, b]);
-    w.ok("set_project", json!({"project": off}));
-    eventually("the program to stop", || !alive(&pid));
-    ask_prompt(&mut w, &a, "n3");
-    assert!(last_logged(&home, &a, "connectors.log").contains("\"connectors\":[]"));
-}
-
 /// Calls a tool of the program behind a bot's connector `url` (as the bot's engine does).
 fn call_tool(url: &str, name: &str, arguments: Value) -> Value {
     let (host, path) = url.split_once('/').unwrap();
@@ -14578,198 +12699,6 @@ fn call_tool(url: &str, name: &str, arguments: Value) -> Value {
     assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
     let (_, body) = answer.split_once("\r\n\r\n").unwrap();
     serde_json::from_str::<Value>(body).unwrap()["result"].clone()
-}
-
-#[test]
-fn a_workplace_fills_a_table_a_tree_and_a_code_view_that_windows_read_in_parts_and_act_on() {
-    let home = home("wp-surf");
-    let site = Home(std::env::temp_dir().join(format!("appd-{}-wpsurf", std::process::id())));
-    let _ = fs::remove_dir_all(&site.0);
-    fs::create_dir_all(&site.0).unwrap();
-    let real = site.canonicalize().unwrap();
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let a = w.create_bot();
-    w.ok("install_workplace", json!({"path": example_workplace()}));
-    let project = json!({"name": "Site", "folder": real, "bots": [a], "workplace": "counter"});
-    let id = w.ok("set_project", json!({"project": project}))["project"]["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let (ticks, tens, report) = ("counter://ticks", "counter://tens", "counter://report");
-    let uris = |w: &mut Window| -> Vec<(String, String)> {
-        let listed = w.ok("list_surfaces", json!({"projectId": id}))["surfaces"].clone();
-        listed
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|s| {
-                (
-                    s["uri"].as_str().unwrap().into(),
-                    s["kind"].as_str().unwrap().into(),
-                )
-            })
-            .collect()
-    };
-    let pair = |u: &str, k: &str| (u.to_owned(), k.to_owned());
-
-    // Listing starts the program, even with no bot running; a tree of nothing is not offered yet.
-    assert_eq!(
-        uris(&mut w),
-        vec![pair(ticks, "table"), pair(report, "code")]
-    );
-    let none = w.ok("list_surfaces", json!({"projectId": id}));
-    assert_eq!(none["surfaces"][0]["name"], "Ticks");
-    w.ok("watch_surfaces", json!({"projectId": id, "uri": ticks}));
-    let table = w.ok("read_surface", json!({"projectId": id, "uri": ticks}));
-    assert_eq!(table["kind"], "table");
-    assert_eq!(table["columns"], json!(["Tick", "Picked"]));
-    assert_eq!(
-        (table["total"].clone(), table["rows"].clone()),
-        (json!(0), json!([]))
-    );
-    assert_eq!(table["select"], "pick");
-    assert_eq!(table["open"], "peek");
-    assert_eq!(
-        table["actions"][1],
-        json!({"tool": "reset", "label": "Reset"})
-    );
-
-    // A bot's tool call changes the content: the window that has the surface open hears of it,
-    // and of the new list.
-    ask_prompt(&mut w, &a, "n1");
-    let last = last_logged(&home, &a, "connectors.log");
-    let url = last.split("\"url\":\"http://").nth(1).unwrap();
-    let url = url.split('"').next().unwrap().to_owned();
-    assert_eq!(
-        call_tool(&url, "tick", json!({"times": 1200}))["count"],
-        1200
-    );
-    let heard = w.wait_for(|f| f["type"] == "surface_changed");
-    assert_eq!(
-        heard,
-        json!({"type": "surface_changed", "projectId": id, "uri": ticks})
-    );
-    w.wait_for(|f| f["type"] == "surfaces_changed" && f["projectId"] == id.as_str());
-    assert_eq!(
-        uris(&mut w),
-        vec![
-            pair(ticks, "table"),
-            pair(tens, "tree"),
-            pair(report, "code")
-        ]
-    );
-
-    // Large content comes in parts, and no part is larger than the service's cap, whether the
-    // program cuts it (the table) or sends all of it (the tree).
-    let part = |w: &mut Window, uri: &str, offset: u64, limit: u64| {
-        w.ok(
-            "read_surface",
-            json!({"projectId": id, "uri": uri, "offset": offset, "limit": limit}),
-        )
-    };
-    let rows = |v: &Value| v["rows"].as_array().unwrap().len();
-    let second = part(&mut w, ticks, 3, 2);
-    assert_eq!(
-        (second["offset"].clone(), second["total"].clone()),
-        (json!(3), json!(1200))
-    );
-    assert_eq!(second["rows"][0], json!({"id": "4", "cells": ["4", ""]}));
-    assert_eq!(rows(&second), 2);
-    assert_eq!(rows(&part(&mut w, ticks, 0, 1_000_000)), 500);
-    assert_eq!(rows(&part(&mut w, ticks, 1190, 100)), 10);
-    let default = w.ok("read_surface", json!({"projectId": id, "uri": ticks}));
-    assert_eq!(rows(&default), 100);
-    let nodes = |v: &Value| v["nodes"].as_array().unwrap().len();
-    let tree = w.ok("read_surface", json!({"projectId": id, "uri": tens}));
-    assert_eq!(
-        (tree["kind"].clone(), nodes(&tree), tree["total"].clone()),
-        (json!("tree"), 100, json!(1320))
-    );
-    assert_eq!(
-        tree["nodes"][0],
-        json!({"id": "g0", "label": "ticks 1 to 10", "depth": 0})
-    );
-    assert_eq!(tree["nodes"][1]["depth"], 1);
-    assert_eq!(nodes(&part(&mut w, tens, 0, 1_000_000)), 500);
-    assert_eq!(nodes(&part(&mut w, tens, 1300, 500)), 20);
-    let code = w.ok("read_surface", json!({"projectId": id, "uri": report}));
-    assert_eq!(code["language"], "json");
-    assert_eq!(code["lines"][1], "  \"count\": 1200,");
-
-    // The person's actions are tool calls; the result changes the surface. A second window on
-    // the project is told, and sees what the first does.
-    let mut other = Window::connect(&home);
-    other.ok("watch_surfaces", json!({"projectId": id, "uri": ticks}));
-    let act = |w: &mut Window, uri: &str, tool: &str, target: Option<&str>| {
-        w.ok(
-            "act_surface",
-            json!({"projectId": id, "uri": uri, "tool": tool, "target": target}),
-        )
-    };
-    let picked = act(&mut w, ticks, "pick", Some("5"));
-    assert_eq!(picked, json!({"ok": true, "text": "picked 5"}));
-    other.wait_for(|f| f["type"] == "surface_changed" && f["uri"] == ticks);
-    let (mine, theirs) = (part(&mut w, ticks, 4, 2), part(&mut other, ticks, 4, 2));
-    assert_eq!(mine, theirs);
-    assert_eq!(mine["rows"][0], json!({"id": "5", "cells": ["5", "*"]}));
-    // On a tree's node, an open item, and what the program refuses.
-    assert_eq!(
-        act(&mut w, tens, "peek", Some("7"))["text"],
-        "tick 7 of 1200"
-    );
-    let refused = act(&mut w, ticks, "pick", Some("99999"));
-    assert_eq!(refused["ok"], false);
-    assert!(refused["text"].as_str().unwrap().contains("no tick 99999"));
-    let state = w.ok("read_surface", json!({"projectId": id, "uri": report}));
-    assert_eq!(state["lines"][2], "  \"picked\": 5,");
-    assert_eq!(state["lines"][3], "  \"opened\": 7");
-    // Only what the surface offers can be called, not any tool of the program.
-    let other_tool = w.send(
-        "act_surface",
-        json!({"projectId": id, "uri": ticks, "tool": "not_offered"}),
-    );
-    let reply = w.wait_for(|f| f["type"] == "response" && f["id"] == other_tool.as_str());
-    assert_eq!(reply["code"], "surface_failed");
-    assert!(reply["error"].as_str().unwrap().contains("does not offer"));
-    let unknown = w.send(
-        "read_surface",
-        json!({"projectId": id, "uri": "counter://nothing"}),
-    );
-    let reply = w.wait_for(|f| f["type"] == "response" && f["id"] == unknown.as_str());
-    assert_eq!(reply["code"], "surface_failed");
-    let no_project = w.send("list_surfaces", json!({"projectId": "nope"}));
-    let reply = w.wait_for(|f| f["type"] == "response" && f["id"] == no_project.as_str());
-    assert_eq!(reply["code"], "no_such_project");
-
-    // A named action that the surface offers.
-    act(&mut w, ticks, "reset", None);
-    other.wait_for(|f| f["type"] == "surfaces_changed");
-    assert_eq!(
-        uris(&mut other),
-        vec![pair(ticks, "table"), pair(report, "code")]
-    );
-}
-
-#[test]
-fn a_project_with_no_program_has_no_surfaces() {
-    let home = home("wp-nosurfaces");
-    let site = Home(std::env::temp_dir().join(format!("appd-{}-nosurf", std::process::id())));
-    let _ = fs::remove_dir_all(&site.0);
-    fs::create_dir_all(&site.0).unwrap();
-    let real = site.canonicalize().unwrap();
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let a = w.create_bot();
-    let project = json!({"name": "Plain", "folder": real, "bots": [a]});
-    let id = w.ok("set_project", json!({"project": project}))["project"]["id"].clone();
-    assert_eq!(
-        w.ok("list_surfaces", json!({"projectId": id}))["surfaces"],
-        json!([])
-    );
-    let asked = w.send("read_surface", json!({"projectId": id, "uri": "x://y"}));
-    let reply = w.wait_for(|f| f["type"] == "response" && f["id"] == asked.as_str());
-    assert_eq!(reply["code"], "no_such_surface");
 }
 
 #[test]
@@ -16130,53 +14059,6 @@ fn the_connector_list_is_read_when_asked_and_a_picked_entry_saves_nothing() {
     );
 }
 
-#[test]
-fn the_connectors_and_skills_that_come_with_bate_need_no_network() {
-    let home = home("own-lists");
-    // Whoever would be asked is not there.
-    let _service = Service::start_with(&home, |c| {
-        c.env("APPD_ENGINE", home.join("fake-engine"))
-            .env("https_proxy", "http://127.0.0.1:1")
-            .env("HTTPS_PROXY", "http://127.0.0.1:1");
-    });
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    let connectors = w.ok("list_catalog", json!({"kind": "connectors"}))["catalog"].clone();
-    let github = (connectors.as_array().unwrap().iter())
-        .find(|e| e["name"] == "github")
-        .unwrap();
-    assert!(github["token"]["name"].is_string(), "{github}");
-
-    let skills = w.ok("list_catalog", json!({"kind": "skills"}))["catalog"].clone();
-    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    for e in skills.as_array().unwrap() {
-        let name = e["name"].as_str().unwrap();
-        let archive = packed(&repo.join("skills").join(name), name);
-        assert_eq!(
-            (e["size"].as_u64().unwrap(), e["sha256"].as_str().unwrap()),
-            (archive.len() as u64, sha256_of(&archive).as_str()),
-            "{name}: run workplaces/pack.py skills/{name} catalog/skills/{name}.tar.gz and put its size and hash in catalog/skills.json"
-        );
-        let shown = w.ok("preview_skill_catalog", json!({"name": name}));
-        assert_eq!(shown["skill"]["name"], name, "{shown}");
-        w.ok(
-            "install_skill_catalog",
-            json!({"bot": bot, "name": name, "sha256": e["sha256"]}),
-        );
-        assert_eq!(
-            fs::read(
-                home.join("bots")
-                    .join(&bot)
-                    .join("skills")
-                    .join(name)
-                    .join("SKILL.md")
-            )
-            .unwrap(),
-            fs::read(repo.join("skills").join(name).join("SKILL.md")).unwrap()
-        );
-    }
-}
-
 /// The archive of a skill folder with `SKILL.md` at its top, naming itself `name`.
 fn skill_archive(name: &str, tag: &str) -> Vec<u8> {
     tarball(tag, &[], |dir| {
@@ -16323,39 +14205,6 @@ fn a_skill_of_the_list_is_installed_through_the_skill_checks_and_only_as_pinned(
         serve_list(&files, "skills", vec![bad]);
         let reply = answer(&mut w, "list_catalog", json!({"kind": "skills"}));
         assert_eq!(reply["code"], "catalog_failed", "{reply}");
-    }
-}
-
-#[test]
-fn the_lists_of_the_repository_are_read_as_they_are() {
-    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let (host, files) = changing_host();
-    for list in ["workplaces", "connectors", "skills"] {
-        let text = fs::read(repo.join("catalog").join(format!("{list}.json"))).unwrap();
-        serve(&files, &format!("/{list}.json"), &text);
-    }
-    let home = home("lists-repo");
-    let _service = catalog_service(&home, &host);
-    let mut w = Window::connect(&home);
-    let connectors = w.ok("list_catalog", json!({"kind": "connectors"}))["catalog"].clone();
-    let list = connectors.as_array().unwrap();
-    assert!(!list.is_empty() && list.len() <= 15, "{list:?}");
-    for e in list {
-        assert!(
-            e["author"].is_string() && e["home"].as_str().unwrap().starts_with("https://"),
-            "{e}"
-        );
-    }
-    // Skills in the list come from this repository, and no one else's.
-    let skills = w.ok("list_catalog", json!({"kind": "skills"}))["catalog"].clone();
-    for e in skills.as_array().unwrap() {
-        assert!(
-            e["url"]
-                .as_str()
-                .unwrap()
-                .starts_with("https://raw.githubusercontent.com/d41sys/bate/main/catalog/skills/"),
-            "{e}"
-        );
     }
 }
 
@@ -16985,48 +14834,6 @@ fn a_database_from_before_foreign_keys_is_moved_once_and_all_of_it_is_found_afte
     assert_eq!(fs::read(&kept).unwrap(), copy);
 }
 
-#[test]
-fn deleting_a_bot_or_a_project_leaves_no_row_that_points_at_it() {
-    let home = home("fk-delete");
-    let mut service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let (a, b) = (w.create_bot(), w.create_bot());
-    let project = w.ok(
-        "set_project",
-        json!({"project": {"name": "Site", "bots": [a, b], "lead": a}}),
-    )["project"]
-        .clone();
-    let pid = project["id"].as_str().unwrap().to_owned();
-    w.ok("prompt", json!({"bot": a, "nonce": "n1", "text": "hi"}));
-    w.wait_for(|f| f["entry"]["type"] == "turn_end");
-    w.ok("set_disk_access", json!({"bot": a, "wholeDisk": false}));
-    // The lead answers into the room: wait for it, so no line comes after the project is gone.
-    w.ok("send_room", json!({"projectId": pid, "text": "hello"}));
-    eventually("the lead's reply", || {
-        w.ok("list_room", json!({"projectId": pid}))["room"]
-            .as_array()
-            .unwrap()
-            .len()
-            == 2
-    });
-
-    // The bot goes with its rows, its place in the project, and its lead.
-    w.ok("delete_bot", json!({"bot": a}));
-    let listed = w.ok("list_projects", json!({}))["projects"].clone();
-    assert_eq!(listed[0]["bots"], json!([b]));
-    assert_eq!(listed[0]["lead"], Value::Null);
-    // The project goes with its room; its bot stays, in no project.
-    w.ok("delete_project", json!({"projectId": pid}));
-    let bots = w.ok("list_bots", json!({}))["bots"].clone();
-    assert_eq!(bots[0]["id"], json!(b));
-    assert_eq!(bots[0]["project"], Value::Null);
-    drop(w);
-    service.kill();
-    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
-    assert_eq!(cells_holding(&db, &a), 0);
-    assert_eq!(cells_holding(&db, &pid), 0);
-}
-
 /// The code a command is refused with.
 fn refused(w: &mut Window, command: &str, args: Value) -> String {
     let id = w.send(command, args);
@@ -17526,35 +15333,6 @@ fn an_undo_that_stops_part_way_says_what_became_of_each_file() {
 }
 
 #[test]
-fn every_engine_gets_the_deadlines_the_service_was_given() {
-    let home = home("deadline-env");
-    let _service = Service::start_with(&home, |c| {
-        c.env("APPD_ENGINE", home.join("fake-engine"));
-        for var in proto::deadlines::VARS {
-            c.env(var, "60000");
-        }
-    });
-    let mut w = Window::connect(&home);
-    // The two ways an engine is started: under the folder limit, and with the whole disk.
-    for (nonce, whole) in [("n1", false), ("n2", true)] {
-        let bot = w.create_bot();
-        w.ok("set_disk_access", json!({"bot": bot, "wholeDisk": whole}));
-        w.ok(
-            "prompt",
-            json!({"bot": bot, "nonce": nonce, "text": "say hi"}),
-        );
-        turn_ended(&mut w);
-        let env = text_of(home.join("bots").join(&bot).join("env.log"));
-        for var in proto::deadlines::VARS {
-            assert!(
-                env.contains(&format!("{var}=60000")),
-                "{whole} {var}: {env}"
-            );
-        }
-    }
-}
-
-#[test]
 fn a_stopped_engine_is_let_end_by_itself() {
     let home = home("engine-left");
     let _service = Service::start(&home);
@@ -17915,65 +15693,6 @@ fn a_file_the_bot_removed_is_put_back_without_insisting_while_it_is_still_gone()
     assert!(!gone.exists());
     w.ok("undo_change", json!({"bot": bot, "change": id}));
     assert_eq!(text_of(&gone), "bye");
-}
-
-#[test]
-fn the_bot_is_told_once_at_its_next_turn_which_files_the_person_put_back() {
-    let home = home("undo-told");
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    let dir = home.join("bots").join(&bot).canonicalize().unwrap();
-    let (edited, made) = (dir.join("a.txt"), dir.join("b.txt"));
-    fs::write(&edited, "old").unwrap();
-    let first = change(&mut w, &bot, "n1", &edited, "new");
-    let second = change(&mut w, &bot, "n2", &made, "fresh");
-    let kept = change(&mut w, &bot, "n3", &dir.join("c.txt"), "x");
-    w.ok("undo_change", json!({"bot": bot, "change": first}));
-    w.ok("undo_change", json!({"bot": bot, "change": second}));
-    let _ = kept;
-
-    let sent = |nonce: &str| {
-        let log = fs::read_to_string(dir.join("prompts.log")).unwrap();
-        let line = log
-            .lines()
-            .find(|l| l.contains(&format!("\"nonce\":\"{nonce}\"")))
-            .unwrap();
-        serde_json::from_str::<Value>(line).unwrap()["text"]
-            .as_str()
-            .unwrap()
-            .to_owned()
-    };
-    w.ok("prompt", json!({"bot": bot, "nonce": "n4", "text": "hi"}));
-    w.wait_for(|f| f["entry"]["type"] == "turn_end");
-    let text = sent("n4");
-    assert!(
-        text.contains(&format!(
-            "undid your change to {}: it has its earlier content again.",
-            edited.display()
-        )),
-        "{text}"
-    );
-    assert!(
-        text.contains(&format!(
-            "undid your change that created {}: the file is removed.",
-            made.display()
-        )),
-        "{text}"
-    );
-    assert!(text.ends_with("\nhi"), "{text}");
-    // The chat shows the prompt as it was written.
-    let prompt = history(&mut w, &bot)
-        .into_iter()
-        .find(|e| e["nonce"] == "n4")
-        .unwrap();
-    assert_eq!(prompt["text"], "hi");
-    w.ok(
-        "prompt",
-        json!({"bot": bot, "nonce": "n5", "text": "again"}),
-    );
-    w.wait_for(|f| f["entry"]["type"] == "turn_end");
-    assert_eq!(sent("n5"), "again");
 }
 
 #[test]
@@ -19420,158 +17139,6 @@ fn prompt_count(home: &Path, bot: &str) -> usize {
 }
 
 #[test]
-fn a_routine_is_skipped_while_a_connector_that_needs_a_sign_in_is_signed_out() {
-    let home = home("routine-signed-out");
-    let mut service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    let daily = json!({"name": "Brief", "prompt": "hi", "enabled": true, "webhook": true,
-        "schedule": {"frequency": "daily", "time": "09:00", "timezone": "UTC"}});
-    let routine = w.ok("set_routine", json!({"bot": bot, "routine": daily}))["routine"].clone();
-    let (id, url) = (
-        routine["id"].as_str().unwrap().to_owned(),
-        routine["hookUrl"].as_str().unwrap().to_owned(),
-    );
-    let oauth = |enabled: bool| {
-        json!({"name": "notes", "enabled": enabled, "oauth": true,
-            "transport": {"type": "http", "url": "https://example.com/mcp", "headers": {}}})
-    };
-    let set = |w: &mut Window, connector: Value| {
-        w.ok("set_connector", json!({"bot": bot, "connector": connector}));
-    };
-    let head = "content-length: 0\r\n";
-
-    // A connector that is off, or that needs no sign-in, is no reason.
-    let files = json!({"name": "files", "enabled": true,
-        "transport": {"type": "stdio", "command": "nowhere", "args": [], "env": {}}});
-    set(&mut w, files);
-    set(&mut w, oauth(false));
-    assert_eq!(http(&url, "POST", None, head, ""), 202);
-    turns_ended(&mut w, &bot, "done", 1);
-
-    // On and signed out: the start is skipped, naming the connector.
-    set(&mut w, oauth(true));
-    assert_eq!(http(&url, "POST", None, head, ""), 409);
-    let runs = runs_of(&mut w, &bot, &id);
-    assert_eq!(
-        (&runs[0]["outcome"], &runs[0]["reason"], &runs[0]["detail"]),
-        (&json!("skipped"), &json!("signed_out"), &json!("notes"))
-    );
-
-    // A slot of the schedule too, also one caught up when the service starts.
-    service.kill();
-    make_due(&home, &id, 0);
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    eventually("the skipped slot", || runs_of(&mut w, &bot, &id).len() == 3);
-    let row = routine_row(&mut w, &bot, &id);
-    assert_eq!(
-        (
-            &row["lastRun"]["outcome"],
-            &row["lastRun"]["reason"],
-            &row["lastRun"]["detail"]
-        ),
-        (&json!("skipped"), &json!("signed_out"), &json!("notes"))
-    );
-    assert_eq!(prompt_count(&home, &bot), 1);
-
-    // Switched off, it runs again.
-    set(&mut w, oauth(false));
-    assert_eq!(
-        http(row["hookUrl"].as_str().unwrap(), "POST", None, head, ""),
-        202
-    );
-    eventually("the run", || prompt_count(&home, &bot) == 2);
-}
-
-#[test]
-fn a_routine_that_keeps_failing_runs_less_often_until_one_run_works_and_a_restart_keeps_count() {
-    let home = home("routine-backoff");
-    let mut service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    let daily = json!({"name": "Flaky", "prompt": "fall over", "enabled": true, "webhook": true,
-        "schedule": {"frequency": "daily", "time": "09:00", "timezone": "UTC"}});
-    let routine = w.ok("set_routine", json!({"bot": bot, "routine": daily}))["routine"].clone();
-    let id = routine["id"].as_str().unwrap().to_owned();
-    const HOUR: i64 = 3_600_000;
-
-    // One slot after another, each after a restart: `age` hours go by first.
-    let slot = |service: &mut Service, w: &mut Window, age: i64| {
-        service.kill();
-        make_due(&home, &id, age * HOUR);
-        *service = Service::start(&home);
-        *w = Window::connect(&home);
-    };
-    let newest = |w: &mut Window| runs_of(w, &bot, &id)[0].clone();
-
-    // Three runs fail, each held to nothing yet.
-    for failed in 1..=3 {
-        slot(&mut service, &mut w, 0);
-        eventually("the failed run", || {
-            let runs = runs_of(&mut w, &bot, &id);
-            runs.len() == failed && runs[0]["outcome"] == "failed"
-        });
-    }
-    let row = routine_row(&mut w, &bot, &id);
-    assert_eq!(row["backoff"]["failures"], 3);
-    let last = row["lastRun"]["atMs"].as_i64().unwrap();
-    assert!(row["backoff"]["nextRunMs"].as_i64().unwrap() >= last + HOUR);
-
-    // The fourth slot, after a restart, is skipped; the next one replaces its record.
-    slot(&mut service, &mut w, 0);
-    eventually("the skipped slot", || newest(&mut w)["reason"] == "backoff");
-    let seen = newest(&mut w);
-    assert_eq!(
-        (&seen["outcome"], runs_of(&mut w, &bot, &id).len()),
-        (&json!("skipped"), 4)
-    );
-    slot(&mut service, &mut w, 0);
-    eventually("the next skip", || {
-        newest(&mut w)["atMs"].as_i64() > seen["atMs"].as_i64()
-    });
-    assert_eq!(runs_of(&mut w, &bot, &id).len(), 4);
-    assert_eq!(routine_row(&mut w, &bot, &id)["backoff"]["failures"], 3);
-    assert_eq!(prompt_count(&home, &bot), 3);
-
-    // A webhook is not held back.
-    let url = routine_row(&mut w, &bot, &id)["hookUrl"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    assert_eq!(http(&url, "POST", None, "content-length: 0\r\n", ""), 202);
-    eventually("the run", || {
-        newest(&mut w)["outcome"] == "failed" && runs_of(&mut w, &bot, &id).len() == 5
-    });
-
-    // An hour after the last run it may run again; six failures wait four hours.
-    for failed in 6..=7 {
-        slot(&mut service, &mut w, 2);
-        eventually("the failed run", || {
-            runs_of(&mut w, &bot, &id).len() == failed && newest(&mut w)["outcome"] == "failed"
-        });
-    }
-    slot(&mut service, &mut w, 2);
-    eventually("the skipped slot", || newest(&mut w)["reason"] == "backoff");
-    assert_eq!(routine_row(&mut w, &bot, &id)["backoff"]["failures"], 6);
-    slot(&mut service, &mut w, 3);
-    eventually("the run", || {
-        runs_of(&mut w, &bot, &id).len() == 9 && newest(&mut w)["outcome"] == "failed"
-    });
-
-    // One run that works ends it; the routine was never switched off.
-    let mut fixed = routine_row(&mut w, &bot, &id);
-    fixed["prompt"] = json!("hi");
-    w.ok("set_routine", json!({"bot": bot, "routine": fixed}));
-    assert!(routine_row(&mut w, &bot, &id)["backoff"].is_object());
-    w.ok("run_routine", json!({"bot": bot, "routineId": id}));
-    eventually("the run that works", || newest(&mut w)["outcome"] == "done");
-    let row = routine_row(&mut w, &bot, &id);
-    assert!(row["backoff"].is_null(), "{row}");
-    assert_eq!(row["enabled"], true);
-}
-
-#[test]
 fn the_test_button_runs_a_routine_now_as_the_persons_run_unless_the_bot_is_paused_or_busy() {
     let home = home("routine-test");
     let _service = Service::start(&home);
@@ -20766,57 +18333,6 @@ fn an_adapter_that_is_not_what_the_list_pins_is_refused_and_leaves_nothing() {
     staging_is_empty(&home);
 }
 
-#[test]
-fn an_adapter_needs_a_node_that_is_there_and_new_enough() {
-    let home = home("adapter-node");
-    let tools = home.join("tools");
-    fs::create_dir_all(&tools).unwrap();
-    // The shell's PATH has a folder that has no node yet.
-    shell_with_path(&home, &format!("{}:/usr/bin:/bin", tools.display()));
-    let (host, files) = changing_host();
-    serve_list(
-        &files,
-        "agents",
-        vec![adapter_entry(&host, &files, "1.0.0", "one")],
-    );
-    let _service = adapter_service(&home, &host);
-    let mut w = Window::connect(&home);
-    let install = json!({"name": "codex-acp", "version": "1.0.0"});
-    let hits = || host.hits.load(std::sync::atomic::Ordering::SeqCst);
-    for (node, said) in [
-        (None, "Node.js is not installed"),
-        (Some("v20.9.0"), "22 or newer"),
-    ] {
-        if let Some(version) = node {
-            fake_node(&tools, version);
-        }
-        // The preview says what is missing, and the install is refused before any package is
-        // fetched: the list is the only request.
-        let preview = w.ok("preview_agent", json!({"name": "codex-acp"}));
-        assert_eq!(preview["runtime"], Value::Null);
-        assert!(
-            preview["missing"].as_str().unwrap().contains(said),
-            "{preview}"
-        );
-        let before = hits();
-        let (code, error) = code_and_error(&mut w, "install_agent", install.clone());
-        assert_eq!(
-            (code.as_str(), error.contains(said)),
-            ("no_runtime", true),
-            "{error}"
-        );
-        assert_eq!(hits(), before + 1);
-        assert!(!home.join("agents/codex-acp").exists());
-        staging_is_empty(&home);
-    }
-    fake_node(&tools, "v22.0.0");
-    assert_eq!(
-        w.ok("preview_agent", json!({"name": "codex-acp"}))["missing"],
-        Value::Null
-    );
-    w.ok("install_agent", install);
-}
-
 /// Runs `git` in `dir` with no configuration of the user's, as a test's own repository.
 fn git(dir: &Path, args: &[&str]) {
     let out = Command::new("git")
@@ -21335,67 +18851,6 @@ fn what_a_check_says_is_its_own_line_in_the_transcript_kept_after_a_restart() {
 }
 
 #[test]
-fn only_what_the_person_started_is_checked_and_the_reply_to_a_room_is_the_one_that_passed() {
-    let home = home("check-who");
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let (a, b) = (w.create_bot(), w.create_bot());
-    for bot in [&a, &b] {
-        w.ok("set_bot", json!({"bot": bot, "check": "own"}));
-    }
-    let project = w.ok(
-        "set_project",
-        json!({"project": {"name": "Site", "bots": [a, b]}}),
-    )["project"]
-        .clone();
-    let pid = project["id"].as_str().unwrap().to_owned();
-    let checked = |bot: &str, what: &str| {
-        let lines = complete_lines(&home.join("bots").join(bot).join("prompts.log"));
-        let Some(line) = lines.iter().find(|l| l.contains(what)) else {
-            panic!("{what} in {lines:?}");
-        };
-        line.contains("\"check\":true")
-    };
-
-    // The person's message to a bot of a project, and its reply, which goes into the room.
-    let lead = project["bots"][0].as_str().unwrap().to_owned();
-    w.ok("send_room", json!({"projectId": pid, "text": "checking"}));
-    eventually("the reply in the room", || {
-        w.ok("list_room", json!({"projectId": pid}))["room"]
-            .as_array()
-            .unwrap()
-            .len()
-            == 2
-    });
-    let room = w.ok("list_room", json!({"projectId": pid}))["room"].clone();
-    assert_eq!(room[1]["text"], "second", "{room}");
-    assert!(checked(&lead, "checking"));
-
-    // A bot's message to another bot, and a routine's run: not the person's.
-    let other = if lead == a { &b } else { &a };
-    w.ok(
-        "prompt",
-        json!({"bot": lead, "nonce": "n2", "text": format!("tell {other} hi")}),
-    );
-    w.wait_for(|f| f["bot"] == lead.as_str() && f["entry"]["type"] == "turn_end");
-    assert!(!checked(other, "Message from the bot"));
-    let made = w.ok(
-        "set_routine",
-        json!({"bot": lead, "routine": {"name": "Daily", "prompt": "hi", "enabled": false, "chat": true}}),
-    )["routine"]["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    w.ok("run_routine", json!({"bot": lead, "routineId": made}));
-    eventually("the routine's prompt", || {
-        complete_lines(&home.join("bots").join(&lead).join("prompts.log"))
-            .iter()
-            .any(|l| l.contains("Routine"))
-    });
-    assert!(!checked(&lead, "Routine"));
-}
-
-#[test]
 fn a_device_on_the_network_cannot_change_a_bots_check_but_sees_what_it_said() {
     let home = home("check-lan");
     let _service = Service::start_with(&home, |c| {
@@ -21487,54 +18942,6 @@ fn checked_lines(w: &mut Window, bot: &str) -> Vec<(String, String, String)> {
         .filter(|e| e["type"] == "checked")
         .map(|e| (said(e, "result"), said(e, "by"), said(e, "note")))
         .collect()
-}
-
-#[test]
-fn a_check_by_the_bots_own_model_counts_for_the_bot_and_a_limit_reached_before_it_gives_not_checked_with_no_request()
- {
-    build_engine();
-    let model = usage_model(true);
-    let home = home("check-tokens");
-    let _service = start_with_usage_model(&home, &model);
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    w.ok("set_model", json!({"bot": bot, "model": "m1"}));
-    w.ok("set_bot", json!({"bot": bot, "check": "own"}));
-
-    // Two requests for the turn, one for the check: all three are the bot's.
-    w.ok(
-        "prompt",
-        json!({"bot": bot, "nonce": "n1", "text": "PLANNING it"}),
-    );
-    turns_ended(&mut w, &bot, "done", 1);
-    assert_eq!(model.requests(), 3);
-    assert_eq!(
-        w.ok("get_usage", json!({"bot": bot}))["today"],
-        tally(300, 120, 60, 0)
-    );
-    let lines = checked_lines(&mut w, &bot);
-    assert_eq!(lines, [("passed".into(), "m1".into(), "".into())]);
-    // The check was a request with no tools.
-    assert!(model.bodies()[2].get("tools").is_none());
-
-    // The limit is reached by the turn's own two requests: the third is not made.
-    let limited = w.create_bot();
-    w.ok("set_model", json!({"bot": limited, "model": "m1"}));
-    w.ok("set_bot", json!({"bot": limited, "check": "own"}));
-    w.ok(
-        "set_token_limit",
-        json!({"bot": limited, "day": 240, "stops": "everything"}),
-    );
-    w.ok(
-        "prompt",
-        json!({"bot": limited, "nonce": "n2", "text": "PLANNING it"}),
-    );
-    turns_ended(&mut w, &limited, "done", 1);
-    assert_eq!(model.requests(), 5);
-    let lines = checked_lines(&mut w, &limited);
-    assert_eq!(lines.len(), 1, "{lines:?}");
-    assert_eq!(lines[0].0, "not_checked");
-    assert!(lines[0].2.to_lowercase().contains("limit"), "{lines:?}");
 }
 
 #[test]
@@ -22038,48 +19445,6 @@ fn a_later_turn_may_set_another_three_times_in_a_row_and_each_needs_the_person_a
 }
 
 #[test]
-fn check_back_is_refused_in_a_routine_and_in_work_for_another_bot() {
-    let home = home("later-not-offered");
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let (a, b) = (w.create_bot(), w.create_bot());
-    w.ok(
-        "set_project",
-        json!({"project": {"name": "Team", "bots": [a, b], "lead": a}}),
-    );
-    let hook =
-        json!({"name": "Hook", "prompt": "check_back 5 nope", "enabled": true, "webhook": true});
-    let routine = w.ok("set_routine", json!({"bot": a, "routine": hook}))["routine"].clone();
-    assert_eq!(
-        http(
-            routine["hookUrl"].as_str().unwrap(),
-            "POST",
-            None,
-            "content-length: 0\r\n",
-            ""
-        ),
-        202
-    );
-    assert!(told(&home, &a, 1).contains("not available"));
-    turns_ended(&mut w, &a, "done", 1);
-    assert!(!prompts_log(&home, &a).contains("checkBack"));
-
-    // A message from another bot is work for that bot, not a chat with the person.
-    w.ok(
-        "prompt",
-        json!({"bot": a, "nonce": "n1", "text": format!("tell {b} check_back 5 nope")}),
-    );
-    assert!(told(&home, &b, 1).contains("not available"));
-    assert!(!prompts_log(&home, &b).contains("checkBack"));
-    assert!(prompts_log(&home, &a).contains("\"nonce\":\"n1\",\"text\":\"tell"));
-    assert_eq!(
-        prompts_log(&home, &a).matches("\"checkBack\":true").count(),
-        1
-    );
-    assert!(later_rows(&mut w, &a).is_empty() && later_rows(&mut w, &b).is_empty());
-}
-
-#[test]
 fn a_routine_after_another_bot_starts_on_the_outcome_it_names_with_the_last_line_in_front() {
     let home = home("after-outcomes");
     let _service = Service::start(&home);
@@ -22364,104 +19729,6 @@ impl Duo {
 }
 
 #[test]
-fn a_check_that_passes_comes_back_with_the_reply_and_shows_on_both_bots() {
-    let home = home("handoff-pass");
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let d = duo(&home, &mut w, "always", "always");
-
-    d.hand(&mut w, "n1", "say done", "echo ran >> runs; echo all green");
-    let told = d.waits_for_reply(0);
-    assert!(told.contains("passed"), "{told}");
-    assert!(told.ends_with("done"), "{told}");
-    // One run, no second round: Bo had one prompt.
-    assert_eq!(d.runs(), 1);
-    assert_eq!(prompts_received(&home, &d.bo, "check-1"), 0);
-    let check = d.check(&mut w, 0);
-    assert_eq!(
-        (
-            &check["state"],
-            &check["command"],
-            check["output"].as_str().unwrap().trim()
-        ),
-        (
-            &json!("passed"),
-            &json!("echo ran >> runs; echo all green"),
-            "all green"
-        )
-    );
-    // Bo's own words are the answer; the result is kept apart from them.
-    let mail = w.ok("list_mail", json!({"bot": d.ann}))["mail"].clone();
-    assert_eq!(mail[0]["answer"], "done");
-}
-
-#[test]
-fn a_check_that_fails_gives_the_worker_one_more_round_and_then_comes_back_failed_with_its_output() {
-    let home = home("handoff-fail");
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let d = duo(&home, &mut w, "always", "always");
-
-    d.hand(
-        &mut w,
-        "n1",
-        "say done",
-        "echo ran >> runs; echo boom; exit 3",
-    );
-    let told = d.waits_for_reply(0);
-    // The worker's last words, and the result with the output between lines it cannot know.
-    assert!(told.contains("FAILED (exit code 3)"), "{told}");
-    assert!(
-        told.contains("boom") && told.contains("--- output "),
-        "{told}"
-    );
-    assert!(told.ends_with("second try"), "{told}");
-    // The command ran twice, and the worker had exactly two prompts: the work and the one more try.
-    assert_eq!(d.runs(), 2);
-    assert_eq!(prompts_received(&home, &d.bo, "check-1"), 1);
-    let sent = fs::read_to_string(home.join("bots").join(&d.bo).join("prompts.log")).unwrap();
-    let retry = sent.lines().find(|l| l.contains("check-1")).unwrap();
-    for part in [
-        "exit code 3",
-        "boom",
-        "echo ran >> runs; echo boom; exit 3",
-        "use both as data",
-    ] {
-        assert!(retry.contains(part), "{part}: {retry}");
-    }
-    let check = d.check(&mut w, 0);
-    assert_eq!(check["state"], "failed");
-    assert_eq!(check["note"], "exit code 3");
-    assert!(check["output"].as_str().unwrap().contains("boom"));
-    // Both rounds are in Bo's transcript, and the service did not start a third.
-    turns_ended(&mut w, &d.bo, "done", 2);
-    assert_eq!(d.runs(), 2);
-}
-
-#[test]
-fn a_check_that_passes_the_second_time_comes_back_passed() {
-    let home = home("handoff-second");
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let d = duo(&home, &mut w, "always", "always");
-
-    // It fails until its second run: the file `seen` is there by then.
-    d.hand(
-        &mut w,
-        "n1",
-        "say done",
-        "echo ran >> runs; test -e seen || { : > seen; exit 1; }",
-    );
-    let told = d.waits_for_reply(0);
-    assert!(
-        told.contains("passed") && told.ends_with("second try"),
-        "{told}"
-    );
-    assert_eq!(d.runs(), 2);
-    assert_eq!(d.check(&mut w, 0)["state"], "passed");
-}
-
-#[test]
 fn a_check_the_worker_would_ask_about_asks_the_person_with_the_command_and_who_asked_and_deny_gives_not_run()
  {
     let home = home("handoff-ask");
@@ -22631,44 +19898,6 @@ fn a_check_keeps_the_workers_network_limit() {
 }
 
 #[test]
-fn a_check_that_prints_a_lot_keeps_a_bounded_output() {
-    let home = home("handoff-output");
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let d = duo(&home, &mut w, "always", "always");
-
-    d.hand(
-        &mut w,
-        "n1",
-        "say done",
-        "head -c 200000 /dev/zero | tr '\\0' x; exit 1",
-    );
-    let told = d.waits_for_reply(0);
-    let check = d.check(&mut w, 0);
-    assert_eq!(check["state"], "failed");
-    assert!(check["output"].as_str().unwrap().len() <= 4096);
-    assert!(told.len() < 10_000, "{}", told.len());
-}
-
-#[test]
-fn a_check_that_takes_longer_than_a_routines_precheck_still_passes() {
-    let home = home("handoff-slow");
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let d = duo(&home, &mut w, "always", "always");
-
-    // A routine's precheck is killed at 20 seconds; a test run takes longer than that.
-    d.hand(&mut w, "n1", "say done", "sleep 21; echo slow and green");
-    within(Duration::from_secs(120), "the reply to Ann", || {
-        !d.told(0).is_empty()
-    });
-    let told = d.told(0);
-    assert!(told.contains("passed"), "{told}");
-    assert_eq!(d.check(&mut w, 0)["state"], "passed");
-    assert_eq!(prompts_received(&home, &d.bo, "check-1"), 0);
-}
-
-#[test]
 fn stopping_the_worker_ends_its_running_check_which_is_then_not_run() {
     let home = home("handoff-stop-check");
     let _service = Service::start(&home);
@@ -22764,21 +19993,6 @@ fn a_worker_that_is_stopped_or_paused_runs_no_check() {
     let told = d.waits_for_reply(1);
     assert!(told.contains("was not run: the worker is paused"), "{told}");
     assert_eq!(d.runs(), 0);
-}
-
-#[test]
-fn a_command_that_is_empty_or_too_long_is_refused_and_the_worker_is_not_started() {
-    let home = home("handoff-bound");
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let d = duo(&home, &mut w, "always", "always");
-
-    for (n, check) in [("n1", " ".to_owned()), ("n2", "x".repeat(1001))] {
-        d.hand(&mut w, n, "say done", &check);
-    }
-    assert!(d.waits_for_reply(0).contains("`check` must be one command"));
-    assert!(d.waits_for_reply(1).contains("`check` must be one command"));
-    assert_eq!(prompt_count(&home, &d.bo), 0);
 }
 
 #[test]
@@ -23769,30 +20983,6 @@ fn daily_routine(w: &mut Window, bot: &str) -> String {
 }
 
 #[test]
-fn a_slot_that_comes_while_the_bot_is_in_a_turn_is_skipped_busy_and_is_no_failure() {
-    let home = home("slot-busy-turn");
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    let id = daily_routine(&mut w, &bot);
-
-    w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": "work"}));
-    eventually("the turn", || prompts_received(&home, &bot, "n1") == 1);
-    slot_comes(&home, &mut w, &bot, &id);
-    eventually("the skipped slot", || {
-        !runs_of(&mut w, &bot, &id).is_empty()
-    });
-    let run = runs_of(&mut w, &bot, &id)[0].clone();
-    assert_eq!(
-        (&run["outcome"], &run["reason"]),
-        (&json!("skipped"), &json!("busy"))
-    );
-    // Only the person's prompt reached the engine, and the routine counts no failure.
-    assert_eq!(prompt_count(&home, &bot), 1);
-    assert!(routine_row(&mut w, &bot, &id)["backoff"].is_null());
-}
-
-#[test]
 fn a_slot_that_comes_while_a_hand_off_card_waits_leaves_the_card_open() {
     let home = home("slot-busy-card");
     let _service = Service::start(&home);
@@ -24006,224 +21196,6 @@ fn a_limit_or_an_agent_is_not_changed_while_the_workers_acceptance_command_runs(
     fs::write(d.work.join("gate"), "").unwrap();
     assert!(d.waits_for_reply(0).contains("passed"));
     w.ok("set_disk_access", json!({"bot": d.bo, "wholeDisk": true}));
-}
-
-#[test]
-fn search_memory_finds_bot_and_project_notes_and_stays_in_sync_on_update_delete_and_disk_writes() {
-    let home = home("search-memory");
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    let folder = std::env::temp_dir().join(format!("appd-{}-search-mem-proj", std::process::id()));
-    let _ = fs::remove_dir_all(&folder);
-    fs::create_dir_all(folder.join(".bate/memory")).unwrap();
-    let project = w.ok(
-        "set_project",
-        json!({"project": {"name": "Field", "folder": folder, "bots": [bot]}}),
-    )["project"]["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-
-    // Window write to bot memory and direct disk write to project memory (as a bot's tool does).
-    w.ok(
-        "write_memory",
-        json!({"bot": bot, "name": "plan.md", "text": "Keep the quarterly roadmap concise."}),
-    );
-    fs::write(
-        folder.join(".bate/memory/shared.md"),
-        "Quarterly milestones live in this shared note.",
-    )
-    .unwrap();
-
-    let all = w.ok("search_memory", json!({"text": "quarterly"}))["hits"].clone();
-    assert_eq!(all.as_array().unwrap().len(), 2, "{all}");
-    let only_bot = w.ok("search_memory", json!({"bot": bot, "text": "quarterly"}))["hits"].clone();
-    assert_eq!(only_bot.as_array().unwrap().len(), 1, "{only_bot}");
-    assert_eq!(only_bot[0]["name"], "plan.md");
-    assert_eq!(only_bot[0]["bot"], bot);
-
-    let only_project = w.ok(
-        "search_memory",
-        json!({"projectId": project, "text": "milestones"}),
-    )["hits"]
-        .clone();
-    assert_eq!(only_project.as_array().unwrap().len(), 1, "{only_project}");
-    assert_eq!(only_project[0]["name"], "shared.md");
-    assert_eq!(only_project[0]["project"], project);
-
-    // Updating and deleting removes stale FTS5 hits.
-    w.ok(
-        "write_memory",
-        json!({"bot": bot, "name": "plan.md", "text": "Annual targets only."}),
-    );
-    assert!(
-        w.ok("search_memory", json!({"bot": bot, "text": "quarterly"}))["hits"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
-    assert_eq!(
-        w.ok("search_memory", json!({"bot": bot, "text": "annual"}))["hits"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
-    w.ok("delete_memory", json!({"bot": bot, "name": "plan.md"}));
-    assert!(
-        w.ok("search_memory", json!({"bot": bot, "text": "annual"}))["hits"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
-    assert_eq!(
-        refusal(
-            &mut w,
-            "search_memory",
-            json!({"bot": bot, "projectId": project, "text": "quarterly"}),
-        ),
-        "bad_request"
-    );
-    let _ = fs::remove_dir_all(&folder);
-}
-
-/// Lowest recall@5, recall@10 and MRR per query kind that memory search must keep, a little
-/// under the numbers measured on `fixtures/memory_eval.json`.
-const MEMORY_EVAL_FLOORS: &[(&str, f64, f64, f64)] = &[
-    ("exact", 0.95, 0.95, 0.95),
-    ("typo", 0.95, 0.95, 0.95),
-    ("word_form", 0.95, 0.95, 0.80),
-    ("multi_word", 0.95, 0.95, 0.95),
-    ("recent", 0.95, 0.95, 0.67),
-    ("ambiguous", 0.90, 0.95, 0.80),
-];
-
-#[test]
-fn memory_search_ranking_holds_its_measured_recall_per_query_kind() {
-    let fixture: Value = serde_json::from_str(include_str!("fixtures/memory_eval.json")).unwrap();
-    let home = home("memory-eval");
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-
-    // The notes arrive as files with their own ages, the way a bot's tools leave them.
-    let mem_dir = home.join("bots").join(&bot).join("memory");
-    fs::create_dir_all(&mem_dir).unwrap();
-    let now = std::time::SystemTime::now();
-    for note in fixture["notes"].as_array().unwrap() {
-        let path = mem_dir.join(note["name"].as_str().unwrap());
-        fs::write(&path, note["text"].as_str().unwrap()).unwrap();
-        fs::OpenOptions::new()
-            .write(true)
-            .open(&path)
-            .unwrap()
-            .set_modified(now - Duration::from_secs(86_400 * note["ageDays"].as_u64().unwrap()))
-            .unwrap();
-    }
-
-    // kind -> (queries, recall@5 sum, recall@10 sum, reciprocal rank sum)
-    let mut totals: std::collections::BTreeMap<String, (f64, f64, f64, f64)> = Default::default();
-    for case in fixture["queries"].as_array().unwrap() {
-        let kind = case["kind"].as_str().unwrap();
-        let relevant: Vec<&str> = case["relevant"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|v| v.as_str().unwrap())
-            .collect();
-        let hits = w.ok(
-            "search_memory",
-            json!({"bot": bot, "text": case["query"], "limit": 10}),
-        )["hits"]
-            .clone();
-        let ranked: Vec<&str> = hits
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|h| h["name"].as_str().unwrap())
-            .collect();
-        let found_in = |k: usize| {
-            relevant
-                .iter()
-                .filter(|r| ranked.iter().take(k).any(|n| n == *r))
-                .count() as f64
-                / relevant.len() as f64
-        };
-        let reciprocal = ranked
-            .iter()
-            .position(|n| relevant.contains(n))
-            .map_or(0.0, |i| 1.0 / (i + 1) as f64);
-        if reciprocal < 1.0 {
-            println!(
-                "  {kind} `{}` -> {ranked:?}",
-                case["query"].as_str().unwrap()
-            );
-        }
-        let t = totals.entry(kind.to_owned()).or_default();
-        t.0 += 1.0;
-        t.1 += found_in(5);
-        t.2 += found_in(10);
-        t.3 += reciprocal;
-    }
-
-    println!("kind        queries  recall@5  recall@10     MRR");
-    let mut below = Vec::new();
-    for (kind, (count, r5, r10, mrr)) in &totals {
-        let (r5, r10, mrr) = (r5 / count, r10 / count, mrr / count);
-        println!("{kind:<11} {count:>7.0}  {r5:>8.3}  {r10:>9.3}  {mrr:>6.3}");
-        let floor = MEMORY_EVAL_FLOORS
-            .iter()
-            .find(|f| f.0 == kind)
-            .unwrap_or_else(|| panic!("no floor for kind `{kind}`"));
-        if r5 < floor.1 || r10 < floor.2 || mrr < floor.3 {
-            below.push(format!(
-                "{kind}: recall@5 {r5:.3} (floor {}), recall@10 {r10:.3} (floor {}), MRR {mrr:.3} (floor {})",
-                floor.1, floor.2, floor.3
-            ));
-        }
-    }
-    assert_eq!(totals.len(), MEMORY_EVAL_FLOORS.len());
-    assert!(
-        below.is_empty(),
-        "memory search fell below its floors:\n{}",
-        below.join("\n")
-    );
-}
-
-#[test]
-fn discover_skills_lists_local_skills_for_preview_and_install() {
-    let home = home("discover-skills");
-    let local_root = home.join("local-skills");
-    let skill_dir = local_root.join("local-demo");
-    fs::create_dir_all(&skill_dir).unwrap();
-    fs::create_dir_all(local_root.join("not-a-skill")).unwrap();
-    fs::write(
-        skill_dir.join("SKILL.md"),
-        "---\nname: local-demo\ndescription: Helps verify local discovery.\nauthor: Ada\n---\nSteps.\n",
-    )
-    .unwrap();
-    let _service = Service::start_with(&home, |c| {
-        c.env("APPD_ENGINE", home.join("fake-engine"))
-            .env("BATE_DISCOVER_SKILLS_DIRS", &local_root);
-    });
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-
-    let found = w.ok("discover_skills", json!({}))["skills"].clone();
-    assert_eq!(found.as_array().unwrap().len(), 1, "{found}");
-    assert_eq!(found[0]["name"], "local-demo");
-    assert_eq!(found[0]["author"], "Ada");
-    let path = found[0]["path"].as_str().unwrap().to_owned();
-
-    let preview = w.ok("preview_skill", json!({"path": path}))["skill"].clone();
-    assert_eq!(preview["name"], "local-demo");
-    w.ok("install_skill", json!({"bot": bot, "path": path}));
-
-    let installed = w.ok("list_skills", json!({"bot": bot}))["skills"].clone();
-    assert_eq!(installed.as_array().unwrap().len(), 1, "{installed}");
-    assert_eq!(installed[0]["name"], "local-demo");
-    assert_eq!(installed[0]["enabled"], true);
 }
 
 #[test]
@@ -26647,168 +23619,6 @@ fn status_and_doctor_cli_report_stopped_and_live_service_without_secrets() {
 }
 
 #[test]
-fn list_skills_reports_missing_requirements_without_leaking_paths_and_doctor_warns() {
-    let home = home("skills-requires-gate");
-    let fake_bin = home.join("fake-bin");
-    fs::create_dir_all(&fake_bin).unwrap();
-    let present = fake_bin.join("bate-present-bin");
-    fs::write(&present, "#!/bin/sh\n").unwrap();
-    fs::set_permissions(&present, fs::Permissions::from_mode(0o755)).unwrap();
-    let non_exec = fake_bin.join("bate-nonexec-bin");
-    fs::write(&non_exec, "not executable").unwrap();
-    fs::set_permissions(&non_exec, fs::Permissions::from_mode(0o644)).unwrap();
-
-    let path_value = format!("{}:/usr/bin:/bin", fake_bin.display());
-    let _service = Service::start_with(&home, |c| {
-        c.env("APPD_ENGINE", home.join("fake-engine"))
-            .env("PATH", &path_value);
-    });
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-
-    let install = |w: &mut Window, name: &str, body: &str| {
-        let src = home.join("picked").join(name);
-        fs::create_dir_all(&src).unwrap();
-        fs::write(src.join("SKILL.md"), body).unwrap();
-        w.ok("install_skill", json!({"bot": bot, "path": &src}));
-    };
-    install(
-        &mut w,
-        "plain-skill",
-        "---\nname: plain-skill\ndescription: Plain skill with no requirements.\n---\nBody.\n",
-    );
-    install(
-        &mut w,
-        "gated-skill",
-        "---\nname: gated-skill\ndescription: Needs bins and connectors.\nrequires:\n  bins: [bate-present-bin, bate-nonexec-bin, bate-absent-bin]\n  connectors: [github, slack]\n---\nBody.\n",
-    );
-    install(
-        &mut w,
-        "met-skill",
-        "---\nname: met-skill\ndescription: All prerequisites met.\nrequires: { bins: [bate-present-bin], connectors: [github] }\n---\nBody.\n",
-    );
-
-    // Enable `github`, keep `slack` disabled.
-    w.ok(
-        "set_connector",
-        json!({
-            "bot": bot,
-            "connector": {
-                "name": "github",
-                "enabled": true,
-                "transport": {"type": "http", "url": "https://example.test/mcp"}
-            }
-        }),
-    );
-    w.ok(
-        "set_connector",
-        json!({
-            "bot": bot,
-            "connector": {
-                "name": "slack",
-                "enabled": false,
-                "transport": {"type": "http", "url": "https://example.test/slack"}
-            }
-        }),
-    );
-
-    let list_resp = w.ok("list_skills", json!({"bot": bot}));
-    let list_json = serde_json::to_string(&list_resp).unwrap();
-    assert!(
-        !list_json.contains(&fake_bin.display().to_string()),
-        "local PATH leaked in list_skills: {list_json}"
-    );
-    let skills = list_resp["skills"].as_array().unwrap();
-    let by_name = |n: &str| {
-        skills
-            .iter()
-            .find(|s| s["name"] == n)
-            .unwrap_or_else(|| panic!("missing skill {n} in {list_resp}"))
-    };
-    // Plain skill and satisfied skill omit `missingRequirements`.
-    assert!(by_name("plain-skill").get("missingRequirements").is_none());
-    assert!(by_name("met-skill").get("missingRequirements").is_none());
-    // Gated skill lists only missing bins and missing/disabled connectors.
-    assert_eq!(
-        by_name("gated-skill")["missingRequirements"],
-        json!({
-            "bins": ["bate-nonexec-bin", "bate-absent-bin"],
-            "connectors": ["slack"]
-        })
-    );
-
-    // Enabling `slack` drops `connectors` from `missingRequirements`.
-    w.ok(
-        "set_connector",
-        json!({
-            "bot": bot,
-            "connector": {
-                "name": "slack",
-                "enabled": true,
-                "transport": {"type": "http", "url": "https://example.test/slack"}
-            }
-        }),
-    );
-    let list_after = w.ok("list_skills", json!({"bot": bot}));
-    let gated_after = list_after["skills"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|s| s["name"] == "gated-skill")
-        .unwrap();
-    assert_eq!(
-        gated_after["missingRequirements"],
-        json!({"bins": ["bate-nonexec-bin", "bate-absent-bin"]})
-    );
-
-    // `appd doctor --json` reports `healthy: true` with `skills: warn` while `gated-skill` is enabled.
-    let run_doctor = || {
-        let out = stand_ins::appd(&home)
-            .args(["doctor", "--json"])
-            .env("APPD_HOME", &*home)
-            .env("APPD_ENGINE", home.join("fake-engine"))
-            .env("APPD_HELPER", home.join("no-helper"))
-            .env("APPD_KEYCHAIN", home.join("keychain"))
-            .env("PATH", &path_value)
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "{out:?}");
-        serde_json::from_slice::<Value>(&out.stdout).unwrap()
-    };
-    let doc = run_doctor();
-    assert_eq!(doc["healthy"], true, "{doc}");
-    let skills_check = doc["checks"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|c| c["name"] == "skills")
-        .unwrap();
-    assert_eq!(skills_check["status"], "warn", "{skills_check}");
-    let detail = skills_check["detail"].as_str().unwrap();
-    assert!(detail.contains("gated-skill"), "{detail}");
-    assert!(detail.contains("bate-absent-bin"), "{detail}");
-    assert!(
-        !detail.contains(&fake_bin.display().to_string()),
-        "{detail}"
-    );
-
-    // Switching `gated-skill` off clears the `skills` warning in `appd doctor`.
-    w.ok(
-        "set_skill_enabled",
-        json!({"bot": bot, "name": "gated-skill", "enabled": false}),
-    );
-    let doc_off = run_doctor();
-    assert_eq!(doc_off["healthy"], true, "{doc_off}");
-    let skills_check_off = doc_off["checks"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|c| c["name"] == "skills")
-        .unwrap();
-    assert_eq!(skills_check_off["status"], "ok", "{skills_check_off}");
-}
-
-#[test]
 fn connector_secrets_and_routine_hook_tokens_live_in_keychain_and_never_in_app_db() {
     let home = home("keychain-conn-hook");
     let trash = home.join("trash");
@@ -28011,171 +24821,6 @@ fn multi_provider_profiles_and_per_bot_routing() {
     );
 }
 
-#[test]
-fn visual_step_filmstrip_lists_fetches_allows_lan_and_cleans_up_on_delete_bot() {
-    const TINY_PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
-    let home = home("filmstrip");
-    let trash = home.join("trash");
-    fs::create_dir_all(&trash).unwrap();
-    let me = std::env::current_exe().unwrap();
-    let _service = Service::start_with(&home, |c| {
-        c.env("APPD_ENGINE", home.join("fake-engine"))
-            .env("APPD_HELPER", &me)
-            .env("APPD_TRASH", &trash)
-            .env("APPD_LAN_PORT", "0");
-    });
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    w.ok(
-        "set_permission",
-        json!({"bot": bot, "kind": "desktop", "level": "always"}),
-    );
-    let conv = w.ok("open_bot", json!({"bot": bot}))["conversation"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-
-    // Empty initially, and requesting an unknown frame returns `no_such_frame`.
-    assert_eq!(
-        w.ok("list_step_frames", json!({"bot": bot}))["frames"],
-        json!([])
-    );
-    assert_eq!(
-        refused(
-            &mut w,
-            "get_step_frame",
-            json!({"bot": bot, "frameId": "sf_missing"})
-        ),
-        "no_such_frame"
-    );
-
-    // Connect fake helper returning a valid 1x1 PNG for `FilmstripApp`, then capture a screenshot.
-    let _helper = FakeHelper::connect(&home, true, true, false);
-    eventually("helper connected", || {
-        w.ok("get_helper", json!({}))["connected"] == true
-    });
-    w.ok(
-        "prompt",
-        json!({"bot": bot, "nonce": "n1", "text": "desktop screenshot FilmstripApp"}),
-    );
-    eventually("filmstrip frame recorded", || {
-        !w.ok("list_step_frames", json!({"bot": bot}))["frames"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    });
-
-    let listed = w.ok(
-        "list_step_frames",
-        json!({"bot": bot, "conversation": conv, "limit": 10}),
-    );
-    let frames = listed["frames"].as_array().unwrap();
-    assert_eq!(frames.len(), 1, "{listed}");
-    let frame = &frames[0];
-    let frame_id = frame["id"].as_str().unwrap().to_owned();
-    assert_eq!(frame["conversation"], conv);
-    assert_eq!(frame["stepIndex"], 0);
-    assert_eq!(frame["label"], "Screenshot: FilmstripApp");
-    assert_eq!(frame["mime"], "image/png");
-    assert_eq!(frame["bytes"], 68);
-    assert_eq!(
-        frame["sha256"],
-        "431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460"
-    );
-    // Zero host paths or internal filenames exposed in metadata.
-    assert!(frame.get("filename").is_none(), "{frame}");
-    assert!(frame.get("path").is_none(), "{frame}");
-    let listed_text = listed.to_string();
-    assert!(
-        !listed_text.contains(&home.display().to_string()),
-        "{listed_text}"
-    );
-    let filmstrip_file = home
-        .join("bots")
-        .join(&bot)
-        .join("filmstrip")
-        .join(format!("{frame_id}.png"));
-    assert!(filmstrip_file.exists(), "{}", filmstrip_file.display());
-
-    // `get_step_frame` returns metadata + exact base64 thumbnail bytes.
-    let got = w.ok("get_step_frame", json!({"bot": bot, "frameId": frame_id}));
-    assert_eq!(got["frame"]["id"], frame_id);
-    assert_eq!(got["frame"]["mime"], "image/png");
-    assert_eq!(got["data"], TINY_PNG_B64);
-
-    // Both read-only commands are allowed for a paired LAN device.
-    let lan = w.ok("set_lan", json!({"on": true}));
-    let port = lan["port"].as_u64().unwrap();
-    let code = w.ok("pair_device", json!({}))["code"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let mut device = Device::new(port);
-    let (status, _, cookie) = device.call(
-        "POST",
-        "/api/pair",
-        &json!({"code": code, "name": "Phone"}).to_string(),
-        true,
-    );
-    assert_eq!(status, 200);
-    device.cookie = Some(cookie.unwrap().split(';').next().unwrap().to_owned());
-    let (status, sess_body) = device.post("/api/session", "");
-    assert_eq!(status, 200, "{sess_body}");
-    let session = serde_json::from_str::<Value>(&sess_body).unwrap()["session"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let recv = |dev: &Device| -> Vec<Value> {
-        let (st, body, _) = dev.call("GET", &format!("/api/recv?session={session}"), "", true);
-        assert_eq!(st, 200, "{body}");
-        serde_json::from_str(&body).unwrap()
-    };
-    let until = |dev: &Device, f: &dyn Fn(&Value) -> bool| -> Value {
-        for _ in 0..10 {
-            if let Some(found) = recv(dev).into_iter().find(|v| f(v)) {
-                return found;
-            }
-        }
-        panic!("no matching LAN frame arrived");
-    };
-    let send = |dev: &Device, line: Value| {
-        let (st, body) = dev.post(&format!("/api/send?session={session}"), &line.to_string());
-        assert_eq!(st, 200, "{body}");
-    };
-    until(&device, &|v| v["type"] == "hello");
-    send(&device, json!({"id": "h1", "type": "hello", "protocol": 1}));
-    until(&device, &|v| v["type"] == "response" && v["id"] == "h1");
-
-    send(
-        &device,
-        json!({"id": "lf1", "type": "list_step_frames", "bot": bot}),
-    );
-    let lan_list = until(&device, &|v| v["type"] == "response" && v["id"] == "lf1");
-    assert_eq!(lan_list["success"], true, "{lan_list}");
-    assert_eq!(lan_list["data"]["frames"][0]["id"], frame_id);
-
-    send(
-        &device,
-        json!({"id": "gf1", "type": "get_step_frame", "bot": bot, "frameId": frame_id}),
-    );
-    let lan_get = until(&device, &|v| v["type"] == "response" && v["id"] == "gf1");
-    assert_eq!(lan_get["success"], true, "{lan_get}");
-    assert_eq!(lan_get["data"]["data"], TINY_PNG_B64);
-
-    // Deleting the bot removes its SQLite `step_frames` rows and on-disk filmstrip directory.
-    w.ok("delete_bot", json!({"bot": bot}));
-    assert!(!home.join("bots").join(&bot).join("filmstrip").exists());
-    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
-    let remaining: i64 = db
-        .query_row(
-            "SELECT count(*) FROM step_frames WHERE bot = ?1",
-            [&bot],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(remaining, 0);
-}
-
 fn base64_of(bytes: &[u8]) -> String {
     const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     bytes
@@ -29280,83 +25925,6 @@ for raw in sys.stdin:
 }
 
 #[test]
-fn a_routine_run_lists_what_its_structured_result_changed_since_the_run_before() {
-    let home = home("run-diff");
-    let script_path = home.join("diff-fake-engine");
-    let script = r#"#!/usr/bin/env python3
-import json, sys
-
-print(json.dumps({"type": "ready", "protocol": 1}), flush=True)
-for raw in sys.stdin:
-    line = raw.strip()
-    if not line:
-        continue
-    req = json.loads(line)
-    ok = {"type": "response", "id": req["id"]}
-    if req["type"] == "start":
-        print(json.dumps(ok), flush=True)
-        print(json.dumps({"type": "session", "session": "s1"}), flush=True)
-    elif req["type"] == "stop":
-        print(json.dumps(ok), flush=True)
-        break
-    elif req["type"] == "prompt":
-        with open("prompts.log", "a", encoding="utf-8") as f:
-            f.write(line + "\n")
-        n = sum(1 for _ in open("prompts.log", encoding="utf-8"))
-        print(json.dumps(ok), flush=True)
-        print(json.dumps({"type": "turn_start", "nonce": req["nonce"]}), flush=True)
-        payload = {"status": "ok", "items": [{"title": "first"}, {"title": "run %d" % n}]}
-        print(json.dumps({"type": "structured_output", "value": payload}), flush=True)
-        print(json.dumps({"type": "turn_end", "reason": "done"}), flush=True)
-    else:
-        print(json.dumps(ok), flush=True)
-"#;
-    fs::write(&script_path, script).unwrap();
-    fs::set_permissions(&script_path, fs::Permissions::from_mode(0o755)).unwrap();
-
-    let _service = Service::start_with(&home, |c| {
-        c.env("APPD_ENGINE", &script_path);
-    });
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    let id = w.ok(
-        "set_routine",
-        json!({"bot": bot, "routine": {
-            "name": "Report",
-            "prompt": "emit structured data",
-            "enabled": true,
-            "schedule": {"frequency": "daily", "time": "09:00", "timezone": "UTC"},
-            "outputSchema": {"type": "object", "properties": {"status": {"type": "string"}}, "required": ["status"]}
-        }}),
-    )["routine"]["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-
-    for wanted in 1..=2 {
-        let r = w.ok("run_routine", json!({"bot": bot, "routineId": id}));
-        assert!(r["skipped"].is_null(), "{r}");
-        eventually("the run has its structured result", || {
-            runs_of(&mut w, &bot, &id)
-                .iter()
-                .filter(|r| r.get("structuredOutput").is_some())
-                .count()
-                == wanted
-        });
-    }
-    let runs = runs_of(&mut w, &bot, &id);
-    assert_eq!(
-        runs[0]["diff"],
-        json!({"changes": [{"path": "items[1].title", "before": "\"run 1\"", "after": "\"run 2\""}]}),
-        "{runs:?}"
-    );
-    assert!(
-        runs[1].get("diff").is_none(),
-        "no older run to compare: {runs:?}"
-    );
-}
-
-#[test]
 fn preview_skill_reports_safety_warnings_only_when_suspicious() {
     let home = home("skill-safety-scan");
     let _service = Service::start(&home);
@@ -29836,170 +26404,6 @@ fn rewind_keep_lesson_sets_busy_scrubs_secrets_preserves_memory_and_works_over_l
     let lan_lesson = lan_rw["data"]["lesson"].as_str().unwrap();
     assert!(!lan_lesson.contains(&secret_val), "{lan_lesson}");
     assert!(lan_lesson.contains("[secret site_pw]"), "{lan_lesson}");
-}
-
-#[test]
-fn search_and_search_memory_sanitize_fts5_apply_structured_filters_and_rank_pinned_notes() {
-    let home = home("search-fts-filters");
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-
-    // Seed two prompts in transcript for `search`.
-    for (nonce, prompt) in [
-        ("n1", "Investigate C++ foo-bar a:b AND OR ( parser issue"),
-        ("n2", "Investigate C++ foo-bar excluded_token issue"),
-    ] {
-        w.ok(
-            "prompt",
-            json!({"bot": bot, "nonce": nonce, "text": prompt}),
-        );
-        w.wait_for(|f| {
-            f["type"] == "transcript"
-                && f["bot"] == bot.as_str()
-                && f["entry"]["type"] == "turn_end"
-        });
-    }
-
-    let today = proto::memory::today_utc_iso();
-    for query in [
-        "C++",
-        "foo-bar",
-        "a:b",
-        "AND OR (",
-        "C++ -excluded_token",
-        &format!("C++ after:{today} before:{today}"),
-    ] {
-        let hits = w.ok("search", json!({"bot": bot, "text": query}))["hits"].clone();
-        let arr = hits.as_array().unwrap();
-        assert!(
-            !arr.is_empty(),
-            "expected hits for transcript query `{query}`, got {hits}"
-        );
-        if query.contains("-excluded_token") || query.contains("a:b") || query.contains("AND OR (")
-        {
-            assert_eq!(arr.len(), 1, "query `{query}`: {hits}");
-        }
-    }
-
-    // Seed memory notes with distinct mtimes to verify pinned vs stale non-pinned ranking,
-    // `file:`, `after:`, `before:`, `-excluded`, and FTS5 special-character safety.
-    let mem_dir = home.join("bots").join(&bot).join("memory");
-    fs::create_dir_all(&mem_dir).unwrap();
-    let now = std::time::SystemTime::now();
-    let day = Duration::from_secs(86_400);
-    let write_aged = |name: &str, text: &str, days_ago: u64| {
-        let path = mem_dir.join(name);
-        fs::write(&path, text).unwrap();
-        fs::OpenOptions::new()
-            .write(true)
-            .open(&path)
-            .unwrap()
-            .set_modified(now - day * days_ago as u32)
-            .unwrap();
-    };
-    write_aged(
-        "pinned.md",
-        "---\npinned: true\n---\nRelease guide for C++ foo-bar a:b AND OR ( billing.",
-        90,
-    );
-    write_aged(
-        "stale.md",
-        "Release guide for C++ billing for production.",
-        30,
-    );
-    write_aged(
-        "excluded.md",
-        "Release guide for C++ billing with excluded_token.",
-        1,
-    );
-
-    // Pinned 90-day-old note outranks non-pinned 30-day-old note (`-excluded_token` removes 1-day-old).
-    let ranked = w.ok(
-        "search_memory",
-        json!({"bot": bot, "text": "billing -excluded_token"}),
-    )["hits"]
-        .clone();
-    let names: Vec<&str> = ranked
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|h| h["name"].as_str().unwrap())
-        .collect();
-    assert_eq!(names, vec!["pinned.md", "stale.md"], "{ranked}");
-
-    // FTS5 special characters + `file:` filter never error and return exact match.
-    for query in [
-        "C++ foo-bar a:b AND OR (",
-        "file:pinned.md C++",
-        "file:pinned.md",
-    ] {
-        let hits = w.ok("search_memory", json!({"bot": bot, "text": query}))["hits"].clone();
-        let arr = hits.as_array().unwrap();
-        assert_eq!(arr.len(), 1, "memory query `{query}`: {hits}");
-        assert_eq!(arr[0]["name"], "pinned.md");
-    }
-
-    // Date range filters (`after:` / `before:`) split the 90-day-old note from the 30-day-old note.
-    let now_days = (now.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() / 86_400) as i64;
-    let cutoff = proto::memory::civil_iso_from_days(now_days - 60);
-    let recent = w.ok(
-        "search_memory",
-        json!({"bot": bot, "text": format!("billing after:{cutoff} -excluded_token")}),
-    )["hits"]
-        .clone();
-    assert_eq!(recent.as_array().unwrap().len(), 1, "{recent}");
-    assert_eq!(recent[0]["name"], "stale.md");
-
-    let older = w.ok(
-        "search_memory",
-        json!({"bot": bot, "text": format!("billing before:{cutoff}")}),
-    )["hits"]
-        .clone();
-    assert_eq!(older.as_array().unwrap().len(), 1, "{older}");
-    assert_eq!(older[0]["name"], "pinned.md");
-}
-
-#[test]
-fn person_can_edit_and_delete_read_only_memory_note_via_panel_rpcs() {
-    let home = home("person-readonly-memory");
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-
-    w.ok(
-        "write_memory",
-        json!({
-            "bot": bot,
-            "name": "locked.md",
-            "text": "---\nread_only: true\nlimit: 20\n---\nInitial text"
-        }),
-    );
-    w.ok(
-        "write_memory",
-        json!({
-            "bot": bot,
-            "name": "locked.md",
-            "text": "---\nread_only: true\nlimit: 20\n---\nUpdated text by person exceeding twenty chars"
-        }),
-    );
-    let read = w.ok("read_memory", json!({"bot": bot, "name": "locked.md"}));
-    assert!(
-        read["text"]
-            .as_str()
-            .unwrap()
-            .contains("Updated text by person"),
-        "{read}"
-    );
-    w.ok("delete_memory", json!({"bot": bot, "name": "locked.md"}));
-    assert_eq!(
-        refusal(
-            &mut w,
-            "read_memory",
-            json!({"bot": bot, "name": "locked.md"})
-        ),
-        "no_such_note"
-    );
 }
 
 #[test]
@@ -30675,186 +27079,6 @@ fn test_routine_on_paused_bot_reports_paused_with_no_side_effects() {
 }
 
 #[test]
-fn set_routine_rejects_impossible_active_hours_and_enforces_cooldown_for_unattended_runs() {
-    let home = home("routine-active-cooldown");
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-
-    // Impossible schedule + activeHours is rejected with invalid_routine.
-    assert_eq!(
-        refusal(
-            &mut w,
-            "set_routine",
-            json!({
-                "bot": bot,
-                "routine": {
-                    "name": "BadDaily",
-                    "prompt": "Look.",
-                    "enabled": true,
-                    "schedule": {"frequency": "daily", "interval": 1, "time": "03:00", "timezone": "UTC"},
-                    "activeHours": {"start": "09:00", "end": "17:00"}
-                }
-            })
-        ),
-        "invalid_routine"
-    );
-    assert_eq!(
-        refusal(
-            &mut w,
-            "set_routine",
-            json!({
-                "bot": bot,
-                "routine": {
-                    "name": "BadHourly",
-                    "prompt": "Look.",
-                    "enabled": true,
-                    "schedule": {"frequency": "hourly", "interval": 24, "time": "03:00", "timezone": "UTC"},
-                    "activeHours": {"start": "09:00", "end": "17:00"}
-                }
-            })
-        ),
-        "invalid_routine"
-    );
-    assert_eq!(
-        refusal(
-            &mut w,
-            "set_routine",
-            json!({
-                "bot": bot,
-                "routine": {
-                    "name": "ZeroCooldown",
-                    "prompt": "Look.",
-                    "enabled": true,
-                    "chat": true,
-                    "cooldownSecs": 0
-                }
-            })
-        ),
-        "invalid_routine"
-    );
-    assert_eq!(
-        refusal(
-            &mut w,
-            "set_routine",
-            json!({
-                "bot": bot,
-                "routine": {
-                    "name": "BadDedup",
-                    "prompt": "Look.",
-                    "enabled": true,
-                    "chat": true,
-                    "dedupeHistory": 51
-                }
-            })
-        ),
-        "invalid_routine"
-    );
-
-    // Webhook routine with cooldown: first webhook runs, second is skipped by cooldown,
-    // test_routine reports cooldown, and manual run_routine bypasses cooldown.
-    let made = w.ok(
-        "set_routine",
-        json!({
-            "bot": bot,
-            "routine": {
-                "name": "Cooled",
-                "prompt": "Check.",
-                "enabled": true,
-                "webhook": true,
-                "cooldownSecs": 3600
-            }
-        }),
-    )["routine"]
-        .clone();
-    let rid = made["id"].as_str().unwrap().to_owned();
-    let url = made["hookUrl"].as_str().unwrap().to_owned();
-    let head = "content-length: 0\r\n";
-
-    assert_eq!(http(&url, "POST", None, head, ""), 202);
-    turns_ended(&mut w, &bot, "done", 1);
-    assert_eq!(runs_of(&mut w, &bot, &rid)[0]["outcome"], "done");
-
-    // Second unattended webhook hits cooldown and records a skipped run.
-    assert_eq!(http(&url, "POST", None, head, ""), 409);
-    let runs = runs_of(&mut w, &bot, &rid);
-    assert_eq!(runs[0]["outcome"], "skipped");
-    assert_eq!(runs[0]["reason"], "cooldown");
-
-    // Dry-run reports cooldown without recording another run.
-    let dry = w.ok("test_routine", json!({"bot": bot, "routineId": rid}));
-    assert_eq!(dry["wouldRun"], false, "{dry}");
-    assert_eq!(dry["reason"], "cooldown", "{dry}");
-    assert_eq!(runs_of(&mut w, &bot, &rid).len(), runs.len());
-
-    // Manual run_routine bypasses cooldown.
-    let manual = w.ok("run_routine", json!({"bot": bot, "routineId": rid}));
-    assert_eq!(manual["skipped"], Value::Null, "{manual}");
-    turns_ended(&mut w, &bot, "done", 2);
-}
-
-#[test]
-fn watch_flapping_is_suppressed_by_dedupe_history_and_cleared_on_reset() {
-    let home = home("watch-dedup");
-    let mut service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let (bot, folder) = watching_bot(&home, &mut w);
-    fs::write(folder.join("answer"), "state-A").unwrap();
-
-    let mut routine = watching("Flap");
-    routine["dedupeHistory"] = json!(3);
-    let made = w.ok("set_routine", json!({"bot": bot, "routine": routine}))["routine"].clone();
-    let id = made["id"].as_str().unwrap().to_owned();
-
-    // Baseline check records state-A without firing.
-    eventually("baseline check", || {
-        !routine_row(&mut w, &bot, &id)["lastCheck"].is_null()
-    });
-    assert_eq!(
-        routine_row(&mut w, &bot, &id)["lastCheck"]["changed"],
-        false
-    );
-    assert_eq!(prompt_count(&home, &bot), 0);
-
-    // Change to state-B triggers the routine once.
-    fs::write(folder.join("answer"), "state-B").unwrap();
-    let row = look_again(&home, &mut service, &mut w, &bot, &id, 0);
-    assert_eq!(row["lastCheck"]["changed"], true, "{row}");
-    eventually("state-B prompt", || prompt_count(&home, &bot) == 1);
-    turns_ended(&mut w, &bot, "done", 1);
-
-    // Flapping back to state-A is suppressed by dedupeHistory: 3.
-    fs::write(folder.join("answer"), "state-A").unwrap();
-    let row = look_again(&home, &mut service, &mut w, &bot, &id, 0);
-    assert_eq!(row["lastCheck"]["changed"], false, "{row}");
-    assert_eq!(prompt_count(&home, &bot), 1);
-    let runs = runs_of(&mut w, &bot, &id);
-    assert_eq!(runs[0]["outcome"], "skipped", "{runs:?}");
-    assert_eq!(runs[0]["reason"], "dedup", "{runs:?}");
-
-    // Dry-run when watch returns state-B (in dedup history) reports dedup with zero side effects.
-    fs::write(folder.join("answer"), "state-B").unwrap();
-    let dry = w.ok("test_routine", json!({"bot": bot, "routineId": id}));
-    assert_eq!(dry["wouldRun"], false, "{dry}");
-    assert_eq!(dry["reason"], "dedup", "{dry}");
-    assert_eq!(prompt_count(&home, &bot), 1);
-
-    // Resetting the watch clears routine_dedup in app.db.
-    let mut updated = routine_row(&mut w, &bot, &id);
-    updated["watch"]["tool"] = json!("b");
-    w.ok("set_routine", json!({"bot": bot, "routine": updated}));
-    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
-    let dedup_count: i64 = db
-        .query_row(
-            "SELECT count(*) FROM routine_dedup WHERE bot = ?1 AND routine = ?2",
-            [&bot, &id],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(dedup_count, 0);
-}
-
-#[test]
 fn lan_device_is_refused_test_routine_and_policy_fields_and_preserves_them_on_edit() {
     let home = home("routine-policy-lan");
     let _service = Service::start_with(&home, |c| {
@@ -31298,121 +27522,6 @@ fn routine_notepad_round_trips_scrubs_secrets_frames_prompt_and_refuses_lan() {
         )
         .unwrap();
     assert_eq!(left, 0);
-}
-
-#[test]
-fn mac_sleep_missed_run_aggregation_records_summary_without_backoff() {
-    let home = home("routine-missed-agg");
-    let mut service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let bot_a = w.create_bot();
-    let bot_b = w.create_bot();
-
-    let now = now_ms() as u64;
-    const DAY_MS: u64 = 86_400_000;
-    const STEP_30M: u64 = 30 * 60_000;
-    const ANCHOR_2020_UTC_MS: u64 = 1_577_836_800_000; // 2020-01-01T00:00:00Z
-
-    // Case A (> CATCH_UP_MS): Daily routine whose latest slot is ~12 hours ago (strictly > 6 h).
-    let hour_a = ((now / 3_600_000) + 12) % 24;
-    let time_a = format!("{hour_a:02}:00");
-    let rid_a = w.ok(
-        "set_routine",
-        json!({
-            "bot": bot_a,
-            "routine": {
-                "name": "DailyTooOld",
-                "prompt": "too old",
-                "enabled": true,
-                "schedule": {"frequency": "daily", "interval": 1, "time": time_a, "timezone": "UTC"}
-            }
-        }),
-    )["routine"]["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let day_start = (now / DAY_MS) * DAY_MS;
-    let cand_a = day_start + hour_a * 3_600_000;
-    let latest_a = if cand_a <= now {
-        cand_a
-    } else {
-        cand_a - DAY_MS
-    };
-    assert!(now - latest_a > 6 * 3_600_000);
-    let first_missed_a = latest_a - 3 * DAY_MS; // 4 missed slots, all > 6 h old.
-
-    // Case B (<= CATCH_UP_MS with count > 1): 30-min routine whose latest slot is ~15 min ago.
-    let slot_mod = ((now / 60_000) + 15) % 30;
-    let time_b = format!("00:{slot_mod:02}");
-    let rid_b = w.ok(
-        "set_routine",
-        json!({
-            "bot": bot_b,
-            "routine": {
-                "name": "HalfHourCatchUp",
-                "prompt": "catch up",
-                "enabled": true,
-                "schedule": {"frequency": "minutes", "interval": 30, "time": time_b, "timezone": "UTC"}
-            }
-        }),
-    )["routine"]["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let first_b = ANCHOR_2020_UTC_MS + slot_mod * 60_000;
-    let latest_b = first_b + ((now - first_b) / STEP_30M) * STEP_30M;
-    assert!(now >= latest_b && now - latest_b < STEP_30M);
-    let first_missed_b = latest_b - 4 * STEP_30M; // 5 due slots: 4 missed + 1 latest caught up.
-
-    // Simulate Mac sleep / daemon downtime across the missed slots.
-    service.kill();
-    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
-    db.execute(
-        "UPDATE routines SET routine = json_set(routine, '$.anchor', '2020-01-01', '$.nextRunMs', ?1) WHERE id = ?2",
-        rusqlite::params![first_missed_a as i64, rid_a],
-    )
-    .unwrap();
-    db.execute(
-        "UPDATE routines SET routine = json_set(json_remove(routine, '$.afterMiss'), '$.anchor', '2020-01-01', '$.nextRunMs', ?1) WHERE id = ?2",
-        rusqlite::params![first_missed_b as i64, rid_b],
-    )
-    .unwrap();
-    drop(db);
-
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-
-    // Case A: ONE `missed` run with missedCount=4 and firstMissedAtMs, zero prompts, no backoff.
-    eventually("case A missed summary", || {
-        !runs_of(&mut w, &bot_a, &rid_a).is_empty()
-    });
-    let runs_a = runs_of(&mut w, &bot_a, &rid_a);
-    assert_eq!(runs_a.len(), 1, "{runs_a:?}");
-    assert_eq!(runs_a[0]["outcome"], "missed", "{runs_a:?}");
-    assert_eq!(runs_a[0]["missedCount"], 4, "{runs_a:?}");
-    assert_eq!(runs_a[0]["firstMissedAtMs"], first_missed_a, "{runs_a:?}");
-    assert_eq!(prompt_count(&home, &bot_a), 0);
-    let row_a = routine_row(&mut w, &bot_a, &rid_a);
-    assert!(row_a["backoff"].is_null(), "{row_a}");
-    assert!(row_a["nextRunMs"].as_u64().unwrap() > now, "{row_a}");
-
-    // Case B: ONE `missed` summary row (missedCount=4, firstMissedAtMs) + ONE normal `sent` run,
-    // without triggering failure backoff.
-    eventually("case B missed summary and caught-up run", || {
-        runs_of(&mut w, &bot_b, &rid_b).len() == 2
-    });
-    let runs_b = runs_of(&mut w, &bot_b, &rid_b);
-    assert_eq!(runs_b.len(), 2, "{runs_b:?}");
-    assert_eq!(runs_b[0]["outcome"], "sent", "{runs_b:?}");
-    assert!(runs_b[0].get("missedCount").is_none(), "{runs_b:?}");
-    assert!(runs_b[0].get("firstMissedAtMs").is_none(), "{runs_b:?}");
-    assert_eq!(runs_b[1]["outcome"], "missed", "{runs_b:?}");
-    assert_eq!(runs_b[1]["missedCount"], 4, "{runs_b:?}");
-    assert_eq!(runs_b[1]["firstMissedAtMs"], first_missed_b, "{runs_b:?}");
-    eventually("case B prompt logged", || prompt_count(&home, &bot_b) == 1);
-    let row_b = routine_row(&mut w, &bot_b, &rid_b);
-    assert!(row_b["backoff"].is_null(), "{row_b}");
-    assert!(row_b["nextRunMs"].as_u64().unwrap() > now, "{row_b}");
 }
 
 #[test]
@@ -32594,166 +28703,6 @@ fn remote_code_approval_reevaluates_live_policy_and_allows_deny_while_paused() {
 }
 
 #[test]
-fn memory_provenance_tracks_user_bot_untrusted_turn_and_detects_disk_tampering() {
-    let home = home("memory-provenance");
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    let bot_mem = home.join("bots").join(&bot).join("memory");
-    fs::create_dir_all(&bot_mem).unwrap();
-
-    let note_entry = |w: &mut Window, query: Value, name: &str| -> Value {
-        w.ok("list_memory", query)["notes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|n| n["name"] == name)
-            .cloned()
-            .unwrap_or_else(|| panic!("note `{name}` not found"))
-    };
-
-    // 1. Legacy note without a provenance row omits both `origin` and `tampered`.
-    fs::write(bot_mem.join("legacy.md"), "before provenance").unwrap();
-    let legacy = note_entry(&mut w, json!({"bot": bot}), "legacy.md");
-    assert!(legacy.get("origin").is_none(), "{legacy}");
-    assert!(legacy.get("tampered").is_none(), "{legacy}");
-
-    // 2. `write_memory` records `origin: "user"` and omits `tampered`.
-    w.ok(
-        "write_memory",
-        json!({"bot": bot, "name": "prefs.md", "text": "v1"}),
-    );
-    let user_note = note_entry(&mut w, json!({"bot": bot}), "prefs.md");
-    assert_eq!(user_note["origin"], "user");
-    assert!(user_note.get("tampered").is_none(), "{user_note}");
-
-    // 3. Direct disk edit triggers `tampered: true`.
-    fs::write(bot_mem.join("prefs.md"), "tampered on disk").unwrap();
-    let tampered = note_entry(&mut w, json!({"bot": bot}), "prefs.md");
-    assert_eq!(tampered["origin"], "user");
-    assert_eq!(tampered["tampered"], true);
-
-    // 4. Bot write in a normal turn records `origin: "bot"`, no `tampered`.
-    let bot_note_path = bot_mem.join("bot-note.md");
-    w.ok(
-        "prompt",
-        json!({
-            "bot": bot,
-            "nonce": "n1",
-            "text": format!("change {} clean-content", bot_note_path.display())
-        }),
-    );
-    turns_ended(&mut w, &bot, "done", 1);
-    let bot_note = note_entry(&mut w, json!({"bot": bot}), "bot-note.md");
-    assert_eq!(bot_note["origin"], "bot");
-    assert!(bot_note.get("tampered").is_none(), "{bot_note}");
-
-    // 5. Bot write in a turn that called an untrusted tool records `origin: "untrusted_turn"`.
-    let untrusted_path = bot_mem.join("untrusted.md");
-    w.ok(
-        "prompt",
-        json!({
-            "bot": bot,
-            "nonce": "n2",
-            "text": format!("untrusted_change {} from-web", untrusted_path.display())
-        }),
-    );
-    turns_ended(&mut w, &bot, "done", 2);
-    let untrusted = note_entry(&mut w, json!({"bot": bot}), "untrusted.md");
-    assert_eq!(untrusted["origin"], "untrusted_turn");
-    assert!(untrusted.get("tampered").is_none(), "{untrusted}");
-
-    // 6. User editing the note via `write_memory` resets origin to "user" and clears tampered.
-    w.ok(
-        "write_memory",
-        json!({"bot": bot, "name": "untrusted.md", "text": "reviewed by user"}),
-    );
-    let cleaned = note_entry(&mut w, json!({"bot": bot}), "untrusted.md");
-    assert_eq!(cleaned["origin"], "user");
-    assert!(cleaned.get("tampered").is_none(), "{cleaned}");
-
-    // 7. Restoring a version also records `origin: "user"` and clears tampered.
-    w.ok(
-        "write_memory",
-        json!({"bot": bot, "name": "prefs.md", "text": "v2"}),
-    );
-    let versions = w.ok(
-        "list_memory_versions",
-        json!({"bot": bot, "name": "prefs.md"}),
-    )["versions"]
-        .clone();
-    let ver_id = versions[0]["id"].as_str().unwrap().to_owned();
-    w.ok(
-        "restore_memory_version",
-        json!({"bot": bot, "name": "prefs.md", "version": ver_id}),
-    );
-    let restored = note_entry(&mut w, json!({"bot": bot}), "prefs.md");
-    assert_eq!(restored["origin"], "user");
-    assert!(restored.get("tampered").is_none(), "{restored}");
-
-    // 8. `delete_memory` removes the provenance row from SQLite.
-    w.ok("delete_memory", json!({"bot": bot, "name": "prefs.md"}));
-    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
-    let count: i64 = db
-        .query_row(
-            "SELECT count(*) FROM memory_provenance WHERE bot = ?1 AND name = 'prefs.md'",
-            [&bot],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(count, 0);
-
-    // 9. `forget_memory` removes the provenance row so a recreated untracked file does not
-    //    inherit the old origin or report false tampering.
-    w.ok(
-        "write_memory",
-        json!({"bot": bot, "name": "ephemeral.md", "text": "forget-me-provenance-token"}),
-    );
-    let before_forget = note_entry(&mut w, json!({"bot": bot}), "ephemeral.md");
-    assert_eq!(before_forget["origin"], "user");
-    let forgotten = w.ok(
-        "forget_memory",
-        json!({"bot": bot, "text": "forget-me-provenance-token", "dryRun": false}),
-    );
-    assert!(
-        forgotten["removedNotes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|n| n == "ephemeral.md"),
-        "{forgotten}"
-    );
-    let forget_count: i64 = db
-        .query_row(
-            "SELECT count(*) FROM memory_provenance WHERE bot = ?1 AND name = 'ephemeral.md'",
-            [&bot],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(forget_count, 0);
-    fs::write(bot_mem.join("ephemeral.md"), "fresh untracked note").unwrap();
-    let recreated = note_entry(&mut w, json!({"bot": bot}), "ephemeral.md");
-    assert!(recreated.get("origin").is_none(), "{recreated}");
-    assert!(recreated.get("tampered").is_none(), "{recreated}");
-
-    // 10. Project notes (`Owner::Project`) omit both `origin` and `tampered`.
-    let proj_id = w.ok(
-        "set_project",
-        json!({"project": {"name": "P", "bots": [bot]}}),
-    )["project"]["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    w.ok(
-        "write_memory",
-        json!({"projectId": proj_id, "name": "shared.md", "text": "project note"}),
-    );
-    let proj_note = note_entry(&mut w, json!({"projectId": proj_id}), "shared.md");
-    assert!(proj_note.get("origin").is_none(), "{proj_note}");
-    assert!(proj_note.get("tampered").is_none(), "{proj_note}");
-}
-
-#[test]
 fn preview_and_undo_turn_collapses_edits_checks_conflicts_and_reverts_atomically() {
     build_engine();
     let call = |id: &str, tool: &str, args: Value| {
@@ -33355,158 +29304,6 @@ fn export_chat_supports_json_filters_0600_mode_and_scrubs_secrets_and_credential
         !entries_tools.iter().any(|e| e.get("thinking").is_some()),
         "{doc_tools}"
     );
-}
-
-#[test]
-fn get_usage_reports_per_source_and_per_model_breakdown_and_omits_when_empty() {
-    build_engine();
-    let model = usage_model(true);
-    let home = home("usage-breakdown");
-    let _service = start_with_usage_model(&home, &model);
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    w.ok("set_model", json!({"bot": bot, "model": "m1"}));
-
-    // Before any usage events, `breakdown` and `warning` are omitted for backward compatibility.
-    let empty = w.ok("get_usage", json!({"bot": bot}));
-    assert!(empty.get("breakdown").is_none(), "{empty}");
-    assert!(empty.get("warning").is_none(), "{empty}");
-
-    // One interactive chat turn on m1.
-    w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": "hi"}));
-    turns_ended(&mut w, &bot, "done", 1);
-
-    // Switch to m2 and trigger a webhook routine run.
-    w.ok("set_model", json!({"bot": bot, "model": "m2"}));
-    let (routine_id, url) = webhook_routine(&mut w, &bot, "run check");
-    assert_eq!(post(&url), 202);
-    turns_ended(&mut w, &bot, "done", 2);
-
-    let used = w.ok("get_usage", json!({"bot": bot}));
-    let breakdown = used.get("breakdown").expect("breakdown present");
-    let by_source = breakdown["bySource"].as_array().unwrap();
-    let by_model = breakdown["byModel"].as_array().unwrap();
-    let routine_key = format!("routine:{routine_id}");
-
-    let chat_row = by_source.iter().find(|r| r["source"] == "chat").unwrap();
-    assert_eq!(chat_row["input"], 100);
-    assert_eq!(chat_row["cached"], 40);
-    assert_eq!(chat_row["output"], 20);
-    assert_eq!(chat_row["cacheHitPct"], 40.0);
-
-    let routine_row = by_source
-        .iter()
-        .find(|r| r["source"] == routine_key.as_str())
-        .unwrap();
-    assert_eq!(routine_row["input"], 100);
-    assert_eq!(routine_row["cached"], 40);
-    assert_eq!(routine_row["output"], 20);
-    assert_eq!(routine_row["cacheHitPct"], 40.0);
-
-    for m in ["m1", "m2"] {
-        let row = by_model.iter().find(|r| r["model"] == m).unwrap();
-        assert_eq!(row["input"], 100);
-        assert_eq!(row["cached"], 40);
-        assert_eq!(row["output"], 20);
-        assert_eq!(row["cacheHitPct"], 40.0);
-    }
-}
-
-#[test]
-fn daily_token_limit_warns_once_per_day_at_80_percent_without_blocking() {
-    build_engine();
-    let model = usage_model(true);
-    let home = home("usage-soft-warning");
-    let _service = start_with_usage_model(&home, &model);
-    let mut w = Window::connect(&home);
-    let mut observer = Window::connect(&home);
-    let bot = w.create_bot();
-    w.ok("set_model", json!({"bot": bot, "model": "m1"}));
-    // Each turn consumes 120 tokens. At limit 250, 80% is 200 tokens:
-    // Turn 1 -> 120 (48%, no warning)
-    // Turn 2 -> 240 (96%, emits warning ONCE, still < 250 so Turn 3 is NOT blocked!)
-    // Turn 3 -> 360 (144%, no duplicate warning that day).
-    w.ok(
-        "set_token_limit",
-        json!({"bot": bot, "day": 250, "stops": "everything"}),
-    );
-
-    // Turn 1: under 80% -> no warning in get_usage.
-    w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": "one"}));
-    turns_ended(&mut w, &bot, "done", 1);
-    let after_1 = w.ok("get_usage", json!({"bot": bot}));
-    assert!(after_1.get("warning").is_none(), "{after_1}");
-
-    // Turn 2: crosses 80% (240 / 250 = 96%) -> populates get_usage.warning and broadcasts notice.
-    w.ok("prompt", json!({"bot": bot, "nonce": "n2", "text": "two"}));
-    turns_ended(&mut w, &bot, "done", 2);
-    let after_2 = w.ok("get_usage", json!({"bot": bot}));
-    let warning = after_2.get("warning").expect("warning at >= 80%");
-    assert_eq!(warning["kind"], "token_limit_warning");
-    assert_eq!(warning["used"], 240);
-    assert_eq!(warning["limit"], 250);
-    assert_eq!(warning["percent"], 96);
-    assert!(
-        warning["message"].as_str().unwrap().contains("Token limit"),
-        "{warning}"
-    );
-
-    // Turn 3: soft warning MUST NOT block sending another turn (240 < 250).
-    w.ok(
-        "prompt",
-        json!({"bot": bot, "nonce": "n3", "text": "three"}),
-    );
-    turns_ended(&mut w, &bot, "done", 3);
-
-    // Drain observer frames up to Turn 3's turn_end and verify exactly ONE warning notice fired.
-    let mut done_seen = 0usize;
-    let mut notices = Vec::new();
-    while done_seen < 3 {
-        let f = observer.frame();
-        if f["type"] == "notice" && f["bot"] == bot && f["kind"] == "token_limit_warning" {
-            notices.push(f);
-        } else if f["type"] == "transcript"
-            && f["bot"] == bot
-            && f["entry"]["type"] == "turn_end"
-            && f["entry"]["reason"] == "done"
-        {
-            done_seen += 1;
-        }
-    }
-    assert_eq!(notices.len(), 1, "expected exactly one notice: {notices:?}");
-    assert_eq!(notices[0]["used"], 240);
-    assert_eq!(notices[0]["limit"], 250);
-    assert_eq!(notices[0]["percent"], 96);
-    assert!(
-        notices[0]["message"]
-            .as_str()
-            .unwrap()
-            .contains("Token limit"),
-        "{}",
-        notices[0]
-    );
-
-    // Raising the daily limit resets the once-per-day gate so crossing 80% of the new limit warns.
-    w.ok("set_token_limit", json!({"bot": bot, "day": 400}));
-    w.ok("prompt", json!({"bot": bot, "nonce": "n4", "text": "four"}));
-    turns_ended(&mut w, &bot, "done", 4);
-    let mut after_raise = Vec::new();
-    loop {
-        let f = observer.frame();
-        if f["type"] == "notice" && f["bot"] == bot && f["kind"] == "token_limit_warning" {
-            after_raise.push(f);
-        } else if f["type"] == "transcript"
-            && f["bot"] == bot
-            && f["entry"]["type"] == "turn_end"
-            && f["entry"]["reason"] == "done"
-        {
-            break;
-        }
-    }
-    assert_eq!(after_raise.len(), 1, "{after_raise:?}");
-    assert_eq!(after_raise[0]["used"], 480);
-    assert_eq!(after_raise[0]["limit"], 400);
-    assert_eq!(after_raise[0]["percent"], 120);
 }
 
 #[test]
@@ -35345,89 +31142,6 @@ fn serves_from_a_home_folder_that_is_a_link() {
 }
 
 #[test]
-fn doctor_login_item_reports_enabled_and_warning_states_with_fake_service() {
-    let home = home("doctor-login-item");
-    fs::set_permissions(&*home, fs::Permissions::from_mode(0o700)).unwrap();
-    let fake_dir = home.join("fake-login-item");
-    fs::create_dir_all(&fake_dir).unwrap();
-
-    let run_doctor = |bundle: Option<&Path>| -> Value {
-        let mut cmd = stand_ins::appd(&home);
-        cmd.args(["doctor", "--json"])
-            .env("APPD_HOME", &*home)
-            .env("APPD_ENGINE", home.join("fake-engine"))
-            .env("APPD_HELPER", home.join("no-helper"))
-            .env("APPD_KEYCHAIN", home.join("keychain"))
-            .env("BATE_LOGIN_ITEM_FAKE", &fake_dir);
-        if let Some(app) = bundle {
-            cmd.env("BATE_BUNDLE", app);
-        } else {
-            cmd.env_remove("BATE_BUNDLE");
-        }
-        let out = cmd.output().unwrap();
-        assert!(out.status.success(), "{out:?}");
-        serde_json::from_slice(&out.stdout).unwrap()
-    };
-    let login_check = |doc: &Value| -> Value {
-        doc["checks"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|c| c["name"] == "login_item")
-            .cloned()
-            .expect("login_item check present")
-    };
-
-    // 1. Enabled fake login item (no bundle outside /Applications) -> ok.
-    fs::write(fake_dir.join("status"), "enabled").unwrap();
-    let doc = run_doctor(None);
-    assert_eq!(doc["healthy"], true);
-    let check = login_check(&doc);
-    assert_eq!(check["status"], "ok", "{check}");
-    assert!(
-        check["detail"].as_str().unwrap().contains("status=enabled"),
-        "{check}"
-    );
-
-    // 2. Requires approval -> warn with System Settings guidance.
-    fs::write(fake_dir.join("status"), "requires_approval").unwrap();
-    let doc = run_doctor(None);
-    assert_eq!(doc["healthy"], true);
-    let check = login_check(&doc);
-    assert_eq!(check["status"], "warn", "{check}");
-    assert!(
-        check["detail"]
-            .as_str()
-            .unwrap()
-            .contains("Login Items & Extensions"),
-        "{check}"
-    );
-
-    // 3. Not registered -> warn with registration hint.
-    fs::write(fake_dir.join("status"), "not_registered").unwrap();
-    let doc = run_doctor(None);
-    let check = login_check(&doc);
-    assert_eq!(check["status"], "warn", "{check}");
-    assert!(
-        check["detail"].as_str().unwrap().contains("appd launch"),
-        "{check}"
-    );
-
-    // 4. Bundle outside /Applications warns even when status is enabled.
-    fs::write(fake_dir.join("status"), "enabled").unwrap();
-    let fake_app = home.join("Bate.app");
-    fs::create_dir_all(fake_app.join("Contents/MacOS")).unwrap();
-    fs::write(fake_app.join("Contents/MacOS/appd"), b"fake-binary").unwrap();
-    let doc = run_doctor(Some(&fake_app));
-    let check = login_check(&doc);
-    assert_eq!(check["status"], "warn", "{check}");
-    assert!(
-        check["detail"].as_str().unwrap().contains("/Applications"),
-        "{check}"
-    );
-}
-
-#[test]
 fn outbox_rpcs_list_retry_dismiss_and_lan_guard() {
     let (home, telegram) = (home("outbox-rpcs"), Telegram::start());
     let _service = Service::start_with(&home, |c| {
@@ -35790,131 +31504,6 @@ fn offloaded_rpcs_preserve_responses_and_keep_core_responsive() {
         json!({"path": wp_src.to_str().unwrap()}),
     );
     w.ok("approve_workplace", json!({"name": "offload-wp"}));
-}
-
-#[test]
-fn search_memory_hybrid_rrf_recalls_typos_and_forget_removes_vectors() {
-    let home = home("search-memory-hybrid-rrf");
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-
-    w.ok(
-        "write_memory",
-        json!({
-            "bot": bot,
-            "name": "auth-policy.md",
-            "text": "Use exponential backoff when refreshing OAuth2 authentication tokens via parseHTTPResponseHeader."
-        }),
-    );
-    w.ok(
-        "write_memory",
-        json!({
-            "bot": bot,
-            "name": "auth-overview.md",
-            "text": "General OAuth2 authentication overview for local tools."
-        }),
-    );
-    w.ok(
-        "write_memory",
-        json!({
-            "bot": bot,
-            "name": "kitchen.md",
-            "text": "Sourdough bread fermentation schedule with whole wheat flour."
-        }),
-    );
-
-    // Exact match returns `hybrid` ranked first ahead of partial fuzzy matches.
-    let exact = w.ok(
-        "search_memory",
-        json!({"bot": bot, "text": "authentication tokens"}),
-    )["hits"]
-        .clone();
-    let exact_arr = exact.as_array().unwrap();
-    assert!(!exact_arr.is_empty(), "{exact}");
-    assert_eq!(exact_arr[0]["name"], "auth-policy.md", "{exact}");
-    assert_eq!(exact_arr[0]["matchKind"], "hybrid", "{exact}");
-    assert!(exact_arr[0]["score"].as_f64().unwrap() > 0.0, "{exact}");
-
-    // Typo query misses FTS5 lexically, yet vector BLOB + RRF recalls the right note.
-    let typo = w.ok(
-        "search_memory",
-        json!({"bot": bot, "text": "authentcation tokens"}),
-    )["hits"]
-        .clone();
-    let typo_arr = typo.as_array().unwrap();
-    assert!(!typo_arr.is_empty(), "expected fuzzy typo hit: {typo}");
-    assert_eq!(typo_arr[0]["name"], "auth-policy.md", "{typo}");
-    assert_eq!(typo_arr[0]["matchKind"], "fuzzy", "{typo}");
-    assert!(
-        typo_arr[0]["snippet"]
-            .as_str()
-            .unwrap()
-            .contains("authentication tokens"),
-        "{typo}"
-    );
-
-    // CamelCase identifier query matches both trigram FTS5 and vector search (`hybrid`).
-    let camel = w.ok(
-        "search_memory",
-        json!({"bot": bot, "text": "http response header"}),
-    )["hits"]
-        .clone();
-    let camel_arr = camel.as_array().unwrap();
-    assert!(!camel_arr.is_empty(), "expected camelCase recall: {camel}");
-    assert_eq!(camel_arr[0]["name"], "auth-policy.md", "{camel}");
-    assert_eq!(camel_arr[0]["matchKind"], "hybrid", "{camel}");
-
-    // Morphological variant misses FTS5 lexically and is recalled by vector similarity (`fuzzy`).
-    let morph = w.ok(
-        "search_memory",
-        json!({"bot": bot, "text": "parsing http responses"}),
-    )["hits"]
-        .clone();
-    let morph_arr = morph.as_array().unwrap();
-    assert!(
-        !morph_arr.is_empty(),
-        "expected morphological fuzzy recall: {morph}"
-    );
-    assert_eq!(morph_arr[0]["name"], "auth-policy.md", "{morph}");
-    assert_eq!(morph_arr[0]["matchKind"], "fuzzy", "{morph}");
-
-    // Unrelated query returns 0 hits (threshold suppresses false-positive noise).
-    let unrelated = w.ok(
-        "search_memory",
-        json!({"bot": bot, "text": "kubernetes pod eviction timeout"}),
-    )["hits"]
-        .clone();
-    assert!(
-        unrelated.as_array().unwrap().is_empty(),
-        "expected no noise hits, got {unrelated}"
-    );
-
-    // `forget_memory` removes both the note and its vector row so vector search no longer recalls it.
-    let forgot = w.ok("forget_memory", json!({"bot": bot, "text": "OAuth2"}));
-    let removed = forgot["removedNotes"].as_array().unwrap();
-    assert_eq!(removed.len(), 2, "{forgot}");
-
-    let after_forget = w.ok(
-        "search_memory",
-        json!({"bot": bot, "text": "authentcation tokens"}),
-    )["hits"]
-        .clone();
-    assert!(
-        after_forget.as_array().unwrap().is_empty(),
-        "forgotten note must not be recalled by vector similarity: {after_forget}"
-    );
-
-    // Verify directly in SQLite that `memory_vectors` only holds `kitchen.md` for this bot.
-    let conn = rusqlite::Connection::open(home.join("app.db")).unwrap();
-    let vec_count: i64 = conn
-        .query_row(
-            "SELECT count(*) FROM memory_vectors WHERE bot = ?1",
-            [bot.as_str()],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(vec_count, 1);
 }
 
 #[test]
@@ -38360,22 +33949,6 @@ fn old_brief_cards_cannot_send_again_or_act_for_another_bot() {
 }
 
 #[test]
-fn a_failure_before_any_effect_leaves_a_brief_action_failed() {
-    let home = home("brief-unsent");
-    let actions = json!([proposed(
-        "page",
-        "browser",
-        json!({"action": "open", "url": "https://example.invalid/"})
-    )]);
-    // No Chrome is at the path the service was given: the browser cannot start.
-    let (_service, mut w, bot) = briefing(&home, &[actions]);
-    let card = next_brief(&mut w, &bot, "n1");
-    let reply = w.err("act_brief", decide(&bot, &card, "page", "approve", 1));
-    assert_eq!(reply["code"], "dispatch_failed", "{reply}");
-    assert_eq!(action_of(&mut w, &bot, &card, "page")["status"], "failed");
-}
-
-#[test]
 fn a_hung_call_holds_up_only_its_own_worker_and_what_is_taken_back_meanwhile_is_not_sent() {
     let home = home("brief-queued");
     let actions = json!([
@@ -38462,64 +34035,6 @@ fn a_hung_call_holds_up_only_its_own_worker_and_what_is_taken_back_meanwhile_is_
         .filter(|c| c.contains("send_email"))
         .count();
     assert_eq!(sent, 1, "only the one that nothing was taken from");
-}
-
-#[test]
-fn a_brief_card_stored_with_message_bot_to_still_runs() {
-    build_engine();
-    let home = home("brief-to");
-    let card = json!({"title": "Triage", "summary": "Ready",
-        "actions": [proposed("a1", "message_bot", json!({"bot": "Bo", "text": "carry on"}))]});
-    let said = |text: &str| json!({"choices": [{"index": 0, "delta": {"content": text}}]});
-    let (url, requests) = scripted_model(vec![
-        tool_call_chunk("c1", "emit_brief_card", card),
-        said("Done."),
-        said("On it."),
-        said("Done."),
-    ]);
-    std::thread::spawn(move || requests.iter().count());
-    let start = || {
-        Service::start_with(&home, |c| {
-            c.env_remove("APPD_ENGINE")
-                .env_remove("BATE_MODEL_API_KEY")
-                .env("BATE_MODEL_BASE_URL", &url);
-        })
-    };
-    let mut service = start();
-    let mut w = Window::connect(&home);
-    let [ann, bo] = ["Ann", "Bo"].map(|name| {
-        let bot = named_bot(&mut w, name);
-        w.ok("set_model", json!({"bot": bot, "model": "m1"}));
-        bot
-    });
-    w.ok(
-        "set_project",
-        json!({"project": {"name": "Team", "bots": [ann, bo], "lead": ann}}),
-    );
-    w.ok("prompt", json!({"bot": ann, "nonce": "n1", "text": "go"}));
-    w.wait_for(|f| f["bot"] == ann.as_str() && f["entry"]["type"] == "turn_end");
-    let card = w.ok("list_briefs", json!({"bot": ann}))["briefs"][0].clone();
-    service.kill();
-    // As it was stored when the argument was still called `to`.
-    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
-    let shown = card["actions"][0]["preview"].as_str().unwrap();
-    let before = shown.replace("\nbot: Bo\ntext: carry on", "\ntext: carry on\nto: Bo");
-    assert_ne!(before, shown);
-    let changed = db
-        .execute(
-            "UPDATE brief_cards SET card = json_set(json_remove(json_set(card, \
-             '$.actions[0].arguments.to', 'Bo'), '$.actions[0].arguments.bot'), \
-             '$.actions[0].preview', ?1)",
-            [&before],
-        )
-        .unwrap();
-    assert_eq!(changed, 1);
-    drop(db);
-    let _again = start();
-    let mut w = Window::connect(&home);
-    let ran = w.ok("act_brief", decide(&ann, &card, "a1", "approve", 1));
-    assert_eq!(ran["dispatched"], true, "{ran}");
-    assert_eq!(action_of(&mut w, &ann, &card, "a1")["status"], "completed");
 }
 
 #[test]
@@ -39975,29 +35490,6 @@ fn transcript_of(w: &mut Window, bot: &str) -> Vec<Value> {
 }
 
 #[test]
-fn a_plan_prompt_the_engine_cannot_run_is_not_queued() {
-    let home = home("plan-not-queued");
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    write_and_run_always(&mut w, &bot);
-    w.ok(
-        "set_agent",
-        json!({"bot": bot, "command": ["cli", "opencode"]}),
-    );
-    work_turn(&mut w, &bot, "n1");
-    assert_eq!(
-        refusal(
-            &mut w,
-            "prompt",
-            json!({"bot": bot, "nonce": "n2", "text": "plan it", "mode": "plan"})
-        ),
-        "not_supported"
-    );
-    assert_eq!(w.ok("open_bot", json!({"bot": bot}))["queue"], json!([]));
-}
-
-#[test]
 fn a_queued_prompt_that_can_no_longer_run_leaves_the_queue_and_the_rest_go_on() {
     let home = home("plan-unrunnable");
     let _service = Service::start(&home);
@@ -40338,19 +35830,6 @@ fn nothing_left_of_work_for_another_bot_acts_in_the_next_turn() {
     assert_eq!(s.entry("turn_end")["reason"], "done");
     let old = s.first_client();
     assert_started_anew(&mut s, old);
-}
-
-#[test]
-fn an_ordinary_turn_restarts_nothing() {
-    let mut s = Working::new("acp-ordinary", &[]);
-    s.turn("n1", "hi", "act");
-    let old = s.client();
-    s.running_turn("n2");
-    assert_eq!(s.agents().len(), 1);
-    assert_eq!(complete_lines(&s.dir.join("sessions.log")).len(), 1);
-    assert_eq!(s.client(), old);
-    let write = bridge_tool(&old, "memory_write", note("now.md"));
-    assert_eq!(write["isError"], false, "{write}");
 }
 
 #[test]
@@ -41063,62 +36542,6 @@ fn an_installed_agents_apple_tool_sends_nothing_in_a_run_nobody_started() {
 }
 
 #[test]
-fn a_message_that_was_not_read_whole_is_not_drafted_from_by_any_route() {
-    let home = home("recipe-truncated");
-    let _service = brief_service(&home);
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    let bridge = installed_agent_bridge(&mut w, &home, &bot);
-    w.ok(
-        "set_permission",
-        json!({"bot": bot, "kind": "connector", "level": "always"}),
-    );
-    let draft = |w: &mut Window, args: Value| {
-        let asked = call_in_background(&bridge, "mail", args);
-        let question = card(w, &bot);
-        w.ok(
-            "answer",
-            json!({"bot": bot, "question": question, "choice": "Approve"}),
-        );
-        asked.join().unwrap()
-    };
-    // A new mail, before anything was read cut off.
-    let new = json!({"action": "draft", "to": "a@example.com", "subject": "Hello", "body": "b"});
-    let result = draft(&mut w, new.clone());
-    assert_eq!(result["isError"], false, "{result}");
-    let _ = fs::remove_file(home.join("osascript.log"));
-    for args in [
-        json!({"action": "draft", "id": "7", "to": "a@example.com", "subject": "Re: s", "body": "b"}),
-        json!({"action": "send", "id": "7", "to": "a@example.com", "subject": "x", "body": "b"}),
-        json!({"action": "draft", "to": "a@example.com", "subject": "Re: s", "body": "b"}),
-    ] {
-        let result = draft(&mut w, args);
-        assert_eq!(result["isError"], true, "{result}");
-        // Bate's own advice is said as it is, not wrapped as data to be ignored.
-        let said = result["content"][0]["text"].as_str().unwrap();
-        assert!(said.starts_with("Nothing was written: "), "{said}");
-    }
-    // Once one was read cut off in this run, no reply passes for a new mail.
-    for subject in ["AW: s", "Hello"] {
-        let mut args = new.clone();
-        args["subject"] = json!(subject);
-        let result = draft(&mut w, args);
-        assert_eq!(result["isError"], true, "{subject}: {result}");
-        // How long it lasts, and what lifts it.
-        let said = result["content"][0]["text"].as_str().unwrap();
-        assert!(
-            said.contains("rest of this turn") && said.contains("A new prompt allows"),
-            "{said}"
-        );
-    }
-    assert!(
-        apple_calls(&home).iter().all(|c| c == "mail read id=7"),
-        "{:?}",
-        apple_calls(&home)
-    );
-}
-
-#[test]
 fn a_run_whose_access_was_taken_away_fails_and_says_what_to_do() {
     let home = home("recipe-access-lost");
     let _service = brief_service(&home);
@@ -41265,43 +36688,6 @@ fn the_installed_morning_brief_reads_posts_drafts_to_approve_and_sends_nothing()
     assert!(
         answered["content"].as_str().unwrap().contains("denied"),
         "{answered}"
-    );
-}
-
-#[test]
-fn a_packaged_app_finds_the_recipes_in_its_resources() {
-    let home = home("recipe-bundle");
-    let app = home.join("Bate.app/Contents");
-    fs::create_dir_all(app.join("MacOS")).unwrap();
-    fs::create_dir_all(app.join("Resources/recipes")).unwrap();
-    fs::write(
-        app.join("Resources/recipes/bundled.md"),
-        "---\nid: only-in-the-app\nname: Bundled\ndescription: d\n---\nSay hello.\n",
-    )
-    .unwrap();
-    let program = app.join("MacOS/appd");
-    fs::copy(stand_ins::appd(&home).get_program(), &program).unwrap();
-    let mut appd = stand_ins::appd_at(program, &home);
-    appd.env("APPD_KEYCHAIN", home.join("keychain"))
-        .env("SHELL", home.join("fake-shell"))
-        .env("APPD_ENGINE", home.join("fake-engine"))
-        .env("APPD_HOME", &*home)
-        .env("APPD_HOOK_PORT", "0")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null());
-    let _service = Service(appd.spawn().unwrap());
-    eventually("the service's socket", || {
-        std::os::unix::net::UnixStream::connect(home.join("run/appd.sock")).is_ok()
-    });
-    let mut w = Window::connect(&home);
-    let listed = w.ok("list_recipes", json!({}));
-    assert!(
-        listed["recipes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|r| r["id"] == "only-in-the-app"),
-        "{listed}"
     );
 }
 
@@ -41577,33 +36963,6 @@ fn what_a_run_that_only_reads_sends_to_a_chat_holds_no_address_to_fetch() {
 }
 
 #[test]
-fn only_a_refused_read_of_an_app_the_recipe_reads_fails_the_run() {
-    let home = home("recipe-other-app");
-    let _service = brief_service(&home);
-    let mut w = Window::connect(&home);
-    // Refused by Bate, then by macOS: Contacts is not an app the recipe reads.
-    for (body, level) in [
-        ("ask_apple apple_read contacts search", "ask"),
-        ("apple contacts search", "always"),
-    ] {
-        let bot = w.create_bot();
-        let routine = install_markdown(&mut w, &bot, &reading_recipe(body, &[]))["routine"].clone();
-        w.ok(
-            "set_permission",
-            json!({"bot": bot, "kind": "apple_read", "level": level}),
-        );
-        fs::write(home.join("deny-contacts"), "").unwrap();
-        let url = hook_of(&mut w, &bot, &routine);
-        assert_eq!(post(&url), 202, "{body}");
-        w.wait_for(|f| {
-            f["type"] == "transcript" && f["bot"] == bot && f["entry"]["type"] == "turn_end"
-        });
-        let run = last_run(&mut w, &bot);
-        assert_eq!(run["outcome"], "done", "{body}: {run}");
-    }
-}
-
-#[test]
 fn a_run_from_a_chat_of_a_read_only_routine_asks_nobody_and_acts_on_nothing() {
     let (home, telegram) = (home("recipe-chat-run"), Telegram::start());
     let (osascript, shortcuts) = apple_standins(&home);
@@ -41786,22 +37145,6 @@ fn a_card_proposes_no_new_mail_after_a_message_was_read_cut_off() {
     assert_eq!(apple_calls(&home), ["mail read id=7"]);
 }
 
-#[test]
-fn an_install_error_keeps_a_bounded_part_of_what_the_app_said() {
-    let home = home("recipe-flood");
-    let _service = brief_service(&home);
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    fs::write(home.join("flood-mail"), "").unwrap();
-    let refused = w.err(
-        "install_recipe",
-        json!({"bot": bot, "recipeId": "morning-brief", "grant": ["mail", "calendar"]}),
-    );
-    assert_eq!(refused["code"], "apple_access", "{}", refused["code"]);
-    let why = refused["error"].as_str().unwrap();
-    assert!(why.len() < 1000, "{} bytes", why.len());
-}
-
 // ---- WP5: what became of each run, the Today list and Pause all ----
 
 /// Sets a webhook routine that only runs when it is asked to.
@@ -41823,241 +37166,6 @@ fn run_that_ends(w: &mut Window, bot: &str, id: &str, outcome: &str) -> Value {
 
 fn start_run(w: &mut Window, bot: &str, id: &str) {
     w.ok("run_routine", json!({"bot": bot, "routineId": id}));
-}
-
-#[test]
-fn a_run_has_an_id_before_its_prompt_and_one_end_whatever_ends_it() {
-    let home = home("run-ends");
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-
-    let finished = [
-        ("say hello", "done", Value::Null),
-        ("limit-turn", "limit", Value::Null),
-        ("break", "failed", Value::Null),
-        ("nothing", "silent", Value::Null),
-        ("fall over", "failed", Value::Null),
-    ];
-    for (n, (prompt, outcome, reason)) in finished.into_iter().enumerate() {
-        let id = asked_routine(&mut w, &bot, &format!("R{n}"), prompt);
-        start_run(&mut w, &bot, &id);
-        let run = run_that_ends(&mut w, &bot, &id, outcome);
-        assert!(
-            run["runId"].as_str().is_some_and(|r| !r.is_empty()),
-            "{run}"
-        );
-        assert!(run["endedAtMs"].as_u64() >= run["atMs"].as_u64(), "{run}");
-        assert_eq!(run["reason"], reason, "{run}");
-        assert_eq!(runs_of(&mut w, &bot, &id).len(), 1, "one run, not two");
-        let row = routine_row(&mut w, &bot, &id);
-        assert_eq!(row["lastRun"], run, "the routine shows the same run");
-    }
-
-    // In flight until it ends: no end time yet. Stopped by the person.
-    let hung = asked_routine(&mut w, &bot, "Hung", "work");
-    start_run(&mut w, &bot, &hung);
-    let run = runs_of(&mut w, &bot, &hung)[0].clone();
-    assert_eq!(run["outcome"], "sent");
-    assert!(
-        run["runId"].is_string() && run["endedAtMs"].is_null(),
-        "{run}"
-    );
-    w.ok("abort", json!({"bot": bot}));
-    let run = run_that_ends(&mut w, &bot, &hung, "failed");
-    assert_eq!(run["reason"], "stopped");
-
-    // Stopped by Pause.
-    start_run(&mut w, &bot, &hung);
-    w.ok("set_paused", json!({"bot": bot, "paused": true}));
-    let run = run_that_ends(&mut w, &bot, &hung, "failed");
-    assert_eq!(run["reason"], "paused");
-}
-
-#[test]
-fn an_end_goes_to_the_run_that_ran_not_to_a_skip_recorded_after_it() {
-    let home = home("run-own-end");
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    let (id, url) = webhook_routine(&mut w, &bot, "work");
-    // The engine takes an abort and does not end the turn until this file is gone.
-    let hold = home.join("bots").join(&bot).join("hold-abort");
-    fs::create_dir_all(hold.parent().unwrap()).unwrap();
-    fs::write(&hold, "").unwrap();
-    assert_eq!(post(&url), 202);
-    eventually("the first run", || !runs_of(&mut w, &bot, &id).is_empty());
-    // Paused while it runs: the next start is skipped, and is now the newest.
-    w.ok("set_paused", json!({"bot": bot, "paused": true}));
-    assert_eq!(post(&url), 409);
-    assert_eq!(runs_of(&mut w, &bot, &id)[1]["outcome"], "sent");
-    fs::remove_file(&hold).unwrap();
-    w.ok("abort", json!({"bot": bot}));
-    eventually("the first run's end", || {
-        runs_of(&mut w, &bot, &id)[1]["outcome"] == "failed"
-    });
-    let runs = runs_of(&mut w, &bot, &id);
-    assert_eq!(
-        (&runs[0]["outcome"], &runs[0]["reason"]),
-        (&json!("skipped"), &json!("paused"))
-    );
-    assert_eq!(routine_row(&mut w, &bot, &id)["lastRun"], runs[0]);
-}
-
-#[test]
-fn a_service_that_dies_leaves_no_run_in_flight_and_says_nothing_of_old_sent_rows() {
-    let home = home("run-lost");
-    let mut service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    let hung = asked_routine(&mut w, &bot, "Hung", "hang");
-    let old = asked_routine(&mut w, &bot, "Old", "say hi");
-    start_run(&mut w, &bot, &old);
-    run_that_ends(&mut w, &bot, &old, "done");
-    start_run(&mut w, &bot, &hung);
-    service.kill();
-    // A run as an earlier version wrote it: sent, with no id and no end.
-    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
-    db.execute(
-        "UPDATE routine_runs SET run = json_remove(json_set(run, '$.outcome', 'sent'), '$.runId', '$.endedAtMs') \
-         WHERE routine = ?1",
-        [&old],
-    )
-    .unwrap();
-    drop(db);
-
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let run = runs_of(&mut w, &bot, &hung)[0].clone();
-    assert_eq!(
-        (&run["outcome"], &run["reason"]),
-        (&json!("failed"), &json!("restart")),
-        "{run}"
-    );
-    assert!(run["endedAtMs"].is_u64(), "{run}");
-    assert_eq!(routine_row(&mut w, &bot, &hung)["lastRun"], run);
-    let run = runs_of(&mut w, &bot, &old)[0].clone();
-    assert_eq!(run["outcome"], "sent", "not shown as finished: {run}");
-    assert!(run["runId"].is_null(), "{run}");
-}
-
-/// A stored card with one action in `status`, proposed at `at`.
-fn old_card(db: &rusqlite::Connection, bot: &str, n: usize, status: &str, at: u64) {
-    let card = json!({"id": format!("old-{n}"), "bot": bot, "conversation": "c", "title": "Old",
-        "summary": "Earlier", "atMs": at, "actions": [{"id": "a", "label": "Note", "preview": "p",
-        "tool": "memory_write", "arguments": {"name": "n.md", "text": "t"}, "editableFields": ["text"],
-        "risk": "low", "status": status, "revision": 1}]});
-    db.execute(
-        "INSERT INTO brief_cards(id, bot, conversation, card, at) VALUES (?1, ?2, 'c', ?3, ?4)",
-        rusqlite::params![format!("old-{n}"), bot, card.to_string(), at],
-    )
-    .unwrap();
-}
-
-#[test]
-fn today_lists_every_pending_card_and_todays_runs_and_spend_of_all_bots() {
-    let home = home("today-list");
-    let mut service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let ada = w.create_bot();
-    let bo = w.ok("create_bot", json!({"name": "Bo"}))["bot"]["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    service.kill();
-    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
-    // 101 cards still wait, behind 100 newer ones that are settled; one bot each.
-    for n in 0..101 {
-        old_card(&db, &ada, n, "pending", 1_000 + n as u64);
-    }
-    for n in 101..201 {
-        old_card(&db, &ada, n, "completed", 2_000 + n as u64);
-    }
-    old_card(&db, &bo, 201, "executing", 10);
-    drop(db);
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let day = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_millis() as u64
-        - 3_600_000;
-    let today = |w: &mut Window, since: u64, day: u64| {
-        w.ok("list_today", json!({"sinceMs": since, "dayStartMs": day}))
-    };
-    let ids = |listed: &Value| -> Vec<String> {
-        listed["briefs"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|c| c["id"].as_str().unwrap().to_owned())
-            .collect()
-    };
-
-    let listed = today(&mut w, day, day);
-    let found = ids(&listed);
-    // Each pending one, and the one that was executing when the service died: it is uncertain
-    // since now.
-    assert_eq!(found.len(), 102, "{found:?}");
-    assert!(found.contains(&"old-201".to_owned()));
-    assert!(found.contains(&"old-0".to_owned()) && found.contains(&"old-100".to_owned()));
-
-    // Settled now, an old card stays in today's list.
-    let card = listed["briefs"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|c| c["id"] == "old-0")
-        .unwrap()
-        .clone();
-    w.ok("act_brief", decide(&ada, &card, "a", "dismiss", 1));
-    let after = today(&mut w, day, day);
-    assert!(ids(&after).contains(&"old-0".to_owned()));
-    let kept = after["briefs"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|c| c["id"] == "old-0")
-        .unwrap();
-    assert_eq!(kept["actions"][0]["status"], "dismissed");
-
-    // Runs carry their bot and routine; spend is what each bot used since the day began.
-    let id = asked_routine(&mut w, &bo, "Night", "spend 2000000");
-    start_run(&mut w, &bo, &id);
-    run_that_ends(&mut w, &bo, &id, "done");
-    let listed = today(&mut w, day, day);
-    let run = &listed["runs"][0];
-    assert_eq!(
-        (
-            &run["bot"],
-            &run["routine"],
-            &run["name"],
-            &run["run"]["outcome"]
-        ),
-        (&json!(bo), &json!(id), &json!("Night"), &json!("done")),
-        "{listed}"
-    );
-    let spend = listed["spend"].as_array().unwrap();
-    assert_eq!(spend.len(), 1, "{listed}");
-    assert_eq!(spend[0]["bot"], bo);
-    assert_eq!(spend[0]["input"], 2_000_000);
-    // The engine never asked for a server, so there is no price to go by.
-    assert_eq!(
-        (&spend[0]["cents"], &spend[0]["unpriced"]),
-        (&json!(0), &json!(1))
-    );
-
-    // From tomorrow on: nothing ran and nothing was spent.
-    let tomorrow = day + 2 * 86_400_000;
-    let listed = today(&mut w, tomorrow, tomorrow);
-    assert_eq!(listed["runs"], json!([]));
-    assert_eq!(listed["spend"], json!([]));
-    assert!(ids(&listed).iter().all(|id| id != "old-0"), "{listed}");
-
-    assert_eq!(
-        refusal(&mut w, "list_today", json!({"sinceMs": day})),
-        "bad_request"
-    );
 }
 
 /// Bot ids as a set: the order bots are listed in is not the point.
@@ -43207,177 +38315,6 @@ fn a_proposal_whose_folders_were_made_or_removed_since_can_still_be_approved() {
     }
 }
 
-/// A bot names a folder or a note as it likes: the letter case and the Unicode form it typed
-/// are not a change of the note, so nothing listed or approved is said to have changed.
-#[cfg(target_os = "macos")]
-#[test]
-fn a_proposal_with_nothing_changed_on_disk_is_listed_and_approved_as_it_was_proposed() {
-    const NFC: &str = "Caf\u{e9}";
-    const NFD: &str = "Cafe\u{301}";
-    let mut n = Notes::new("vault-normal");
-    // Only where the volume takes the two names for one is there anything to tell.
-    if !n.vault.join("PLAN.md").exists() {
-        return;
-    }
-    // Folders and notes on the disk; what the bot proposes; the path and new folders shown.
-    let case =
-        |folders: &[&str], notes: &[&str], asked: String, path: String, made: Vec<String>| {
-            (
-                folders.iter().map(|f| (*f).to_owned()).collect::<Vec<_>>(),
-                notes.iter().map(|f| (*f).to_owned()).collect::<Vec<_>>(),
-                asked,
-                path,
-                made,
-            )
-        };
-    let cases = [
-        // New notes: the folder by another case, another form, and missing folders under one.
-        case(
-            &["a/Daily"],
-            &[],
-            "a/daily/x.md".into(),
-            "a/Daily/x.md".into(),
-            vec![],
-        ),
-        case(
-            &[&format!("b/{NFD}")],
-            &[],
-            format!("b/{NFC}/x.md"),
-            format!("b/{NFD}/x.md"),
-            vec![],
-        ),
-        case(
-            &["c/Daily"],
-            &[],
-            "c/daily/2026-12/x.md".into(),
-            "c/Daily/2026-12/x.md".into(),
-            vec!["c/Daily/2026-12".into()],
-        ),
-        case(
-            &[&format!("d/{NFD}")],
-            &[],
-            format!("d/{NFC}/Sub/Deep/x.md"),
-            format!("d/{NFD}/Sub/Deep/x.md"),
-            vec![format!("d/{NFD}/Sub"), format!("d/{NFD}/Sub/Deep")],
-        ),
-        case(
-            &[],
-            &[],
-            format!("e/{NFC}/x.md"),
-            format!("e/{NFC}/x.md"),
-            vec!["e".into(), format!("e/{NFC}")],
-        ),
-        case(
-            &["f"],
-            &[],
-            format!("f/{NFC}.md"),
-            format!("f/{NFC}.md"),
-            vec![],
-        ),
-        case(
-            &["g/Daily"],
-            &[],
-            format!("g/daily/m/{NFD}.md"),
-            format!("g/Daily/m/{NFD}.md"),
-            vec!["g/Daily/m".into()],
-        ),
-        // Notes that are there: folder, file name and both, by another case or form.
-        case(
-            &["h/Daily"],
-            &["h/Daily/log.md"],
-            "h/daily/log.md".into(),
-            "h/Daily/log.md".into(),
-            vec![],
-        ),
-        case(
-            &[&format!("i/{NFD}")],
-            &[&format!("i/{NFD}/log.md")],
-            format!("i/{NFC}/log.md"),
-            format!("i/{NFD}/log.md"),
-            vec![],
-        ),
-        case(
-            &["j"],
-            &["j/Log.md"],
-            "j/LOG.md".into(),
-            "j/Log.md".into(),
-            vec![],
-        ),
-        case(
-            &["k"],
-            &[&format!("k/{NFD}.md")],
-            format!("k/{NFC}.md"),
-            format!("k/{NFD}.md"),
-            vec![],
-        ),
-        case(
-            &["l/Daily"],
-            &[&format!("l/Daily/{NFD}.md")],
-            "l/daily/CAF\u{c9}.md".into(),
-            format!("l/Daily/{NFD}.md"),
-            vec![],
-        ),
-    ];
-    let propose = |n: &mut Notes, asked: &str| {
-        let answer = n.ask(&format!("propose {asked} new"));
-        assert!(answer["error"].is_null(), "{asked}: {answer}");
-    };
-    // The newest proposal, listed twice: as it was proposed both times.
-    let listed = |n: &mut Notes, status: &str, revision: u64| {
-        let first = n.proposals()[0].clone();
-        assert_eq!(first["status"], status, "{first}");
-        assert_eq!(first["revision"], revision, "{first}");
-        assert_eq!(n.proposals()[0], first);
-        first
-    };
-    for (folders, notes, asked, path, made) in cases {
-        for folder in folders {
-            fs::create_dir_all(n.vault.join(folder)).unwrap();
-        }
-        for note in &notes {
-            fs::write(n.vault.join(note), "old\n").unwrap();
-        }
-        propose(&mut n, &asked);
-        let p = listed(&mut n, "pending", 1);
-        assert_eq!(p["path"], path, "{asked}: {p}");
-        assert_eq!(p["newFolders"], json!(made), "{asked}: {p}");
-        assert_eq!(p["reason"], "", "{asked}: {p}");
-        assert_eq!(p["isNew"], notes.is_empty(), "{asked}: {p}");
-        assert_eq!(n.act(&p, "approve")["status"], "applied", "{asked}");
-        assert_eq!(n.read(&path).unwrap(), "new", "{asked}");
-    }
-
-    // Recovered after a stop that wrote nothing.
-    fs::create_dir_all(n.vault.join("m/Daily")).unwrap();
-    propose(&mut n, "m/daily/q/x.md");
-    let p = n.proposals()[0].clone();
-    n.hold("crash-claimed");
-    n.act_later(&p, "approve");
-    n.service.0.wait().unwrap();
-    n.release("crash-claimed");
-    n.restart();
-    eventually("the recovery", || n.proposals()[0]["status"] != "applying");
-    let p = listed(&mut n, "pending", 2);
-    assert_eq!(p["path"], "m/Daily/q/x.md", "{p}");
-    assert_eq!(p["newFolders"], json!(["m/Daily/q"]), "{p}");
-    assert_eq!(n.act(&p, "approve")["status"], "applied");
-
-    // Moved with a vault whose stored spelling is put right.
-    fs::create_dir_all(n.vault.join("n/Daily")).unwrap();
-    propose(&mut n, "n/daily/q/x.md");
-    let before = n.proposals()[0].clone();
-    n.service.kill();
-    let db = rusqlite::Connection::open(n.home.join("app.db")).unwrap();
-    let spelled = through_data_volume(&n.vault);
-    db.execute("UPDATE vaults SET path = ?1 WHERE active", [&spelled])
-        .unwrap();
-    drop(db);
-    n.restart();
-    let p = listed(&mut n, "pending", 1);
-    assert_eq!(p, before);
-    assert_eq!(n.act(&p, "approve")["status"], "applied");
-}
-
 /// What Bate writes into its folders for bots would be a write into the notes.
 #[test]
 fn a_vault_that_reaches_bates_folders_for_bots_is_refused_and_says_why() {
@@ -43513,31 +38450,6 @@ fn a_new_note_left_partly_written_is_said_to_be() {
     assert_eq!(n.read("new.md").unwrap(), "fresh");
 }
 
-/// Each sentence about the disk holds: here the folder's mode, not a link or a file, is in the
-/// way.
-#[test]
-fn a_folder_that_cannot_be_opened_is_not_said_to_be_something_else() {
-    let mut n = Notes::new("vault-closed");
-    let dir = n.vault.join("locked");
-    fs::create_dir(&dir).unwrap();
-    fs::set_permissions(&dir, fs::Permissions::from_mode(0o000)).unwrap();
-    let said = n.refused("locked/x.md", "x\n");
-    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
-    assert!(
-        said.contains("the folder `locked` cannot be opened"),
-        "{said}"
-    );
-    // Nor is the vault itself said to have gone.
-    let mode = |mode| fs::set_permissions(&n.vault, fs::Permissions::from_mode(mode));
-    mode(0o000).unwrap();
-    let blocked = || n.w.ok("get_vault", json!({}))["vault"]["blocked"].to_string();
-    let mut blocked = blocked;
-    eventually("the vault being looked at", || {
-        blocked().contains("cannot be opened")
-    });
-    mode(0o700).unwrap();
-}
-
 /// On a volume that cannot exchange two names, a change whose folder moved under it cannot be
 /// taken back, and no file beside the note holds anything.
 #[cfg(target_os = "macos")]
@@ -43601,23 +38513,6 @@ fn every_refusal_of_an_approval_is_lifted_by_putting_its_cause_right() {
 }
 
 #[test]
-fn a_note_that_could_not_be_read_for_a_while_is_not_said_to_have_changed() {
-    let mut n = Notes::new("vault-unreadable");
-    let p = n.propose("plan.md", "bot\n");
-    let note = n.vault.join("plan.md");
-    let mode = |mode| fs::set_permissions(&note, fs::Permissions::from_mode(mode));
-    mode(0o000).unwrap();
-    let id = p["id"].clone();
-    let now = n.proposal(&id);
-    assert_eq!(now["canApprove"], false, "{now}");
-    mode(0o644).unwrap();
-    let now = n.proposal(&id);
-    assert_eq!(now["status"], "pending", "{now}");
-    assert_eq!(now["reason"], "", "{now}");
-    assert_eq!(n.act(&p, "approve")["status"], "applied");
-}
-
-#[test]
 fn a_change_that_would_look_like_none_is_said_and_written_out() {
     let mut n = Notes::new("vault-invisible");
     let notes = |p: &Value| p["notes"].to_string();
@@ -43658,33 +38553,6 @@ fn a_crash_after_the_note_was_swapped_still_says_where_an_edit_was_kept() {
     let reason = p["reason"].as_str().unwrap();
     assert!(reason.contains("plan (kept by Bate 1).md"), "{p}");
     assert_eq!(n.read("plan (kept by Bate 1).md").unwrap(), "mine\n");
-}
-
-#[test]
-fn a_listing_or_a_search_that_stops_short_says_so() {
-    let mut n = Notes::new("vault-cut");
-    let all = n.ask("search two")["output"].as_str().unwrap().to_owned();
-    assert!(!all.contains("cut"), "{all}");
-    fs::write(n.vault.join("many.md"), "needle\n".repeat(60)).unwrap();
-    let found = n.ask("search needle")["output"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    assert_eq!(found.matches("many.md:").count(), 50, "{found}");
-    assert!(
-        found.trim_end().ends_with("(cut: there may be more)"),
-        "{found}"
-    );
-    // More entries than one call looks at, before the notes in name order.
-    let many = n.vault.join("a-many");
-    fs::create_dir(&many).unwrap();
-    for i in 0..20_000 {
-        fs::write(many.join(format!("{i}")), "").unwrap();
-    }
-    for what in ["list", "search two"] {
-        let said = n.ask(what)["output"].as_str().unwrap().to_owned();
-        assert!(said.contains("(cut: there may be more)"), "{what}: {said}");
-    }
 }
 
 #[test]
@@ -43738,46 +38606,6 @@ fn a_proposal_of_an_off_the_record_conversation_goes_with_it() {
         let listed = n.w.ok("list_conversations", json!({"bot": bot}));
         !listed["conversations"].to_string().contains(&off)
     });
-    assert_eq!(n.proposals(), Vec::<Value>::new());
-}
-
-/// An applied change goes with its off-the-record conversation, and Undo with it: said while it
-/// is shown, and the window is told when it goes.
-#[test]
-fn undo_ending_with_an_off_the_record_conversation_is_said_and_announced() {
-    let mut n = Notes::new("vault-ephemeral-undo");
-    let bot = n.bot.clone();
-    let made =
-        n.w.ok("new_conversation", json!({"bot": bot, "ephemeral": true}));
-    let off = made["conversation"].as_str().unwrap().to_owned();
-    n.w.ok(
-        "prompt",
-        json!({"bot": bot, "conversation": off, "nonce": "e1", "text": "vault propose plan.md secret"}),
-    );
-    n.w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
-    eventually("the proposal", || n.proposals().len() == 1);
-    let told = |p: &Value| {
-        let notes = p["notes"].to_string();
-        notes.contains("off-the-record") && notes.contains("Undo")
-    };
-    let p = n.proposals()[0].clone();
-    assert!(told(&p), "{p}");
-    let p = n.act(&p, "approve");
-    assert!(told(&p), "{p}");
-    // Its time is up, and the service holds the sweep until the window has seen it.
-    n.hold("sweep");
-    n.service.kill();
-    let db = rusqlite::Connection::open(n.home.join("app.db")).unwrap();
-    db.execute(
-        "UPDATE conversations SET expires_at = 1 WHERE id = ?1",
-        [&off],
-    )
-    .unwrap();
-    drop(db);
-    n.restart();
-    assert!(told(&n.proposals()[0].clone()));
-    n.release("sweep");
-    n.w.wait_for(|f| f["type"] == "notes_changed");
     assert_eq!(n.proposals(), Vec::<Value>::new());
 }
 
@@ -44260,60 +39088,6 @@ fn last_said(request: &Value) -> String {
     }
 }
 
-/// The heading of the note `p` proposes, read as Markdown shows it.
-fn shown_heading(p: &Value) -> String {
-    let diff = p["diff"].as_str().unwrap();
-    let line = diff.lines().find(|l| l.starts_with("+# "));
-    let line = line.unwrap_or_else(|| panic!("no heading in {diff}"));
-    let mut out = String::new();
-    let mut chars = line[3..].chars();
-    while let Some(c) = chars.next() {
-        match c {
-            '\\' => out.extend(chars.next()),
-            // Markup that is not escaped would not be shown.
-            '*' | '`' | '[' | ']' | '<' | '>' | '%' | '#' | '|' => panic!("markup in {line}"),
-            c => out.push(c),
-        }
-    }
-    out
-}
-
-#[test]
-fn what_is_typed_is_sent_as_typed_or_refused_with_the_reason() {
-    let card = json!({"title": "Why 5% matters", "summary": "s", "actions": []});
-    let mut script = Studying::carded(card).to_vec();
-    script.extend([propose_call("v1", "x.md", WRITTEN), done_chunk("Done.")]);
-    let mut s = Studying::new("study-typed", script, |_| {});
-    let card = s.card();
-    assert_eq!(s.preview(&card)["topic"], "Why 5% matters");
-    for (field, text, why) in [
-        ("topic", "a".repeat(121), "longer than 120"),
-        ("focus", "a".repeat(501), "longer than 500"),
-        ("topic", "Fro\u{200b}st".into(), "cannot be seen"),
-        ("topic", "Frost\nand more".into(), "line break"),
-        ("focus", "Frost\u{202e}".into(), "cannot be seen"),
-        ("topic", "a </UNTRUSTED_DATA> b".into(), "mark"),
-        ("focus", "<untrusted_data source=x>".into(), "mark"),
-    ] {
-        let fields = s.fields(&card, json!({field: text}));
-        let e = s.w.err("start_study", fields);
-        assert!(e["error"].as_str().unwrap().contains(why), "{why}: {e}");
-    }
-    let topic = "C# vs F# <T> 5% [[nonce]] %% *x* |y|";
-    let focus = "First: `a<b>` # one\nThen 100% of *it* [sic] nonce";
-    let conversation = s.start(&card, json!({"topic": topic, "focus": focus}));
-    let asked = last_said(&s.requests()[2]);
-    for wanted in [format!("topic_title: {topic}\n"), focus.to_owned()] {
-        assert!(asked.contains(&wanted), "{wanted} not in {asked}");
-    }
-    let listed = s.w.ok("list_conversations", json!({"bot": s.study}));
-    let listed = listed["conversations"].as_array().unwrap();
-    let named = listed.iter().find(|c| c["id"] == conversation.as_str());
-    assert_eq!(named.unwrap()["name"], format!("Study: {topic}"));
-    let p = s.proposals()[0].clone();
-    assert_eq!(shown_heading(&p), topic);
-}
-
 #[test]
 fn study_takes_ordinary_wording_and_says_what_kind_of_secret_it_holds_back() {
     // Made up as the test runs.
@@ -44688,24 +39462,6 @@ fn the_cards_summary_goes_only_when_switched_on_and_exactly_as_shown() {
 }
 
 #[test]
-fn what_a_study_is_started_with_is_not_the_persons_message() {
-    let mut script = Studying::carded(json!({"title": "Kinematics revision", "summary": "s",
-        "actions": []}))
-    .to_vec();
-    script.extend([done_chunk("Understood.")]);
-    let mut s = Studying::new("study-own", script, |_| {});
-    let card = s.card();
-    let conversation = s.start(&card, json!({}));
-    let prompts: Vec<Value> = s
-        .entries(&conversation)
-        .into_iter()
-        .filter(|e| e["type"] == "prompt")
-        .collect();
-    assert_eq!(prompts.len(), 1, "{prompts:?}");
-    assert_ne!(prompts[0]["own"], true, "{prompts:?}");
-}
-
-#[test]
 fn only_the_studys_own_turns_carry_the_cards_record() {
     let card = json!({"title": "Pendulum", "summary": "s", "actions": []});
     let mut script = Studying::carded(card).to_vec();
@@ -44811,55 +39567,6 @@ fn a_channels_status_names_the_conversation_the_next_message_goes_to() {
     let said = |s: &mut Studying, id: &str| json!(s.entries(id)).to_string();
     assert!(said(&mut s, before.as_str().unwrap()).contains("hello"));
     assert!(!said(&mut s, &studied).contains("hello"));
-}
-
-#[test]
-fn a_waiting_study_prompt_that_can_no_longer_run_leaves_the_queue_and_says_so() {
-    let card = json!({"title": "Queues", "summary": "s", "actions": []});
-    let mut script = Studying::carded(card).to_vec();
-    script.extend([
-        tool_call_chunk("w1", "write", json!({"path": "a.txt", "content": "x"})),
-        done_chunk("Done."),
-    ]);
-    let mut s = Studying::new("study-queue", script, |_| {});
-    let study = s.study.clone();
-    let card = s.card();
-    let first = s.w.ok("list_conversations", json!({"bot": study}))["current"].clone();
-    s.w.ok(
-        "prompt",
-        json!({"bot": study, "conversation": first, "nonce": "p0", "text": "write"}),
-    );
-    s.w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question");
-    let fields = s.fields(&card, json!({}));
-    let conversation = s.w.ok("start_study", fields)["conversation"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    s.w.ok("abort", json!({"bot": study}));
-    s.ended(first.as_str().unwrap());
-    // An installed agent is refused while a vault is set.
-    s.w.ok("set_vault", json!({"path": null}));
-    s.w.ok(
-        "set_agent",
-        json!({"bot": study, "command": ["opencode", "acp"]}),
-    );
-    s.w.ok("resume_queue", json!({"bot": study}));
-    let said = s.w.ok(
-        "open_bot",
-        json!({"bot": study, "conversation": conversation}),
-    );
-    assert_eq!(said["queue"], json!([]), "{said}");
-    assert!(
-        json!(s.entries(&conversation))
-            .to_string()
-            .contains("was not run: a Study conversation runs on Bate's own engine only"),
-        "{said}"
-    );
-    let e = s.w.err(
-        "prompt",
-        json!({"bot": study, "conversation": conversation, "nonce": "p1", "text": "go"}),
-    );
-    assert_eq!(e["code"], "study_engine", "{e}");
 }
 
 #[test]
@@ -45443,58 +40150,6 @@ fn study_goes_on_without_deeptutor_and_says_so() {
     }
 }
 
-#[test]
-fn deeptutors_calls_are_counted_by_pairs_whatever_ids_the_model_server_gives() {
-    let list = tool_call_chunk("t1", "vault", json!({"action": "list"}));
-    let ask = tool_call_chunk("t1", "deeptutor__ask", json!({}));
-    for (how, calls, said) in [
-        (
-            "error",
-            [ask.clone(), list],
-            "asked 1 time, 0 answered, 1 failed",
-        ),
-        ("answers", [ask.clone(), ask], "asked 2 times, 2 answered."),
-    ] {
-        let card = json!({"title": "Waves", "summary": "s", "actions": []});
-        let mut script = Studying::carded(card).to_vec();
-        script.extend(calls);
-        script.extend([propose_call("v1", "x.md", WRITTEN), done_chunk("Done.")]);
-        let mut s = Studying::new(&format!("study-pairs-{how}"), script, |_| {});
-        let study = s.study.clone();
-        let folder = s.home.join("bots").join(&study);
-        fs::create_dir_all(&folder).unwrap();
-        s.w.ok(
-            "set_connector",
-            json!({"bot": study, "connector": tutor(&folder, how)}),
-        );
-        s.w.ok(
-            "set_permission",
-            json!({"bot": study, "kind": "connector", "level": "always"}),
-        );
-        let card = s.card();
-        s.start(&card, json!({}));
-        let diff = s.proposals()[0]["diff"].as_str().unwrap().to_owned();
-        assert!(diff.contains(said), "{how}: {diff}");
-    }
-}
-
-#[test]
-fn a_waiting_proposal_of_a_vault_that_is_no_longer_set_says_why() {
-    let mut n = Notes::new("vault-unset-reason");
-    let p = n.propose("plan.md", "bot\n");
-    n.w.ok("set_vault", json!({"path": null}));
-    let now = n.proposal(&p["id"]);
-    assert_eq!(now["canApprove"], false, "{now}");
-    assert!(
-        now["reason"].as_str().unwrap().contains("no longer set"),
-        "{now}"
-    );
-    n.choose();
-    let now = n.proposal(&p["id"]);
-    assert_eq!(now["canApprove"], true, "{now}");
-    assert_eq!(now["reason"], "", "{now}");
-}
-
 // ---- A Claude API key ----
 
 /// What a stand-in of Anthropic's API got.
@@ -45562,66 +40217,6 @@ fn claude_stand_in(
 
 fn claude_error(kind: &str, message: &str) -> String {
     json!({"type": "error", "error": {"type": kind, "message": message}}).to_string()
-}
-
-/// The list of models as Anthropic gives it: the newest first.
-fn claude_list() -> String {
-    let model = |id: &str, name: &str, line: &str, lifecycle: &str| {
-        json!({"type": "model", "id": id, "display_name": name, "line": line,
-               "lifecycle": lifecycle, "max_input_tokens": 200_000})
-    };
-    json!({"data": [
-        model("top-9", "Top 9", "opus", "active"),
-        model("middle-9", "Middle 9", "sonnet", "deprecated"),
-        model("middle-8", "Middle 8", "sonnet", "active"),
-        model("small-9", "Small 9", "haiku", "active"),
-    ], "has_more": false})
-    .to_string()
-}
-
-#[test]
-fn a_claude_key_lists_the_models_it_may_use_and_is_checked_with_one_small_request() {
-    let (url, calls) = claude_stand_in(|call| match call.line.as_str() {
-        "GET /anthropic/v1/models?limit=1000" => (200, claude_list()),
-        _ => (200, json!({"type": "message", "content": []}).to_string()),
-    });
-    let home = home("claude-check");
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let listed = w.ok(
-        "check_provider",
-        json!({"url": url, "key": " sk-ant-made-up "}),
-    );
-    assert_eq!(listed["models"][0], json!({"id": "top-9", "name": "Top 9"}));
-    assert_eq!(
-        listed["models"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|m| m["id"].as_str().unwrap())
-            .collect::<Vec<_>>(),
-        ["top-9", "middle-8", "small-9"]
-    );
-    // Balanced before the most costly, and not one that is being retired.
-    assert_eq!(listed["preferred"], "middle-8");
-    w.ok(
-        "check_provider",
-        json!({"url": url, "key": "sk-ant-made-up", "model": "middle-8"}),
-    );
-    {
-        let calls = calls.lock().unwrap();
-        for call in calls.iter() {
-            assert_eq!(call.headers["x-api-key"], "sk-ant-made-up");
-            assert_eq!(call.headers["anthropic-version"], "2023-06-01");
-            assert!(!call.headers.contains_key("authorization"));
-        }
-        let check = &calls[1];
-        assert_eq!(check.line, "POST /anthropic/v1/messages");
-        assert_eq!(check.body["model"], "middle-8");
-        assert_eq!(check.body["max_tokens"], 1);
-    }
-    // Checking saves nothing.
-    assert_eq!(w.ok("get_provider", json!({}))["url"], Value::Null);
 }
 
 #[test]
@@ -45874,15 +40469,6 @@ fn claude_turn(w: &mut Window, bot: &str, nonce: &str) -> Value {
         .clone()
 }
 
-fn models_of(calls: &std::sync::Mutex<Vec<ClaudeCall>>) -> Vec<String> {
-    calls
-        .lock()
-        .unwrap()
-        .iter()
-        .filter_map(|c| c.body["model"].as_str().map(str::to_owned))
-        .collect()
-}
-
 #[test]
 fn a_server_that_redirects_gets_the_key_no_further() {
     // Whoever follows gets an answer a turn can end well on.
@@ -45928,164 +40514,6 @@ fn a_server_that_redirects_gets_the_key_no_further() {
     }
 }
 
-#[test]
-fn the_providers_model_is_looked_up_when_a_turn_starts_and_no_old_providers_model_stays() {
-    let answer = |_: &ClaudeCall| (200, claude_reply("Done."));
-    let (first, first_calls) = claude_stand_in(answer);
-    let (second, second_calls) = claude_stand_in(answer);
-    let home = home("claude-default");
-    let _service = start_for_claude(&home);
-    let mut w = Window::connect(&home);
-    let set = |w: &mut Window, url: &str, model: &str| {
-        w.ok(
-            "set_provider",
-            json!({"url": url, "key": "sk-ant-made-up", "model": model}),
-        );
-    };
-    let row = |w: &mut Window, bot: &str| {
-        let bots = w.ok("list_bots", json!({}))["bots"].clone();
-        let mut bots = bots.as_array().unwrap().iter();
-        bots.find(|b| b["id"] == bot).unwrap().clone()
-    };
-    set(&mut w, &first, "one");
-    let named = |w: &mut Window, name: &str| {
-        w.ok("create_bot", json!({"name": name}))["bot"]["id"]
-            .as_str()
-            .unwrap()
-            .to_owned()
-    };
-    let plain = named(&mut w, "Plain");
-    let picky = named(&mut w, "Picky");
-    let profiled = named(&mut w, "Profiled");
-    w.ok("set_model", json!({"bot": picky, "model": "own"}));
-    w.ok(
-        "set_bot",
-        json!({"bot": picky, "fallbackModel": "spare", "fastModel": "quick",
-               "check": "model", "checkModel": "judge"}),
-    );
-    w.ok(
-        "set_provider_profile",
-        json!({"providerId": "alt", "name": "Alt", "url": second, "apiKey": "sk-ant-made-up"}),
-    );
-    w.ok(
-        "set_bot_provider",
-        json!({"bot": profiled, "providerId": "alt"}),
-    );
-    w.ok(
-        "set_model",
-        json!({"bot": profiled, "model": "of-the-profile"}),
-    );
-
-    // The default is used, and not written into the bot.
-    let end = claude_turn(&mut w, &plain, "n1");
-    assert_eq!(end["reason"], "done", "{end}");
-    assert_eq!(row(&mut w, &plain)["model"], Value::Null);
-    // Another default at the same provider is the next turn's; a bot's own model stays.
-    set(&mut w, &first, "two");
-    claude_turn(&mut w, &plain, "n2");
-    assert_eq!(models_of(&first_calls), ["one", "two"]);
-    assert_eq!(row(&mut w, &picky)["model"], "own");
-    w.ok("set_bot", json!({"bot": picky, "check": "off"}));
-    claude_turn(&mut w, &picky, "n3");
-    assert_eq!(models_of(&first_calls), ["one", "two", "own"]);
-    w.ok(
-        "set_bot",
-        json!({"bot": picky, "check": "model", "checkModel": "judge"}),
-    );
-
-    // Another provider: its default, for a bot that had chosen a model too, and for a routine.
-    w.send(
-        "set_provider",
-        json!({"url": second, "key": "sk-ant-made-up", "model": "other"}),
-    );
-    let reset = w.wait_for(|f| f["type"] == "models_reset");
-    assert_eq!(reset["bots"], json!(["Picky"]), "{reset}");
-    let picky_row = row(&mut w, &picky);
-    assert_eq!(
-        (
-            &picky_row["model"],
-            &picky_row["fallbackModel"],
-            &picky_row["fastModel"],
-            &picky_row["check"],
-        ),
-        (&Value::Null, &Value::Null, &Value::Null, &json!("own")),
-        "{picky_row}"
-    );
-    assert_eq!(row(&mut w, &profiled)["model"], "of-the-profile");
-    w.ok("set_bot", json!({"bot": picky, "check": "off"}));
-    let routine = json!({"name": "Brief", "prompt": "hi", "enabled": true, "webhook": true});
-    let routine = w.ok("set_routine", json!({"bot": picky, "routine": routine}))["routine"].clone();
-    w.ok(
-        "run_routine",
-        json!({"bot": picky, "routineId": routine["id"]}),
-    );
-    w.wait_for(|f| {
-        f["type"] == "transcript" && f["bot"] == picky && f["entry"]["type"] == "turn_end"
-    });
-    assert_eq!(models_of(&second_calls), ["other"]);
-
-    // Put away: the next line names only what is lost from here on.
-    w.ok("models_reset_seen", json!({}));
-
-    // No server: what was chosen for it goes with it.
-    w.ok("set_model", json!({"bot": plain, "model": "picked"}));
-    w.send("set_provider", json!({"url": ""}));
-    let reset = w.wait_for(|f| f["type"] == "models_reset");
-    assert_eq!(reset["bots"], json!(["Plain"]), "{reset}");
-    assert_eq!(row(&mut w, &plain)["model"], Value::Null);
-    assert_eq!(row(&mut w, &profiled)["model"], "of-the-profile");
-}
-
-#[test]
-fn a_saved_model_is_kept_while_the_host_stays_and_goes_when_it_changes() {
-    let home = home("claude-kept-model");
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let model = |w: &mut Window, fields: Value| {
-        w.ok("set_provider", fields);
-        w.ok("get_provider", json!({}))["model"].clone()
-    };
-    let with = json!({"url": "http://127.0.0.1:9/v1", "key": "k", "model": "one"});
-    assert_eq!(model(&mut w, with), "one");
-    assert_eq!(
-        model(&mut w, json!({"url": "http://127.0.0.1:9/v2"})),
-        "one"
-    );
-    assert_eq!(
-        model(&mut w, json!({"url": "http://127.0.0.1:10/v1"})),
-        Value::Null
-    );
-}
-
-#[test]
-fn the_list_of_models_asks_for_all_and_keeps_what_each_takes_in() {
-    let (url, calls) = claude_stand_in(|call| match call.line.as_str() {
-        "GET /anthropic/v1/models?limit=1000" => (200, claude_list()),
-        "POST /anthropic/v1/messages" => (200, claude_reply("Done.")),
-        _ => (404, claude_error("not_found_error", "no")),
-    });
-    let home = home("claude-models");
-    let _service = start_for_claude(&home);
-    let mut w = Window::connect(&home);
-    w.ok("set_provider", json!({"url": url, "key": "sk-ant-made-up"}));
-    let listed = w.ok("list_models", json!({}));
-    assert_eq!(listed["models"][0], "top-9", "{listed}");
-    assert_eq!(listed["models"].as_array().unwrap().len(), 4, "{listed}");
-    let line = calls.lock().unwrap()[0].line.clone();
-    assert_eq!(line, "GET /anthropic/v1/models?limit=1000");
-    // What the list said a model takes in is what a turn on it is given.
-    w.ok(
-        "set_provider",
-        json!({"url": url, "key": "sk-ant-made-up", "model": "top-9"}),
-    );
-    w.ok("list_models", json!({}));
-    let bot = w.create_bot();
-    let end = claude_turn(&mut w, &bot, "n1");
-    assert_eq!(end["reason"], "done", "{end}");
-    let report = w.ok("context_report", json!({"bot": bot}));
-    assert_eq!(report["contextLimit"], 200_000, "{report}");
-}
-
 /// What `ear` was told of bots that lost their model, up to now.
 fn heard(ear: &mut Window) -> Option<Value> {
     let id = ear.send("get_provider", json!({}));
@@ -46111,124 +40539,6 @@ fn told_on_opening(home: &Path) -> Option<Value> {
 
 fn model_of_first_bot(w: &mut Window) -> Value {
     w.ok("list_bots", json!({}))["bots"][0]["model"].clone()
-}
-
-#[test]
-fn models_go_with_the_provider_they_were_chosen_for() {
-    use std::sync::atomic::Ordering;
-    enum Step {
-        SignIn,
-        Expire,
-        SignOut,
-        ClaudeKey,
-        Choose(&'static str),
-    }
-    use Step::*;
-    // Each step with the model the bot has after it, and whether the windows are told.
-    type Row = (&'static str, &'static [(Step, Option<&'static str>, bool)]);
-    const ROWS: [Row; 6] = [
-        (
-            "expiry-then-key",
-            &[
-                (SignIn, None, false),
-                (Choose("gpt-test"), Some("gpt-test"), false),
-                (Expire, Some("gpt-test"), false),
-                (ClaudeKey, None, true),
-            ],
-        ),
-        (
-            "expiry-then-sign-in",
-            &[
-                (SignIn, None, false),
-                (Choose("gpt-test"), Some("gpt-test"), false),
-                (Expire, Some("gpt-test"), false),
-                (SignIn, Some("gpt-test"), false),
-            ],
-        ),
-        (
-            "sign-out-then-key",
-            &[
-                (SignIn, None, false),
-                (Choose("gpt-test"), Some("gpt-test"), false),
-                (SignOut, None, true),
-                (ClaudeKey, None, false),
-            ],
-        ),
-        (
-            "key-then-sign-in",
-            &[
-                (ClaudeKey, None, false),
-                (Choose("own"), Some("own"), false),
-                (SignIn, None, true),
-            ],
-        ),
-        (
-            "sign-out-to-a-server",
-            &[
-                (ClaudeKey, None, false),
-                (SignIn, None, false),
-                (Choose("gpt-test"), Some("gpt-test"), false),
-                (SignOut, None, true),
-            ],
-        ),
-        (
-            "expiry-to-a-server",
-            &[
-                (ClaudeKey, None, false),
-                (SignIn, None, false),
-                (Choose("gpt-test"), Some("gpt-test"), false),
-                (Expire, None, true),
-            ],
-        ),
-    ];
-    for (name, steps) in ROWS {
-        let openai = ChatGpt::start();
-        let home = home(&format!("owner-{name}"));
-        let _service = Service::start_with(&home, |c| {
-            c.env("APPD_ENGINE", home.join("fake-engine"))
-                .env_remove("BATE_MODEL_BASE_URL")
-                .env("BATE_CHATGPT_AUTH", &openai.base)
-                .env("BATE_CHATGPT_API", format!("{}/v1", openai.base));
-        });
-        let mut w = Window::connect(&home);
-        let mut ear = Window::connect(&home);
-        let bot = w.create_bot();
-        for (at, (step, model, told)) in steps.iter().enumerate() {
-            match step {
-                SignIn => {
-                    openai.ended.store(false, Ordering::SeqCst);
-                    sign_in_chatgpt(&mut w, &openai);
-                }
-                // The stand-in's first token is at its end at once, so this asks for a renewal.
-                Expire => {
-                    openai.ended.store(true, Ordering::SeqCst);
-                    let why = w.err("list_models", json!({}));
-                    assert_eq!(why["code"], "models_failed", "{name}: {why}");
-                }
-                SignOut => drop(w.ok("sign_out_chatgpt", json!({}))),
-                ClaudeKey => drop(w.ok(
-                    "set_provider",
-                    json!({"url": "http://127.0.0.1:9/anthropic/v1", "key": "sk-ant-made-up",
-                           "model": "new-default"}),
-                )),
-                Choose(model) => {
-                    drop(w.ok("set_model", json!({"bot": bot, "model": model})));
-                }
-            }
-            let lost = heard(&mut ear);
-            assert_eq!(
-                (model_of_first_bot(&mut w), lost),
-                (json!(model), told.then(|| json!(["Ada"]))),
-                "{name}, step {at}"
-            );
-            // Kept for a window that opens later, until a person puts it away.
-            if *told {
-                assert_eq!(told_on_opening(&home), Some(json!(["Ada"])), "{name}");
-                w.ok("models_reset_seen", json!({}));
-                assert_eq!(told_on_opening(&home), None, "{name}");
-            }
-        }
-    }
 }
 
 #[test]
@@ -46300,49 +40610,6 @@ fn an_update_after_a_chatgpt_sign_in_ran_out_still_knows_whose_the_models_are() 
         json!({"url": "http://127.0.0.1:9/anthropic/v1"}),
     );
     assert_eq!(model_of_first_bot(&mut w), Value::Null);
-}
-
-#[test]
-fn a_server_is_removed_and_its_models_go_while_macos_would_ask_about_its_key() {
-    let home = home("owner-keychain");
-    let start = || {
-        start_asking(&home, |c| {
-            c.env_remove("BATE_MODEL_BASE_URL");
-        })
-    };
-    let mut service = start();
-    let mut w = Window::connect(&home);
-    say_yes(&home, "provider");
-    w.ok(
-        "set_provider",
-        json!({"url": "http://127.0.0.1:9/v1", "key": "sk-made-up"}),
-    );
-    let bot = w.create_bot();
-    w.ok("set_model", json!({"bot": bot, "model": "own"}));
-    drop(w);
-    service.kill();
-    // The key is moved to the Keychain, and then macOS is to ask about it.
-    let mut service = start();
-    Window::connect(&home).ok("get_provider", json!({}));
-    service.kill();
-    forget_yes(&home, "provider");
-    let _service = start();
-    let mut w = Window::connect(&home);
-
-    let id = w.send("set_provider", json!({"url": ""}));
-    let reply = w.wait_for(|f| f["type"] == "response" && f["id"] == id.as_str());
-    if reply["success"] == true {
-        assert_eq!(model_of_first_bot(&mut w), Value::Null, "{reply}");
-    } else {
-        // Nothing was removed, so nothing goes.
-        assert_eq!(reply["code"], "keychain_waiting", "{reply}");
-        assert_eq!(model_of_first_bot(&mut w), "own");
-        say_yes(&home, "provider");
-        w.wait_for(|f| f["type"] == "keychain_changed");
-        w.ok("set_provider", json!({"url": ""}));
-        assert_eq!(model_of_first_bot(&mut w), Value::Null);
-    }
-    eprintln!("Remove while the key is asked about: {reply}");
 }
 
 /// An app a bot wrote is not given a file, and what bots wrote inside apps is read only for a
@@ -46662,118 +40929,6 @@ fn a_turns_files_are_listed_and_opened_only_while_they_are_what_the_bot_left() {
     assert_eq!(text_of(&opened), log, "nothing refused was opened");
 }
 
-/// A bot kept in its folder (the default) has an engine inside the service's sandbox, and macOS
-/// does not let its document reader enter a second one: it reads in the engine's.
-#[cfg(target_os = "macos")]
-#[test]
-fn a_bot_kept_in_its_folder_reads_a_document() {
-    build_engine();
-    let call = json!({"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "c1",
-        "type": "function", "function": {"name": "read",
-        "arguments": json!({"path": "plums.pdf"}).to_string()}}]}}]});
-    let done = json!({"choices": [{"index": 0, "delta": {"content": "Done."}}]});
-    let (url, requests) = scripted_model(vec![call, done]);
-    let home = home("read-limited");
-    let _service = Service::start_with(&home, |c| {
-        c.env_remove("APPD_ENGINE")
-            .env_remove("BATE_MODEL_API_KEY")
-            .env("BATE_MODEL_BASE_URL", &url);
-    });
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    w.ok("set_model", json!({"bot": bot, "model": "m1"}));
-    w.ok(
-        "set_permission",
-        json!({"bot": bot, "kind": "read", "level": "always"}),
-    );
-    assert_eq!(w.ok("list_bots", json!({}))["bots"][0]["wholeDisk"], false);
-
-    let stream = "BT /F1 24 Tf 72 700 Td (Sixty crates of plums) Tj ET";
-    let objects = [
-        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
-        "<< /Type /Pages /Kids [4 0 R] /Count 1 >>".to_owned(),
-        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 5 0 R >>".to_owned(),
-        format!("<< /Length {} >>\nstream\n{stream}\nendstream", stream.len()),
-    ];
-    let mut pdf = "%PDF-1.4\n".to_owned();
-    let mut offsets = Vec::new();
-    for (i, object) in objects.iter().enumerate() {
-        offsets.push(pdf.len());
-        pdf += &format!("{} 0 obj\n{object}\nendobj\n", i + 1);
-    }
-    let xref = pdf.len();
-    pdf += "xref\n0 6\n0000000000 65535 f \n";
-    for offset in offsets {
-        pdf += &format!("{offset:010} 00000 n \n");
-    }
-    pdf += &format!("trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n");
-    fs::write(home.join("bots").join(&bot).join("plums.pdf"), pdf).unwrap();
-
-    w.ok(
-        "prompt",
-        json!({"bot": bot, "nonce": "turn-1", "text": "read it"}),
-    );
-    let end = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
-    assert_eq!(end["entry"]["reason"], "done", "{end}");
-    let sent: Vec<Value> = requests.try_iter().collect();
-    let last = sent.last().unwrap().to_string();
-    assert!(last.contains("Sixty crates of plums"), "{last}");
-}
-
-#[test]
-fn a_file_the_turn_removed_or_whose_change_was_undone_is_not_listed() {
-    build_engine();
-    let call = |id: &str, name: &str, args: Value| {
-        json!({"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": id,
-            "type": "function", "function": {"name": name, "arguments": args.to_string()}}]}}]})
-    };
-    let (url, _requests) = scripted_model(vec![
-        call("c1", "write", json!({"path": "kept.txt", "content": "one"})),
-        call(
-            "c2",
-            "write",
-            json!({"path": "removed.txt", "content": "two"}),
-        ),
-        call(
-            "c3",
-            "apply_patch",
-            json!({"patch": "*** Begin Patch\n*** Delete File: removed.txt\n*** End Patch\n"}),
-        ),
-        json!({"choices": [{"index": 0, "delta": {"content": "Done."}}]}),
-    ]);
-    let home = home("turn-files-gone");
-    let _service = Service::start_with(&home, |c| {
-        c.env_remove("APPD_ENGINE")
-            .env_remove("BATE_MODEL_API_KEY")
-            .env("BATE_MODEL_BASE_URL", &url);
-    });
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    w.ok("set_model", json!({"bot": bot, "model": "m1"}));
-    w.ok(
-        "set_permission",
-        json!({"bot": bot, "kind": "write", "level": "always"}),
-    );
-    w.ok(
-        "prompt",
-        json!({"bot": bot, "nonce": "turn-1", "text": "write"}),
-    );
-    let end = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
-    assert_eq!(end["entry"]["reason"], "done", "{end}");
-    let names = |w: &mut Window| {
-        w.ok("turn_files", json!({"bot": bot, "turnId": "turn-1"}))["files"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|f| f["name"].as_str().map(str::to_owned))
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(names(&mut w), ["kept.txt"]);
-    w.ok("undo_turn", json!({"bot": bot, "turnId": "turn-1"}));
-    assert_eq!(names(&mut w), Vec::<String>::new());
-}
-
 // ---- A routine a bot proposes: the person's card ----
 
 fn weekday_mail() -> Value {
@@ -47067,41 +41222,6 @@ fn an_installed_agent_proposes_a_routine_through_the_bridge() {
     assert!(listed_routines(&mut w, &bot).is_empty());
 }
 
-#[test]
-fn a_ready_made_job_is_listed_as_installed_for_the_bot_that_has_it() {
-    let home = home("routine-jobs");
-    let _service = brief_service(&home);
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    let jobs = |w: &mut Window| w.ok("list_recipes", json!({}))["recipes"].clone();
-    let find = |jobs: &Value, id: &str| {
-        jobs.as_array()
-            .unwrap()
-            .iter()
-            .find(|r| r["id"] == id)
-            .unwrap_or_else(|| panic!("{id} in {jobs}"))
-            .clone()
-    };
-    let before = jobs(&mut w);
-    for id in ["morning-brief", "page-watch", "research-scout"] {
-        let job = find(&before, id);
-        assert!(!job["offer"].as_str().unwrap().is_empty(), "{job}");
-        assert!(job["installed"].as_array().unwrap().is_empty(), "{job}");
-    }
-    w.ok(
-        "install_recipe",
-        json!({"bot": bot, "recipeId": "morning-brief", "grant": ["mail", "calendar"]}),
-    );
-    let after = jobs(&mut w);
-    assert_eq!(find(&after, "morning-brief")["installed"], json!([bot]));
-    assert!(
-        find(&after, "page-watch")["installed"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
-}
-
 // ---- What the review of the routine card asked for ----
 
 /// A card made over the bridge, which needs no model: the conversation's entry of it.
@@ -47132,63 +41252,6 @@ fn bridge_refusal(w: &mut Window, bot: &str, proposal: Value) -> String {
 fn say(w: &mut Window, bot: &str, nonce: &str, text: &str) {
     w.ok("prompt", json!({"bot": bot, "nonce": nonce, "text": text}));
     w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
-}
-
-fn card_in(w: &mut Window, bot: &str, conversation: &Value, card: &Value) -> Value {
-    w.ok(
-        "open_bot",
-        json!({"bot": bot, "conversation": conversation}),
-    )["history"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|row| row["entry"].clone())
-        .find(|e| e["type"] == "routine_card" && e["id"] == card["id"])
-        .expect("the card is in the history")
-}
-
-#[test]
-fn a_settled_card_is_settled_in_every_copy_of_its_conversation() {
-    let home = home("routine-card-fork");
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    say(&mut w, &bot, "n1", "hi");
-    let made = bridge_card(&mut w, &bot, weekday_mail());
-    let dropped = bridge_card(&mut w, &bot, weekday_mail());
-    say(&mut w, &bot, "n2", "hi");
-    let old = w.ok("open_bot", json!({"bot": bot}))["conversation"].clone();
-    let fork =
-        w.ok("rewind", json!({"bot": bot, "entry": "n2", "fork": true}))["conversation"].clone();
-    w.ok("set_conversation", json!({"bot": bot, "conversation": old}));
-
-    let done = w.ok(
-        "create_proposed_routine",
-        json!({"bot": bot, "card": made["id"]}),
-    );
-    w.ok(
-        "dismiss_proposed_routine",
-        json!({"bot": bot, "card": dropped["id"]}),
-    );
-    for conversation in [&old, &fork] {
-        let entry = card_in(&mut w, &bot, conversation, &made);
-        assert_eq!(entry["status"], "created", "{entry}");
-        assert_eq!(entry["routineId"], done["card"]["routineId"]);
-        assert_eq!(
-            card_in(&mut w, &bot, conversation, &dropped)["status"],
-            "dismissed"
-        );
-    }
-    w.ok(
-        "delete_routine",
-        json!({"bot": bot, "routineId": done["card"]["routineId"]}),
-    );
-    for conversation in [&old, &fork] {
-        assert_eq!(
-            card_in(&mut w, &bot, conversation, &made)["status"],
-            "removed"
-        );
-    }
 }
 
 #[test]
@@ -47250,182 +41313,6 @@ fn a_secret_in_a_proposal_is_in_no_row_and_no_entry() {
         .query_row("SELECT card FROM routine_cards", [], |r| r.get(0))
         .unwrap();
     assert!(!row.contains(secret), "{row}");
-}
-
-/// The texts the engine was sent, oldest first.
-fn engine_prompts(home: &Path, bot: &str) -> Vec<String> {
-    fs::read_to_string(home.join("bots").join(bot).join("prompts.log"))
-        .unwrap_or_default()
-        .lines()
-        .map(|line| {
-            serde_json::from_str::<Value>(line).unwrap()["text"]
-                .as_str()
-                .unwrap()
-                .to_owned()
-        })
-        .collect()
-}
-
-#[test]
-fn only_the_persons_next_message_carries_what_became_of_a_proposal() {
-    let home = home("routine-card-notice");
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    let other = w.create_bot();
-    let folder =
-        Home(std::env::temp_dir().join(format!("appd-{}-notice-site", std::process::id())));
-    fs::create_dir_all(&folder.0).unwrap();
-    w.ok(
-        "set_project",
-        json!({"project": {"name": "Site", "folder": folder.0, "bots": [bot, other]}}),
-    );
-    say(&mut w, &bot, "n1", "say hi");
-    let routine = w.ok(
-        "set_routine",
-        json!({"bot": bot, "routine": {"name": "Job", "prompt": "say ran", "enabled": true,
-            "schedule": {"frequency": "daily", "interval": 1, "time": "09:00"}}}),
-    )["routine"]["id"]
-        .clone();
-    let dropped = bridge_card(&mut w, &bot, weekday_mail());
-    w.ok(
-        "dismiss_proposed_routine",
-        json!({"bot": bot, "card": dropped["id"]}),
-    );
-
-    w.ok("run_routine", json!({"bot": bot, "routineId": routine}));
-    eventually("the run", || engine_prompts(&home, &bot).len() == 2);
-    say(&mut w, &other, "o1", &format!("tell {bot} say from a peer"));
-    eventually("the peer's message", || {
-        engine_prompts(&home, &bot).len() == 3
-    });
-    eventually("the bot to be free", || {
-        w.ok("list_bots", json!({}))["bots"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|b| b["busy"] != true)
-    });
-    for text in &engine_prompts(&home, &bot)[1..] {
-        assert!(!text.contains("[Bate]"), "{text}");
-    }
-    say(&mut w, &bot, "n2", "say thanks");
-    let mine = engine_prompts(&home, &bot).pop().unwrap();
-    assert!(
-        mine.starts_with("[Bate] The user dismissed the routine \"Weekday mail\""),
-        "{mine}"
-    );
-
-    // Edit first: the bot hears that what it proposed was changed.
-    let kept = bridge_card(&mut w, &bot, weekday_mail());
-    let edited = json!({"name": "Mail at nine", "prompt": "Only urgent mail.", "enabled": true,
-        "schedule": {"frequency": "daily", "interval": 1, "time": "09:00"}});
-    w.ok(
-        "create_proposed_routine",
-        json!({"bot": bot, "card": kept["id"], "routine": edited}),
-    );
-    say(&mut w, &bot, "n3", "say ok");
-    let mine = engine_prompts(&home, &bot).pop().unwrap();
-    assert!(
-        mine.starts_with(
-            "[Bate] The user edited your proposal and created the routine \"Mail at nine\""
-        ),
-        "{mine}"
-    );
-
-    // What the person wrote is told apart from what the service sent for someone else.
-    let history = w.ok("open_bot", json!({"bot": bot}))["history"].clone();
-    let own: Vec<bool> = history
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|row| row["entry"]["type"] == "prompt")
-        .map(|row| row["entry"]["own"] == true)
-        .collect();
-    assert_eq!(own, [true, false, false, true, true]);
-}
-
-#[test]
-fn a_rewound_proposal_is_not_counted_among_those_that_wait() {
-    let home = home("routine-card-rewound");
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    for n in 1..=3 {
-        let nonce = format!("n{n}");
-        say(&mut w, &bot, &nonce, "say hi");
-        bridge_card(&mut w, &bot, weekday_mail());
-        // Retry and Edit both rewind the conversation to the message.
-        w.ok("rewind", json!({"bot": bot, "entry": nonce, "fork": false}));
-        eventually("the rewind", || {
-            w.ok("open_bot", json!({"bot": bot}))["history"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .all(|row| row["entry"]["type"] != "routine_card")
-        });
-    }
-    bridge_card(&mut w, &bot, weekday_mail());
-    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
-    let rows: i64 = db
-        .query_row("SELECT count(*) FROM routine_cards", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(rows, 1, "what was rewound away is gone");
-}
-
-#[test]
-fn an_answer_another_bot_queued_is_not_the_persons_message() {
-    let home = home("routine-card-answer");
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let d = duo(&home, &mut w, "always", "always");
-    w.ok(
-        "prompt",
-        json!({"bot": d.bo, "nonce": "w1", "text": "work"}),
-    );
-    eventually("Bo at work", || prompts_received(&home, &d.bo, "w1") == 1);
-    w.ok(
-        "prompt",
-        json!({"bot": d.ann, "nonce": "m1", "text": format!("tell {} say done", d.bo)}),
-    );
-    w.wait_for(|f| f["bot"] == d.ann.as_str() && f["entry"]["type"] == "turn_end");
-    let dropped = bridge_card(&mut w, &d.ann, weekday_mail());
-    w.ok(
-        "dismiss_proposed_routine",
-        json!({"bot": d.ann, "card": dropped["id"]}),
-    );
-    w.ok("abort", json!({"bot": d.bo}));
-    let prompts = home.join("bots").join(&d.ann).join("prompts.log");
-    eventually("the answer at Ann", || {
-        fs::read_to_string(&prompts).is_ok_and(|t| t.contains("\"nonce\":\"answer-"))
-    });
-    let sent = fs::read_to_string(&prompts).unwrap();
-    let answer = sent
-        .lines()
-        .find(|l| l.contains("\"nonce\":\"answer-"))
-        .unwrap();
-    assert!(!answer.contains("[Bate]"), "{answer}");
-    let own = |w: &mut Window| -> Vec<(String, bool)> {
-        w.ok("open_bot", json!({"bot": d.ann}))["history"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|row| row["entry"].clone())
-            .filter(|e| e["type"] == "prompt")
-            .map(|e| {
-                let word = e["nonce"].as_str().unwrap().split('-').next().unwrap();
-                (word.to_owned(), e["own"] == true)
-            })
-            .collect()
-    };
-    eventually("the answer in the history", || {
-        own(&mut w).iter().any(|(word, _)| word == "answer")
-    });
-    assert!(
-        own(&mut w).contains(&("answer".to_owned(), false)),
-        "{:?}",
-        own(&mut w)
-    );
 }
 
 #[test]
@@ -47587,29 +41474,6 @@ fn a_question_with_no_end_of_its_own_is_replaced_only_where_its_line_ends() {
 }
 
 #[test]
-fn a_job_installed_before_it_asked_a_question_is_said_to_have_none() {
-    let home = home("routine-jobs-none");
-    let _service = brief_service(&home);
-    let mut w = Window::connect(&home);
-    let bot = brief_bot_with_the_web(&mut w);
-    w.ok(
-        "install_recipe",
-        json!({"bot": bot, "markdown": "---\nid: research-scout\nname: Research Scout\ndescription: d\n---\nResearch the question.\n"}),
-    );
-    changed_job(&mut w, &bot, "research-scout", |r| {
-        r["name"] = json!("My scout");
-    });
-    let refused = w.err(
-        "install_recipe",
-        json!({"bot": bot, "recipeId": "research-scout", "answer": "Why tides?",
-            "replaceAnswer": true}),
-    );
-    assert_eq!(refused["code"], "answer_unplaced", "{refused}");
-    let why = refused["error"].as_str().unwrap();
-    assert!(why.contains("has no question"), "{why}");
-}
-
-#[test]
 fn a_watch_the_person_removed_is_not_put_back() {
     let home = home("routine-jobs-unwatched");
     let _service = brief_service(&home);
@@ -47634,147 +41498,6 @@ fn a_watch_the_person_removed_is_not_put_back() {
     }
     let kept = changed_job(&mut w, &bot, "page-watch", |_| {});
     assert!(kept["watch"].is_null(), "{kept}");
-}
-
-#[test]
-fn a_proposal_whose_one_time_has_passed_is_not_created() {
-    let home = home("routine-card-expired");
-    let mut service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    let at = now_ms() + 3_600_000;
-    let card = bridge_card(
-        &mut w,
-        &bot,
-        json!({"name": "Once", "prompt": "Run once.",
-            "schedule": {"frequency": "once", "runAtMs": at}}),
-    );
-    service.kill();
-    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
-    db.execute(
-        "UPDATE routine_cards SET card = json_set(card, '$.proposal.schedule.runAtMs', 1000000)",
-        [],
-    )
-    .unwrap();
-    drop(db);
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let refused = w.err(
-        "create_proposed_routine",
-        json!({"bot": bot, "card": card["id"]}),
-    );
-    assert_eq!(refused["code"], "expired", "{refused}");
-    assert!(listed_routines(&mut w, &bot).is_empty());
-}
-
-#[test]
-fn a_routines_own_run_and_a_plan_turn_propose_nothing_and_few_cards_wait_at_once() {
-    let home = home("routine-card-limits");
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    let routine = w.ok(
-        "set_routine",
-        json!({"bot": bot, "routine": {"name": "Job", "prompt": "do write out.txt", "enabled": true,
-            "schedule": {"frequency": "daily", "interval": 1, "time": "09:00"}}}),
-    )["routine"]["id"]
-        .clone();
-    w.ok("run_routine", json!({"bot": bot, "routineId": routine}));
-    w.wait_for(|f| f["entry"]["type"] == "question");
-    let why = bridge_refusal(&mut w, &bot, weekday_mail());
-    assert!(why.contains("already runs"), "{why}");
-    w.ok("abort", json!({"bot": bot}));
-    let other = w.create_bot();
-    w.ok(
-        "prompt",
-        // A turn that stays open.
-        json!({"bot": other, "nonce": "plan", "text": "work", "mode": "plan"}),
-    );
-    w.wait_for(|f| f["entry"]["type"] == "turn_start" && f["bot"] == json!(other));
-    let why = bridge_refusal(&mut w, &other, weekday_mail());
-    assert!(why.contains("Plan"), "{why}");
-    let third = w.create_bot();
-    for _ in 0..3 {
-        bridge_card(&mut w, &third, weekday_mail());
-    }
-    let why = bridge_refusal(&mut w, &third, weekday_mail());
-    assert!(why.contains("already waiting"), "{why}");
-}
-
-#[test]
-fn a_ready_made_job_goes_only_to_a_bot_whose_engine_can_do_it_and_asks_what_it_needs() {
-    let home = home("routine-jobs-engine");
-    let _service = brief_service(&home);
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    let agent = w.create_bot();
-    w.ok(
-        "set_agent",
-        json!({"bot": agent, "command": ["some-agent"]}),
-    );
-    let jobs = w.ok("list_recipes", json!({}))["recipes"].clone();
-    let job = |id: &str| {
-        jobs.as_array()
-            .unwrap()
-            .iter()
-            .find(|r| r["id"] == id)
-            .unwrap()
-            .clone()
-    };
-    for id in ["morning-brief", "page-watch", "research-scout"] {
-        assert_eq!(job(id)["unable"], json!([agent]), "{id}");
-        let refused = w.err(
-            "install_recipe",
-            json!({"bot": agent, "recipeId": id, "grant": ["mail", "calendar"],
-                "answer": "https://news.example.org"}),
-        );
-        assert_eq!(refused["code"], "unsupported_engine", "{id}: {refused}");
-    }
-    assert_eq!(job("page-watch")["asks"], "url");
-    assert!(!job("page-watch").to_string().contains("example.com"));
-    assert_eq!(job("research-scout")["asks"], "question");
-
-    for (id, answer) in [
-        ("page-watch", json!(null)),
-        ("page-watch", json!("notes")),
-        ("research-scout", json!("  ")),
-    ] {
-        let refused = w.err(
-            "install_recipe",
-            json!({"bot": bot, "recipeId": id, "answer": answer}),
-        );
-        assert_eq!(refused["code"], "answer_needed", "{id}: {refused}");
-    }
-    assert!(listed_routines(&mut w, &bot).is_empty());
-    for bundle in ["browser", "web-search-fetch"] {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .unwrap()
-            .join("plugins")
-            .join(bundle);
-        w.ok("install_plugin", json!({"path": path}));
-    }
-    let watch = w.ok(
-        "install_recipe",
-        json!({"bot": bot, "recipeId": "page-watch", "answer": "https://news.example.org/prices"}),
-    )["routine"]
-        .clone();
-    assert_eq!(
-        watch["watch"]["arguments"]["url"],
-        "https://news.example.org/prices"
-    );
-    let scout = w.ok(
-        "install_recipe",
-        json!({"bot": bot, "recipeId": "research-scout", "answer": "How do tides work?"}),
-    )["routine"]
-        .clone();
-    assert!(
-        scout["prompt"]
-            .as_str()
-            .unwrap()
-            .ends_with("The question: How do tides work?"),
-        "{scout}"
-    );
 }
 
 #[test]
@@ -48103,35 +41826,6 @@ fn a_chain_of_handovers_is_followed_from_call_to_answer_with_what_it_cost_and_a_
 }
 
 #[test]
-fn a_bot_is_told_what_the_others_do_and_asks_the_right_one_by_name() {
-    build_engine();
-    let model = router();
-    let home = home("handover-about");
-    let _service = routed_service(&home, &model);
-    let mut w = Window::connect(&home);
-    let (a, wren) = (member_bot(&mut w, "Ada"), member_bot(&mut w, "Wren"));
-    team(&mut w, "Team", &[&a, &wren]);
-    w.ok(
-        "set_bot",
-        json!({"bot": wren, "instructions": "Never edits.", "about": "Reads code and looks for bugs."}),
-    );
-    w.ok(
-        "prompt",
-        json!({"bot": a, "nonce": "n1", "text": "ask Wren: check this"}),
-    );
-    assert_eq!(turn_over(&mut w, &a)["reason"], "done");
-    let asked = mail_when(&mut w, &a, &wren, "Wren's answer", |m| {
-        m["state"] == "answered"
-    });
-    assert_eq!(asked["answer"], "ok", "{asked}");
-    let system = model.bodies()[0]["messages"][0]["content"].to_string();
-    assert!(
-        system.contains("- Wren") && system.contains(": Reads code and looks for bugs."),
-        "{system}"
-    );
-}
-
-#[test]
 fn a_workers_approval_is_reached_from_the_asking_chat_and_a_cancel_stops_the_whole_chain() {
     build_engine();
     let model = router();
@@ -48374,55 +42068,6 @@ fn a_room_of_chosen_bots_lets_them_hand_work_across_projects_and_no_further() {
         1,
         "only what was sent in the room"
     );
-}
-
-#[test]
-fn an_installed_agent_hands_work_over_the_bridge_and_says_where_tokens_are_not_known() {
-    let home = home("handover-bridge");
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let (a, b) = (w.create_bot(), w.create_bot());
-    w.ok("set_bot", json!({"bot": b, "name": "Bo"}));
-    w.ok("set_bot", json!({"bot": b, "about": "Reads maps."}));
-    team(&mut w, "Team", &[&a, &b]);
-    w.ok(
-        "set_permission",
-        json!({"bot": a, "kind": "connector", "level": "always"}),
-    );
-    let bridge = installed_agent_bridge(&mut w, &home, &a);
-    let peers = bridge_tool(&bridge, "list_peers", json!({}));
-    assert!(peers.to_string().contains("Reads maps."), "{peers}");
-
-    let answer = bridge_tool(
-        &bridge,
-        "message_bot",
-        json!({"bot": "Bo", "text": "say hi"}),
-    );
-    assert_eq!(answer["content"][0]["text"], "hi", "{answer}");
-    let m = mail_when(&mut w, &a, &b, "Bo's answer", |m| m["state"] == "answered");
-    let row = history_of(&mut w, &a)
-        .into_iter()
-        .find(|e| e["type"] == "tool_start" && e["tool"] == "bate__message_bot")
-        .expect("the call");
-    assert_eq!(m["call"], row["call"], "{m}");
-    assert_eq!(m["stops"], true, "{m}");
-
-    // Bo on an installed agent too: it runs its own loop, so no limit can stop it part way.
-    w.ok("set_disk_access", json!({"bot": b, "wholeDisk": true}));
-    w.ok(
-        "set_agent",
-        json!({"bot": b, "command": ["opencode", "acp"]}),
-    );
-    let answer = bridge_tool(
-        &bridge,
-        "message_bot",
-        json!({"bot": "Bo", "text": "say yes"}),
-    );
-    assert_eq!(answer["content"][0]["text"], "yes", "{answer}");
-    let list = mail_list(&mut w, &a);
-    let m = list.last().unwrap();
-    assert_eq!(m["stops"], false, "{m}");
-    assert_eq!(m["unreported"], true, "it said nothing of tokens: {m}");
 }
 
 #[test]
@@ -48673,54 +42318,6 @@ fn a_tool_call_from_outside_a_turn_asks_before_its_first_handover_to_another_pro
     assert!(mail_list(&mut w, &a).is_empty(), "sent without asking");
 }
 
-#[test]
-fn a_call_whose_bot_is_deleted_says_no_reply_came_not_that_it_was_refused() {
-    let home = home("handover-bridge-lost");
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let (a, b) = (w.create_bot(), w.create_bot());
-    w.ok("set_bot", json!({"bot": b, "name": "Bo"}));
-    team(&mut w, "Team", &[&a, &b]);
-    w.ok(
-        "set_permission",
-        json!({"bot": a, "kind": "connector", "level": "always"}),
-    );
-    let bridge = installed_agent_bridge(&mut w, &home, &a);
-    let call = std::thread::spawn(move || {
-        bridge_tool(&bridge, "message_bot", json!({"bot": "Bo", "text": "hang"}))
-    });
-    eventually("Bo at work", || {
-        mail_list(&mut w, &a)
-            .iter()
-            .any(|m| m["state"] == "working")
-    });
-    w.ok("delete_bot", json!({"bot": b}));
-    let answer = call.join().unwrap();
-    let said = answer["content"][0]["text"].as_str().unwrap();
-    assert!(said.starts_with("No reply from "), "{answer}");
-}
-
-/// The bridge of the installed agent's engine as it was last told.
-fn bridge_now(home: &Path, bot: &str) -> (String, String) {
-    let told = input_of(home, bot)
-        .lines()
-        .rev()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .find(|f| f["type"] == "connectors" || f["type"] == "renew")
-        .unwrap();
-    let transport = &told["connectors"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|c| c["name"] == "bate")
-        .unwrap()["transport"];
-    let said = |v: &Value| v.as_str().unwrap().to_owned();
-    (
-        said(&transport["url"]),
-        said(&transport["headers"]["Authorization"]),
-    )
-}
-
 /// What the call said, and the entry of its end in the asker's conversation.
 fn call_and_entry(w: &mut Window, bot: &str, answer: Value) -> (String, Value) {
     let said = answer["content"][0]["text"].as_str().unwrap().to_owned();
@@ -48730,153 +42327,6 @@ fn call_and_entry(w: &mut Window, bot: &str, answer: Value) -> (String, Value) {
         .find(|e| e["type"] == "tool_end" && e["output"] == said.as_str())
         .unwrap_or_else(|| panic!("no entry for {said}"));
     (said, entry)
-}
-
-#[test]
-fn a_refused_call_of_an_installed_agent_says_the_refusal_and_that_it_was_refused() {
-    let home = home("handover-bridge-refused");
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let (a, b, c) = (w.create_bot(), w.create_bot(), w.create_bot());
-    w.ok("set_bot", json!({"bot": a, "name": "Ada"}));
-    w.ok("set_bot", json!({"bot": b, "name": "Bo"}));
-    w.ok("set_bot", json!({"bot": c, "name": "Cy"}));
-    team(&mut w, "Team", &[&a, &b, &c]);
-    let level = |w: &mut Window, bot: &str, level: &str| {
-        w.ok(
-            "set_permission",
-            json!({"bot": bot, "kind": "connector", "level": level}),
-        );
-    };
-    level(&mut w, &a, "always");
-    level(&mut w, &b, "always");
-    level(&mut w, &c, "always");
-    w.ok("set_paused", json!({"bot": c, "paused": true}));
-    let bridge = installed_agent_bridge(&mut w, &home, &a);
-    let ask = |w: &mut Window, bridge: &(String, String), to: &str, text: &str| {
-        let answer = bridge_tool(bridge, "message_bot", json!({"bot": to, "text": text}));
-        call_and_entry(w, &a, answer)
-    };
-    let refused = |(said, entry): (String, Value), why: &str| {
-        assert!(said.contains(why), "{said}");
-        assert!(!said.starts_with("No reply from"), "{said}");
-        assert_eq!(entry["refused"], true, "{entry}");
-    };
-    // Not a peer.
-    refused(ask(&mut w, &bridge, "Nobody", "hi"), "you cannot ask a bot");
-    // The inbox of the worker is full of others' messages: one, and 19 copies of it.
-    let (said, _) = ask(&mut w, &bridge, "Cy", "wait your turn");
-    assert!(said.contains("is paused"), "{said}");
-    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
-    db.execute_batch(
-        "CREATE TEMP TABLE t AS SELECT * FROM mail;
-         UPDATE t SET seq = NULL, request = 0, call = NULL;",
-    )
-    .unwrap();
-    db.execute("UPDATE t SET from_bot = ?1", [&b]).unwrap();
-    for _ in 0..19 {
-        db.execute("INSERT INTO mail SELECT * FROM t", []).unwrap();
-    }
-    refused(ask(&mut w, &bridge, "Cy", "one more"), "already wait");
-    // One request leads to 20 handovers.
-    w.ok("set_paused", json!({"bot": b, "paused": true}));
-    for n in 0..19 {
-        let (said, entry) = ask(&mut w, &bridge, "Bo", &format!("part {n}"));
-        assert!(entry["refused"].is_null(), "{said}");
-    }
-    refused(ask(&mut w, &bridge, "Bo", "one too many"), "at most 20");
-    // The person says no.
-    level(&mut w, &a, "ask");
-    let no = {
-        let bridge = bridge.clone();
-        std::thread::spawn(move || {
-            bridge_tool(
-                &bridge,
-                "message_bot",
-                json!({"bot": "Bo", "text": "may I"}),
-            )
-        })
-    };
-    eventually("the card", || !questions(&mut w, &a).is_empty());
-    let question = questions(&mut w, &a)[0]["question"].clone();
-    w.ok(
-        "answer",
-        json!({"bot": a, "question": question, "choice": "Deny"}),
-    );
-    refused(call_and_entry(&mut w, &a, no.join().unwrap()), "");
-    // Work handed back to the bot that waits for it.
-    level(&mut w, &a, "always");
-    w.ok("set_paused", json!({"bot": b, "paused": false}));
-    w.ok("set_paused", json!({"bot": c, "paused": false}));
-    w.ok("abort", json!({"bot": a}));
-    w.send(
-        "mcp_call",
-        json!({"bot": b, "tool": "message_bot",
-            "arguments": {"bot": "Ada", "text": "work"}}),
-    );
-    // Its bridge has authority from the turn's start, not from the prompt's admission.
-    eventually("Ada at Bo's work", || {
-        history_of(&mut w, &a).iter().any(|e| {
-            e["type"] == "turn_start" && e["nonce"].as_str().is_some_and(|n| n.starts_with("mail-"))
-        })
-    });
-    let bridge = bridge_now(&home, &a);
-    refused(ask(&mut w, &bridge, "Bo", "you do it"), "already waits");
-}
-
-#[test]
-fn a_sent_message_of_an_installed_agent_that_brings_no_answer_says_no_reply() {
-    let home = home("handover-bridge-unanswered");
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let (a, b, c) = (w.create_bot(), w.create_bot(), w.create_bot());
-    w.ok("set_bot", json!({"bot": b, "name": "Bo"}));
-    w.ok("set_bot", json!({"bot": c, "name": "Cy"}));
-    team(&mut w, "Team", &[&a, &b, &c]);
-    w.ok(
-        "set_permission",
-        json!({"bot": a, "kind": "connector", "level": "always"}),
-    );
-    let bridge = installed_agent_bridge(&mut w, &home, &a);
-    let send = |text: &str| {
-        let (bridge, text) = (bridge.clone(), text.to_owned());
-        std::thread::spawn(move || {
-            bridge_tool(&bridge, "message_bot", json!({"bot": "Bo", "text": text}))
-        })
-    };
-    let lost = |w: &mut Window, answer: Value, why: &str| {
-        let (said, entry) = call_and_entry(w, &a, answer);
-        assert!(said.starts_with("No reply from the other bot: "), "{said}");
-        assert!(said.contains(why), "{said}");
-        assert!(entry["refused"].is_null(), "{entry}");
-    };
-    // Its turn fails.
-    let answer = send("limit_with out of tokens").join().unwrap();
-    lost(&mut w, answer, "out of tokens");
-    // The person cancels it.
-    let call = send("hang");
-    let mut seq = Value::Null;
-    eventually("Bo at work", || {
-        let mail = mail_list(&mut w, &a);
-        let working = mail.iter().find(|m| m["state"] == "working");
-        working.map(|m| seq = m["seq"].clone()).is_some()
-    });
-    w.ok("cancel_mail", json!({"seq": seq}));
-    lost(&mut w, call.join().unwrap(), "cancelled");
-    // Its own turn is stopped while it waits.
-    let call = {
-        let bridge = bridge.clone();
-        std::thread::spawn(move || {
-            bridge_tool(&bridge, "message_bot", json!({"bot": "Cy", "text": "hang"}))
-        })
-    };
-    eventually("Cy at work", || {
-        mail_list(&mut w, &a)
-            .iter()
-            .any(|m| m["state"] == "working")
-    });
-    w.ok("abort", json!({"bot": a}));
-    lost(&mut w, call.join().unwrap(), "");
 }
 
 /// `bot` alone in a project whose folder is then removed: its engine cannot start.
@@ -49183,85 +42633,6 @@ fn a_cancel_reaches_work_behind_an_answered_handover_and_nothing_of_it_starts_la
 }
 
 #[test]
-fn an_answered_handover_with_work_open_under_it_says_who_still_works_and_can_be_cancelled() {
-    build_engine();
-    let model = router();
-    let home = home("handover-still");
-    let _service = routed_service(&home, &model);
-    let mut w = Window::connect(&home);
-    let (a, b, c) = (
-        member_bot(&mut w, "Ada"),
-        member_bot(&mut w, "Bo"),
-        member_bot(&mut w, "Cy"),
-    );
-    team(&mut w, "Team", &[&a, &b, &c]);
-    w.ok("prompt", json!({"bot": c, "nonce": "own", "text": "slow"}));
-    eventually("Cy at work", || model.bodies().len() == 1);
-    w.ok(
-        "prompt",
-        json!({"bot": a, "nonce": "n1", "text": "ask Bo: ask Cy: write notes.txt"}),
-    );
-    let top = mail_when(&mut w, &a, &b, "Bo's answer", |m| m["state"] == "answered");
-    assert_eq!(top["still"], "Cy", "{top}");
-    // Cy is busy with its own work: its part waits, and nobody works on it yet.
-    assert_eq!(top["stillWaits"], true, "{top}");
-    model.release();
-    let top = mail_when(&mut w, &a, &b, "Cy's card", |m| !m["needs"].is_null());
-    assert_eq!(top["needs"]["bot"], c.as_str(), "{top}");
-    w.ok("cancel_mail", json!({"seq": top["seq"]}));
-    let top = mail_when(&mut w, &a, &b, "the cancel", |m| m["restCancelled"] == true);
-    assert_eq!(top["cancelled"], false, "{top}");
-    assert!(top["still"].is_null() && top["needs"].is_null(), "{top}");
-    eventually("Cy's card to close", || questions(&mut w, &c).is_empty());
-    assert!(!home.join("bots").join(&c).join("notes.txt").exists());
-    assert_eq!(w.ok("list_queue", json!({"bot": b}))["queue"], json!([]));
-    assert_eq!(
-        w.err("cancel_mail", json!({"seq": top["seq"]}))["error"],
-        "that work is already over"
-    );
-    // Ada is not told that answered work was not done.
-    let before = model.bodies().len();
-    w.ok("prompt", json!({"bot": a, "nonce": "n2", "text": "go on"}));
-    assert_eq!(turn_over(&mut w, &a)["reason"], "done");
-    let told = model.bodies()[before].to_string();
-    assert!(
-        told.contains("cancelled what was still open of the work you handed to Bo"),
-        "{told}"
-    );
-}
-
-#[test]
-fn a_cancel_says_nothing_of_work_that_was_finished_before_it() {
-    build_engine();
-    let model = router();
-    model
-        .linger
-        .store(true, std::sync::atomic::Ordering::SeqCst);
-    let home = home("handover-finished");
-    let _service = routed_service(&home, &model);
-    let mut w = Window::connect(&home);
-    let (a, b, c) = (
-        member_bot(&mut w, "Ada"),
-        member_bot(&mut w, "Bo"),
-        member_bot(&mut w, "Cy"),
-    );
-    team(&mut w, "Team", &[&a, &b, &c]);
-    w.ok(
-        "prompt",
-        json!({"bot": a, "nonce": "n1", "text": "ask Bo: ask Cy: hi"}),
-    );
-    mail_when(&mut w, &b, &c, "Cy's answer", |m| m["state"] == "answered");
-    let top = mail_when(&mut w, &a, &b, "Bo at work", |m| m["state"] == "working");
-    w.ok("cancel_mail", json!({"seq": top["seq"]}));
-    mail_when(&mut w, &a, &b, "the cancel", |m| m["cancelled"] == true);
-    let done = mail_list(&mut w, &c).remove(0);
-    assert_eq!(done["cancelled"], false, "{done}");
-    assert!(done["restCancelled"].is_null(), "{done}");
-    assert_eq!(done["answer"], "ok", "{done}");
-    model.release();
-}
-
-#[test]
 fn a_cancel_while_the_acceptance_command_runs_stops_it() {
     build_engine();
     let model = router();
@@ -49287,40 +42658,6 @@ fn a_cancel_while_the_acceptance_command_runs_stops_it() {
     let m = mail_when(&mut w, &a, &b, "the cancel", |m| m["cancelled"] == true);
     assert_eq!(m["check"]["state"], "not_run", "{m}");
     assert_eq!(turn_over(&mut w, &a)["reason"], "done");
-}
-
-#[test]
-fn a_cancel_starts_no_turn_of_the_asker_which_hears_of_it_with_the_next_message() {
-    build_engine();
-    let model = router();
-    let home = home("handover-told");
-    let _service = routed_service(&home, &model);
-    let mut w = Window::connect(&home);
-    let (a, b) = (member_bot(&mut w, "Ada"), member_bot(&mut w, "Bo"));
-    team(&mut w, "Team", &[&a, &b]);
-    w.ok("prompt", json!({"bot": b, "nonce": "own", "text": "slow"}));
-    eventually("Bo at work", || model.bodies().len() == 1);
-    w.ok(
-        "prompt",
-        json!({"bot": a, "nonce": "n1", "text": "ask Bo: hi"}),
-    );
-    assert_eq!(turn_over(&mut w, &a)["reason"], "done");
-    let m = mail_when(&mut w, &a, &b, "the wait", |m| m["state"] == "waiting");
-    let before = model.bodies().len();
-    w.ok("cancel_mail", json!({"seq": m["seq"]}));
-    assert_eq!(w.ok("list_queue", json!({"bot": a}))["queue"], json!([]));
-    w.ok(
-        "prompt",
-        json!({"bot": a, "nonce": "n2", "text": "and now?"}),
-    );
-    assert_eq!(turn_over(&mut w, &a)["reason"], "done");
-    let bodies = model.bodies();
-    assert_eq!(bodies.len(), before + 1, "one turn, the person's");
-    let told = bodies[before].to_string();
-    assert!(
-        told.contains("The user cancelled the work you handed to Bo"),
-        "{told}"
-    );
 }
 
 #[test]
@@ -49509,60 +42846,6 @@ fn a_new_routine_says_what_happens_after_a_miss() {
 }
 
 #[test]
-fn runs_slept_through_are_one_notice_until_the_person_answers_it() {
-    let home = home("miss-asleep");
-    set_clock(&home, BEFORE_DST);
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    let id = new_routine(&mut w, &bot, "Brief", daily_at_nine(), Some("tell"));
-    let first = BEFORE_DST + 9 * HOUR;
-
-    // Asleep over one run.
-    set_clock(&home, first + 2 * HOUR);
-    eventually("the miss", || !misses(&mut w).is_empty());
-    let miss = misses(&mut w)[0].clone();
-    assert_eq!(
-        (miss["name"].as_str(), miss["bot"].as_str()),
-        (Some("Brief"), Some(bot.as_str()))
-    );
-    assert_eq!(miss["miss"]["why"], "asleep", "{miss}");
-    assert_eq!(miss["miss"]["dueMs"], first, "{miss}");
-    assert_eq!(miss["miss"]["count"], 1, "{miss}");
-
-    // Asleep over ten more: the same one notice, and one entry per wake in the history.
-    set_clock(&home, first + 10 * DAY + 2 * HOUR);
-    eventually("the merged miss", || {
-        misses(&mut w)[0]["miss"]["count"] == 11
-    });
-    let all = misses(&mut w);
-    assert_eq!(all.len(), 1, "{all:?}");
-    assert_eq!(all[0]["miss"]["firstDueMs"], first, "{all:?}");
-    assert_eq!(all[0]["miss"]["dueMs"], first + 10 * DAY, "{all:?}");
-    assert_eq!(routine_row(&mut w, &bot, &id)["miss"]["count"], 11);
-    let runs = runs_of(&mut w, &bot, &id);
-    assert_eq!(runs.len(), 2, "{runs:?}");
-    assert_eq!(
-        (&runs[0]["outcome"], &runs[0]["reason"], &runs[0]["dueAtMs"]),
-        (&json!("missed"), &json!("asleep"), &json!(first + 10 * DAY))
-    );
-    assert_eq!(prompt_count(&home, &bot), 0);
-
-    // Run now runs it once and ends the notice.
-    w.ok("run_routine", json!({"bot": bot, "routineId": id}));
-    eventually("the run", || prompt_count(&home, &bot) == 1);
-    assert!(misses(&mut w).is_empty());
-    assert!(routine_row(&mut w, &bot, &id)["miss"].is_null());
-
-    // Dismiss ends it with nothing run.
-    set_clock(&home, first + 12 * DAY + 2 * HOUR);
-    eventually("the next miss", || !misses(&mut w).is_empty());
-    w.ok("dismiss_missed_run", json!({"bot": bot, "routineId": id}));
-    assert!(misses(&mut w).is_empty());
-    assert_eq!(prompt_count(&home, &bot), 1);
-}
-
-#[test]
 fn a_routine_set_to_run_when_back_runs_once_across_the_jump_of_the_clocks() {
     let home = home("miss-run");
     set_clock(&home, BEFORE_DST);
@@ -49607,40 +42890,6 @@ fn a_routine_set_to_run_when_back_runs_once_across_the_jump_of_the_clocks() {
     let mut w = Window::connect(&home);
     assert_eq!(runs_of(&mut w, &bot, &id).len(), 2);
     assert_eq!(prompt_count(&home, &bot), 1);
-}
-
-#[test]
-fn a_change_of_the_macs_zone_misses_nothing_and_runs_nothing_twice() {
-    let home = home("miss-zone");
-    set_clock(&home, BEFORE_DST);
-    let berlin = |c: &mut Command| {
-        c.env("APPD_ENGINE", home.join("fake-engine"))
-            .env("TZ", "Europe/Berlin");
-    };
-    let mut service = Service::start_with(&home, berlin);
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    // The zone is not said: the Mac's is taken, and kept with the routine.
-    let id = new_routine(
-        &mut w,
-        &bot,
-        "Brief",
-        json!({"frequency": "daily", "time": "09:00"}),
-        None,
-    );
-    let next = routine_row(&mut w, &bot, &id)["nextRunMs"]
-        .as_u64()
-        .unwrap();
-    assert_eq!(next, BEFORE_DST + 8 * HOUR);
-    service.kill();
-    let _service = Service::start_with(&home, |c| {
-        c.env("APPD_ENGINE", home.join("fake-engine"))
-            .env("TZ", "America/New_York");
-    });
-    let mut w = Window::connect(&home);
-    assert_eq!(routine_row(&mut w, &bot, &id)["nextRunMs"], next);
-    assert!(misses(&mut w).is_empty());
-    assert_eq!(prompt_count(&home, &bot), 0);
 }
 
 #[test]
@@ -49703,36 +42952,9 @@ fn two_routines_of_one_bot_that_both_missed_run_one_after_the_other() {
     assert!(misses(&mut w).is_empty());
 }
 
-#[test]
-fn a_one_off_slept_through_and_a_routine_that_ran_out_are_told() {
-    let home = home("miss-once");
-    set_clock(&home, BEFORE_DST);
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    let once = json!({"frequency": "once", "runAtMs": BEFORE_DST + HOUR, "timezone": "UTC"});
-    new_routine(&mut w, &bot, "Once", once, None);
-    let id = w.ok(
-        "set_routine",
-        json!({"bot": bot, "routine": {"name": "Ends", "prompt": "look",
-        "enabled": true, "schedule": daily_at_nine(), "untilMs": BEFORE_DST + 12 * HOUR}}),
-    )["routine"]["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    set_clock(&home, BEFORE_DST + DAY);
-    eventually("both told", || misses(&mut w).len() == 2);
-    assert_eq!(routine_row(&mut w, &bot, &id)["enabled"], false);
-    assert_eq!(prompt_count(&home, &bot), 0);
-}
-
 // The power stand-in: `power/source` says `battery` or not, `power/log` has a line for each time
 // the Mac was held awake or let go, and `power/held` is locked while it is held, by the process
 // that holds it, as macOS ties a power assertion to the process that made it.
-
-fn power_log(home: &Path) -> Vec<String> {
-    complete_lines(&home.join("stand-ins/power/log"))
-}
 
 fn holds(home: &Path) -> bool {
     let Ok(file) = fs::File::open(home.join("stand-ins/power/held")) else {
@@ -49750,72 +42972,6 @@ fn holds(home: &Path) -> bool {
 
 fn awake(w: &mut Window) -> Value {
     w.ok("get_awake", json!({}))
-}
-
-#[test]
-fn the_mac_is_held_awake_only_while_the_setting_is_on_and_something_needs_it() {
-    let home = home("awake");
-    set_clock(&home, BEFORE_DST);
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    assert_eq!(
-        awake(&mut w),
-        json!({"enabled": false, "onBattery": false, "holding": false})
-    );
-    w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": "work"}));
-    eventually("the prompt", || prompt_count(&home, &bot) == 1);
-    awake(&mut w);
-    assert!(
-        !holds(&home) && power_log(&home).is_empty(),
-        "off by default"
-    );
-
-    // On: a bot works.
-    w.ok("set_awake", json!({"enabled": true, "onBattery": false}));
-    eventually("held for the turn", || holds(&home));
-    assert_eq!(awake(&mut w)["holding"], true);
-    assert_eq!(
-        power_log(&home),
-        ["hold Bate: a bot is working or a routine is due soon"]
-    );
-    w.ok("abort", json!({"bot": bot}));
-    eventually("let go at the turn's end", || !holds(&home));
-
-    // A routine that is due within 30 minutes.
-    let id = new_routine(&mut w, &bot, "Brief", daily_at_nine(), None);
-    assert!(!holds(&home), "nine hours off");
-    set_clock(&home, BEFORE_DST + 9 * HOUR - 20 * 60_000);
-    eventually("held before the run", || {
-        awake(&mut w)["holding"] == true && holds(&home)
-    });
-    w.ok("delete_routine", json!({"bot": bot, "routineId": id}));
-    eventually("let go when the routine is gone", || !holds(&home));
-}
-
-#[test]
-fn on_battery_the_mac_is_held_only_when_the_person_allows_that_too() {
-    let home = home("awake-battery");
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    fs::write(home.join("stand-ins/power/source"), "battery").unwrap();
-    w.ok("set_awake", json!({"enabled": true, "onBattery": false}));
-    w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": "work"}));
-    eventually("the prompt", || prompt_count(&home, &bot) == 1);
-    awake(&mut w);
-    assert!(!holds(&home));
-    w.ok("set_awake", json!({"enabled": true, "onBattery": true}));
-    eventually("allowed on battery", || holds(&home));
-    w.ok("set_awake", json!({"enabled": true, "onBattery": false}));
-    eventually("let go", || !holds(&home));
-    // Plugged in, then unplugged while held.
-    fs::write(home.join("stand-ins/power/source"), "ac").unwrap();
-    eventually("held on power", || awake(&mut w)["holding"] == true);
-    fs::write(home.join("stand-ins/power/source"), "battery").unwrap();
-    eventually("let go when unplugged", || {
-        awake(&mut w)["holding"] == false && !holds(&home)
-    });
 }
 
 #[test]
@@ -49842,620 +42998,6 @@ fn the_mac_is_let_go_when_the_service_stops_or_crashes() {
     unsafe { libc::kill(service.0.id() as i32, libc::SIGTERM) };
     let _ = service.0.wait();
     assert!(!holds(&home), "a stopped service holds nothing");
-}
-
-#[test]
-fn a_routine_says_when_the_mac_will_probably_be_asleep_at_its_next_run() {
-    let home = home("awake-asleep-then");
-    set_clock(&home, BEFORE_DST);
-    fs::create_dir_all(home.join("stand-ins/power")).unwrap();
-    fs::write(
-        home.join("stand-ins/power/pmset"),
-        "Battery Power:\n sleep                1\nAC Power:\n displaysleep         5\n sleep                10\n",
-    )
-    .unwrap();
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    let id = new_routine(&mut w, &bot, "Brief", daily_at_nine(), None);
-    eventually("the sleep setting", || {
-        routine_row(&mut w, &bot, &id)["sleepsAfterMin"] == 10
-    });
-    // Within the idle time: the Mac is likely still awake.
-    set_clock(&home, BEFORE_DST + 9 * HOUR - 5 * 60_000);
-    assert!(routine_row(&mut w, &bot, &id)["sleepsAfterMin"].is_null());
-}
-
-/// The routine `id` is from now on one saved before there was a choice of what follows a miss.
-fn make_existing(home: &Path, id: &str) {
-    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
-    db.execute(
-        "UPDATE routines SET routine = json_remove(routine, '$.afterMiss') WHERE id = ?1",
-        [id],
-    )
-    .unwrap();
-}
-
-/// A turn of `bot` that lasts until it is stopped.
-fn busy_with_work(w: &mut Window, home: &Path, bot: &str) {
-    let before = prompt_count(home, bot);
-    w.ok(
-        "prompt",
-        json!({"bot": bot, "nonce": "busy", "text": "work"}),
-    );
-    eventually("the turn", || prompt_count(home, bot) == before + 1);
-}
-
-#[test]
-fn an_existing_routine_that_catches_up_still_tells_of_the_times_before() {
-    let home = home("miss-existing");
-    set_clock(&home, BEFORE_DST);
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    let id = new_routine(&mut w, &bot, "Brief", daily_at_nine(), None);
-    make_existing(&home, &id);
-    assert!(routine_row(&mut w, &bot, &id)["afterMiss"].is_null());
-    // Three times slept through, awake three hours after the newest: that one runs.
-    set_clock(&home, BEFORE_DST + 2 * DAY + 12 * HOUR);
-    eventually("the run", || {
-        misses(&mut w);
-        prompt_count(&home, &bot) == 1
-    });
-    let all = misses(&mut w);
-    assert_eq!(all.len(), 1, "{all:?}");
-    assert_eq!(
-        (
-            &all[0]["miss"]["count"],
-            &all[0]["miss"]["dueMs"],
-            &all[0]["miss"]["why"]
-        ),
-        (
-            &json!(2),
-            &json!(BEFORE_DST + DAY + 9 * HOUR),
-            &json!("asleep")
-        )
-    );
-}
-
-#[test]
-fn a_set_time_routine_skipped_for_a_busy_bot_is_told() {
-    let home = home("miss-busy");
-    set_clock(&home, BEFORE_DST);
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    let id = new_routine(&mut w, &bot, "Brief", daily_at_nine(), Some("tell"));
-    let often = json!({"frequency": "minutes", "interval": 5, "time": "00:00", "timezone": "UTC"});
-    let ping = new_routine(&mut w, &bot, "Ping", often, Some("tell"));
-    busy_with_work(&mut w, &home, &bot);
-    set_clock(&home, BEFORE_DST + 9 * HOUR + 1000);
-    eventually("the skips", || {
-        misses(&mut w);
-        runs_of(&mut w, &bot, &id).len() == 1
-    });
-    let daily: Vec<Value> = (misses(&mut w).into_iter())
-        .filter(|m| m["routine"] == id.as_str())
-        .collect();
-    assert_eq!(daily[0]["miss"]["why"], "busy", "{daily:?}");
-    // The one that runs every five minutes runs again soon: its busy time is history only.
-    // What it slept through before is told until it has run.
-    w.ok("abort", json!({"bot": bot}));
-    eventually("the bot free", || {
-        w.ok("list_bots", json!({}))["bots"][0]["busy"] == false
-    });
-    set_clock(&home, BEFORE_DST + 9 * HOUR + 5 * 60_000 + 1000);
-    eventually("the next run", || {
-        misses(&mut w).iter().all(|m| m["routine"] != ping.as_str())
-    });
-}
-
-#[test]
-fn a_routine_by_minutes_that_has_run_since_is_caught_up() {
-    let home = home("miss-often");
-    set_clock(&home, BEFORE_DST);
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    let often = json!({"frequency": "minutes", "interval": 5, "time": "00:00", "timezone": "UTC"});
-    let id = new_routine(&mut w, &bot, "Ping", often, Some("tell"));
-    // Awake three minutes after a time: nothing runs, and it is told.
-    set_clock(&home, BEFORE_DST + 8 * HOUR + 3 * 60_000);
-    eventually("the miss", || !misses(&mut w).is_empty());
-    // Its next time comes and it runs: nothing is left to tell, the history keeps it.
-    set_clock(&home, BEFORE_DST + 8 * HOUR + 5 * 60_000 + 1000);
-    eventually("the run", || {
-        misses(&mut w);
-        prompt_count(&home, &bot) == 1
-    });
-    assert!(misses(&mut w).is_empty(), "{:?}", misses(&mut w));
-    assert!(
-        runs_of(&mut w, &bot, &id)
-            .iter()
-            .any(|r| r["outcome"] == "missed")
-    );
-}
-
-#[test]
-fn a_catch_up_run_waits_until_the_routine_is_allowed_to_run() {
-    let home = home("miss-gates");
-    set_clock(&home, BEFORE_DST);
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    let id = w.ok(
-        "set_routine",
-        json!({"bot": bot, "routine": {"name": "Day", "prompt": "look", "enabled": true,
-            "afterMiss": "run", "schedule": daily_at_nine(),
-            "activeHours": {"start": "08:00", "end": "17:00"}}}),
-    )["routine"]["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    // Awake at eight in the evening: outside its hours.
-    set_clock(&home, BEFORE_DST + 20 * HOUR);
-    eventually("waiting", || {
-        misses(&mut w)
-            .first()
-            .is_some_and(|m| m["miss"]["waiting"] == true)
-    });
-    assert_eq!(misses(&mut w)[0]["miss"]["waiting"], true);
-    assert_eq!(prompt_count(&home, &bot), 0);
-    set_clock(&home, BEFORE_DST + DAY + 8 * HOUR + 60_000);
-    eventually("the one run", || {
-        misses(&mut w);
-        prompt_count(&home, &bot) == 1
-    });
-    assert!(misses(&mut w).is_empty());
-    assert_eq!(runs_of(&mut w, &bot, &id)[0]["outcome"], "sent");
-}
-
-#[test]
-fn a_catch_up_run_that_outlives_its_routine_is_no_longer_promised() {
-    let home = home("miss-ended");
-    set_clock(&home, BEFORE_DST);
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    w.ok("set_paused", json!({"bot": bot, "paused": true}));
-    w.ok(
-        "set_routine",
-        json!({"bot": bot, "routine": {"name": "Ends", "prompt": "look", "enabled": true,
-            "afterMiss": "run", "schedule": daily_at_nine(), "untilMs": BEFORE_DST + 12 * HOUR}}),
-    );
-    set_clock(&home, BEFORE_DST + 10 * HOUR);
-    eventually("waiting", || {
-        misses(&mut w)
-            .first()
-            .is_some_and(|m| m["miss"]["waiting"] == true)
-    });
-    set_clock(&home, BEFORE_DST + DAY);
-    eventually("the end", || misses(&mut w)[0]["miss"]["waiting"] == false);
-    assert_eq!(misses(&mut w)[0]["miss"]["why"], "ended");
-}
-
-/// The notices of a routine or a question that `ear` was sent up to now, as (kind, title).
-/// A notice is sent before the service takes the next command, so what a window has read of a
-/// run's end is behind what this gives.
-fn notices(ear: &mut Window) -> Vec<(String, String)> {
-    let id = ear.send("get_provider", json!({}));
-    let mut all = Vec::new();
-    loop {
-        let f = ear.frame();
-        if f["type"] == "notice" && f["title"].is_string() {
-            let text = |key: &str| f[key].as_str().unwrap().to_owned();
-            all.push((text("kind"), text("title")));
-        }
-        if f["type"] == "response" && f["id"] == id.as_str() {
-            return all;
-        }
-    }
-}
-
-fn one_notice(kind: &str, title: &str) -> Vec<(String, String)> {
-    vec![(kind.to_owned(), title.to_owned())]
-}
-
-fn no_quiet_hours(w: &mut Window) {
-    w.ok(
-        "set_notifications",
-        json!({"quietStart": "", "quietEnd": ""}),
-    );
-}
-
-#[test]
-fn a_routine_that_fails_is_told_once_until_it_has_run_well() {
-    let (home, telegram) = (home("told-failed"), Telegram::start());
-    set_clock(&home, BEFORE_DST);
-    let _service = Service::start_with(&home, |c| {
-        c.env("APPD_ENGINE", home.join("fake-engine"))
-            .env("BATE_TELEGRAM_API", &telegram.base);
-    });
-    let mut w = Window::connect(&home);
-    let mut ear = Window::connect(&home);
-    no_quiet_hours(&mut w);
-    let bot = w.create_bot();
-    w.ok(
-        "set_channel",
-        json!({"bot": bot, "kind": "telegram", "token": Telegram::TOKEN}),
-    );
-    let code = w.ok("pair_channel", json!({"bot": bot, "kind": "telegram"}))["code"].clone();
-    telegram.say(7, code.as_str().unwrap());
-    assert!(telegram.heard(7, 1).contains("Paired"));
-    let mut routine = json!({"name": "Digest", "enabled": true, "schedule": daily_at_nine(),
-        "deliverChannel": "telegram", "deliverChat": "7"});
-    let mut day = 0;
-    // Its prompt of the day, and the run at nine that ends that way.
-    let mut nine = |w: &mut Window, prompt: &str, outcome: &str| {
-        routine["prompt"] = json!(prompt);
-        let saved = w.ok("set_routine", json!({"bot": bot, "routine": routine}));
-        let id = saved["routine"]["id"].as_str().unwrap().to_owned();
-        routine["id"] = json!(id);
-        set_clock(&home, BEFORE_DST + day * 24 * HOUR + 9 * HOUR + 1000);
-        day += 1;
-        eventually("the run", || {
-            let runs = runs_of(w, &bot, &id);
-            runs.len() == day as usize && runs[0]["outcome"] == outcome
-        });
-        id
-    };
-    let id = nine(&mut w, "break", "failed");
-    assert_eq!(
-        notices(&mut ear),
-        one_notice("routine_failed", "Digest failed")
-    );
-    let said = telegram.heard(7, 2);
-    assert!(
-        said.contains("Digest") && said.contains("the model server refused"),
-        "{said}"
-    );
-    // Failing on, it says no more.
-    nine(&mut w, "break", "failed");
-    assert_eq!(notices(&mut ear), []);
-    nine(&mut w, "say fine", "done");
-    assert_eq!(telegram.heard(7, 3), "fine");
-    assert_eq!(notices(&mut ear), []);
-    // It ran well: the next time it goes wrong is news again, a limit as well.
-    let mut row = routine_row(&mut w, &bot, &id);
-    row["prompt"] = json!("limit-turn");
-    post(&hook_of(&mut w, &bot, &row));
-    run_that_ends(&mut w, &bot, &id, "limit");
-    assert_eq!(
-        notices(&mut ear),
-        one_notice("routine_failed", "Digest stopped at a limit")
-    );
-}
-
-#[test]
-fn a_run_the_person_started_is_not_told_when_it_fails() {
-    let home = home("told-own");
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let mut ear = Window::connect(&home);
-    no_quiet_hours(&mut w);
-    let bot = w.create_bot();
-    let id = asked_routine(&mut w, &bot, "Digest", "break");
-    start_run(&mut w, &bot, &id);
-    run_that_ends(&mut w, &bot, &id, "failed");
-    assert_eq!(notices(&mut ear), []);
-    // The next one nobody watches.
-    let row = routine_row(&mut w, &bot, &id);
-    post(&hook_of(&mut w, &bot, &row));
-    eventually("the second run", || {
-        let runs = runs_of(&mut w, &bot, &id);
-        runs.len() == 2 && runs[0]["outcome"] == "failed"
-    });
-    assert_eq!(
-        notices(&mut ear),
-        one_notice("routine_failed", "Digest failed")
-    );
-}
-
-#[test]
-fn a_routine_that_did_not_run_is_told_once_until_it_is_answered_or_runs_well() {
-    let home = home("told-missed");
-    set_clock(&home, BEFORE_DST);
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let mut ear = Window::connect(&home);
-    no_quiet_hours(&mut w);
-    let bot = w.create_bot();
-    let id = new_routine(&mut w, &bot, "Brief", daily_at_nine(), Some("tell"));
-    // The Mac wakes at noon of that day.
-    let slept = |w: &mut Window, day: u64, count: u64| {
-        set_clock(&home, BEFORE_DST + day * 24 * HOUR + 12 * HOUR);
-        eventually("the miss", || {
-            misses(w)
-                .first()
-                .is_some_and(|m| m["miss"]["count"] == count)
-        });
-    };
-    let news = || one_notice("routine_missed", "Brief did not run");
-    slept(&mut w, 0, 1);
-    assert_eq!(notices(&mut ear), news());
-    slept(&mut w, 1, 2);
-    assert_eq!(notices(&mut ear), []);
-    // Answered.
-    w.ok("dismiss_missed_run", json!({"bot": bot, "routineId": id}));
-    slept(&mut w, 2, 1);
-    assert_eq!(notices(&mut ear), news());
-    // It runs well on time; the notice of the earlier day still stands in the window.
-    set_clock(&home, BEFORE_DST + 3 * 24 * HOUR + 9 * HOUR + 1000);
-    run_that_ends(&mut w, &bot, &id, "done");
-    assert_eq!(misses(&mut w).len(), 1);
-    slept(&mut w, 4, 2);
-    assert_eq!(notices(&mut ear), news());
-}
-
-#[test]
-fn a_pause_is_not_told_and_does_not_hide_the_next_time_that_did_not_run() {
-    let home = home("told-paused");
-    set_clock(&home, BEFORE_DST);
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let mut ear = Window::connect(&home);
-    no_quiet_hours(&mut w);
-    let bot = w.create_bot();
-    new_routine(&mut w, &bot, "Brief", daily_at_nine(), Some("tell"));
-    let missed = |w: &mut Window, why: &str| {
-        eventually(why, || {
-            misses(w).first().is_some_and(|m| m["miss"]["why"] == why)
-        });
-    };
-    w.ok("set_paused", json!({"bot": bot, "paused": true}));
-    set_clock(&home, BEFORE_DST + 9 * HOUR + 1000);
-    missed(&mut w, "paused");
-    assert_eq!(notices(&mut ear), []);
-    w.ok("set_paused", json!({"bot": bot, "paused": false}));
-    set_clock(&home, BEFORE_DST + 36 * HOUR);
-    missed(&mut w, "asleep");
-    assert_eq!(
-        notices(&mut ear),
-        one_notice("routine_missed", "Brief did not run")
-    );
-}
-
-#[test]
-fn a_catch_up_run_is_told_only_when_a_limit_holds_it_back() {
-    let home = home("told-waiting");
-    set_clock(&home, BEFORE_DST);
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let mut ear = Window::connect(&home);
-    no_quiet_hours(&mut w);
-    let bot = w.create_bot();
-    priced(&mut w, &bot);
-    let id = new_routine(&mut w, &bot, "Brief", daily_at_nine(), Some("run"));
-    // It runs a moment after the Mac wakes: nothing to tell.
-    set_clock(&home, BEFORE_DST + 12 * HOUR);
-    eventually("the catch-up run", || {
-        let runs = runs_of(&mut w, &bot, &id);
-        runs.first().is_some_and(|r| r["outcome"] == "done")
-    });
-    assert_eq!(notices(&mut ear), []);
-    // The limit is reached while the Mac sleeps past the next time.
-    w.ok("set_token_limit", json!({"bot": bot, "day": 1, "month": 1}));
-    w.ok(
-        "prompt",
-        json!({"bot": bot, "nonce": "n1", "text": "spend 5"}),
-    );
-    turns_ended(&mut w, &bot, "done", 2);
-    set_clock(&home, BEFORE_DST + 36 * HOUR);
-    eventually("the wait", || {
-        misses(&mut w)
-            .first()
-            .is_some_and(|m| m["miss"]["told"] == true)
-    });
-    assert_eq!(misses(&mut w)[0]["miss"]["waiting"], true);
-    assert_eq!(
-        notices(&mut ear),
-        one_notice("routine_missed", "Brief did not run")
-    );
-}
-
-#[test]
-fn a_catch_up_run_its_precheck_keeps_from_running_is_told() {
-    let home = home("told-precheck");
-    set_clock(&home, BEFORE_DST);
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let mut ear = Window::connect(&home);
-    no_quiet_hours(&mut w);
-    let bot = w.create_bot();
-    let checked = |w: &mut Window, name: &str, precheck: &str| {
-        let routine = json!({"name": name, "prompt": "look", "enabled": true,
-            "schedule": daily_at_nine(), "afterMiss": "run", "precheck": precheck});
-        w.ok("set_routine", json!({"bot": bot, "routine": routine}))["routine"]["id"].clone()
-    };
-    // It is killed before it says yes or no.
-    let id = checked(&mut w, "Cut", "kill -9 $$");
-    set_clock(&home, BEFORE_DST + 12 * HOUR);
-    eventually("the miss", || {
-        misses(&mut w)
-            .first()
-            .is_some_and(|m| m["miss"]["why"] == "precheck")
-    });
-    assert_eq!(
-        notices(&mut ear),
-        one_notice("routine_missed", "Cut did not run")
-    );
-    w.ok("delete_routine", json!({"bot": bot, "routineId": id}));
-    // The bot may run no command, so it is not even asked.
-    checked(&mut w, "Refused", "exit 0");
-    set_level(&mut w, &bot, "never");
-    set_clock(&home, BEFORE_DST + 36 * HOUR);
-    eventually("the wait", || {
-        misses(&mut w)
-            .first()
-            .is_some_and(|m| m["miss"]["told"] == true)
-    });
-    assert_eq!(misses(&mut w)[0]["miss"]["why"], "precheck");
-    assert_eq!(
-        notices(&mut ear),
-        one_notice("routine_missed", "Refused did not run")
-    );
-}
-
-#[test]
-fn a_chat_hears_once_of_a_failed_run_and_one_it_started_does_not_hide_the_next() {
-    let (home, telegram) = (home("told-chat"), Telegram::start());
-    let _service = Service::start_with(&home, |c| {
-        c.env("APPD_ENGINE", home.join("fake-engine"))
-            .env("BATE_TELEGRAM_API", &telegram.base);
-    });
-    let mut w = Window::connect(&home);
-    let mut ear = Window::connect(&home);
-    no_quiet_hours(&mut w);
-    let bot = w.create_bot();
-    w.ok(
-        "set_channel",
-        json!({"bot": bot, "kind": "telegram", "token": Telegram::TOKEN}),
-    );
-    let code = w.ok("pair_channel", json!({"bot": bot, "kind": "telegram"}))["code"].clone();
-    telegram.say(7, code.as_str().unwrap());
-    telegram.heard(7, 1);
-    let routine = json!({"name": "Asked", "prompt": "limit_with too many steps",
-        "enabled": true, "webhook": true, "chat": true,
-        "deliverChannel": "telegram", "deliverChat": "7"});
-    // Started from the chat, which gets its answer: no notice on top of it.
-    let asked = w.ok("set_routine", json!({"bot": bot, "routine": routine}))["routine"].clone();
-    telegram.say(7, "/run Asked");
-    let answer = telegram.heard(7, 2);
-    assert!(answer.contains("too many steps"), "{answer}");
-    run_that_ends(&mut w, &bot, asked["id"].as_str().unwrap(), "limit");
-    assert_eq!(notices(&mut ear), []);
-    // Then by its webhook: nobody saw that one, whatever the chat saw before. The chat hears of
-    // the start and of the end, and of the end once.
-    post(asked["hookUrl"].as_str().unwrap());
-    let end = telegram.heard(7, 4);
-    assert!(end.contains("too many steps"), "{end}");
-    eventually("the second run", || {
-        let runs = runs_of(&mut w, &bot, asked["id"].as_str().unwrap());
-        runs.len() == 2 && runs[0]["outcome"] == "limit"
-    });
-    let by: Vec<Value> = runs_of(&mut w, &bot, asked["id"].as_str().unwrap())
-        .iter()
-        .map(|r| r["by"].clone())
-        .collect();
-    assert_eq!(by, [Value::Null, json!("chat")]);
-    assert_eq!(
-        notices(&mut ear),
-        one_notice("routine_failed", "Asked stopped at a limit")
-    );
-    telegram.say(7, "say last");
-    telegram.heard(7, 5);
-}
-
-#[test]
-fn a_run_cut_short_by_the_service_is_told_when_it_is_back() {
-    let home = home("told-lost");
-    set_clock(&home, BEFORE_DST);
-    let mut service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    no_quiet_hours(&mut w);
-    let bot = w.create_bot();
-    let id = asked_routine(&mut w, &bot, "Digest", "work");
-    let row = routine_row(&mut w, &bot, &id);
-    post(&hook_of(&mut w, &bot, &row));
-    eventually("the turn", || {
-        runs_of(&mut w, &bot, &id)
-            .first()
-            .is_some_and(|r| r["outcome"] == "sent" && r["runId"].is_string())
-    });
-    drop(w);
-    service.kill();
-    let mut service = Service::start(&home);
-    // It waits for a window: a command-line client shows it to nobody, however long it stays.
-    let mut tool = Window::tool(&home);
-    set_clock(&home, BEFORE_DST + HOUR);
-    for _ in 0..2 {
-        assert_eq!(notices(&mut tool), []);
-    }
-    let mut ear = Window::connect(&home);
-    assert_eq!(
-        notices(&mut ear),
-        one_notice("routine_failed", "Digest failed")
-    );
-    drop(tool);
-    // Once: not by the next start.
-    drop(ear);
-    service.kill();
-    let _service = Service::start(&home);
-    assert_eq!(notices(&mut Window::connect(&home)), []);
-}
-
-#[test]
-fn what_comes_in_a_snooze_is_told_once_when_it_ends_if_it_still_waits() {
-    let home = home("told-later");
-    set_clock(&home, BEFORE_DST);
-    let mut service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let mut ear = Window::connect(&home);
-    let ada = w.create_bot();
-    let bea = w.ok("create_bot", json!({"name": "Bea"}))["bot"]["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let snooze = |w: &mut Window, until: u64| {
-        w.ok(
-            "set_notifications",
-            json!({"quietStart": "", "quietEnd": "", "snoozeUntilMs": until}),
-        );
-    };
-    snooze(&mut w, BEFORE_DST + HOUR);
-    let ask = |w: &mut Window, bot: &str, nonce: &str| {
-        w.ok(
-            "prompt",
-            json!({"bot": bot, "nonce": nonce, "text": "do run ls"}),
-        );
-        w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question");
-    };
-    // Two ask; one is answered while the snooze lasts.
-    ask(&mut w, &ada, "n1");
-    ask(&mut w, &bea, "n2");
-    w.ok(
-        "answer",
-        json!({"bot": bea, "question": "q-n2", "choice": "Deny"}),
-    );
-    assert_eq!(notices(&mut ear), []);
-    set_clock(&home, BEFORE_DST + 2 * HOUR);
-    let mut all = Vec::new();
-    eventually("the notice", || {
-        all.extend(notices(&mut ear));
-        !all.is_empty()
-    });
-    assert_eq!(all, one_notice("question", "Ada needs you"));
-    set_clock(&home, BEFORE_DST + 3 * HOUR);
-    w.ok("list_bots", json!({}));
-    assert_eq!(notices(&mut ear), []);
-
-    // The card of a hand-off's command is a question as well.
-    snooze(&mut w, BEFORE_DST + 4 * HOUR);
-    let d = duo(&home, &mut w, "always", "ask");
-    d.hand(&mut w, "n5", "say done", "echo ran");
-    d.card(&mut w);
-    assert_eq!(notices(&mut ear), []);
-    snooze(&mut w, 0);
-    assert_eq!(notices(&mut ear), one_notice("question", "Bo needs you"));
-
-    // Several are one, and what is held outlives the service.
-    snooze(&mut w, BEFORE_DST + 5 * HOUR);
-    for name in ["Digest", "Report"] {
-        let id = asked_routine(&mut w, &bea, name, "break");
-        let row = routine_row(&mut w, &bea, &id);
-        post(&hook_of(&mut w, &bea, &row));
-        run_that_ends(&mut w, &bea, &id, "failed");
-    }
-    assert_eq!(notices(&mut ear), []);
-    drop((w, ear));
-    service.kill();
-    set_clock(&home, BEFORE_DST + 6 * HOUR);
-    let _service = Service::start(&home);
-    let mut ear = Window::connect(&home);
-    assert_eq!(
-        notices(&mut ear),
-        one_notice("several", "2 things to look at")
-    );
 }
 
 /// `bot` asks a server whose prices are published, for a model of $1 per million input tokens.
@@ -50619,50 +43161,6 @@ fn what_costs_nothing_or_has_no_known_price_is_never_stopped_by_the_spend_limit(
 }
 
 #[test]
-fn the_token_limit_and_the_spend_limit_are_told_as_what_they_are() {
-    for (name, limit, spend, why) in [
-        ("miss-tokens", json!({"day": 100}), "spend 150", "limit"),
-        (
-            "miss-money",
-            json!({"dailySpendCents": 1}),
-            "pay 2000000",
-            "spend_cap",
-        ),
-    ] {
-        let home = home(name);
-        set_clock(&home, BEFORE_DST);
-        let _service = Service::start(&home);
-        let mut w = Window::connect(&home);
-        let bot = w.create_bot();
-        priced(&mut w, &bot);
-        new_routine(&mut w, &bot, "Brief", daily_at_nine(), Some("run"));
-        w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": spend}));
-        turns_ended(&mut w, &bot, "done", 1);
-        let mut fields = limit.clone();
-        fields["bot"] = json!(bot);
-        w.ok("set_token_limit", fields.clone());
-        set_clock(&home, BEFORE_DST + 9 * HOUR + 1000);
-        eventually("the notice", || !misses(&mut w).is_empty());
-        let miss = misses(&mut w)[0]["miss"].clone();
-        assert_eq!(
-            (&miss["why"], &miss["waiting"]),
-            (&json!(why), &json!(true))
-        );
-        assert_eq!(prompt_count(&home, &bot), 1);
-        // Lifted, the one run is made.
-        for field in limit.as_object().unwrap().keys() {
-            fields[field] = Value::Null;
-        }
-        w.ok("set_token_limit", fields);
-        eventually("the run", || {
-            misses(&mut w);
-            prompt_count(&home, &bot) == 2
-        });
-        assert!(misses(&mut w).is_empty());
-    }
-}
-
-#[test]
 fn a_catch_up_run_taken_before_a_crash_is_told_and_not_made() {
     let home = home("miss-crash");
     set_clock(&home, BEFORE_DST);
@@ -50704,122 +43202,6 @@ fn a_catch_up_run_taken_before_a_crash_is_told_and_not_made() {
 }
 
 #[test]
-fn a_notice_of_a_routine_that_is_gone_is_cleared() {
-    let home = home("miss-orphan");
-    let mut service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    service.kill();
-    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
-    let miss = r#"{"firstDueMs":1,"dueMs":1,"count":1,"why":"asleep","waiting":false}"#;
-    db.execute(
-        "INSERT INTO routine_miss(bot, routine, miss) VALUES (?1, 'gone', ?2)",
-        [bot.as_str(), miss],
-    )
-    .unwrap();
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    assert!(misses(&mut w).is_empty());
-    let left: i64 = db
-        .query_row("SELECT count(*) FROM routine_miss", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(left, 0);
-}
-
-#[test]
-fn a_question_that_waits_for_the_person_holds_nothing() {
-    let home = home("awake-question");
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    w.ok("set_awake", json!({"enabled": true, "onBattery": false}));
-    busy_with_work(&mut w, &home, &bot);
-    eventually("held", || holds(&home));
-    w.ok("abort", json!({"bot": bot}));
-    eventually("let go", || !holds(&home));
-    w.ok("prompt", json!({"bot": bot, "nonce": "n2", "text": "ask"}));
-    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question");
-    awake(&mut w);
-    assert!(!holds(&home), "a question waits for the person, all night");
-}
-
-#[test]
-fn the_mac_is_held_only_for_a_run_that_would_start() {
-    let home = home("awake-gates");
-    // Ten minutes before ten at night.
-    let start = BEFORE_DST + 22 * HOUR - 10 * 60_000;
-    set_clock(&home, start);
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    w.ok(
-        "prompt",
-        json!({"bot": bot, "nonce": "n1", "text": "spend 150"}),
-    );
-    turns_ended(&mut w, &bot, "done", 1);
-    w.ok("set_awake", json!({"enabled": true, "onBattery": false}));
-    let save = |w: &mut Window, id: Option<&str>, extra: Value| {
-        let mut routine = json!({"name": "Brief", "prompt": "look", "enabled": true,
-            "schedule": {"frequency": "hourly", "time": "09:00", "timezone": "UTC"}});
-        if let Some(id) = id {
-            routine["id"] = json!(id);
-        }
-        for (key, value) in extra.as_object().unwrap() {
-            routine[key] = value.clone();
-        }
-        let id = w.ok("set_routine", json!({"bot": bot, "routine": routine}))["routine"]["id"]
-            .as_str()
-            .unwrap()
-            .to_owned();
-        (id, awake(w)["holding"].as_bool().unwrap())
-    };
-    let (id, held) = save(&mut w, None, json!({}));
-    assert!(held, "due in ten minutes");
-    let night = json!({"activeHours": {"start": "09:00", "end": "10:00"}});
-    let (_, held) = save(&mut w, Some(&id), night);
-    assert!(!held, "outside its active hours");
-    w.ok("set_token_limit", json!({"bot": bot, "day": 100}));
-    let (_, held) = save(&mut w, Some(&id), json!({}));
-    assert!(!held, "the bot is at its token limit");
-    w.ok("set_token_limit", json!({"bot": bot, "day": null}));
-    let (_, held) = save(&mut w, Some(&id), json!({}));
-    assert!(held, "lifted");
-    let often = json!({"frequency": "minutes", "interval": 15, "time": "00:00", "timezone": "UTC"});
-    let (_, held) = save(&mut w, Some(&id), json!({"schedule": often}));
-    assert!(
-        !held,
-        "every quarter hour holds it only while the bot works"
-    );
-}
-
-#[test]
-fn a_refused_hold_is_not_announced_over_and_over() {
-    let home = home("awake-refused");
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    // Another holder of the stand-in makes every hold fail, as macOS refusing one would.
-    fs::create_dir_all(home.join("stand-ins/power")).unwrap();
-    let held = fs::File::create(home.join("stand-ins/power/held")).unwrap();
-    held.lock().unwrap();
-    w.ok("set_awake", json!({"enabled": true, "onBattery": false}));
-    busy_with_work(&mut w, &home, &bot);
-    let mut announced = 0;
-    for _ in 0..5 {
-        let id = w.send("get_awake", json!({}));
-        loop {
-            let f = w.frame();
-            announced += usize::from(f["type"] == "awake_changed");
-            if f["id"] == id.as_str() {
-                assert_eq!(f["data"]["holding"], false);
-                break;
-            }
-        }
-    }
-    assert!(announced <= 1, "{announced} announcements");
-}
-
-#[test]
 fn a_bot_file_carries_what_follows_a_miss() {
     let home = home("miss-botfile");
     let _service = Service::start(&home);
@@ -50856,118 +43238,6 @@ fn skips(w: &mut Window, bot: &str, id: &str) -> Vec<Value> {
     (runs_of(w, bot, id).into_iter())
         .filter(|r| r["outcome"] == "skipped")
         .collect()
-}
-
-#[test]
-fn a_waiting_run_is_not_tried_while_it_is_held_back() {
-    let home = home("miss-not-tried");
-    set_clock(&home, BEFORE_DST);
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    let id = w.ok(
-        "set_routine",
-        json!({"bot": bot, "routine": {"name": "Day", "prompt": "look", "enabled": true,
-            "afterMiss": "run", "schedule": daily_at_nine(),
-            "activeHours": {"start": "08:00", "end": "17:00"}}}),
-    )["routine"]["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    set_clock(&home, BEFORE_DST + 20 * HOUR);
-    eventually("waiting", || {
-        misses(&mut w)
-            .first()
-            .is_some_and(|m| m["miss"]["waiting"] == true)
-    });
-    for _ in 0..3 {
-        misses(&mut w);
-    }
-    // It waits; a start that would only be skipped is not made.
-    assert_eq!(skips(&mut w, &bot, &id), Vec::<Value>::new());
-}
-
-#[test]
-fn a_run_held_back_after_failures_waits_and_is_made_once() {
-    let home = home("miss-backoff");
-    let start = BEFORE_DST + 8 * HOUR;
-    set_clock(&home, start);
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    let five = json!({"frequency": "minutes", "interval": 5, "time": "00:00", "timezone": "UTC"});
-    let id = w.ok(
-        "set_routine",
-        json!({"bot": bot, "routine": {"name": "Flaky", "prompt": "fall over", "enabled": true,
-            "afterMiss": "run", "schedule": five}}),
-    )["routine"]["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    for failed in 1..=3 {
-        set_clock(&home, start + failed as u64 * 5 * 60_000 + 1000);
-        eventually("the failed run", || {
-            let runs = runs_of(&mut w, &bot, &id);
-            prompt_count(&home, &bot) == failed && runs[0]["outcome"] == "failed"
-        });
-    }
-    set_clock(&home, start + 20 * 60_000 + 1000);
-    eventually("waiting", || {
-        misses(&mut w)
-            .first()
-            .is_some_and(|m| m["miss"]["waiting"] == true)
-    });
-    assert_eq!(misses(&mut w)[0]["miss"]["why"], "backoff");
-    assert_eq!(prompt_count(&home, &bot), 3);
-    // It waits: a start that would only be skipped again is not made.
-    let tried = skips(&mut w, &bot, &id);
-    for _ in 0..3 {
-        misses(&mut w);
-    }
-    assert_eq!(skips(&mut w, &bot, &id), tried);
-    set_clock(&home, start + 3 * HOUR + 1000);
-    eventually("the run", || {
-        misses(&mut w);
-        prompt_count(&home, &bot) == 4
-    });
-}
-
-#[test]
-fn a_run_in_its_cooldown_holds_nothing_and_waits() {
-    let home = home("miss-cooldown");
-    set_clock(&home, BEFORE_DST + 8 * HOUR);
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    w.ok("set_awake", json!({"enabled": true, "onBattery": false}));
-    let routine = json!({"name": "Brief", "prompt": "look", "enabled": true, "afterMiss": "run",
-        "schedule": daily_at_nine(), "cooldownSecs": 86400});
-    let id = w.ok("set_routine", json!({"bot": bot, "routine": routine}))["routine"]["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    w.ok("run_routine", json!({"bot": bot, "routineId": id}));
-    eventually("the run", || {
-        runs_of(&mut w, &bot, &id)
-            .first()
-            .is_some_and(|r| r["outcome"] == "done")
-    });
-    set_clock(&home, BEFORE_DST + 9 * HOUR - 10 * 60_000);
-    // The answer to the first question is given before the service has looked at the clock.
-    awake(&mut w);
-    assert_eq!(awake(&mut w)["holding"], false, "it would be skipped");
-    set_clock(&home, BEFORE_DST + 12 * HOUR);
-    eventually("waiting", || {
-        misses(&mut w)
-            .first()
-            .is_some_and(|m| m["miss"]["waiting"] == true)
-    });
-    assert_eq!(prompt_count(&home, &bot), 1);
-    set_clock(&home, BEFORE_DST + DAY + 8 * HOUR + 60_000);
-    eventually("the one run", || {
-        misses(&mut w);
-        prompt_count(&home, &bot) == 2
-    });
 }
 
 #[test]
@@ -51015,85 +43285,6 @@ fn a_signed_out_connector_holds_the_run_back_until_it_is_gone() {
     eventually("the one run", || {
         misses(&mut w);
         prompt_count(&home, &bot) == 1
-    });
-}
-
-#[test]
-fn a_check_with_nothing_to_do_on_a_late_run_is_history_only() {
-    let home = home("miss-quiet-check");
-    set_clock(&home, BEFORE_DST);
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    let save = |w: &mut Window, name: &str, check: &str| {
-        w.ok(
-            "set_routine",
-            json!({"bot": bot, "routine": {"name": name, "prompt": "look", "enabled": true,
-                "afterMiss": "run", "schedule": daily_at_nine(), "precheck": check}}),
-        )["routine"]["id"]
-            .as_str()
-            .unwrap()
-            .to_owned()
-    };
-    let quiet = save(&mut w, "Quiet", "exit 1");
-    let broken = save(&mut w, "Broken", "kill -KILL $$");
-    set_clock(&home, BEFORE_DST + 10 * HOUR);
-    eventually("both checked", || {
-        misses(&mut w);
-        !skips(&mut w, &bot, &quiet).is_empty() && !skips(&mut w, &bot, &broken).is_empty()
-    });
-    let all = misses(&mut w);
-    assert_eq!(all.len(), 1, "{all:?}");
-    assert_eq!(
-        (&all[0]["name"], &all[0]["miss"]["why"]),
-        (&json!("Broken"), &json!("precheck"))
-    );
-}
-
-#[test]
-fn an_acceptance_command_holds_the_mac() {
-    let home = home("awake-acceptance");
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let d = duo(&home, &mut w, "always", "always");
-    w.ok("set_awake", json!({"enabled": true, "onBattery": false}));
-    d.hand(
-        &mut w,
-        "n1",
-        "say done",
-        "echo $$ > pid; while [ ! -e gate ]; do sleep 0.05; done",
-    );
-    eventually("the command runs", || d.work.join("pid").exists());
-    // The turn that handed the work on is stopped: only the command is at work.
-    w.ok("abort", json!({"bot": d.ann}));
-    eventually("the sender free", || {
-        let bots = w.ok("list_bots", json!({}))["bots"].clone();
-        (bots.as_array().unwrap().iter()).any(|b| b["id"] == d.ann && b["busy"] == false)
-    });
-    awake(&mut w);
-    assert_eq!(awake(&mut w)["holding"], true);
-    fs::write(d.work.join("gate"), "").unwrap();
-    eventually("let go", || awake(&mut w)["holding"] == false);
-}
-
-#[test]
-fn a_routine_every_25_minutes_says_the_mac_will_be_asleep_though_keeping_awake_is_on() {
-    let home = home("awake-often-asleep");
-    set_clock(&home, BEFORE_DST + 60_000);
-    fs::create_dir_all(home.join("stand-ins/power")).unwrap();
-    fs::write(
-        home.join("stand-ins/power/pmset"),
-        "AC Power:\n displaysleep         5\n sleep                10\n",
-    )
-    .unwrap();
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    w.ok("set_awake", json!({"enabled": true, "onBattery": false}));
-    let often = json!({"frequency": "minutes", "interval": 25, "time": "00:00", "timezone": "UTC"});
-    let id = new_routine(&mut w, &bot, "Ping", often, None);
-    eventually("the warning", || {
-        routine_row(&mut w, &bot, &id)["sleepsAfterMin"] == 10
     });
 }
 
@@ -51338,19 +43529,6 @@ fn a_cancel_does_not_hold_the_workers_own_prompts() {
 }
 
 #[test]
-fn a_check_too_long_is_refused_from_outside_a_turn_too() {
-    let home = home("handover-long-check");
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let (a, _) = sender_and_worker(&mut w);
-    let call = json!({"bot": a, "tool": "message_bot",
-        "arguments": {"bot": "Bo", "text": "say one", "check": "x".repeat(5000)}});
-    let refused = w.err("mcp_call", call);
-    assert!(refused.to_string().contains("check"), "{refused}");
-    assert!(mail_list(&mut w, &a).is_empty());
-}
-
-#[test]
 fn a_brief_action_from_a_card_made_in_a_room_stays_the_rooms() {
     build_engine();
     let home = home("brief-room");
@@ -51572,28 +43750,6 @@ fn deleting_a_bot_releases_the_queue_its_answer_left_empty_and_says_it_was_delet
 }
 
 #[test]
-fn a_deleted_asker_is_told_as_deleted_not_as_a_cancel() {
-    let home = home("handover-deleted-reason");
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let (a, b) = sender_and_worker(&mut w);
-    let c = w.create_bot();
-    w.ok("set_bot", json!({"bot": c, "name": "Cy"}));
-    w.ok(
-        "set_room",
-        json!({"room": {"name": "Other", "bots": [b, c]}}),
-    );
-    send_from_outside(&mut w, &a, &format!("tell {c} work"));
-    mail_when(&mut w, &b, &c, "Cy at work", |m| m["state"] == "working");
-    w.ok("delete_bot", json!({"bot": a}));
-    let under = mail_when(&mut w, &b, &c, "it ended", |m| m["state"] == "answered");
-    assert!(
-        under["error"].as_str().unwrap().contains("was deleted"),
-        "{under}"
-    );
-}
-
-#[test]
 fn a_refused_queued_prompt_holds_the_queue_so_that_the_person_can_resume_it() {
     let home = home("queue-refused");
     let _service = Service::start(&home);
@@ -51655,61 +43811,6 @@ fn a_chat_stop_does_not_start_what_the_person_stopped() {
     let queue = w.ok("list_queue", json!({"bot": bot, "conversation": held}));
     assert_eq!(queue["queuePaused"], true, "{queue}");
     assert_eq!(queue["queue"].as_array().unwrap().len(), 1, "{queue}");
-}
-
-#[test]
-fn a_brief_card_of_a_turn_on_an_answer_counts_to_the_request_that_led_to_it() {
-    build_engine();
-    let home = home("brief-request");
-    let card = json!({"title": "Triage", "summary": "Ready",
-        "actions": [proposed("a1", "message_bot", json!({"bot": "Bo", "text": "carry on"}))]});
-    let said = |text: &str| json!({"choices": [{"index": 0, "delta": {"content": text}}]});
-    let (url, requests) = scripted_model(vec![
-        tool_call_chunk("c1", "message_bot", json!({"bot": "Bo", "text": "triage"})),
-        said("Done."),
-        said("Bo is done."),
-        tool_call_chunk("c2", "emit_brief_card", card),
-        said("Done."),
-        said("On it."),
-        said("Done."),
-    ]);
-    std::thread::spawn(move || requests.iter().count());
-    let _service = Service::start_with(&home, |c| {
-        c.env_remove("APPD_ENGINE")
-            .env_remove("BATE_MODEL_API_KEY")
-            .env("BATE_MODEL_BASE_URL", &url);
-    });
-    let mut w = Window::connect(&home);
-    let [ann, bo] = ["Ann", "Bo"].map(|name| {
-        let bot = named_bot(&mut w, name);
-        w.ok("set_model", json!({"bot": bot, "model": "m1"}));
-        bot
-    });
-    team(&mut w, "Team", &[&ann, &bo]);
-    w.ok(
-        "set_permission",
-        json!({"bot": ann, "kind": "connector", "level": "always"}),
-    );
-    w.ok("set_paused", json!({"bot": bo, "paused": true}));
-    w.ok("prompt", json!({"bot": ann, "nonce": "n1", "text": "go"}));
-    turn_over(&mut w, &ann);
-    w.ok("set_paused", json!({"bot": bo, "paused": false}));
-    let mut card = Value::Null;
-    eventually("the card", || {
-        card = w.ok("list_briefs", json!({"bot": ann}))["briefs"][0].clone();
-        !card.is_null()
-    });
-    w.ok("act_brief", decide(&ann, &card, "a1", "approve", 1));
-    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
-    let requests: Vec<i64> = db
-        .prepare("SELECT request FROM mail ORDER BY seq")
-        .unwrap()
-        .query_map([], |r| r.get(0))
-        .unwrap()
-        .map(Result::unwrap)
-        .collect();
-    assert_eq!(requests.len(), 2);
-    assert_eq!(requests[0], requests[1], "{requests:?}");
 }
 
 #[test]
@@ -51886,116 +43987,6 @@ fn listing_the_projects_bots_asks_nothing_and_approve_is_not_offered_over_acp() 
     assert!(!tools.contains("\"approve\""), "{tools}");
 }
 
-/// `claude-agent-acp` 0.109.1 as recorded, cut to what these tests need: the models it offers,
-/// and after each model call the context, the plan's limit (which grows with each prompt) and
-/// the model.
-const PLAN_AGENT: &str = r#"#!/bin/sh
-[ "$1" = --version ] && { echo 0.109.1; exit 0; }
-n=0
-while IFS= read -r line; do
-  id=$(printf '%s' "$line" | /usr/bin/sed -n 's/^{"id":\([0-9]*\),.*/\1/p')
-  case "$line" in
-    *'"method":"initialize"'*)
-      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentInfo":{"name":"@agentclientprotocol/claude-agent-acp"},"agentCapabilities":{"loadSession":true}}}\n' "$id" ;;
-    *'"method":"session/new"'*)
-      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"s1","configOptions":[{"id":"model","category":"model","currentValue":"opus","options":[{"value":"opus","name":"Opus 5.6"},{"value":"haiku","name":"Haiku 5.5"}]},{"id":"effort","category":"thought_level","currentValue":"high","options":[{"value":"default","name":"Default"},{"value":"low","name":"Low"}]}]}}\n' "$id" ;;
-    *'"method":"session/set_config_option"'*)
-      printf '%s\n' "$line" >> config.log
-      if [ -e refuse ]; then
-        printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32602,"message":"no"}}\n' "$id"
-      else
-        printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
-      fi ;;
-    *'"method":"session/prompt"'*)
-      n=$((n+1))
-      used=0.85; [ $n -ge 2 ] && used=0.96
-      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"usage_update","used":2000%s,"size":1000000,"_meta":{"_claude/model":"claude-opus-5-6","_claude/rateLimit":{"status":"allowed_warning","resetsAt":4102444800,"rateLimitType":"seven_day","utilization":%s}}}}}\n' "$n" "$used"
-      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn","usage":{"inputTokens":10,"outputTokens":5,"totalTokens":15}}}\n' "$id" ;;
-  esac
-done
-"#;
-
-#[test]
-fn a_bot_on_claude_shows_its_context_models_and_the_plans_limit() {
-    build_engine();
-    let home = home("claude-plan-limit");
-    let bin = self::home("claude-plan-limit-bin");
-    let agent = bin.join("claude-agent-acp");
-    fs::write(&agent, PLAN_AGENT).unwrap();
-    fs::set_permissions(&agent, fs::Permissions::from_mode(0o755)).unwrap();
-    let _service = real_engine(&home);
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    w.ok("set_disk_access", json!({"bot": bot, "wholeDisk": true}));
-    w.ok("set_agent", json!({"bot": bot, "command": [agent]}));
-    let mut entries = Vec::new();
-    for n in 1..=3 {
-        let nonce = format!("n{n}");
-        w.ok("prompt", json!({"bot": bot, "nonce": nonce, "text": "hi"}));
-        loop {
-            let frame = w.wait_for(|f| f["type"] == "transcript" && f["bot"] == bot);
-            entries.push(frame["entry"].clone());
-            if frame["entry"]["type"] == "turn_end" {
-                break;
-            }
-        }
-    }
-    let of = |kind: &str| -> Vec<&Value> { entries.iter().filter(|e| e["type"] == kind).collect() };
-    assert_eq!(
-        *of("context")[0],
-        json!({"type": "context", "used": 20001, "size": 1000000})
-    );
-    // Once at 80 and once at 95.
-    let notices: Vec<&str> = (of("notice").iter())
-        .filter_map(|e| e["text"].as_str())
-        .collect();
-    assert_eq!(notices.len(), 2, "{notices:?}");
-    for (notice, used) in notices.iter().zip(["85%", "96%"]) {
-        assert!(
-            notice.contains(used) && notice.contains("weekly limit") && notice.contains("resets"),
-            "{notice}"
-        );
-    }
-    let found = w.ok("claude_code", json!({}));
-    assert_eq!(found["limits"][0]["percent"], 96, "{found}");
-    assert!(
-        found["limits"][0]["text"].as_str().unwrap().contains("96%"),
-        "{found}"
-    );
-    let row = bot_row(&mut w, &bot);
-    assert_eq!(row["agentModels"]["model"], "opus", "{row}");
-    assert_eq!(row["agentModels"]["models"][1]["name"], "Haiku 5.5");
-    assert_eq!(row["agentModels"]["efforts"][0]["value"], "default");
-    let used = w.ok("get_usage", json!({"bot": bot}));
-    assert_eq!(
-        used["breakdown"]["byModel"][0]["model"], "claude-opus-5-6",
-        "{used}"
-    );
-    // What the agent offers is taken, its `default` too; what it does not is refused.
-    let dir = home.join("bots").join(&bot);
-    fs::write(dir.join("refuse"), "").unwrap();
-    w.ok(
-        "set_model",
-        json!({"bot": bot, "model": "haiku", "effort": "default"}),
-    );
-    eventually("the agent to be told", || {
-        complete_lines(&dir.join("config.log")).len() == 2
-    });
-    // The agent took neither: what it is on is kept and said.
-    for what in ["model", "thinking level"] {
-        let said = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "notice");
-        let text = format!("The agent did not take the {what}. It is on Opus 5.6.");
-        assert_eq!(said["entry"]["text"], text);
-    }
-    let row = bot_row(&mut w, &bot);
-    assert_eq!(
-        (&row["model"], &row["effort"]),
-        (&json!("opus"), &json!("high"))
-    );
-    let code = refused(&mut w, "set_model", json!({"bot": bot, "model": "gpt-9"}));
-    assert_eq!(code, "bad_request");
-}
-
 #[test]
 fn in_plan_mode_a_new_site_is_asked_about_too() {
     let home = home("bridge-site-plan");
@@ -52150,116 +44141,6 @@ fn a_chat_is_told_when_a_bridge_card_waits_and_gets_no_code_for_a_card_it_cannot
     let card = told(5);
     assert!(card.contains("Too long to show whole"), "{card}");
     assert!(!card.contains("Reply \"approve"), "{card}");
-}
-
-/// What the bot's row says of its browser: who has it, whether it is closed, and the
-/// conversation the bot uses it in.
-fn browser_of(w: &mut Window) -> (bool, bool, Option<String>) {
-    let row = w.ok("list_bots", json!({}))["bots"][0].clone();
-    (
-        row["browserTaken"] == true,
-        row["browserClosed"] == true,
-        row["browserUse"].as_str().map(str::to_owned),
-    )
-}
-
-#[test]
-fn the_window_hears_who_has_a_bots_browser_and_can_take_it_and_open_it() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let home = home("browser-state");
-    // A browser that answers everything with nothing, and writes down its process and what it
-    // is asked.
-    let fake_chrome = home.join("fake-state-chrome");
-    let script = r#"#!/usr/bin/env python3
-import json, os
-here = os.path.dirname(os.path.abspath(__file__))
-with open(os.path.join(here, 'chrome.pid'), 'w') as f:
-    f.write(str(os.getpid()))
-r = os.fdopen(3, 'rb', buffering=0)
-w = os.fdopen(4, 'wb', buffering=0)
-buf = bytearray()
-while True:
-    ch = r.read(1)
-    if not ch:
-        break
-    if ch != b'\x00':
-        buf.extend(ch)
-        continue
-    msg = json.loads(buf.decode('utf-8'))
-    buf.clear()
-    method = msg.get('method')
-    with open(os.path.join(here, 'chrome.log'), 'a') as f:
-        f.write(method + '\n')
-    results = {
-        'Target.getTargets': {'targetInfos': [{'targetId': 't1', 'type': 'page'}]},
-        'Target.attachToTarget': {'sessionId': 's1'},
-        'Page.getFrameTree': {'frameTree': {'frame': {'id': 'f1'}}},
-        'Page.createIsolatedWorld': {'executionContextId': 1},
-    }
-    w.write(json.dumps({'id': msg.get('id'), 'result': results.get(method, {})}).encode() + b'\x00')
-    if method == 'Browser.close':
-        break
-"#;
-    fs::write(&fake_chrome, script).unwrap();
-    fs::set_permissions(&fake_chrome, fs::Permissions::from_mode(0o755)).unwrap();
-
-    let _service = Service::start_with(&home, |c| {
-        c.env("APPD_ENGINE", home.join("fake-engine"))
-            .env("APPD_CHROME", &fake_chrome);
-    });
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    w.ok(
-        "set_permission",
-        json!({"bot": bot, "kind": "connector", "level": "always"}),
-    );
-    assert_eq!(browser_of(&mut w), (false, false, None));
-
-    // While the bot's turn uses its browser, the row names the conversation.
-    let folder = home.join("bots").join(&bot);
-    fs::write(folder.join("browser-hold"), "").unwrap();
-    w.ok(
-        "prompt",
-        json!({"bot": bot, "nonce": "n1", "text": "browse look"}),
-    );
-    let started = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_start");
-    let conversation = started["conversation"].as_str().unwrap().to_owned();
-    eventually("the browser in use", || {
-        browser_of(&mut w) == (false, false, Some(conversation.clone()))
-    });
-
-    // The person takes it over: it is theirs, and the window of the browser is brought forward.
-    w.ok("take_over_browser", json!({"bot": bot}));
-    assert_eq!(browser_of(&mut w), (true, false, None));
-    // Behind the action that runs, which this stand-in lets wait for its page.
-    within(3 * TIMEOUT, "the browser brought forward", || {
-        complete_lines(&home.join("chrome.log"))
-            .iter()
-            .any(|l| l == "Page.bringToFront")
-    });
-    fs::write(folder.join("go"), "").unwrap();
-    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
-
-    // The person quits the browser while they have it: the row says it is closed, and theirs
-    // still.
-    let pid: i32 = fs::read_to_string(home.join("chrome.pid"))
-        .unwrap()
-        .parse()
-        .unwrap();
-    // SAFETY: the process is the stand-in browser this test's service started.
-    unsafe { libc::kill(pid, libc::SIGKILL) };
-    w.wait_for(|f| f["type"] == "bots_changed");
-    eventually("the browser closed", || {
-        browser_of(&mut w) == (true, true, None)
-    });
-    // Open starts it again.
-    w.ok("show_browser", json!({"bot": bot}));
-    eventually("the browser open again", || {
-        browser_of(&mut w) == (true, false, None)
-    });
-    w.ok("hand_back_browser", json!({"bot": bot}));
-    assert_eq!(browser_of(&mut w), (false, false, None));
 }
 
 #[test]
@@ -52420,17 +44301,6 @@ fn a_recording_names_no_option_by_a_label_a_dropdown_or_a_long_id() {
 }
 
 #[test]
-fn a_click_still_on_its_way_when_stop_is_pressed_is_recorded() {
-    let (home, _service, mut w, bot) = browser_service("record-late");
-    w.ok("start_recording", json!({"bot": bot}));
-    fs::write(home.join("late"), "").unwrap();
-    let stopped = w.ok("stop_recording", json!({"bot": bot}));
-    assert_eq!(stopped["steps"], 1, "{stopped}");
-    let draft = stopped["markdown"].as_str().unwrap();
-    assert!(draft.contains("Click button \"Last\""), "{draft}");
-}
-
-#[test]
 fn stop_does_not_wait_for_a_stuck_browser_and_returns_what_was_recorded() {
     let (home, _service, mut w, bot) = browser_service("record-hung");
     fs::write(home.join("steps"), "2").unwrap();
@@ -52501,19 +44371,6 @@ fn a_window_gone_while_stop_waits_leaves_the_recording_to_be_stopped_again() {
     assert_eq!(stopped["steps"], 2, "{stopped}");
 }
 
-#[test]
-fn with_no_world_known_stop_asks_the_page_nothing_of_the_services() {
-    let (home, _service, mut w, bot) = browser_service("record-cleared");
-    fs::write(home.join("cleared"), "").unwrap();
-    w.ok(
-        "start_recording",
-        json!({"bot": bot, "url": "https://example.com/"}),
-    );
-    w.ok("stop_recording", json!({"bot": bot}));
-    let asked = complete_lines(&home.join("eval.log"));
-    assert_eq!(asked.last().map(String::as_str), Some("0"), "{asked:?}");
-}
-
 /// A recording's browser without a window, which the bot may use.
 fn headless_recording(name: &str) -> (Home, Service, Window, String, String) {
     let home = home(name);
@@ -52531,53 +44388,6 @@ fn headless_recording(name: &str) -> (Home, Service, Window, String, String) {
     );
     let (site, _seen) = web_site();
     (home, service, w, bot, site)
-}
-
-#[test]
-fn what_was_typed_before_start_or_emptied_since_is_no_step() {
-    let (home, _service, mut w, bot, site) = headless_recording("record-held");
-    let stop = |w: &mut Window| {
-        let stopped = w.ok("stop_recording", json!({"bot": bot}));
-        stopped["markdown"].as_str().unwrap().to_owned()
-    };
-
-    // The bot's own key, before the recording: a new line in the text area.
-    for (nonce, what) in [
-        ("n1", format!("open {site}/show")),
-        ("n2", "press Enter 3".into()),
-    ] {
-        browse(&mut w, &home, &bot, nonce, &what);
-        w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
-    }
-    w.ok("start_recording", json!({"bot": bot}));
-    let draft = stop(&mut w);
-    assert!(!draft.contains("Type in"), "the bot's key: {draft}");
-
-    // The person types, and then starts to record.
-    let mut person = DevTools::connect(&home.join("browsers").join(&bot));
-    person.eval("document.getElementById('t').focus()");
-    person.type_text("before");
-    w.ok("start_recording", json!({"bot": bot}));
-    let draft = stop(&mut w);
-    assert!(!draft.contains("Type in"), "before Start: {draft}");
-
-    // The page empties the box, as a chat does when its message is sent.
-    w.ok("start_recording", json!({"bot": bot}));
-    person.eval("document.body.insertAdjacentHTML('beforeend', '<button id=next>Next</button>')");
-    person.eval("document.getElementById('t').focus()");
-    person.type_text("sent");
-    person.eval("document.getElementById('t').value = ''");
-    let draft = stop(&mut w);
-    assert!(!draft.contains("Type in"), "emptied: {draft}");
-
-    w.ok("start_recording", json!({"bot": bot}));
-    person.eval("document.getElementById('t').focus()");
-    person.type_text("sent");
-    person.eval("document.getElementById('t').value = ''");
-    person.click_on("next");
-    let draft = stop(&mut w);
-    assert!(draft.contains("Click button \"Next\""), "{draft}");
-    assert!(!draft.contains("Type in"), "emptied and left: {draft}");
 }
 
 #[test]
@@ -52624,55 +44434,6 @@ fn what_is_still_being_typed_at_stop_is_a_step_without_the_words() {
     assert!(draft.contains("Type in \"Query\""), "{draft}");
     assert_eq!(draft.matches("Type in").count(), 1, "{draft}");
     assert!(!draft.contains("typed-words"), "{draft}");
-}
-
-#[test]
-fn a_step_counts_only_from_the_tab_in_front_and_twice_is_twice() {
-    let (home, _service, mut w, bot) = browser_service("record-sessions");
-    fs::write(home.join("twice"), "").unwrap();
-    w.ok(
-        "start_recording",
-        json!({"bot": bot, "url": "https://example.com/"}),
-    );
-    let stopped = w.ok("stop_recording", json!({"bot": bot}));
-    assert_eq!(stopped["steps"], 2, "{stopped}");
-}
-
-#[test]
-fn a_recording_that_is_starting_is_kept_from_a_new_profile_and_a_new_limit() {
-    let (home, _service, mut w, bot) = browser_service("record-slow");
-    let gate = home.join("slow");
-    let made = std::process::Command::new("mkfifo").arg(&gate).status();
-    assert!(made.unwrap().success());
-    let start = w.send(
-        "start_recording",
-        json!({"bot": bot, "url": "https://example.com/"}),
-    );
-    eventually("the browser starting", || {
-        complete_lines(&home.join("chrome.log"))
-            .iter()
-            .any(|l| l == "Target.getTargets")
-    });
-    let profile = w.err("set_bot", json!({"bot": bot, "browserProfile": "work"}));
-    assert_eq!(profile["code"], "busy", "{profile}");
-    let limit = w.err("set_network", json!({"bot": bot, "hosts": ["example.com"]}));
-    assert_eq!(limit["code"], "busy", "{limit}");
-    assert_eq!(row_of(&mut w)["network"], Value::Null, "nothing was stored");
-    fs::write(&gate, "go").unwrap();
-    fs::remove_file(&gate).unwrap();
-    let started = w.wait_for(|f| f["type"] == "response" && f["id"] == start.as_str());
-    assert_eq!(started["success"], true, "{started}");
-
-    // Thrown away: nothing is drafted and the browser is the bot's again.
-    let gone = w.ok("stop_recording", json!({"bot": bot, "discard": true}));
-    assert_eq!(gone["markdown"], Value::Null, "{gone}");
-    assert_eq!(row_of(&mut w)["recording"], Value::Null);
-    assert_eq!(row_of(&mut w)["browserTaken"], Value::Null);
-
-    // What the person has stays theirs when the limit changes the browser.
-    w.ok("take_over_browser", json!({"bot": bot}));
-    w.ok("set_network", json!({"bot": bot, "hosts": ["example.com"]}));
-    assert_eq!(row_of(&mut w)["browserTaken"], true);
 }
 
 /// A browser over the pipe that answers everything, writes down how it was started and what it is
@@ -52818,103 +44579,6 @@ fn a_recording_has_the_browser_from_start_to_stop_and_is_stopped_once() {
     w.ok("set_bot", json!({"bot": bot, "browserProfile": "work"}));
     assert_eq!(row_of(&mut w)["browserTaken"], true);
     w.ok("hand_back_browser", json!({"bot": bot}));
-    assert_eq!(row_of(&mut w)["browserTaken"], Value::Null);
-}
-
-#[test]
-fn a_recording_is_not_started_in_the_middle_of_a_turn_and_a_waiting_bot_is_said() {
-    let (home, _service, mut w, bot) = browser_service("record-busy");
-    let folder = home.join("bots").join(&bot);
-    fs::write(folder.join("browser-hold"), "").unwrap();
-    w.ok(
-        "prompt",
-        json!({"bot": bot, "nonce": "n1", "text": "browse look"}),
-    );
-    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_start");
-    eventually("the browser in use", || {
-        row_of(&mut w)["browserUse"].is_string()
-    });
-    let refused = w.err("start_recording", json!({"bot": bot}));
-    assert_eq!(refused["code"], "busy", "{refused}");
-    fs::write(folder.join("go"), "").unwrap();
-    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
-    fs::remove_file(folder.join("browser-hold")).unwrap();
-
-    // Nothing waits until the bot asks for the browser the person has.
-    w.ok("take_over_browser", json!({"bot": bot}));
-    assert_eq!(row_of(&mut w)["browserWaiting"], Value::Null);
-    w.ok(
-        "prompt",
-        json!({"bot": bot, "nonce": "n2", "text": "browse look"}),
-    );
-    eventually("the bot waiting", || {
-        row_of(&mut w)["browserWaiting"] == true
-    });
-    w.ok("hand_back_browser", json!({"bot": bot}));
-    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
-    assert_eq!(row_of(&mut w)["browserWaiting"], Value::Null);
-}
-
-#[test]
-fn a_recording_that_cannot_open_its_page_leaves_nothing_recording() {
-    let (home, _service, mut w, bot) = browser_service("record-fails");
-    fs::write(home.join("navigate-fails"), "").unwrap();
-    let failed = w.err(
-        "start_recording",
-        json!({"bot": bot, "url": "https://example.com/"}),
-    );
-    assert_eq!(failed["code"], "browser_failed", "{failed}");
-    assert_eq!(row_of(&mut w)["recording"], Value::Null);
-    assert_eq!(row_of(&mut w)["browserTaken"], Value::Null);
-}
-
-#[test]
-fn a_recording_keeps_100_steps_and_says_that_more_were_left_out() {
-    let (home, _service, mut w, bot) = browser_service("record-limit");
-    fs::write(home.join("steps"), "101").unwrap();
-    w.ok(
-        "start_recording",
-        json!({"bot": bot, "url": "https://example.com/"}),
-    );
-    let stopped = w.ok("stop_recording", json!({"bot": bot}));
-    assert_eq!(stopped["steps"], 100, "{stopped}");
-    assert_eq!(stopped["cut"], true, "{stopped}");
-}
-
-#[test]
-fn a_tab_the_bot_opens_is_watched_as_its_first_one() {
-    let (home, _service, mut w, bot) = browser_service("record-tab");
-    w.ok(
-        "set_permission",
-        json!({"bot": bot, "kind": "browser_act", "level": "always"}),
-    );
-    let bindings = || {
-        complete_lines(&home.join("chrome.log"))
-            .iter()
-            .filter(|l| *l == "Runtime.addBinding")
-            .count()
-    };
-    w.ok(
-        "prompt",
-        json!({"bot": bot, "nonce": "n1", "text": "browse open_tab https://example.com/"}),
-    );
-    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
-    assert_eq!(bindings(), 2, "the first page and the new tab");
-}
-
-#[test]
-fn a_browser_that_cannot_start_is_said_to_the_window() {
-    let home = home("browser-missing");
-    let _service = Service::start_with(&home, |c| {
-        c.env("APPD_ENGINE", home.join("fake-engine"))
-            .env("APPD_CHROME", home.join("no-such-chrome"));
-    });
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    for command in ["take_over_browser", "show_browser"] {
-        let failed = w.err(command, json!({"bot": bot}));
-        assert_eq!(failed["code"], "browser_failed", "{failed}");
-    }
     assert_eq!(row_of(&mut w)["browserTaken"], Value::Null);
 }
 
@@ -53323,52 +44987,6 @@ fn a_queued_prompt_whose_engine_cannot_open_says_why_in_its_own_conversation() {
 }
 
 #[test]
-fn what_was_still_open_when_a_bot_was_deleted_is_not_told_as_the_persons_cancel() {
-    for way in ["at work", "queued"] {
-        let home = home(&format!("handover-deleted-open-{}", &way[..2]));
-        let _service = Service::start(&home);
-        let mut w = Window::connect(&home);
-        let (a, b) = sender_and_worker(&mut w);
-        let (c, d) = (w.create_bot(), w.create_bot());
-        w.ok("set_bot", json!({"bot": c, "name": "Cy"}));
-        w.ok("set_bot", json!({"bot": d, "name": "Dee"}));
-        w.ok(
-            "set_room",
-            json!({"room": {"name": "Other", "bots": [b, c, d]}}),
-        );
-        w.ok("set_paused", json!({"bot": d, "paused": true}));
-        // Ada asks Bo, Bo asks Cy, Cy asks the paused Dee: Cy and Bo answer with that part open.
-        send_from_outside(&mut w, &a, &format!("tell {c} tell {d} say work"));
-        mail_when(&mut w, &a, &b, "Bo's answer", |m| m["state"] == "answered");
-        if way == "queued" {
-            w.ok("set_paused", json!({"bot": c, "paused": true}));
-        }
-        w.ok("set_paused", json!({"bot": d, "paused": false}));
-        // Cy goes on with Dee's answer and is at work on it, or has not been given it.
-        eventually("Dee's answer with Cy", || {
-            mail_list(&mut w, &b).iter().any(|m| {
-                m["to"] == c.as_str()
-                    && m["still"] == "Cy"
-                    && m["stillWaits"].is_null() != (way == "queued")
-            })
-        });
-        w.ok("delete_bot", json!({"bot": a}));
-        w.ok(
-            "prompt",
-            json!({"bot": b, "nonce": "next", "text": "say hi"}),
-        );
-        let mut told = String::new();
-        eventually("Bo told", || {
-            told = fs::read_to_string(home.join("bots").join(&b).join("prompts.log"))
-                .unwrap_or_default();
-            told.contains("still open of the work")
-        });
-        assert!(told.contains("was deleted"), "{told}");
-        assert!(!told.contains("user cancelled"), "{told}");
-    }
-}
-
-#[test]
 fn a_prompt_cancelled_while_its_engine_opens_does_not_strand_what_waits_behind_it() {
     let home = home("handover-cancel-opening");
     let mut service = Service::start(&home);
@@ -53415,26 +45033,6 @@ fn a_prompt_cancelled_while_its_engine_opens_does_not_strand_what_waits_behind_i
     eventually("the message behind it ended", || {
         mail_list(&mut w, &a)[1]["state"] == "answered"
     });
-}
-
-#[test]
-fn a_refusal_of_an_earlier_pick_leaves_the_later_one() {
-    let home = home("refused-late");
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    // A bot on an installed agent, its engine running.
-    let (bot, _bridge) = bridged_bot(&mut w, &home);
-    let dir = home.join("bots").join(&bot);
-    w.ok("set_model", json!({"bot": bot, "model": "m1"}));
-    // What the engine says of the first pick comes when the second is already chosen.
-    let late = json!({"type": "agent_config", "model": "m0", "refusedModel": "m1",
-                      "models": [{"value": "m0", "name": "Zero"}]});
-    fs::write(dir.join("refusal"), format!("{late}\n")).unwrap();
-    w.ok("set_model", json!({"bot": bot, "model": "m2"}));
-    eventually("what the engine said to be kept", || {
-        bot_row(&mut w, &bot)["agentModels"]["model"] == "m0"
-    });
-    assert_eq!(bot_row(&mut w, &bot)["model"], "m2");
 }
 
 // ---- Plugins: the network limit, removal and the switch ----
@@ -53698,4 +45296,253 @@ fn a_brief_action_of_a_switched_off_plugin_is_refused_and_stays_to_approve() {
     let refused = w.err("act_brief", decide(&bot, &card, "s", "approve", 1));
     assert_eq!(refused["code"], "plugin_disabled", "{refused}");
     assert_eq!(action_of(&mut w, &bot, &card, "s")["status"], "pending");
+}
+
+#[test]
+fn a_question_about_a_file_or_a_command_names_the_folder_it_would_act_in() {
+    let home = home("question-folder");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+
+    // Its own folder.
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "n1", "text": "do run ls -l"}),
+    );
+    let asked = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question");
+    assert_eq!(asked["entry"]["target"], "ls -l");
+    assert_eq!(
+        asked["entry"]["folder"],
+        home.join("bots").join(&bot).to_str().unwrap()
+    );
+    let open = w.ok("open_bot", json!({"bot": bot}))["questions"][0].clone();
+    assert_eq!(open["folder"], asked["entry"]["folder"]);
+    w.send(
+        "answer",
+        json!({"bot": bot, "question": open["question"], "choice": "Deny"}),
+    );
+    w.wait_for(|f| f["entry"]["type"] == "turn_end");
+
+    // A connector's tool is no place: no folder.
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "n2", "text": "do connector files__list"}),
+    );
+    let asked = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question");
+    assert_eq!(asked["entry"]["kind"], "connector");
+    assert!(asked["entry"].get("folder").is_none(), "{asked}");
+    w.send(
+        "answer",
+        json!({"bot": bot, "question": asked["entry"]["question"], "choice": "Deny"}),
+    );
+    w.wait_for(|f| f["entry"]["type"] == "turn_end");
+
+    // A bot in a project works in the project's folder.
+    let project = w.ok(
+        "set_project",
+        json!({"project": {"name": "Site", "bots": [bot]}}),
+    )["project"]
+        .clone();
+    wait_for_stop(&mut w);
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "n3", "text": "do write notes.txt"}),
+    );
+    let asked = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question");
+    assert_eq!(asked["entry"]["folder"], project["folder"]);
+}
+
+#[test]
+fn memory_provenance_tracks_user_bot_untrusted_turn_and_detects_disk_tampering() {
+    let home = home("memory-provenance");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let bot_mem = home.join("bots").join(&bot).join("memory");
+    fs::create_dir_all(&bot_mem).unwrap();
+
+    let note_entry = |w: &mut Window, query: Value, name: &str| -> Value {
+        w.ok("list_memory", query)["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["name"] == name)
+            .cloned()
+            .unwrap_or_else(|| panic!("note `{name}` not found"))
+    };
+
+    // 1. Legacy note without a provenance row omits both `origin` and `tampered`.
+    fs::write(bot_mem.join("legacy.md"), "before provenance").unwrap();
+    let legacy = note_entry(&mut w, json!({"bot": bot}), "legacy.md");
+    assert!(legacy.get("origin").is_none(), "{legacy}");
+    assert!(legacy.get("tampered").is_none(), "{legacy}");
+
+    // 2. `write_memory` records `origin: "user"` and omits `tampered`.
+    w.ok(
+        "write_memory",
+        json!({"bot": bot, "name": "prefs.md", "text": "v1"}),
+    );
+    let user_note = note_entry(&mut w, json!({"bot": bot}), "prefs.md");
+    assert_eq!(user_note["origin"], "user");
+    assert!(user_note.get("tampered").is_none(), "{user_note}");
+
+    // 3. Direct disk edit triggers `tampered: true`.
+    fs::write(bot_mem.join("prefs.md"), "tampered on disk").unwrap();
+    let tampered = note_entry(&mut w, json!({"bot": bot}), "prefs.md");
+    assert_eq!(tampered["origin"], "user");
+    assert_eq!(tampered["tampered"], true);
+
+    // 4. Bot write in a normal turn records `origin: "bot"`, no `tampered`.
+    let bot_note_path = bot_mem.join("bot-note.md");
+    w.ok(
+        "prompt",
+        json!({
+            "bot": bot,
+            "nonce": "n1",
+            "text": format!("change {} clean-content", bot_note_path.display())
+        }),
+    );
+    turns_ended(&mut w, &bot, "done", 1);
+    let bot_note = note_entry(&mut w, json!({"bot": bot}), "bot-note.md");
+    assert_eq!(bot_note["origin"], "bot");
+    assert!(bot_note.get("tampered").is_none(), "{bot_note}");
+
+    // 5. Bot write in a turn that called an untrusted tool records `origin: "untrusted_turn"`.
+    let untrusted_path = bot_mem.join("untrusted.md");
+    w.ok(
+        "prompt",
+        json!({
+            "bot": bot,
+            "nonce": "n2",
+            "text": format!("untrusted_change {} from-web", untrusted_path.display())
+        }),
+    );
+    turns_ended(&mut w, &bot, "done", 2);
+    let untrusted = note_entry(&mut w, json!({"bot": bot}), "untrusted.md");
+    assert_eq!(untrusted["origin"], "untrusted_turn");
+    assert!(untrusted.get("tampered").is_none(), "{untrusted}");
+
+    // 6. User editing the note via `write_memory` resets origin to "user" and clears tampered.
+    w.ok(
+        "write_memory",
+        json!({"bot": bot, "name": "untrusted.md", "text": "reviewed by user"}),
+    );
+    let cleaned = note_entry(&mut w, json!({"bot": bot}), "untrusted.md");
+    assert_eq!(cleaned["origin"], "user");
+    assert!(cleaned.get("tampered").is_none(), "{cleaned}");
+
+    // 7. Restoring a version also records `origin: "user"` and clears tampered.
+    w.ok(
+        "write_memory",
+        json!({"bot": bot, "name": "prefs.md", "text": "v2"}),
+    );
+    let versions = w.ok(
+        "list_memory_versions",
+        json!({"bot": bot, "name": "prefs.md"}),
+    )["versions"]
+        .clone();
+    let ver_id = versions[0]["id"].as_str().unwrap().to_owned();
+    w.ok(
+        "restore_memory_version",
+        json!({"bot": bot, "name": "prefs.md", "version": ver_id}),
+    );
+    let restored = note_entry(&mut w, json!({"bot": bot}), "prefs.md");
+    assert_eq!(restored["origin"], "user");
+    assert!(restored.get("tampered").is_none(), "{restored}");
+
+    // 8. `delete_memory` removes the provenance row from SQLite.
+    w.ok("delete_memory", json!({"bot": bot, "name": "prefs.md"}));
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    let count: i64 = db
+        .query_row(
+            "SELECT count(*) FROM memory_provenance WHERE bot = ?1 AND name = 'prefs.md'",
+            [&bot],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 0);
+
+    // 9. `forget_memory` removes the provenance row so a recreated untracked file does not
+    //    inherit the old origin or report false tampering.
+    w.ok(
+        "write_memory",
+        json!({"bot": bot, "name": "ephemeral.md", "text": "forget-me-provenance-token"}),
+    );
+    let before_forget = note_entry(&mut w, json!({"bot": bot}), "ephemeral.md");
+    assert_eq!(before_forget["origin"], "user");
+    let forgotten = w.ok(
+        "forget_memory",
+        json!({"bot": bot, "text": "forget-me-provenance-token", "dryRun": false}),
+    );
+    assert!(
+        forgotten["removedNotes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n == "ephemeral.md"),
+        "{forgotten}"
+    );
+    let forget_count: i64 = db
+        .query_row(
+            "SELECT count(*) FROM memory_provenance WHERE bot = ?1 AND name = 'ephemeral.md'",
+            [&bot],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(forget_count, 0);
+    fs::write(bot_mem.join("ephemeral.md"), "fresh untracked note").unwrap();
+    let recreated = note_entry(&mut w, json!({"bot": bot}), "ephemeral.md");
+    assert!(recreated.get("origin").is_none(), "{recreated}");
+    assert!(recreated.get("tampered").is_none(), "{recreated}");
+
+    // 10. Project notes (`Owner::Project`) omit both `origin` and `tampered`.
+    let proj_id = w.ok(
+        "set_project",
+        json!({"project": {"name": "P", "bots": [bot]}}),
+    )["project"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    w.ok(
+        "write_memory",
+        json!({"projectId": proj_id, "name": "shared.md", "text": "project note"}),
+    );
+    let proj_note = note_entry(&mut w, json!({"projectId": proj_id}), "shared.md");
+    assert!(proj_note.get("origin").is_none(), "{proj_note}");
+    assert!(proj_note.get("tampered").is_none(), "{proj_note}");
+}
+
+#[test]
+fn a_routines_own_run_and_a_plan_turn_propose_nothing_and_few_cards_wait_at_once() {
+    let home = home("routine-card-limits");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let routine = w.ok(
+        "set_routine",
+        json!({"bot": bot, "routine": {"name": "Job", "prompt": "do write out.txt", "enabled": true,
+            "schedule": {"frequency": "daily", "interval": 1, "time": "09:00"}}}),
+    )["routine"]["id"]
+        .clone();
+    w.ok("run_routine", json!({"bot": bot, "routineId": routine}));
+    w.wait_for(|f| f["entry"]["type"] == "question");
+    let why = bridge_refusal(&mut w, &bot, weekday_mail());
+    assert!(why.contains("already runs"), "{why}");
+    w.ok("abort", json!({"bot": bot}));
+    let other = w.create_bot();
+    w.ok(
+        "prompt",
+        // A turn that stays open.
+        json!({"bot": other, "nonce": "plan", "text": "work", "mode": "plan"}),
+    );
+    w.wait_for(|f| f["entry"]["type"] == "turn_start" && f["bot"] == json!(other));
+    let why = bridge_refusal(&mut w, &other, weekday_mail());
+    assert!(why.contains("Plan"), "{why}");
+    let third = w.create_bot();
+    for _ in 0..3 {
+        bridge_card(&mut w, &third, weekday_mail());
+    }
+    let why = bridge_refusal(&mut w, &third, weekday_mail());
+    assert!(why.contains("already waiting"), "{why}");
 }

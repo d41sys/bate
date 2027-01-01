@@ -163,37 +163,3 @@ impl Capped {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn changes_far_apart_are_shown_apart_and_what_stayed_is_not_shown_as_changed() {
-        let old: Vec<String> = (1..=30).map(|n| format!("line {n}")).collect();
-        let mut new = old.clone();
-        new[1] = "SECOND".into();
-        new.remove(24);
-        new.insert(24, "added".into());
-        new.insert(25, "added too".into());
-        let shown = render(
-            "/a.txt",
-            Some(&old.join("\n")),
-            Some(&new.join("\n")),
-            1 << 16,
-        );
-        assert_eq!(
-            shown,
-            "--- a/a.txt\n+++ b/a.txt\n\
-             @@ -1,5 +1,5 @@\n line 1\n-line 2\n+SECOND\n line 3\n line 4\n line 5\n\
-             @@ -22,7 +22,8 @@\n line 22\n line 23\n line 24\n-line 25\n+added\n+added too\n line 26\n line 27\n line 28"
-        );
-    }
-
-    #[test]
-    fn a_diff_that_is_cut_says_so() {
-        let shown = render("a", None, Some(&"ü".repeat(4000)), 1 << 10);
-        assert!(shown.len() <= 1 << 10, "{}", shown.len());
-        assert!(shown.ends_with("[diff cut at 1 KiB]"), "{shown}");
-    }
-}

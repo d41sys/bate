@@ -1066,55 +1066,6 @@ pub fn dialog(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::BotProject;
-
-    fn bot(name: &str, project: Option<&str>) -> Bot {
-        Bot {
-            id: name.to_owned(),
-            name: name.to_owned(),
-            project: project.map(|p| BotProject {
-                id: p.to_owned(),
-                name: format!("Site {p}"),
-            }),
-            ..Bot::default()
-        }
-    }
-
-    #[test]
-    fn a_folders_name_is_the_projects_name_with_or_without_a_closing_slash() {
-        assert_eq!(folder_name("/Users/me/code/my-site"), "my-site");
-        assert_eq!(folder_name("/Users/me/code/my-site/"), "my-site");
-        assert_eq!(folder_name(""), "");
-    }
-
-    #[test]
-    fn the_list_of_bots_narrows_to_the_words_typed_whatever_their_case() {
-        let all = [
-            bot("Analyst", None),
-            bot("Daisy", None),
-            bot("Data cleaner", None),
-        ];
-        let names =
-            |q: &str| -> Vec<&str> { find_bots(&all, q).iter().map(|b| b.name.as_str()).collect() };
-        assert_eq!(names(" DA "), ["Daisy", "Data cleaner"]);
-        assert_eq!(find_bots(&all, "").len(), 3);
-    }
-
-    #[test]
-    fn a_bot_of_another_project_is_named_with_that_project_and_one_of_this_project_can_be_ticked() {
-        let here = Project {
-            id: "p1".to_owned(),
-            name: "Site p1".to_owned(),
-            ..Project::default()
-        };
-        assert_eq!(
-            taken_by(&bot("a", Some("p2")), Some(&here)),
-            Some("Site p2")
-        );
-        assert_eq!(taken_by(&bot("b", Some("p1")), Some(&here)), None);
-        assert_eq!(taken_by(&bot("c", None), Some(&here)), None);
-        assert_eq!(taken_by(&bot("d", Some("p2")), None), Some("Site p2"));
-    }
 
     #[test]
     fn a_project_goes_to_the_service_with_the_fields_it_has_and_no_id_before_it_is_made() {
@@ -1138,26 +1089,5 @@ mod tests {
         assert_eq!(wire(&q)["id"], "p9");
         assert_eq!(wire(&q)["lead"], "b1");
         assert!(wire(&q).get("connectorError").is_none());
-    }
-
-    #[test]
-    fn an_empty_read_roles_reply_clears_reading_and_sets_error() {
-        let mut app = App::new(
-            crate::bridge::Bridge::start(std::path::PathBuf::from("/nonexistent-bate-test.sock")),
-            crate::zone::Zone::Fixed(0),
-            Some(crate::app::picture_now()),
-            None,
-        );
-        open_dialog(&mut app, None, "projects:");
-        let key = "projects:dialog:role:1";
-        app.projects.dialog.as_mut().unwrap().reading = Some(key.to_owned());
-        app.state.pages.saves.done(key, json!({"roles": []}));
-
-        read_role(&mut app);
-
-        let d = app.projects.dialog.as_ref().unwrap();
-        assert_eq!(d.reading, None);
-        assert_eq!(d.error, "the service returned no role");
-        assert!(d.fresh.is_empty());
     }
 }

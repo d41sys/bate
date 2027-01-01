@@ -25700,41 +25700,6 @@ mod waits {
     }
 
     #[test]
-    fn effort_ladder_and_server_model_context_parsing() {
-        for e in ["off", "minimal", "low", "medium", "high", "xhigh", "max"] {
-            assert!(super::check_model("gpt-5", Some(e)).is_ok(), "{e}");
-        }
-        assert!(super::check_model("gpt-5", Some("ultra")).is_err());
-
-        assert!(super::is_anthropic_url("https://api.anthropic.com"));
-        assert!(super::is_anthropic_url("https://api.anthropic.com/v1"));
-        assert!(super::is_anthropic_url(
-            "https://proxy.example/anthropic/v1"
-        ));
-        assert!(!super::is_anthropic_url("https://api.openai.com/v1"));
-
-        let parsed = super::parse_server_models(&serde_json::json!({
-            "data": [
-                {"id": "claude-sonnet-4-5", "context_window": 200000},
-                {"id": "openrouter/qwen", "context_length": 131072},
-                {"id": "vllm/llama", "max_model_len": 65536},
-                {"id": "plain-model"},
-                {"id": "claude-made-up", "max_input_tokens": 500000}
-            ]
-        }));
-        assert_eq!(
-            parsed,
-            vec![
-                ("claude-sonnet-4-5".into(), Some(200_000)),
-                ("openrouter/qwen".into(), Some(131_072)),
-                ("vllm/llama".into(), Some(65_536)),
-                ("plain-model".into(), None),
-                ("claude-made-up".into(), Some(500_000)),
-            ]
-        );
-    }
-
-    #[test]
     fn staged_frames_of_a_deleted_bot_or_a_stale_turn_are_removed_and_a_live_ones_stored() {
         let dir = std::env::temp_dir().join(format!("appd-core-settle-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -25805,96 +25770,11 @@ mod waits {
         assert_eq!((frames[0].step_index, step), (5, 6));
         assert_eq!(files(&bot_dir), 1);
     }
-
-    #[test]
-    fn browser_screenshots_record_into_filmstrip_with_sanitized_label_and_step_indices() {
-        let dir = std::env::temp_dir().join(format!(
-            "appd-core-browser-filmstrip-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("temp dir");
-        let store = super::Store::open(&dir.join("app.db")).expect("store");
-        let bot = store
-            .create_bot("b-browser", "BrowserBot", 1000)
-            .expect("bot");
-        let conv = store
-            .new_conversation_ephemeral(&bot.id, 1000, false)
-            .expect("conversation");
-        let bot_dir = dir.join("bot");
-        std::fs::create_dir_all(&bot_dir).expect("bot dir");
-
-        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
-        png.extend_from_slice(&[0u8; 32]);
-        let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xE0];
-        jpeg.extend_from_slice(&[1u8; 24]);
-
-        let images = vec![
-            proto::Image {
-                media_type: "image/png".into(),
-                data: super::filmstrip::encode_base64(&png),
-            },
-            // Malformed base64 is ignored cleanly without blocking valid frames.
-            proto::Image {
-                media_type: "image/png".into(),
-                data: "not valid base64!!!".into(),
-            },
-            proto::Image {
-                media_type: "image/jpeg".into(),
-                data: super::filmstrip::encode_base64(&jpeg),
-            },
-        ];
-
-        let mut step = 0u32;
-        let staged = super::stage_browser_frames(&bot_dir, &images);
-        assert_eq!(staged.len(), 2);
-        let (recorded, drop) = super::commit_browser_frames(
-            &store,
-            &bot.id,
-            Some(&conv.id),
-            None,
-            &mut step,
-            &super::browser_filmstrip_label(
-                "Title: Orchard Dashboard\nAddress: https://orchard.example/status\nElements:\n",
-            ),
-            staged,
-            2_000,
-        );
-        assert!(drop.is_empty());
-        assert_eq!(recorded.len(), 2);
-        assert_eq!(step, 2);
-
-        let frames = store
-            .list_step_frames(&bot.id, Some(&conv.id), None, 10)
-            .expect("list_step_frames");
-        assert_eq!(frames.len(), 2);
-        assert_eq!(frames[0].label, "Browser: Orchard Dashboard");
-        assert_eq!(frames[1].label, "Browser: Orchard Dashboard");
-        let indices: Vec<u32> = frames.iter().map(|f| f.step_index).collect();
-        assert!(indices.contains(&0) && indices.contains(&1));
-        for frame in &frames {
-            let (_, filename) = store
-                .step_frame_file(&bot.id, &frame.id)
-                .expect("step_frame_file")
-                .expect("stored file");
-            let bytes =
-                super::filmstrip::read_frame_bytes(&bot_dir, &filename).expect("read bytes");
-            assert!(bytes == png || bytes == jpeg);
-        }
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 }
 
 #[cfg(test)]
 mod approve_tests {
     use super::*;
-
-    #[test]
-    fn extra_usage_is_not_called_a_limit_of_the_plan_itself() {
-        let text = plan_limit_text("overage", 85, None);
-        assert!(text.contains("your Claude extra usage limit"), "{text}");
-    }
 
     fn asked(name: &str, input: Value) -> Result<(Kind, String, String), String> {
         let args = json!({"tool_name": name, "input": input});

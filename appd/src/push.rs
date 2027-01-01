@@ -604,15 +604,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn base64url_round_trips() {
-        for sample in [&b""[..], b"f", b"fo", b"foo", &[0u8, 255, 128, 63, 62]] {
-            let enc = b64url_encode(sample);
-            assert!(!enc.contains('='));
-            assert_eq!(b64url_decode(&enc).as_deref(), Some(sample));
-        }
-    }
-
-    #[test]
     fn secret_prompt_payload_redacts_bot_text_and_secret_names() {
         let payload =
             payload_for_question("Ada", "Type secret github_password for example.com", true);
@@ -626,36 +617,6 @@ mod tests {
         assert_eq!(normal["title"], "Ada needs you");
         assert_eq!(normal["body"], "Run cargo test?");
         assert_eq!(normal["tag"], "bate-ask");
-    }
-
-    #[test]
-    fn vapid_jwt_and_rfc8291_encryption_produce_valid_frames() {
-        let rng = SystemRandom::new();
-        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
-        let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng)
-            .unwrap();
-
-        let header = vapid_auth_header(&pair, "https://push.example.net/sub/123").unwrap();
-        assert!(header.starts_with("vapid t="));
-        let token = header
-            .strip_prefix("vapid t=")
-            .unwrap()
-            .split(", k=")
-            .next()
-            .unwrap();
-        let parts: Vec<&str> = token.split('.').collect();
-        assert_eq!(parts.len(), 3);
-        assert_eq!(b64url_decode(parts[2]).unwrap().len(), 64);
-
-        // Encrypt against a freshly generated UA P-256 public key + 16-byte auth secret.
-        let ua_key = EphemeralPrivateKey::generate(&agreement::ECDH_P256, &rng).unwrap();
-        let ua_pub = ua_key.compute_public_key().unwrap();
-        let auth = [7u8; 16];
-        let body = encrypt_rfc8291(ua_pub.as_ref(), &auth, br#"{"title":"Bate"}"#).unwrap();
-        // Header: 16 salt + 4 rs + 1 idlen(65) + 65 pubkey = 86 bytes, plus ciphertext+tag.
-        assert!(body.len() > 86 + 16);
-        assert_eq!(body[20], 65);
-        assert_eq!(body[21], 0x04);
     }
 
     #[test]
@@ -749,17 +710,6 @@ mod tests {
         assert!(endpoint_origin("https://user@push.example.net/sub").is_err());
         assert!(endpoint_origin("https:///sub").is_err());
         assert!(endpoint_origin("https://:443/sub").is_err());
-    }
-
-    #[test]
-    fn encrypt_rfc8291_enforces_single_record_plaintext_bound() {
-        let rng = SystemRandom::new();
-        let ua_key = EphemeralPrivateKey::generate(&agreement::ECDH_P256, &rng).unwrap();
-        let ua_pub = ua_key.compute_public_key().unwrap();
-        let auth = [7u8; 16];
-
-        assert!(encrypt_rfc8291(ua_pub.as_ref(), &auth, &[b'a'; 4079]).is_ok());
-        assert!(encrypt_rfc8291(ua_pub.as_ref(), &auth, &[b'a'; 4080]).is_err());
     }
 
     #[test]

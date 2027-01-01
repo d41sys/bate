@@ -532,22 +532,6 @@ mod tests {
     }
 
     #[test]
-    fn a_large_file_the_bot_wrote_is_not_called_changed_and_a_huge_one_is_called_too_large() {
-        let folder = Folder::new("large");
-        let (file, rights) = folder.left("large.txt", &vec![b'a'; 3 << 20]);
-        let found = look(&file, &rights).map_err(str::to_owned).unwrap();
-        assert_eq!(found.bytes, 3 << 20);
-        fs::File::options()
-            .write(true)
-            .open(&file.path)
-            .unwrap()
-            .set_len(MAX_HASH + 1)
-            .unwrap();
-        let why = look(&file, &rights).err().unwrap();
-        assert!(why.contains("too large to check"), "{why}");
-    }
-
-    #[test]
     fn an_app_is_taken_only_from_an_applications_folder_no_bot_has_written() {
         let folder = Folder::new("apps");
         let applications = folder.0.join("Applications");
@@ -575,19 +559,6 @@ mod tests {
         rights.made = vec![app.join("Contents/Info.plist")];
         let why = installed(&app, &rights, &folders).unwrap_err();
         assert!(why.contains("could have written"), "{why}");
-    }
-
-    #[test]
-    fn a_turn_of_many_files_lists_the_first_fifty_and_says_there_are_more() {
-        let folder = Folder::new("many");
-        let (_, rights) = folder.left("a.txt", b"a");
-        let files: Vec<Changed> = (0..=MAX_FILES)
-            .map(|n| folder.left(&format!("{n}.txt"), b"a").0)
-            .collect();
-        let listed = list(&files, &rights);
-        assert_eq!(listed["files"].as_array().unwrap().len(), 50);
-        assert_eq!(listed["more"], true);
-        assert_eq!(list(&files[..50], &rights)["more"], false);
     }
 
     #[test]

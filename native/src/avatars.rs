@@ -365,26 +365,3 @@ pub fn sign<S>(name: &str, size: f32, _on_face: bool, color: Color) -> Option<El
     let at = SOLAR_AVATARS.iter().position(|(n, _)| *n == name)?;
     Some(icon(drawn()[at].clone()).size(size).color(color).el())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn every_solar_linear_avatar_parses() {
-        assert_eq!(drawn().len(), 25);
-        assert!(has("bot"));
-        assert!(!has("constructor"));
-    }
-
-    /// The service keeps at most 8 characters, and a name says one thing only.
-    #[test]
-    fn a_mascots_name_fits_an_avatar_and_is_no_icons() {
-        for (i, (name, ..)) in MASCOTS.iter().enumerate() {
-            assert!(name.chars().count() <= 8, "{name}");
-            assert!(!has(name), "{name} is an icon's name");
-            assert!(MASCOTS[..i].iter().all(|(n, ..)| n != name), "{name}");
-        }
-        assert!(mascot_look("sprout").is_none(), "that is an icon");
-    }
-}

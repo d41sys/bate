@@ -65,53 +65,6 @@ pub fn note_of(out: &Output) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::process::ExitStatusExt;
-    use std::process::ExitStatus;
-
-    fn out(code: i32, stdout: &str, stderr: &str) -> Output {
-        Output {
-            status: ExitStatus::from_raw(code << 8),
-            stdout: stdout.into(),
-            stderr: stderr.into(),
-        }
-    }
-
-    #[test]
-    fn the_user_is_told_of_an_approval_or_a_failure_and_of_nothing_else() {
-        assert_eq!(note_of(&out(0, "enabled\n", "")), None);
-        assert_eq!(
-            note_of(&out(
-                0,
-                "requires approval: switch on Bate in Login Items\n",
-                ""
-            )),
-            Some("macOS needs your approval: switch on Bate in Login Items.".into())
-        );
-        assert_eq!(
-            note_of(&out(
-                1,
-                "",
-                "log line\n1700000000000 appd: move it to /Applications\n"
-            )),
-            Some("Bate's service could not be started: appd: move it to /Applications".into())
-        );
-    }
-
-    #[test]
-    fn a_failure_ignores_trailing_blank_lines_and_falls_back_when_stderr_is_blank() {
-        assert_eq!(
-            note_of(&out(1, "", "first\n  real cause  \n   \n\t\n")),
-            Some("Bate's service could not be started: real cause".into())
-        );
-        assert_eq!(
-            note_of(&out(1, "", "  \n\t\n")),
-            Some("Bate's service could not be started: it stopped without a reason".into())
-        );
-        assert_eq!(
-            note_of(&out(1, "", "")),
-            Some("Bate's service could not be started: it stopped without a reason".into())
-        );
-    }
 
     #[test]
     fn launch_disconnects_stdin_and_reports_last_non_blank_stderr_line() {

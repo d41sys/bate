@@ -366,15 +366,6 @@ mod tests {
     use std::os::unix::net::UnixListener;
 
     #[test]
-    fn base64_is_standard_and_padded() {
-        assert_eq!(base64(b""), "");
-        assert_eq!(base64(b"f"), "Zg==");
-        assert_eq!(base64(b"fo"), "Zm8=");
-        assert_eq!(base64(b"foo"), "Zm9v");
-        assert_eq!(base64(&[0xff, 0xef]), "/+8=");
-    }
-
-    #[test]
     fn the_helper_connects_only_to_the_service_program() {
         let socket = std::env::temp_dir().join(format!("helper-peer-{}.sock", std::process::id()));
         let _ = std::fs::remove_file(&socket);

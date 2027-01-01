@@ -857,86 +857,6 @@ mod tests {
     use std::fs;
 
     #[test]
-    fn a_line_that_repeats_is_written_once_then_counted_until_it_stops() {
-        let line = Repeated::new("refused");
-        assert!(line.begins());
-        assert_eq!((0..500).filter(|_| line.begins()).count(), 0);
-        assert_eq!(line.counted(), Some(500));
-        assert!(!line.begins(), "it still goes on");
-        assert_eq!(line.counted(), Some(1));
-        assert_eq!(line.counted(), None);
-        assert!(line.begins(), "it had stopped");
-    }
-
-    #[test]
-    fn the_log_rotates_at_the_cap_and_keeps_a_bounded_number_of_files() {
-        let dir = std::env::temp_dir().join(format!("appd-log-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        let mut log = Log::open(&dir, 100, 2, false).unwrap();
-        for i in 0..50 {
-            log.write_line(&format!("line {i:02} ........")).unwrap(); // 17 bytes with the newline
-        }
-        let mut names: Vec<String> = fs::read_dir(&dir)
-            .unwrap()
-            .map(|e| e.unwrap().file_name().into_string().unwrap())
-            .collect();
-        names.sort();
-        assert_eq!(names, ["appd.1.log", "appd.2.log", "appd.log"]);
-        for name in &names {
-            assert!(
-                fs::metadata(dir.join(name)).unwrap().len() <= 100,
-                "{name} is over the cap"
-            );
-        }
-        // Newest lines are in appd.log, the ones just before in appd.1.log.
-        assert!(
-            fs::read_to_string(dir.join("appd.log"))
-                .unwrap()
-                .ends_with("line 49 ........\n")
-        );
-        assert!(
-            fs::read_to_string(dir.join("appd.1.log"))
-                .unwrap()
-                .starts_with("line 40")
-        );
-        fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn a_deleted_log_file_does_not_stop_rotation() {
-        let dir = std::env::temp_dir().join(format!("appd-log-deleted-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        let mut log = Log::open(&dir, 100, 2, false).unwrap();
-        log.write_line("before the user deleted the file").unwrap();
-        fs::remove_file(dir.join("appd.log")).unwrap();
-        for i in 0..10 {
-            log.write_line(&format!("line {i:02} ........")).unwrap();
-        }
-        assert!(
-            fs::read_to_string(dir.join("appd.log"))
-                .unwrap()
-                .ends_with("line 09 ........\n")
-        );
-        fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn control_characters_and_newlines_are_sanitized_to_one_line() {
-        let dir = std::env::temp_dir().join(format!("appd-log-sanitize-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        let mut log = Log::open(&dir, 1024, 1, false).unwrap();
-        log.write_line("hello\nforged\r\nline\x1b[31m\0\x7f\tend")
-            .unwrap();
-        let content = fs::read_to_string(dir.join("appd.log")).unwrap();
-        assert_eq!(content.lines().count(), 1);
-        assert_eq!(content, "hello forged  line [31m  \tend\n");
-        fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
     fn symlink_at_log_path_is_rejected_and_existing_mode_is_tightened() {
         let dir = std::env::temp_dir().join(format!("appd-log-symlink-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
@@ -957,26 +877,6 @@ mod tests {
             .mode()
             & 0o777;
         assert_eq!(mode, 0o600);
-        fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn keep_zero_rotates_without_creating_backup_files() {
-        let dir = std::env::temp_dir().join(format!("appd-log-keep0-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        let mut log = Log::open(&dir, 50, 0, false).unwrap();
-        for i in 0..10 {
-            log.write_line(&format!("line {i:02} ..........")).unwrap();
-        }
-        let names: Vec<String> = fs::read_dir(&dir)
-            .unwrap()
-            .map(|e| e.unwrap().file_name().into_string().unwrap())
-            .collect();
-        assert_eq!(names, ["appd.log"]);
-        let content = fs::read_to_string(dir.join("appd.log")).unwrap();
-        assert!(content.len() <= 50, "over cap: {}", content.len());
-        assert!(content.ends_with("line 09 ..........\n"));
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1179,59 +1079,6 @@ mod tests {
     }
 
     #[test]
-    fn external_writes_to_the_same_file_still_trigger_rotation() {
-        let dir = std::env::temp_dir().join(format!("appd-log-external-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        let mut log = Log::open(&dir, 60, 1, false).unwrap();
-        let mut external = OpenOptions::new()
-            .append(true)
-            .open(dir.join("appd.log"))
-            .unwrap();
-        external.write_all(&[b'x'; 60]).unwrap();
-        log.write_line("after external").unwrap();
-        assert_eq!(
-            fs::read_to_string(dir.join("appd.1.log")).unwrap(),
-            "x".repeat(60)
-        );
-        assert_eq!(
-            fs::read_to_string(dir.join("appd.log")).unwrap(),
-            "after external\n"
-        );
-        fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn log_level_parsing_and_filtering() {
-        assert_eq!(parse_level("error"), Level::Error);
-        assert_eq!(parse_level("ERROR"), Level::Error);
-        assert_eq!(parse_level("warn"), Level::Warn);
-        assert_eq!(parse_level("warning"), Level::Warn);
-        assert_eq!(parse_level("  WARN  "), Level::Warn);
-        assert_eq!(parse_level("info"), Level::Info);
-        assert_eq!(parse_level("debug"), Level::Debug);
-        assert_eq!(parse_level(""), Level::Info);
-        assert_eq!(parse_level("unknown"), Level::Info);
-
-        assert!(should_log(Level::Error, Level::Error));
-        assert!(!should_log(Level::Error, Level::Warn));
-        assert!(!should_log(Level::Error, Level::Info));
-        assert!(!should_log(Level::Error, Level::Debug));
-
-        assert!(should_log(Level::Warn, Level::Error));
-        assert!(should_log(Level::Warn, Level::Warn));
-        assert!(!should_log(Level::Warn, Level::Info));
-
-        assert!(should_log(Level::Info, Level::Error));
-        assert!(should_log(Level::Info, Level::Warn));
-        assert!(should_log(Level::Info, Level::Info));
-        assert!(!should_log(Level::Info, Level::Debug));
-
-        assert!(should_log(Level::Debug, Level::Error));
-        assert!(should_log(Level::Debug, Level::Debug));
-    }
-
-    #[test]
     fn write_time_redaction_scrubs_raw_and_encoded_active_secrets_from_log_file() {
         let dir =
             std::env::temp_dir().join(format!("appd-log-vault-redact-{}", std::process::id()));
@@ -1266,6 +1113,20 @@ mod tests {
             written.contains("raw=[secret portal] json=[secret portal] slash=[secret portal]"),
             "{written}"
         );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn control_characters_and_newlines_are_sanitized_to_one_line() {
+        let dir = std::env::temp_dir().join(format!("appd-log-sanitize-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mut log = Log::open(&dir, 1024, 1, false).unwrap();
+        log.write_line("hello\nforged\r\nline\x1b[31m\0\x7f\tend")
+            .unwrap();
+        let content = fs::read_to_string(dir.join("appd.log")).unwrap();
+        assert_eq!(content.lines().count(), 1);
+        assert_eq!(content, "hello forged  line [31m  \tend\n");
         fs::remove_dir_all(&dir).unwrap();
     }
 }

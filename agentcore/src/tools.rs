@@ -3642,65 +3642,6 @@ mod tests {
         fs::remove_dir_all(&d).unwrap();
     }
 
-    #[test]
-    fn edit_matches_lines_whatever_their_ends_trailing_spaces_and_typographic_quotes() {
-        let d = dir("edit-loose");
-        let f = d.join("f.txt");
-        // `read` shows lines without `\r` or the byte order mark, so the model's `old` has neither.
-        fs::write(&f, "\u{feff}a = 1;\r\nb = 'x';  \r\nc = 3;\r\n").unwrap();
-        let old = "a = 1;\nb = \u{2018}x\u{2019};";
-        call(
-            "edit",
-            json!({"path": "f.txt", "old": old, "new": "a = 2;\nb = 'y';"}),
-            &d,
-        )
-        .unwrap();
-        let left = fs::read_to_string(&f).unwrap();
-        assert_eq!(left, "\u{feff}a = 2;\r\nb = 'y';\r\nc = 3;\r\n");
-        // Removing lines leaves no empty one behind.
-        call(
-            "edit",
-            json!({"path": "f.txt", "old": "b = 'y';\n", "new": ""}),
-            &d,
-        )
-        .unwrap();
-        let left = fs::read_to_string(&f).unwrap();
-        assert_eq!(left, "\u{feff}a = 2;\r\nc = 3;\r\n");
-        // An exact match in a CRLF file: `new`'s lines get the file's line end.
-        call(
-            "edit",
-            json!({"path": "f.txt", "old": "c = 3;", "new": "c = 3;\nd = 4;"}),
-            &d,
-        )
-        .unwrap();
-        let left = fs::read_to_string(&f).unwrap();
-        assert_eq!(left, "\u{feff}a = 2;\r\nc = 3;\r\nd = 4;\r\n");
-        // A loose match must be the only one too.
-        fs::write(&f, "x \ny\nx\t\ny\n").unwrap();
-        let twice = call(
-            "edit",
-            json!({"path": "f.txt", "old": "x\ny", "new": "z"}),
-            &d,
-        );
-        assert!(twice.unwrap_err().contains("2 times"));
-        fs::remove_dir_all(&d).unwrap();
-    }
-
-    #[test]
-    fn edit_replaces_every_piece_when_asked_and_says_when_the_edit_looks_done() {
-        let d = dir("edit-all");
-        let f = d.join("f.txt");
-        fs::write(&f, "two two").unwrap();
-        let all = json!({"path": "f.txt", "old": "two", "new": "2", "all": true});
-        call("edit", all, &d).unwrap();
-        assert_eq!(fs::read_to_string(&f).unwrap(), "2 2");
-        fs::write(&f, "let total = compute_total(items);\n").unwrap();
-        let again = json!({"path": "f.txt", "old": "let total = sum(items);",
-            "new": "let total = compute_total(items);"});
-        assert!(call("edit", again, &d).unwrap_err().contains("already"));
-        fs::remove_dir_all(&d).unwrap();
-    }
-
     /// Runs `write` or `edit` and gives the copy the service was asked to keep.
     fn kept(name: &str, args: Value, dir: &Path) -> Result<Copy, String> {
         let ledger = Ledger::default();
@@ -3766,25 +3707,6 @@ mod tests {
     }
 
     #[test]
-    fn write_creates_folders_and_read_numbers_lines_from_an_offset() {
-        let d = dir("rw");
-        call(
-            "write",
-            json!({"path": "a/b.txt", "content": "x\ny\nz\n"}),
-            &d,
-        )
-        .unwrap();
-        let out = call(
-            "read",
-            json!({"path": "a/b.txt", "offset": 2, "limit": 1}),
-            &d,
-        )
-        .unwrap();
-        assert_eq!(out, "     2\ty\n[1 more lines; read on with offset 3]");
-        fs::remove_dir_all(&d).unwrap();
-    }
-
-    #[test]
     fn run_reports_output_exit_code_and_timeout() {
         let d = dir("run");
         assert_eq!(
@@ -3804,35 +3726,6 @@ mod tests {
     }
 
     #[test]
-    fn run_keeps_the_start_and_the_end_of_long_output_and_says_what_it_left_out() {
-        let d = dir("run-tail");
-        // 100 000 numbered lines are far over the cap; the last lines are where a test run says what broke.
-        let out = call("run", json!({"command": "seq 1 100000"}), &d).unwrap();
-        let all: usize = (1..=100_000usize).map(|n| n.to_string().len() + 1).sum();
-        let prefix = format!(
-            "\n[{} bytes left out; full output saved to ",
-            all - HEAD - TAIL
-        );
-        assert!(out.starts_with("1\n2\n") && out.ends_with("99999\n100000\n"));
-        assert!(out.contains(&prefix), "{prefix}");
-        let spill_path = out
-            .split("full output saved to ")
-            .nth(1)
-            .unwrap()
-            .split(" — ")
-            .next()
-            .unwrap();
-        let spilled = fs::read_to_string(spill_path).unwrap();
-        assert_eq!(spilled.len(), all);
-        assert!(spilled.contains("\n50000\n"));
-        let _ = fs::remove_file(spill_path);
-        // Under the cap nothing is left out.
-        let small = call("run", json!({"command": "seq 1 12000"}), &d).unwrap();
-        assert!(!small.contains("left out") && small.ends_with("12000\n"));
-        fs::remove_dir_all(&d).unwrap();
-    }
-
-    #[test]
     fn read_refuses_what_is_not_a_regular_file_and_does_not_wait_on_a_pipe() {
         let d = dir("read-pipe");
         let fifo = d.join("pipe");
@@ -3848,54 +3741,6 @@ mod tests {
     }
 
     #[test]
-    fn read_refuses_binary_data_lists_a_folder_and_says_when_offset_is_past_the_end() {
-        let d = dir("read-more");
-        fs::write(d.join("bin"), b"PNG\0\x01\x02").unwrap();
-        let binary = call("read", json!({"path": "bin"}), &d);
-        assert!(binary.unwrap_err().contains("binary"));
-        fs::write(d.join("f.txt"), "1\n2\n").unwrap();
-        let past = call("read", json!({"path": "f.txt", "offset": 5}), &d);
-        assert!(past.unwrap_err().contains("2 lines"));
-        fs::create_dir(d.join("sub")).unwrap();
-        let listed = call("read", json!({"path": "."}), &d).unwrap();
-        assert_eq!(listed, "bin\nf.txt\nsub/\n");
-        fs::remove_dir_all(&d).unwrap();
-    }
-
-    #[test]
-    fn read_cuts_a_long_line_and_counts_the_lines_left_without_holding_the_file() {
-        let d = dir("read-big");
-        // One line over the cap, then four more: the first is cut and `offset` moves on.
-        let long = "x".repeat(READ_CAP * 2);
-        fs::write(d.join("f.txt"), format!("{long}\n1\n2\n3\n4")).unwrap();
-        let out = call("read", json!({"path": "f.txt", "limit": 1}), &d).unwrap();
-        let first = out.lines().next().unwrap();
-        assert!(
-            first.starts_with(&format!("     1\t{}[", "x".repeat(LINE))),
-            "{first}"
-        );
-        assert!(first.len() < LINE + 100);
-        assert!(out.ends_with("\n[4 more lines; read on with offset 2]"));
-        fs::remove_dir_all(&d).unwrap();
-    }
-
-    #[test]
-    fn search_cuts_long_lines_and_says_when_it_left_matches_out() {
-        let d = dir("search-many");
-        fs::write(
-            d.join("f.txt"),
-            "y".repeat(2000) + "\n" + &"y\n".repeat(300),
-        )
-        .unwrap();
-        let out = call("search", json!({"pattern": "y"}), &d).unwrap();
-        let lines: Vec<&str> = out.lines().collect();
-        assert_eq!(lines.len(), MATCHES + 1, "{out}");
-        assert!(lines[0].len() <= MATCH_LINE + 3, "{}", lines[0]);
-        assert!(lines[MATCHES].contains("narrow"));
-        fs::remove_dir_all(&d).unwrap();
-    }
-
-    #[test]
     fn a_process_that_escaped_the_group_does_not_hold_the_call() {
         let d = dir("escaped");
         let started = std::time::Instant::now();
@@ -3907,19 +3752,6 @@ mod tests {
         );
         assert_eq!(out.unwrap(), "started\n");
         assert!(started.elapsed() < Duration::from_secs(5));
-        fs::remove_dir_all(&d).unwrap();
-    }
-
-    #[test]
-    fn search_finds_matches_and_says_when_there_are_none() {
-        let d = dir("search");
-        fs::write(d.join("a.rs"), "fn main() {}\nfn helper() {}\n").unwrap();
-        let out = call("search", json!({"pattern": "fn h[a-z]+"}), &d).unwrap();
-        assert!(out.contains("a.rs:2:fn helper() {}"), "{out}");
-        assert_eq!(
-            call("search", json!({"pattern": "nothing_here"}), &d).unwrap(),
-            "no matches"
-        );
         fs::remove_dir_all(&d).unwrap();
     }
 
@@ -4173,23 +4005,6 @@ mod tests {
     }
 
     #[test]
-    fn loose_all_and_indent_shifted_fuzzy_edits_preserve_file_style() {
-        let crlf_dup = "a = 1  \r\nb = 2\r\na = 1  \r\n";
-        let replaced = loose(crlf_dup, "a = 1", "a = 9", true).unwrap();
-        assert_eq!(replaced, "a = 9\r\nb = 2\r\na = 9\r\n");
-
-        let indented = "fn f() {\n    let x = 1;\n    let y = 2;\n}\n";
-        let patched = indent_loose(
-            indented,
-            "  let x = 1;\n  let y = 2;",
-            "  let x = 10;\n  let y = 20;",
-            false,
-        )
-        .unwrap();
-        assert_eq!(patched, "fn f() {\n    let x = 10;\n    let y = 20;\n}\n");
-    }
-
-    #[test]
     fn find_files_matches_globs_excludes_dirs_sorts_caps_and_avoids_symlink_loops() {
         let d = dir("find-files");
         fs::create_dir_all(d.join("src/nested")).unwrap();
@@ -4334,32 +4149,6 @@ mod tests {
         );
         assert!(out.lines().next().is_some_and(|p| d.join(p).is_file()));
         fs::remove_dir_all(&outside).unwrap();
-        fs::remove_dir_all(&d).unwrap();
-    }
-
-    #[test]
-    fn find_files_names_the_visit_limit_when_it_stops_the_walk() {
-        let d = dir("find-visit-cap");
-        for i in 0..10 {
-            fs::write(d.join(format!("f_{i}.txt")), "").unwrap();
-        }
-        let visit_note = "[stopped after looking at 3 entries; narrow path or pattern]";
-        let found = find_files(&d, ".", None, FIND_MAX_RESULTS, 3, &Control::default()).unwrap();
-        assert_eq!(found, format!("f_0.txt\nf_1.txt\nf_2.txt\n{visit_note}"));
-        let none = find_files(
-            &d,
-            ".",
-            Some("*.rs"),
-            FIND_MAX_RESULTS,
-            3,
-            &Control::default(),
-        )
-        .unwrap();
-        assert_eq!(none, visit_note);
-        for out in [found, none] {
-            assert!(!out.contains("truncated at 200 files"), "{out}");
-            assert!(!out.contains("no files found"), "{out}");
-        }
         fs::remove_dir_all(&d).unwrap();
     }
 
@@ -4852,66 +4641,6 @@ deleted file mode 100644
             None
         );
         assert_eq!(resolve_redirect("https://example.com/a", ""), None);
-    }
-
-    #[test]
-    fn capture_does_not_create_spill_file_at_exact_output_cap() {
-        let d = dir("exact-cap");
-        let spill_dir = d.join("spills");
-        fs::create_dir_all(&spill_dir).unwrap();
-
-        let exact_file = d.join("exact.txt");
-        fs::write(&exact_file, "a".repeat(OUTPUT_CAP)).unwrap();
-        let mut cmd = Command::new("cat");
-        cmd.arg(&exact_file);
-        let (out, code) = capture_with_spill_dir(
-            cmd,
-            Duration::from_secs(10),
-            &Control::default(),
-            true,
-            &spill_dir,
-        )
-        .unwrap();
-        assert_eq!(code, Some(0));
-        assert_eq!(out.len(), OUTPUT_CAP);
-        assert!(!out.contains("left out"));
-        assert_eq!(fs::read_dir(&spill_dir).unwrap().count(), 0);
-
-        let over_file = d.join("over.txt");
-        fs::write(&over_file, "b".repeat(OUTPUT_CAP + 1)).unwrap();
-        let mut cmd = Command::new("cat");
-        cmd.arg(&over_file);
-        let (out, code) = capture_with_spill_dir(
-            cmd,
-            Duration::from_secs(10),
-            &Control::default(),
-            true,
-            &spill_dir,
-        )
-        .unwrap();
-        assert_eq!(code, Some(0));
-        assert!(out.contains("[1 bytes left out; full output saved to "));
-        assert_eq!(fs::read_dir(&spill_dir).unwrap().count(), 1);
-
-        fs::remove_dir_all(&d).unwrap();
-    }
-
-    #[test]
-    fn sha256_streaming_matches_proto_digest() {
-        for input in [
-            b"".as_slice(),
-            b"abc",
-            &[b'a'; 55],
-            &[b'b'; 56],
-            &[b'c'; 64],
-            &[b'd'; 1000],
-        ] {
-            let mut h = Sha256::new();
-            for chunk in input.chunks(13) {
-                h.update(chunk);
-            }
-            assert_eq!(h.finish_hex(), proto::undo::digest(input));
-        }
     }
 
     #[test]

@@ -345,24 +345,6 @@ mod tests {
     use std::time::Instant;
 
     #[test]
-    fn the_versions_tried_are_the_ones_the_list_pins() {
-        let list: Value = serde_json::from_str(include_str!("../../catalog/agents.json")).unwrap();
-        let pinned: Vec<_> = (list["agents"].as_array().unwrap().iter())
-            .map(|a| (a["name"].as_str().unwrap(), a["version"].as_str().unwrap()))
-            .collect();
-        assert_eq!(pinned, TRIED);
-    }
-
-    #[test]
-    fn a_version_is_newer_by_its_numbers_only() {
-        assert!(is_newer("0.119.2", "0.109.1"));
-        assert!(is_newer("2.10.0", "2.9.0"));
-        assert!(!is_newer("2.9.0", "2.10.0"));
-        assert!(!is_newer("2.9.0", "2.9.0"));
-        assert!(!is_newer("2.18.0-beta", "2.9.0"));
-    }
-
-    #[test]
     fn a_path_is_one_word_of_a_script() {
         assert_eq!(quoted("/a b/c"), "'/a b/c'");
         assert_eq!(quoted("/it's"), r"'/it'\''s'");

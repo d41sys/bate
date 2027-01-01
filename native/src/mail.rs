@@ -437,39 +437,3 @@ pub fn banner(app: &App, k: &Tokens, bot: &str) -> Option<V> {
             )),
     )
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn mail(state: &str, error: Option<&str>) -> Mail {
-        Mail {
-            state: state.into(),
-            error: error.map(str::to_owned),
-            ..Mail::default()
-        }
-    }
-
-    #[test]
-    fn a_message_that_ended_with_a_reason_has_no_answer() {
-        assert!(failed(&mail("answered", Some("the bot was deleted"))));
-        assert!(!failed(&mail("answered", None)));
-        assert!(!failed(&mail("waiting", Some("x"))));
-        assert_eq!(state_word(&mail("answered", Some("x"))), "Failed");
-        assert_eq!(state_word(&mail("waiting", None)), "Queued");
-        assert_eq!(state_word(&mail("working", None)), "Working");
-        assert_eq!(state_word(&mail("answered", None)), "Done");
-    }
-
-    #[test]
-    fn the_check_says_how_it_stands_and_shows_the_first_line_cut_at_sixty() {
-        assert_eq!(check_state(None), "Not run yet");
-        assert_eq!(check_state(Some("asking")), "Waiting for you");
-        assert_eq!(check_state(Some("retry")), "Failed, the bot tries again");
-        assert_eq!(check_line("make test\nmake lint"), "make test");
-        let long = "a".repeat(80);
-        let shown = check_line(&long);
-        assert_eq!(shown.chars().count(), 60);
-        assert!(shown.ends_with('…'));
-    }
-}

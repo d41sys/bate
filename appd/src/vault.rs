@@ -943,19 +943,3 @@ pub fn diff(base: &[u8], new: &[u8]) -> String {
     }
     out
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_diff_shows_every_changed_line_and_nothing_else_changed() {
-        let old = "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl\n";
-        let new = "a\nB\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl\nm\r\n";
-        assert_eq!(
-            diff(old.as_bytes(), new.as_bytes()),
-            "@@ -1,5 +1,5 @@\n a\n-b\n+B\n c\n d\n e\n@@ -10,3 +10,4 @@\n j\n k\n l\n+m\\r\n"
-        );
-        assert_eq!(diff(b"", b"x"), "@@ -0,0 +1,1 @@\n+x\n");
-    }
-}

@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
+use std::process::Command;
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -113,4 +114,23 @@ fn the_bridge_wakes_its_taker_for_a_line_that_finds_the_inbox_empty() {
 
     bridge.stop();
     service.join().unwrap();
+}
+
+#[test]
+fn the_program_opens_and_draws_its_window() {
+    let folder = Folder(std::env::temp_dir().join(format!("native-draws-{}", std::process::id())));
+    std::fs::create_dir_all(&folder.0).unwrap();
+    let picture = folder.0.join("window.png");
+    let out = Command::new(env!("CARGO_BIN_EXE_native"))
+        .arg("--fixture")
+        .arg("--snap")
+        .arg(&picture)
+        .output()
+        .expect("the program starts");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(std::fs::metadata(&picture).unwrap().len() > 1000);
 }

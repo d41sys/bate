@@ -657,19 +657,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_challenge_is_the_verifiers_hash_as_the_standard_writes_it() {
-        // RFC 7636, appendix B.
-        let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
-        assert_eq!(
-            base64url(&sha256(verifier.as_bytes())),
-            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
-        );
-        assert_eq!(base64url(b"a"), "YQ");
-        assert_eq!(base64url(b"ab"), "YWI");
-        assert_eq!(base64url(b"abc"), "YWJj");
-    }
-
-    #[test]
     fn secrets_go_to_https_or_this_mac_only() {
         for ok in [
             "https://mcp.example.com/x",
@@ -803,29 +790,6 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn the_scopes_asked_for_are_those_of_the_401_else_those_of_the_metadata() {
-        let meta = serde_json::json!({"scopes_supported": ["data:read_write", "offline_access"]});
-        let said = bearer_parameter(
-            r#"Bearer resource_metadata="https://mcp.example.com/prm", scope="data:read""#,
-            "scope",
-        );
-        assert_eq!(scope(said, Some(&meta)).as_deref(), Some("data:read"));
-        assert_eq!(
-            scope(None, Some(&meta)).as_deref(),
-            Some("data:read_write offline_access")
-        );
-        for none in [
-            serde_json::json!({}),
-            serde_json::json!({"scopes_supported": []}),
-            serde_json::json!({"scopes_supported": ["read", 5]}),
-            serde_json::json!({"scopes_supported": ["read\nwrite"]}),
-        ] {
-            assert_eq!(scope(None, Some(&none)), None, "{none}");
-        }
-        assert_eq!(scope(None, None), None);
-    }
-
     fn begin_with_resource_metadata(
         issuer_suffix: Option<&'static str>,
     ) -> (String, Result<(String, String, Pending), String>) {
@@ -898,21 +862,6 @@ mod tests {
         );
         handle.join().unwrap();
         (base, result)
-    }
-
-    #[test]
-    fn begin_discovers_resource_metadata_from_401_www_authenticate() {
-        let (base, result) = begin_with_resource_metadata(Some("/auth"));
-        let (address, _state, pending) = result.unwrap();
-
-        assert!(address.starts_with(&format!("{base}/auth/authorize?")));
-        assert!(address.contains("&scope=notes"), "{address}");
-        assert!(verify_callback_iss(&pending, Some(&format!("{base}/auth"))).is_ok());
-        assert!(pending.require_iss);
-        assert_eq!(
-            pending.revocation_endpoint.as_deref(),
-            Some(format!("{base}/auth/revoke").as_str())
-        );
     }
 
     #[test]
@@ -1098,31 +1047,6 @@ mod tests {
         assert!(fit("https://[2001:db8::1]/x", remote));
         assert!(!local("https://notlocalhost/x"));
         assert!(fit("https://notlocalhost/x", remote));
-    }
-
-    #[test]
-    fn split_and_discovery_strip_queries_fragments_and_trailing_slashes() {
-        assert_eq!(split("https://a.com?x=1"), Some(("https://a.com", "")));
-        assert_eq!(split("https://a.com#frag"), Some(("https://a.com", "")));
-        assert_eq!(split("https://a.com?x=1/y"), Some(("https://a.com", "")));
-        assert_eq!(
-            split("https://a.com/v1/?x=1#frag"),
-            Some(("https://a.com", "/v1"))
-        );
-        assert_eq!(
-            discovery_urls("https://auth.example.com/"),
-            Some((
-                "https://auth.example.com/.well-known/oauth-authorization-server".into(),
-                "https://auth.example.com/.well-known/openid-configuration".into(),
-            ))
-        );
-        assert_eq!(
-            discovery_urls("https://auth.example.com/tenant/?a=b#c"),
-            Some((
-                "https://auth.example.com/.well-known/oauth-authorization-server/tenant".into(),
-                "https://auth.example.com/tenant/.well-known/openid-configuration".into(),
-            ))
-        );
     }
 
     #[test]

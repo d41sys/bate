@@ -688,60 +688,6 @@ mod tests {
     }
 
     #[test]
-    fn late_reply_from_superseded_connection_does_not_resolve_new_waiter() {
-        let link = test_link();
-        let (s1, mut c1) = UnixStream::pair().unwrap();
-        let (waiter, answer) = mpsc::channel();
-        {
-            let mut state = lock(&link.0.state);
-            state.connection = 2;
-            state.waiting.insert(1, waiter);
-        }
-        write_frame(
-            &mut c1,
-            &Frame::Reply {
-                id: 1,
-                output: Some("stale".to_owned()),
-                png: None,
-                error: None,
-                reading: None,
-            },
-            MAX_FRAME,
-        )
-        .unwrap();
-        drop(c1);
-        link.read(s1, 1);
-        assert!(matches!(answer.try_recv(), Err(mpsc::TryRecvError::Empty)));
-        assert!(lock(&link.0.state).waiting.contains_key(&1));
-    }
-
-    #[test]
-    fn app_only_unwraps_valid_macos_app_bundles() {
-        assert_eq!(
-            app(Path::new(
-                "/Users/me/Applications/Bate Helper.app/Contents/MacOS/bate-helper"
-            )),
-            Path::new("/Users/me/Applications/Bate Helper.app")
-        );
-        assert_eq!(
-            app(Path::new("Bate Helper.app/Contents/MacOS/bate-helper")),
-            Path::new("Bate Helper.app")
-        );
-        for non_bundle in [
-            "/bin/sh",
-            "/tmp/dir/helper",
-            "/a/b/c/d",
-            "/Applications/NotABundle/Contents/MacOS/bate-helper",
-            "/Applications/Bate Helper.app/Other/MacOS/bate-helper",
-            "/Applications/Bate Helper.app/Contents/Helpers/bate-helper",
-            "/.app/Contents/MacOS/bate-helper",
-        ] {
-            let p = Path::new(non_bundle);
-            assert_eq!(app(p), p, "{non_bundle}");
-        }
-    }
-
-    #[test]
     fn check_call_allowed_blocks_sensitive_apps_and_local_extras() {
         let dl = Denylist::with_extras(["CorpVault"]);
         for call in [

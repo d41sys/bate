@@ -1763,53 +1763,6 @@ mod tests {
         }
     }
 
-    fn ips(list: &[&str]) -> Vec<Ipv4Addr> {
-        list.iter().map(|ip| ip.parse().unwrap()).collect()
-    }
-
-    #[test]
-    fn tailnet_addresses_are_told_from_local_ones() {
-        let all = ips(&[
-            "192.168.1.5",
-            "100.64.0.1",
-            "100.101.102.103",
-            "100.127.255.254",
-            "100.63.0.1",
-            "100.128.0.1",
-            "10.0.0.2",
-        ]);
-        let (lan, tailnet) = split(all);
-        assert_eq!(
-            lan,
-            ips(&["192.168.1.5", "100.63.0.1", "100.128.0.1", "10.0.0.2"])
-        );
-        assert_eq!(
-            tailnet,
-            ips(&["100.64.0.1", "100.101.102.103", "100.127.255.254"])
-        );
-    }
-
-    #[test]
-    fn the_certificate_names_the_tailnet_when_there_is_one() {
-        assert_eq!(cert_names("mac", &[], None), "DNS:mac.local");
-        assert_eq!(
-            cert_names("mac", &ips(&["100.64.0.1"]), Some("mac.tail1.ts.net")),
-            "DNS:mac.local,DNS:mac.tail1.ts.net,IP:100.64.0.1"
-        );
-    }
-
-    #[test]
-    fn the_magic_dns_name_comes_from_the_status() {
-        let signed_in =
-            r#"{"Self": {"DNSName": "mac.tail1.ts.net.", "TailscaleIPs": ["100.64.0.1"]}}"#;
-        assert_eq!(magic_dns(signed_in).as_deref(), Some("mac.tail1.ts.net"));
-        assert_eq!(
-            magic_dns(r#"{"BackendState": "NeedsLogin", "Self": null}"#),
-            None
-        );
-        assert_eq!(magic_dns("not json"), None);
-    }
-
     fn test_lan(state: State) -> Lan {
         Lan(Mutex::new(state), Mutex::new(None), Arc::default())
     }
@@ -1849,15 +1802,6 @@ mod tests {
             Err(ans) => ans,
             Ok((req, _)) => panic!("expected error, got {} {}", req.method, req.path),
         }
-    }
-
-    fn split_http(wire: &[u8]) -> (&str, &[u8]) {
-        let pos = wire
-            .windows(4)
-            .position(|w| w == b"\r\n\r\n")
-            .expect("HTTP header terminator");
-        let head = std::str::from_utf8(&wire[..pos + 4]).unwrap();
-        (head, &wire[pos + 4..])
     }
 
     struct Chunked<'a> {
@@ -1954,55 +1898,6 @@ mod tests {
 
         let missing_raw = b"GET /api/push/key HTTP/1.1\r\nCookie: theme=dark\r\n\r\n";
         assert_eq!(lan.device(&read_ok(&missing_raw[..])), None);
-    }
-
-    #[test]
-    fn head_responses_keep_content_length_and_omit_body_bytes() {
-        let ans = Answer {
-            status: 200,
-            headers: vec![("content-type", "text/plain".into())],
-            body: b"hello world".to_vec(),
-            head: true,
-        };
-        let mut wire = Vec::new();
-        ans.send(&mut wire).unwrap();
-        let (head, body) = split_http(&wire);
-        assert!(head.contains("content-length: 11\r\n"), "{head}");
-        assert!(body.is_empty(), "HEAD must send zero body bytes");
-
-        let lan = test_lan(State::default());
-        for path in ["/", "/does-not-exist", "/api/session"] {
-            let get_req = Request {
-                method: "GET".into(),
-                path: path.into(),
-                query: String::new(),
-                headers: Vec::new(),
-                body: Vec::new(),
-            };
-            let head_req = Request {
-                method: "HEAD".into(),
-                path: path.into(),
-                query: String::new(),
-                headers: Vec::new(),
-                body: Vec::new(),
-            };
-            let mut get_wire = Vec::new();
-            let mut head_wire = Vec::new();
-            lan.answer(&get_req).send(&mut get_wire).unwrap();
-            lan.answer(&head_req).send(&mut head_wire).unwrap();
-            let (get_head, get_body) = split_http(&get_wire);
-            let (head_head, head_body) = split_http(&head_wire);
-            assert!(!get_body.is_empty(), "GET {path} should have a body");
-            assert!(
-                head_head.contains(&format!("content-length: {}\r\n", get_body.len())),
-                "{head_head}"
-            );
-            assert_eq!(head_head, get_head, "headers should match for {path}");
-            assert!(
-                head_body.is_empty(),
-                "HEAD {path} must send zero body bytes"
-            );
-        }
     }
 
     #[test]

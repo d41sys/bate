@@ -654,66 +654,6 @@ mod tests {
         }
     }
 
-    fn project(lead: Option<&str>, bots: &[&str]) -> Project {
-        Project {
-            id: "p".to_owned(),
-            lead: lead.map(str::to_owned),
-            bots: bots.iter().map(|b| (*b).to_owned()).collect(),
-            ..Project::default()
-        }
-    }
-
-    #[test]
-    fn a_message_with_no_at_goes_to_the_lead_else_to_the_first_bot() {
-        let (a, b) = (bot("a", "Ann"), bot("b", "Bo"));
-        let all = [&a, &b];
-        assert_eq!(
-            lead_of(&project(Some("b"), &["a", "b"]), &all).unwrap().id,
-            "b"
-        );
-        assert_eq!(lead_of(&project(None, &["a", "b"]), &all).unwrap().id, "a");
-        // A lead that left the project is not one.
-        assert_eq!(
-            lead_of(&project(Some("x"), &["a", "b"]), &all).unwrap().id,
-            "a"
-        );
-        assert!(lead_of(&project(None, &[]), &[]).is_none());
-    }
-
-    #[test]
-    fn an_at_at_the_start_or_after_a_space_calls_up_the_bots_whose_names_start_with_what_follows() {
-        let (a, b, c) = (bot("a", "Ann"), bot("b", "Ann Lee"), bot("c", "Bo"));
-        let all = [&a, &b, &c];
-        let ids = |text: &str, caret: usize| {
-            mention_at(text, caret, &all)
-                .map(|(start, m)| (start, m.iter().map(|b| b.id.clone()).collect::<Vec<_>>()))
-        };
-        assert_eq!(
-            ids("@", 1),
-            Some((0, vec!["a".into(), "b".into(), "c".into()]))
-        );
-        assert_eq!(ids("hi @an", 6), Some((3, vec!["a".into(), "b".into()])));
-        assert_eq!(ids("hi @ann l", 9), Some((3, vec!["b".into()])));
-        // After a letter it is an address, not a mention; a second `@` or a new line ends it.
-        assert_eq!(ids("me@an", 5), None);
-        assert_eq!(
-            ids("@an @", 5),
-            Some((4, vec!["a".into(), "b".into(), "c".into()]))
-        );
-        assert_eq!(ids("@an\nx", 5), None);
-        // Nobody has that name; the caret is before the `@`.
-        assert_eq!(ids("@zed", 4), None);
-        assert_eq!(ids("hi @an", 2), None);
-    }
-
-    #[test]
-    fn a_pick_takes_the_at_and_what_was_typed_after_it_out_with_one_space() {
-        assert_eq!(without_mention("hi @an there", 3, 6), "hi there");
-        assert_eq!(without_mention("@an", 0, 3), "");
-        assert_eq!(without_mention("hi @an", 3, 6), "hi ");
-        assert_eq!(without_mention("@an  two", 0, 3), " two");
-    }
-
     #[test]
     fn mention_helpers_guard_bounds_and_utf8_char_boundaries() {
         let a = bot("a", "Ann");

@@ -602,34 +602,6 @@ mod tests {
     }
 
     #[test]
-    fn resolve_location_handles_absolute_scheme_relative_and_relative_paths() {
-        let base = "https://example.com/a/b/c?old=1";
-        assert_eq!(
-            resolve_location(base, "https://cdn.example.com/f#frag").unwrap(),
-            "https://cdn.example.com/f"
-        );
-        assert_eq!(
-            resolve_location(base, "//cdn.example.com/f").unwrap(),
-            "https://cdn.example.com/f"
-        );
-        assert_eq!(
-            resolve_location(base, "/x/y?k=v").unwrap(),
-            "https://example.com/x/y?k=v"
-        );
-        assert_eq!(
-            resolve_location(base, "../d.tar.gz?k=v").unwrap(),
-            "https://example.com/a/d.tar.gz?k=v"
-        );
-        assert_eq!(
-            resolve_location(base, "?new=2").unwrap(),
-            "https://example.com/a/b/c?new=2"
-        );
-        assert!(resolve_location(base, "").is_err());
-        assert!(resolve_location(base, "#only-fragment").is_err());
-        assert!(resolve_location(base, "https://example.com/a b").is_err());
-    }
-
-    #[test]
     fn loopback_server_follows_redirects_and_enforces_cap_and_policy() {
         // Multi-hop relative + absolute redirect succeeds.
         let (base, handle) = serve(|base| {

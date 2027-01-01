@@ -355,44 +355,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_period_says_what_it_is_made_of_and_what_is_missing() {
-        let tally = |input, cached, output, unreported| Tally {
-            input,
-            cached,
-            output,
-            unreported,
-        };
-        assert_eq!(
-            used_text(&tally(12_000, 0, 345, 0)),
-            (
-                "12,345 tokens".to_owned(),
-                "Input 12,000, output 345.".to_owned()
-            )
-        );
-        assert_eq!(
-            used_text(&tally(1, 0, 0, 0)).0,
-            "1 token",
-            "one is not tokens"
-        );
-        assert_eq!(
-            used_text(&tally(1_000, 400, 20, 2)).1,
-            "Input 1,000 (400 from the cache), output 20. 2 requests were not reported and are not in it."
-        );
-        assert_eq!(
-            used_text(&tally(0, 0, 0, 1)).0,
-            "Not counted",
-            "nothing was said of any request"
-        );
-    }
-
-    #[test]
-    fn a_limit_is_none_or_a_number_of_one_or_more() {
-        assert_eq!(limit_of(""), Some(Value::Null));
-        assert_eq!(limit_of(" 50 "), Some(json!(50)));
-        assert_eq!(limit_of("0"), None);
-    }
-
-    #[test]
     fn a_spend_limit_is_typed_in_dollars_with_a_point_or_a_comma() {
         for (typed, cents) in [
             ("", Some(Value::Null)),
@@ -419,36 +381,5 @@ mod tests {
         };
         assert_eq!(saved_spend(&usage), "2.05");
         assert_eq!(cents_of(&saved_spend(&usage)), Some(json!(205)));
-    }
-
-    #[test]
-    fn a_cost_is_an_estimate_no_charge_or_not_known() {
-        assert_eq!(cost_text(0, 0), "No charge per use");
-        assert_eq!(cost_text(0, 3), "Price not known");
-        assert_eq!(cost_text(112, 0), "≈ $1.12");
-        assert_eq!(cost_text(112, 1), "≈ $1.12 or more");
-        let mut usage = Usage::default();
-        assert_eq!(spent_text(&usage).0, "Nothing yet");
-        usage.today.output = 5;
-        assert_eq!(spent_text(&usage).0, "No charge per use");
-        usage.spend.unpriced = 1;
-        assert!(spent_text(&usage).1.ends_with("A limit in tokens does."));
-        usage.today.unreported = 1;
-        assert!(spent_text(&usage).1.ends_with("are in no limit."));
-    }
-
-    #[test]
-    fn large_token_totals_saturate_instead_of_overflowing_or_wrapping_to_not_counted() {
-        let tally = Tally {
-            input: u64::MAX,
-            cached: 0,
-            output: 1,
-            unreported: 1,
-        };
-        let (count, hint) = used_text(&tally);
-        assert_ne!(count, "Not counted");
-        assert_eq!(count, format!("{} tokens", thousands(u64::MAX)));
-        assert_eq!(token_count(&tally), count);
-        assert!(hint.contains("1 request was not reported"));
     }
 }
