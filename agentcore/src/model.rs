@@ -1500,6 +1500,25 @@ fn bad_request(why: &str) -> bool {
 const NO_TOOLS: &str = "You have no tools with this model: none of those named above can be \
      called. Answer in words, and say so when something needs a tool.";
 
+/// Words a model server uses when it does not have the model it was asked for.
+const NO_SUCH_MODEL: &[&str] = &[
+    "not found",
+    "not_found",
+    "does not exist",
+    "not a valid model",
+    "no such model",
+    "unknown model",
+    "invalid model",
+    "no endpoints found",
+    "model is not supported",
+];
+
+/// Whether `why`, a failed call's reason, says that the server does not have `model`. It has to
+/// name it: an address that is not found is another matter.
+pub fn no_such_model(why: &str, model: &str) -> bool {
+    refuses(why, NO_SUCH_MODEL) && why.to_lowercase().contains(&model.to_lowercase())
+}
+
 /// Words a model server uses when it takes no tools.
 const TOOLS_REFUSED: &[&str] = &[
     "does not support tool",

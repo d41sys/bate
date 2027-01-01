@@ -16,6 +16,7 @@ enum OpKind {
     StopAgent,
     Answer,
     SetModel,
+    InsteadModel,
     FallbackModel,
     FastModel,
     Rewind,
@@ -59,6 +60,7 @@ impl OpKind {
         Self::StopAgent,
         Self::Answer,
         Self::SetModel,
+        Self::InsteadModel,
         Self::FallbackModel,
         Self::FastModel,
         Self::Rewind,
@@ -122,6 +124,10 @@ impl OpKind {
                 choice: String::new(),
             },
             Self::SetModel => Op::SetModel {
+                model: String::new(),
+                effort: None,
+            },
+            Self::InsteadModel => Op::InsteadModel {
                 model: String::new(),
                 effort: None,
             },
@@ -249,6 +255,7 @@ impl OpKind {
             Op::StopAgent { .. } => Self::StopAgent,
             Op::Answer { .. } => Self::Answer,
             Op::SetModel { .. } => Self::SetModel,
+            Op::InsteadModel { .. } => Self::InsteadModel,
             Op::FallbackModel { .. } => Self::FallbackModel,
             Op::FastModel { .. } => Self::FastModel,
             Op::Rewind { .. } => Self::Rewind,
@@ -332,6 +339,7 @@ enum EventKind {
     Sources,
     TurnEnd,
     ModelLimit,
+    ModelGone,
 }
 
 impl EventKind {
@@ -379,6 +387,7 @@ impl EventKind {
         Self::Silent,
         Self::RunNote,
         Self::ModelLimit,
+        Self::ModelGone,
         Self::StructuredOutput,
         Self::Sources,
         Self::TurnEnd,
@@ -564,6 +573,7 @@ impl EventKind {
                 check: false,
                 side: false,
                 picture: false,
+                model: None,
             },
             Self::Retry => Event::Retry {
                 attempt: 1,
@@ -589,6 +599,9 @@ impl EventKind {
             },
             Self::RewindLesson => Event::RewindLesson {
                 lesson: String::new(),
+            },
+            Self::ModelGone => Event::ModelGone {
+                model: String::new(),
             },
             Self::ModelLimit => Event::ModelLimit {
                 model: String::new(),
@@ -655,6 +668,7 @@ impl EventKind {
             Event::Checked { .. } => Self::Checked,
             Event::BriefCard { .. } => Self::BriefCard,
             Event::RewindLesson { .. } => Self::RewindLesson,
+            Event::ModelGone { .. } => Self::ModelGone,
             Event::ModelLimit { .. } => Self::ModelLimit,
             Event::Silent { .. } => Self::Silent,
             Event::RunNote { .. } => Self::RunNote,

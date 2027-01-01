@@ -275,6 +275,9 @@ export type Conversation = {
   archived: boolean;
   /** The bot works in it now. */
   busy: boolean;
+  /** Its own model and thinking effort; without, it runs on the bot's. */
+  model?: string;
+  effort?: string;
 };
 
 export type SurfaceKind = "table" | "tree" | "code" | "notice" | "frame";

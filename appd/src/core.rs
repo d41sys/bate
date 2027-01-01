@@ -75,6 +75,7 @@ mod awake;
 mod brief_chat;
 mod chat_files;
 mod chat_later;
+mod chat_model;
 mod forget;
 mod imports;
 mod missed;
@@ -1731,6 +1732,8 @@ struct Running {
     ready: bool,
     /// Requests held until the engine says `ready`.
     queued: Vec<(String, Op)>,
+    /// The model the engine was told last.
+    told: chat_model::Told,
     waiting: HashMap<String, Waiter>,
     /// Between `turn_start` and `turn_end`.
     busy: bool,
@@ -3186,7 +3189,7 @@ impl Core {
                     return;
                 }
                 // A model the user chose meanwhile stands.
-                if let Some(chosen) = self.model_of(&bot) {
+                if let Some(chosen) = self.asked_model(&bot, &request) {
                     return self.send_plan_token(&bot, request, Ok(key), Some(chosen));
                 }
                 // Kept: the window shows which model answers, and the list is read once. Not
@@ -4717,6 +4720,9 @@ impl Core {
                 };
                 if let Op::SetModel { model, effort } = &op {
                     self.check_chosen(&bot, model, effort.as_deref())?;
+                    if self.set_chat_model(f, &bot, (model, effort.as_deref()))? {
+                        return Ok(Some(json!({})));
+                    }
                 }
                 let settles = match &op {
                     Op::Rewind {
@@ -4933,7 +4939,11 @@ impl Core {
                 let mut list = Vec::new();
                 for c in self.store.conversations(&bot).map_err(internal)? {
                     let waits = waiting.contains(&c.id);
+                    let lacks = self.chat_model_lacks(&c);
                     let mut c = serde_json::to_value(&c).expect("serializable");
+                    if let Some(lacks) = lacks {
+                        c["modelLacks"] = lacks;
+                    }
                     c["busy"] = json!(working.as_deref() == c["id"].as_str());
                     c["waiting"] = json!(waits);
                     list.push(c);
@@ -6388,13 +6398,17 @@ impl Core {
                         return Err(bad("`wholeDisk` is true, with a `command`, or left out"));
                     }
                 };
-                if self.store.agent(&bot).map_err(internal)? != command || give_disk {
+                let changes = self.store.agent(&bot).map_err(internal)? != command;
+                if changes || give_disk {
                     if self.checking(&bot) || self.engines.get(&bot).is_some_and(|r| r.busy) {
                         return Err(("busy", "the bot is in a turn; stop it first".into()));
                     }
                     self.store
                         .set_agent(&bot, command.as_deref(), give_disk)
                         .map_err(internal)?;
+                    if changes {
+                        self.drop_chat_models(&bot).map_err(internal)?;
+                    }
                     if command.is_some() {
                         // So that the engine's start does not wait for the shell.
                         thread::spawn(|| _ = login_path::get());
@@ -9367,7 +9381,7 @@ impl Core {
             conversation: conversation.to_owned(),
             answer: None,
         };
-        self.send_op(bot, op, waiter)
+        self.send_aside(bot, conversation, op, waiter)
     }
 
     /// Ends the questions asked aside by whom `of` says; the engine then answers each `aborted`.
@@ -9460,6 +9474,7 @@ impl Core {
 
     fn send_op(&mut self, bot: &str, op: Op, waiter: Waiter) -> Result<(), Refusal> {
         self.ensure_engine(bot, None)?;
+        self.model_for(bot, &op, &waiter)?;
         if matches!(op, Op::Abort) {
             self.engines
                 .get_mut(bot)
@@ -9499,6 +9514,7 @@ impl Core {
             r.approved_once.clear();
         }
         r.waiting.insert(id.clone(), waiter);
+        r.told.note(&op);
         if matches!(op, Op::Open { .. } | Op::Start { .. } | Op::Renew { .. }) {
             r.opening += 1;
         }
@@ -9782,6 +9798,7 @@ impl Core {
                 input,
                 ready: false,
                 queued: Vec::new(),
+                told: chat_model::Told::default(),
                 waiting: HashMap::new(),
                 busy: false,
                 mode: TurnMode::Act,
@@ -18714,6 +18731,7 @@ impl Core {
             if self.store.bot_provider(id)?.is_some() || self.store.agent(id)?.is_some() {
                 continue;
             }
+            self.drop_chat_models(id)?;
             let chosen = self.store.model(id)?.is_some();
             let fallback = self.store.fallback_model(id)?.is_some();
             let fast = self.store.fast_model(id)?.is_some();
@@ -18786,7 +18804,7 @@ impl Core {
         request: String,
         saved: Result<&chatgpt::Saved, &str>,
     ) {
-        let model = self.model_of(bot);
+        let model = self.asked_model(bot, &request);
         if let (Ok(saved), true) = (saved, model.is_none() || self.plan_models.is_none()) {
             // No model chosen: the bot gets the first one the plan lists, OpenAI's default.
             // A chosen one: the list says how much it holds.
@@ -19248,6 +19266,10 @@ impl Core {
             // Not for the transcript.
             return self.count_usage(bot, *reported, model.as_deref(), *side, *tokens);
         }
+        if let Event::ModelGone { model } = &ev {
+            // Not for the transcript: the notice says it.
+            return self.model_gone(bot, model);
+        }
         if let Event::AgentConfig {
             models,
             model,
@@ -19270,6 +19292,7 @@ impl Core {
                 fields.remove("refusedModel");
                 fields.remove("refusedEffort");
             }
+            self.keep_agents_own(bot, &mut choices);
             match self.store.set_agent_choices(bot, &choices) {
                 Ok(true) => self.broadcast(&json!({"type": "bots_changed"})),
                 Ok(false) => {}
@@ -19333,9 +19356,11 @@ impl Core {
             request,
             check,
             side,
+            model: told,
             ..
         } = &ev
         {
+            let own = told.clone().or_else(|| self.model_of(bot));
             if let Some(r) = self.engines.get_mut(bot).filter(|_| !side) {
                 r.last_token_source = Some(token_source_for(r, *check));
             }
@@ -19370,7 +19395,7 @@ impl Core {
             // a global ChatGPT sign-in or global custom provider.
             match self.bot_provider_profile(bot) {
                 Ok(Some((profile, key))) => {
-                    let bot_model = self.model_of(bot);
+                    let bot_model = own;
                     let resolved_model = checking
                         .model
                         .clone()
@@ -19443,6 +19468,8 @@ impl Core {
             // A sign-in that cannot be read is no sign-in to pass over: the bot is told why.
             let unread = match self.store.chatgpt() {
                 Ok(Some(saved)) if saved.signed_in() => {
+                    let model = checking.model.or_else(|| told.clone());
+                    let checking = Checking { model, ..checking };
                     if let Some(r) = self.engines.get_mut(bot) {
                         r.checking.insert(request.clone(), checking);
                     }
@@ -19472,21 +19499,15 @@ impl Core {
                     ),
                 ),
                 // A model server lists in no order: the user chooses.
-                Ok(_)
-                    if self.model_of(bot).is_none()
-                        && checking.model.is_none()
-                        && chosen.is_none() =>
-                {
-                    (
-                        None,
-                        None,
-                        Some(
-                            "No model is chosen for this bot. Pick one in the Model field above \
+                Ok(_) if own.is_none() && checking.model.is_none() && chosen.is_none() => (
+                    None,
+                    None,
+                    Some(
+                        "No model is chosen for this bot. Pick one in the Model field above \
                          the chat, then click Use."
-                                .into(),
-                        ),
-                    )
-                }
+                            .into(),
+                    ),
+                ),
                 Ok((url, key, _)) => (url, key, None),
                 Err(e) => (None, None, Some(internal(e).1)),
             };
@@ -19494,8 +19515,8 @@ impl Core {
             // server has at this turn. Its engine was not told it, so every call is.
             let model = checking
                 .model
-                .or_else(|| chosen.filter(|_| error.is_none() && self.model_of(bot).is_none()));
-            let active_model = model.clone().or_else(|| self.model_of(bot));
+                .or_else(|| chosen.filter(|_| error.is_none() && own.is_none()));
+            let active_model = model.clone().or(own);
             if error.is_none()
                 && let Some(r) = self.engines.get_mut(bot)
             {
@@ -20376,6 +20397,9 @@ impl Core {
                         .or_default()
                         .insert(mark);
                     self.broadcast(&json!({"type": "bots_changed"}));
+                    if self.on_own_model(bot).is_some() {
+                        self.broadcast(&json!({"type": "conversations_changed", "bot": bot}));
+                    }
                 }
                 self.record(bot, &conversation, json!({"type": "notice", "text": said}));
                 return;
@@ -23262,7 +23286,12 @@ impl Core {
         (model, effort): (&str, &str),
         name: &str,
     ) {
-        let Ok(Some((chosen, level))) = self.store.model(bot) else {
+        let own = self.on_own_model(bot);
+        let chosen = match &own {
+            Some(conversation) => self.store.conversation_model(conversation),
+            None => self.store.model(bot),
+        };
+        let Ok(Some((chosen, level))) = chosen else {
             return;
         };
         let (what, kept, level) = if chosen == refused_model {
@@ -23273,7 +23302,13 @@ impl Core {
         } else {
             return;
         };
-        if let Err(e) = self.store.set_model(bot, kept, level.as_deref()) {
+        let stored = match &own {
+            Some(conversation) => {
+                (self.store).set_conversation_model(conversation, kept, level.as_deref())
+            }
+            None => self.store.set_model(bot, kept, level.as_deref()),
+        };
+        if let Err(e) = stored {
             log!("bot {bot}: the agent's model not stored: {e}");
             return;
         }

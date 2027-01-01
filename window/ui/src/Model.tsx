@@ -2,16 +2,21 @@ import { useEffect, useRef, useState } from "react";
 import { inShell, listen, request } from "./service.ts";
 import { effortToSend } from "./chat.ts";
 import { modelChoices } from "./models.ts";
-import type { Bot } from "./types.ts";
+import type { Bot, Conversation } from "./types.ts";
 import { Check, ChevronDown } from "./icons.ts";
 
 const EFFORTS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 /**
- * The bot's model and thinking effort, a chip in the composer with a popover; a pick applies from the
- * next model call. Without a way to reach a model there is no chip: the conversation says "Sign in".
+ * The model and thinking effort of the shown conversation, a chip in the composer with a popover: its
+ * own (`own`), else the bot's. A pick is for this conversation and applies from the next model call. Without a way to reach a model there is no chip: the conversation says "Sign in".
  */
-export function Model({ bot, bots }: { bot: Bot; bots: Bot[] }) {
+export function Model({ bot, bots, conversation, own }: {
+  bot: Bot;
+  bots: Bot[];
+  conversation: string;
+  own: Pick<Conversation, "model" | "effort"> | undefined;
+}) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [serverModels, setServerModels] = useState<string[]>([]);
@@ -95,20 +100,28 @@ export function Model({ bot, bots }: { bot: Bot; bots: Bot[] }) {
 
   // An installed agent takes the models it lists, by its own names, and no other.
   const offered = bot.agent ? bot.agentModels : undefined;
-  const model = bot.model ?? offered?.model ?? "";
-  const effort = bot.effort ?? offered?.effort ?? "";
+  const isOwn = !!own?.model;
+  const botModel = bot.model ?? offered?.model ?? "";
+  const model = own?.model ?? botModel;
+  const chosenEffort = isOwn ? own?.effort : bot.effort;
+  const effort = chosenEffort ?? (isOwn ? "" : offered?.effort) ?? "";
   const nameOf = (list: { value: string; name: string }[] | undefined, value: string) => list?.find((c) => c.value === value)?.name ?? value;
   const listed = modelChoices(serverModels, bots.flatMap((b) => (b.model ? [b.model] : [])), model, query);
   const wanted = query.trim().toLowerCase();
   const models = offered ? offered.models.filter((m) => m.name.toLowerCase().includes(wanted)).map((m) => m.value) : listed.models;
   const typed = offered ? undefined : listed.typed;
-  // An empty model: back to the engine's default, effort with it.
-  const save = (m: string, e: string, done?: () => void) =>
-    request("set_model", { bot: bot.id, model: m, ...(m && e && { effort: e }) }).then(
+  const close = () => setOpen(false);
+  const run = (work: Promise<unknown>, done?: () => void) =>
+    work.then(
       () => { setError(""); done?.(); },
       (err: Error) => setError(err.message),
     );
-  const pick = (m: string) => save(m, effortToSend(bot.effort, offered, effort), () => setOpen(false));
+  // For this conversation; an empty model: back to the bot's, effort with it.
+  const ask = (m: string, e: string) => request("set_model", { bot: bot.id, conversation, model: m, ...(m && e && { effort: e }) });
+  // For the bot; an empty model: back to the engine's default.
+  const askBot = (m: string, e: string) => request("set_model", { bot: bot.id, model: m, ...(m && e && { effort: e }) });
+  const save = (m: string, e: string, done?: () => void) => run(ask(m, e), done);
+  const pick = (m: string) => save(m, effortToSend(chosenEffort, offered, effort), close);
 
   const row = (m: string, label = nameOf(offered?.models, m)) => (
     <li key={m}>
@@ -121,7 +134,7 @@ export function Model({ bot, bots }: { bot: Bot; bots: Bot[] }) {
   const shown = nameOf(offered?.models, model);
   const level = nameOf(offered?.efforts, effort);
   const tip = model
-    ? `This bot uses ${shown}${level ? `, thinking ${level}` : ""}. Other bots keep their own.`
+    ? `This ${isOwn ? "conversation" : "bot"} uses ${shown}${level ? `, thinking ${level}` : ""}. ${isOwn ? "The bot's other conversations" : "Other bots"} keep their own.`
     : "App default: this bot has no model of its own";
   return (
     <div className="menu" ref={wrap}>
@@ -130,7 +143,7 @@ export function Model({ bot, bots }: { bot: Bot; bots: Bot[] }) {
         type="button"
         className="small chip"
         data-tip={tip}
-        aria-label={`Model: ${shown || "app default"}. ${model ? "This bot" : "App default"}`}
+        aria-label={`Model: ${shown || "app default"}. ${model ? (isOwn ? "This conversation" : "This bot") : "App default"}`}
         aria-haspopup="dialog"
         aria-expanded={open}
         onClick={() => {
@@ -141,7 +154,7 @@ export function Model({ bot, bots }: { bot: Bot; bots: Bot[] }) {
         <span>{shown || "App default"}</span> <ChevronDown />
       </button>
       {open && (
-        <div className="popover" role="dialog" aria-label="Model and thinking for this bot">
+        <div className="popover" role="dialog" aria-label="Model and thinking for this conversation">
           <input
             autoFocus
             type="search"
@@ -156,8 +169,9 @@ export function Model({ bot, bots }: { bot: Bot; bots: Bot[] }) {
               if (first) pick(first);
             }}
           />
+          <small className="whose">{isOwn ? "This conversation's model" : "The bot's model"}</small>
           <ul role="listbox" aria-label="Models">
-            {!offered && !query.trim() && row("", "App default")}
+            {!offered && !model && !query.trim() && row("", "App default")}
             {models.map((m) => row(m))}
             {typed && row(typed, `Use “${typed}”`)}
           </ul>
@@ -178,6 +192,26 @@ export function Model({ bot, bots }: { bot: Bot; bots: Bot[] }) {
             </label>
           )}
           {!model && (!offered || offered.efforts.length > 0) && <small id="effort-why">Choose a model first: the thinking effort is set with it.</small>}
+          {/* What is picked above is for this conversation; these are about the bot's. */}
+          {isOwn && (
+            <div className="foot">
+              <button type="button" className="row plain" onClick={() => void save("", "", close)}>
+                <span className="label"><span>Use the bot's model</span></span>
+                <small>{nameOf(offered?.models, botModel) || "App default"}</small>
+              </button>
+              <button type="button" className="row plain" onClick={() => void run(askBot(model, effort).then(() => ask("", "")), close)}>
+                <span className="label"><span>Make it the bot's model</span></span>
+              </button>
+            </div>
+          )}
+          {!isOwn && model && !offered && (
+            <div className="foot">
+              <button type="button" className="row plain" onClick={() => void run(askBot("", ""), close)}>
+                <span className="label"><span>Back to the app default</span></span>
+                <small>For the bot</small>
+              </button>
+            </div>
+          )}
           {error && <span className="error" role="alert">{error}</span>}
           {listError && !offered && (
             <span className="error" role="alert">

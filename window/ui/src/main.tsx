@@ -542,7 +542,7 @@ function App() {
                 showChanges={inShell ? (conversation) => setShown({ changes: { bot: bot.id, conversation } }) : undefined}
                 shownAs={(c) => setView((v) => (v?.page === "bot" && v.id === bot.id && v.conversation !== c ? { ...v, conversation: c } : v))}
               >
-                {(conversation, show, offerCompact) => <Chat
+                {(conversation, show, offerCompact, row) => <Chat
                   key={`${bot.id}-${conversation}-${connection}`}
                   bot={bot}
                   bots={bots}
@@ -558,7 +558,7 @@ function App() {
                   showChanges={inShell ? () => setShown({ changes: { bot: bot.id, conversation } }) : undefined}
                   // An installed agent's models are those it lists, once it has.
                   // With no way to reach a model there is the sign-in instead; an installed agent needs none.
-                  model={(bot.agent ? bot.agentModels?.models.length : !needed) ? <Model key={bot.id} bot={bot} bots={bots} /> : undefined}
+                  model={(bot.agent ? bot.agentModels?.models.length : !needed) ? <Model key={bot.id} bot={bot} bots={bots} conversation={conversation} own={row} /> : undefined}
                   signIn={needed && !bot.agent ? () => { setSetupLater(false); setView(undefined); } : undefined}
                   start={first?.bot === bot.id ? first.message : ""}
                   started={() => setFirst(undefined)}

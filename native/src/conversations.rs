@@ -29,6 +29,14 @@ pub struct Conversation {
     /// A question of it is open, or a message waits in it.
     #[serde(default)]
     pub waiting: bool,
+    /// Its own model and thinking effort; without, it runs on the bot's.
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
+    /// What that model was found to take none of.
+    #[serde(default)]
+    pub model_lacks: Vec<String>,
 }
 
 /// What the person sees: the name they gave, else the title the first reply made, else that it has none yet.
@@ -94,6 +102,9 @@ mod tests {
             expires_at: None,
             busy: false,
             waiting: false,
+            model: None,
+            effort: None,
+            model_lacks: Vec::new(),
         }
     }
 

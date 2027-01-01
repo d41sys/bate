@@ -377,7 +377,7 @@ impl Core {
         };
         let (said, cut) = self
             .store
-            .said_before(conversation, self.room_for_imported(bot))
+            .said_before(conversation, self.room_for_imported(bot, conversation))
             .map_err(internal)?;
         let app = chat_export::name_of(&source);
         let start = match cut {
@@ -396,12 +396,13 @@ impl Core {
 
     /// How many bytes of an imported conversation the bot is given: about a quarter of what its
     /// model takes, at four bytes a token.
-    fn room_for_imported(&self, bot: &str) -> usize {
+    fn room_for_imported(&self, bot: &str, conversation: &str) -> usize {
         // An installed agent does not say its model's size; those there are take 200 000 tokens.
         if matches!(self.store.agent(bot), Ok(Some(_))) {
             return 128 << 10;
         }
-        let model = self.store.model(bot).ok().flatten().map(|(model, _)| model);
+        let own = self.store.conversation_model(conversation).ok().flatten();
+        let model = (own.or_else(|| self.store.model(bot).ok().flatten())).map(|(model, _)| model);
         (self.plan_models.iter().chain(&self.server_models).flatten())
             .find(|(listed, _)| Some(listed) == model.as_ref())
             .and_then(|(_, tokens)| *tokens)

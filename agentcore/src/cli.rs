@@ -1236,6 +1236,7 @@ pub fn run(args: &[String]) -> i32 {
                 ),
                 // Operations handled by Bate's own engine that are no-ops for external CLIs.
                 Op::StepLimit { .. }
+                | Op::InsteadModel { .. }
                 | Op::FallbackModel { .. }
                 | Op::FastModel { .. }
                 | Op::WebSearch { .. }
