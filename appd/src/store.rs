@@ -5005,24 +5005,27 @@ impl Store {
     pub fn clear_deleted_words(&self) -> std::result::Result<(), String> {
         let pause = std::time::Duration::from_millis(5);
         let said = |e: rusqlite::Error| e.to_string();
-        // Negative: begins a merge of all of the index; then it is gone on with. One that was
-        // under way is only finished by it, with the words in what it wrote, so it is begun
-        // again until there is nothing to merge.
-        let mut pages = -64;
-        loop {
-            let before = self.0.total_changes();
-            (self.0)
-                .execute(
-                    "INSERT INTO search_fts(search_fts, rank) VALUES('merge', ?1)",
-                    [pages],
-                )
-                .map_err(said)?;
-            pages = match (self.0.total_changes() - before < 2, pages < 0) {
-                (true, true) => break,
-                (true, false) => -64,
-                (false, _) => 64,
-            };
-            std::thread::sleep(pause);
+        // Negative: begins a merge of all of the index; then it is gone on with. While another is
+        // under way it only goes on with that one, which may have written the words already, so
+        // it is begun again: that one, then one of what is newer, then all of it. No more, and
+        // none longer than the index is, for what is written meanwhile always leaves more.
+        let pages: i64 = (self.0)
+            .query_row("PRAGMA page_count", [], |r| r.get(0))
+            .map_err(said)?;
+        for _ in 0..3 {
+            for step in 0..2 + 2 * pages / 64 {
+                let before = self.0.total_changes();
+                (self.0)
+                    .execute(
+                        "INSERT INTO search_fts(search_fts, rank) VALUES('merge', ?1)",
+                        [if step == 0 { -64 } else { 64 }],
+                    )
+                    .map_err(said)?;
+                if self.0.total_changes() - before < 2 {
+                    break;
+                }
+                std::thread::sleep(pause);
+            }
         }
         // It waits for who reads the log, and nobody writes meanwhile: so for a moment only, and
         // then again.
@@ -10650,9 +10653,82 @@ mod tests {
         store.put_brief(&card("two", &passing)).unwrap();
         store
             .sweep_expired_conversations(u64::MAX / 4, &[], &|_| Vec::new())
-            .unwrap().0;
+            .unwrap();
         assert!(store.brief("a", "two").unwrap().is_none());
         assert!(store.brief("a", "one").unwrap().is_some());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_expired_conversation_stays_while_a_message_from_it_is_under_way() {
+        let dir =
+            std::env::temp_dir().join(format!("appd-store-swept-mail-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("app.db")).unwrap();
+        for bot in ["a", "b"] {
+            store.create_bot(bot, bot, 1).unwrap();
+        }
+        let asks = store.new_conversation_ephemeral("a", 1, true).unwrap().id;
+        let sql = "INSERT INTO mail(from_bot, to_bot, text, state, at, check_cmd, from_conversation) \
+                   VALUES ('a', 'b', 'count the pears', 'waiting', 1, 'true', ?1)";
+        store.0.execute(sql, [&asks]).unwrap();
+        let sweep = || {
+            store
+                .sweep_expired_conversations(u64::MAX / 4, &[], &|_| Vec::new())
+                .unwrap()
+        };
+        assert_eq!(sweep(), (Vec::new(), true));
+        let (text, check): (String, String) = (store.0)
+            .query_row("SELECT text, check_cmd FROM mail", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!((&*text, &*check), ("count the pears", "true"));
+        (store.0)
+            .execute("UPDATE mail SET state = 'answered'", [])
+            .unwrap();
+        let (gone, held) = sweep();
+        assert_eq!((gone.len(), held), (1, false));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn deleted_words_leave_the_search_index_also_when_it_was_being_merged() {
+        let dir = std::env::temp_dir().join(format!("appd-store-words-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("app.db");
+        let store = Store::open(&file).unwrap();
+        store.create_bot("a", "A", 1).unwrap();
+        let kept = store.current_conversation("a").unwrap();
+        // Cyrillic, which the index has after the Greek of the deleted word: a merge that was only
+        // begun has written that word already.
+        let mut seed = 7u64;
+        let mut words = || -> String {
+            let next = |_| {
+                seed = (seed.wrapping_mul(6364136223846793005)).wrapping_add(1442695040888963407);
+                char::from_u32(0x430 + (seed >> 33) as u32 % 32).unwrap()
+            };
+            (0..1200).map(next).collect()
+        };
+        for round in 0..12 {
+            let gone = store.new_conversation_ephemeral("a", 1, false).unwrap().id;
+            let said = |text: &str| json!({"type": "prompt", "nonce": "n", "text": text});
+            store.append(&gone, 1, &said("ξψω")).unwrap();
+            for _ in 0..25 + round {
+                store.append(&kept, 1, &said(&words())).unwrap();
+            }
+            (store.0)
+                .execute(
+                    "INSERT INTO search_fts(search_fts, rank) VALUES('merge', -4)",
+                    [],
+                )
+                .unwrap();
+            store.delete_conversation("a", &gone, &[]).unwrap();
+            store.clear_deleted_words().unwrap();
+            let left = std::fs::read(&file).unwrap();
+            let held = (left.windows(6)).any(|w| w == "ξψω".as_bytes());
+            assert!(!held, "round {round}");
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -10844,14 +10920,16 @@ mod tests {
         // Sweeping at `eph2_exp` with `eph2` skipped deletes nothing.
         let skipped = store
             .sweep_expired_conversations(eph2_exp, &[eph2.id.as_str()], &|_| Vec::new())
-            .unwrap().0;
+            .unwrap()
+            .0;
         assert!(skipped.is_empty());
         assert!(store.conversation(&eph2.id).unwrap().is_some());
 
         // Sweeping at `eph2_exp` without skipping deletes `eph2` (and returns its session), leaving `forked` (expires later).
         let swept = store
             .sweep_expired_conversations(eph2_exp, &[], &|_| Vec::new())
-            .unwrap().0;
+            .unwrap()
+            .0;
         assert_eq!(
             swept,
             vec![Gone {
@@ -10867,7 +10945,8 @@ mod tests {
         // Sweeping at `forked_exp` deletes `forked` too, keeping `normal` and promoted `eph1`.
         let swept2 = store
             .sweep_expired_conversations(forked_exp, &[], &|_| Vec::new())
-            .unwrap().0;
+            .unwrap()
+            .0;
         assert_eq!(
             swept2,
             vec![Gone {
@@ -10892,13 +10971,15 @@ mod tests {
             .unwrap();
         let b_swept = store
             .sweep_expired_conversations(100 + DEFAULT_EPHEMERAL_TTL_MS, &[], &|_| Vec::new())
-            .unwrap().0;
+            .unwrap()
+            .0;
         assert_eq!(b_swept.len(), 1);
         assert_eq!(store.conversations("b").unwrap().len(), 1);
         // Sweeping again never deletes bot `b`'s last remaining conversation.
         let b_swept_again = store
             .sweep_expired_conversations(100 + DEFAULT_EPHEMERAL_TTL_MS, &[], &|_| Vec::new())
-            .unwrap().0;
+            .unwrap()
+            .0;
         assert!(b_swept_again.is_empty());
         assert_eq!(store.conversations("b").unwrap().len(), 1);
         let _ = b_eph;

@@ -159,9 +159,13 @@ fn a_conversation_the_bot_works_in_is_not_deleted_and_the_last_one_is_replaced()
     assert_eq!(conversations(&mut w, &bot)[0]["busy"], true);
     w.ok("abort", json!({"bot": bot}));
     turn_ended(&mut w);
+    w.ok("new_conversation", json!({"bot": bot, "ephemeral": true}));
 
     let now = w.ok("delete_conversation", delete(&first))["current"].clone();
-    let left = conversations(&mut w, &bot);
+    // One off the record does not take its place: what names no conversation never goes there.
+    let left: Vec<Value> = (conversations(&mut w, &bot).into_iter())
+        .filter(|c| c["ephemeral"] == false)
+        .collect();
     assert_eq!(left.len(), 1);
     assert_eq!(left[0]["id"], now);
     assert_ne!(now, first);
@@ -214,4 +218,32 @@ fn a_chat_whose_conversation_was_deleted_goes_on_in_a_new_one_not_in_another_of_
         .find(|id| *id != own)
         .unwrap();
     assert!(of(&mut w, &new).contains("and now"));
+}
+
+#[test]
+fn a_delete_that_a_stop_cut_off_is_finished_at_the_next_start() {
+    let home = home("delete-cut-off");
+    let service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    drop((w, service));
+    let sessions = home.join("bots").join(&bot).join(".agentcore/sessions");
+    fs::create_dir_all(&sessions).unwrap();
+    fs::write(sessions.join("s1.jsonl"), WORD).unwrap();
+    let waiting = || -> i64 {
+        let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+        db.query_row("SELECT count(*) FROM deleting", [], |r| r.get(0))
+            .unwrap()
+    };
+    rusqlite::Connection::open(home.join("app.db"))
+        .unwrap()
+        .execute(
+            "INSERT INTO deleting(conversation, bot, sessions, frames) VALUES ('gone', ?1, '[\"s1\"]', '[]')",
+            [&bot],
+        )
+        .unwrap();
+
+    let _service = Service::start(&home);
+    eventually("it is finished", || waiting() == 0);
+    assert!(!sessions.join("s1.jsonl").exists());
 }

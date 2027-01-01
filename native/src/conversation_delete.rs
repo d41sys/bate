@@ -111,7 +111,8 @@ pub fn dialog(app: &App, cx: &Cx, k: &Tokens) -> Vec<El<App>> {
             action(
                 k,
                 "conversation-delete-go".to_owned(),
-                "Delete",
+                // A large search index takes seconds to clear.
+                if free { "Delete" } else { "Deleting…" },
                 Kind::Destroy,
                 false,
                 free,
