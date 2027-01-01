@@ -420,7 +420,7 @@ impl Page {
 }
 
 /// Writes what was chosen for the next time; a window with no `file` keeps nothing.
-fn keep(file: Option<&Path>, says: &str) -> std::io::Result<()> {
+pub(crate) fn keep(file: Option<&Path>, says: &str) -> std::io::Result<()> {
     let Some(file) = file else {
         return Ok(());
     };
@@ -431,7 +431,7 @@ fn keep(file: Option<&Path>, says: &str) -> std::io::Result<()> {
 }
 
 /// Says by the row of `key` that the choice is kept, or why it holds for now only.
-fn say_kept(app: &mut App, key: &'static str, kept: std::io::Result<()>) {
+pub(crate) fn say_kept(app: &mut App, key: &'static str, kept: std::io::Result<()>) {
     match kept {
         Ok(()) => app.state.pages.saves.done(key, json!({})),
         Err(e) => app.state.pages.saves.failed(
