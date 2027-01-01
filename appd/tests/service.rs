@@ -2079,6 +2079,50 @@ fn a_chatgpt_sign_in_macos_would_ask_about_is_neither_ended_nor_lost_while_it_wa
 }
 
 #[test]
+fn a_waiting_prompt_is_kept_while_macos_asks_about_the_sign_in_and_goes_after_a_yes() {
+    let openai = ChatGpt::start();
+    let home = home("keychain-asks-queue");
+    let start = || {
+        start_asking(&home, |c| {
+            c.env("BATE_CHATGPT_AUTH", &openai.base)
+                .env("BATE_CHATGPT_API", format!("{}/v1", openai.base));
+        })
+    };
+    let mut service = start();
+    let mut w = Window::connect(&home);
+    let accounts = ["chatgpt.access", "chatgpt.refresh"];
+    for account in accounts {
+        say_yes(&home, account);
+    }
+    sign_in_chatgpt(&mut w, &openai);
+    let bot = w.create_bot();
+    w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": "ask"}));
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question");
+    let after = json!({"bot": bot, "nonce": "n2", "text": "after"});
+    assert_eq!(w.ok("prompt", after), json!({"queued": true}));
+    drop(w);
+    service.kill();
+    for account in accounts {
+        forget_yes(&home, account);
+    }
+
+    let _service = start();
+    let mut w = Window::connect(&home);
+    eventually("the child to ask", || asked(&home, accounts[0]) == 1);
+    let queue = |w: &mut Window| w.ok("list_queue", json!({"bot": bot}))["queue"].clone();
+    assert_eq!(queue(&mut w)[0]["nonce"], "n2");
+    // Nothing else of the bot has to wait for that.
+    w.ok("set_bot", json!({"bot": bot, "name": "Plum"}));
+    for account in accounts {
+        say_yes(&home, account);
+    }
+    eventually("the prompt to go", || {
+        prompts_log(&home, &bot).contains("\"after\"")
+    });
+    eventually("the queue to be empty", || queue(&mut w) == json!([]));
+}
+
+#[test]
 fn a_channel_whose_token_macos_would_ask_about_starts_once_the_person_has_answered() {
     let (home, telegram) = (home("keychain-asks-channel"), Telegram::start());
     let start = || {

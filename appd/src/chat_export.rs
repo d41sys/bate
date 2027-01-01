@@ -505,7 +505,8 @@ fn clean(text: &str) -> String {
         let mark = rest[at..].chars().next().expect("found");
         let after = &rest[at + mark.len_utf8()..];
         let closes = mark == '\u{e200}' && text.len() - after.len() <= last_end;
-        rest = match after.find('\u{e201}').filter(|_| closes) {
+        let end = if closes { after.find('\u{e201}') } else { None };
+        rest = match end {
             Some(end) => &after[end + '\u{e201}'.len_utf8()..],
             None => after,
         };

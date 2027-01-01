@@ -68,8 +68,8 @@ impl Core {
         Ok(false)
     }
 
-    /// Archives conversations of `bot`, as `archive` does, and says which went. What chat apps and
-    /// routines write goes into the conversation used last: when that one is archived they get a
+    /// Archives conversations of `bot`, as `archive` does, and says which went. What chat apps,
+    /// routines and other bots write goes into the conversation used last: when that one is archived they get a
     /// new one, not another of the person's. `all`: an empty one is left where it is instead, or
     /// each time would add one.
     pub(super) fn archive_keeping_current(
@@ -83,8 +83,9 @@ impl Core {
         let Some(current) = current.filter(|c| changed.contains(c)) else {
             return Ok(changed);
         };
-        let written_to =
-            self.has_chats(bot)? || !self.store.routines(bot).map_err(internal)?.is_empty();
+        let written_to = self.has_chats(bot)?
+            || !self.store.routines(bot).map_err(internal)?.is_empty()
+            || !self.peers_of(bot).map_err(internal)?.0.is_empty();
         if !written_to && (self.store.has_other_to_write_in(bot, "")).map_err(internal)? {
             return Ok(changed);
         }

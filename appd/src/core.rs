@@ -2666,14 +2666,7 @@ impl Core {
         if self.store.deleting().is_ok_and(|left| !left.is_empty()) {
             thread::spawn(|| _ = forget::remove_words(None));
         }
-        let mut bots = self.store.queued_bots().unwrap_or_default();
-        let inboxes = self.store.mail_in("waiting", None).unwrap_or_default();
-        bots.extend(inboxes.into_iter().map(|m| m.to));
-        bots.sort();
-        bots.dedup();
-        for bot in bots {
-            self.drain_queue(&bot);
-        }
+        self.drain_queues();
         loop {
             self.heartbeat.beat("housekeeping".into());
             self.install_if_idle();
@@ -3238,6 +3231,7 @@ impl Core {
                 self.store.hydrate_log_secrets();
                 self.start_channels();
                 self.warm_secret_cache();
+                self.drain_queues();
                 // Asks Tailscale and may make a certificate: not on this thread.
                 let lan = self.lan.clone();
                 thread::spawn(move || lan.resume());
@@ -7051,15 +7045,15 @@ impl Core {
                 };
                 let web_search = match f.get("webSearch").filter(|v| !v.is_null()) {
                     None => None,
-                    Some(v) => Some(
-                        v.as_bool()
-                            .ok_or_else(|| bad("`webSearch` must be true or false"))?,
-                    ),
+                    Some(v) => {
+                        let on = v
+                            .as_bool()
+                            .ok_or_else(|| bad("`webSearch` must be true or false"))?;
+                        Some((self.searcher(&bot).map_err(internal)?, on))
+                    }
                 };
-                let searcher = self.searcher(&bot).map_err(internal)?;
                 // Bate's own sends what is looked for to a service the person was told of there.
-                if web_search == Some(true)
-                    && searcher == Searcher::Bate
+                if web_search == Some((Searcher::Bate, true))
                     && f.get("device") == Some(&Value::Bool(true))
                 {
                     return Err((
@@ -7248,7 +7242,7 @@ impl Core {
                     }
                 }
                 // Its engine is told who searches and who makes pictures with each prompt.
-                if let Some(on) = web_search {
+                if let Some((searcher, on)) = web_search {
                     (self.store.set_web_search(&bot, searcher, on)).map_err(internal)?;
                 }
                 if let Some(on) = make_pictures {
@@ -9230,9 +9224,6 @@ impl Core {
             ));
         }
         let text_hash = prompt_text_hash(&prompt.text);
-        self.store
-            .set_ledger(bot, &nonce, Ledger::Sending, Some(&text_hash), now_ms())
-            .map_err(internal)?;
         // What the user put back since the last turn goes before the prompt, once; the
         // transcript keeps the prompt as the user wrote it.
         let told = self.store.untold(bot).unwrap_or_else(|e| {
@@ -9296,7 +9287,6 @@ impl Core {
             // `omp` can be given only the tools that change nothing.
             Some(agents::Cli::Omp) if mode == TurnMode::Act => mode = TurnMode::ReadOnly,
             Some(agents::Cli::OpenCode) => {
-                let _ = self.store.forget_ledger(bot, &nonce);
                 return Err((
                     "not_supported",
                     "OpenCode run this way cannot ask before it writes a file or runs a command, \
@@ -9331,6 +9321,11 @@ impl Core {
             pictures: self.maker(bot, mode).map_err(internal)?,
             search: self.searcher_now(bot, mode).map_err(internal)?,
         };
+        // Last before it goes: with an entry here a waiting prompt is taken for one that was sent,
+        // and dropped. What is read above may fail, as the sign-in does while macOS asks about it.
+        self.store
+            .set_ledger(bot, &nonce, Ledger::Sending, Some(&text_hash), now_ms())
+            .map_err(internal)?;
         let sent = self
             .focus(bot, &conversation)
             .and_then(|()| self.send_op(bot, op, waiter));
@@ -11895,6 +11890,18 @@ impl Core {
     fn release_shrunk(&mut self) {
         for bot in std::mem::take(&mut self.shrunk) {
             self.queue_shrunk(&bot);
+        }
+    }
+
+    /// `drain_queue` of every bot that has a prompt or a message waiting.
+    fn drain_queues(&mut self) {
+        let mut bots = self.store.queued_bots().unwrap_or_default();
+        let inboxes = self.store.mail_in("waiting", None).unwrap_or_default();
+        bots.extend(inboxes.into_iter().map(|m| m.to));
+        bots.sort();
+        bots.dedup();
+        for bot in bots {
+            self.drain_queue(&bot);
         }
     }
 
