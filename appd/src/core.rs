@@ -71,6 +71,7 @@ use crate::{
 };
 
 mod awake;
+mod chat_later;
 mod missed;
 use missed::often;
 mod notes;
@@ -78,6 +79,7 @@ mod routine_cards;
 mod study;
 mod told;
 
+use chat_later::{Due, at_in_full, parse_at, passed_on};
 use missed::LATE_MS;
 use notes::{Listed, VaultAsker, VaultFound, vault_forbids};
 
@@ -1421,10 +1423,14 @@ enum Waiter {
     },
     /// A later turn the bot set itself, `id` in the store, sent now that the bot is free. It
     /// leaves the store once the engine admits it. `chain`: the later turns in a row it is.
+    /// `caller`: the chat it was set in, which hears its answer and for which it stays stored
+    /// until then; `unpaired` when that chat is not paired any more.
     Later {
         id: i64,
         chain: u32,
         prompt: Outgoing,
+        caller: Option<Caller>,
+        unpaired: bool,
     },
     /// The service's own `peers` or `reply`: a refusal changes nothing (the turn that waited
     /// for the reply may be over).
@@ -1994,6 +2000,11 @@ enum Caller {
         /// The routine a chat's message starts; `run` is empty until its prompt is sent.
         routine: Option<RunRef>,
         reply_to: Option<String>,
+        /// The person's own words in a chat of theirs that is paired: this turn may set a later
+        /// one.
+        own_words: bool,
+        /// The later turn this is, set in the chat before.
+        due: Option<Due>,
     },
 }
 
@@ -11543,7 +11554,7 @@ impl Core {
             }) = first
             else {
                 if let Some((kind, chat, text)) = self.coalescer.drain_busy(bot) {
-                    self.send_chat_prompt(bot, kind, &chat, text, None);
+                    self.send_chat_prompt(bot, kind, &chat, text, None, true);
                     return;
                 }
                 self.deliver_mail(bot);
@@ -13004,6 +13015,7 @@ impl Core {
                 &batch.chat,
                 batch.messages.join("\n"),
                 None,
+                true,
             );
         }
         match self.coalescer.next_flush_ms() {
@@ -13072,7 +13084,7 @@ impl Core {
                         row.id,
                         kind,
                         &token,
-                        &row.chat,
+                        (&row.chat, row.reply_to),
                         &row.text,
                         self.tx.clone(),
                     );
@@ -13480,10 +13492,11 @@ impl Core {
             self.coalescer
                 .push_idle(bot, kind, chat, text.to_owned(), now_ms())
         {
-            self.send_chat_prompt(bot, kind, chat, prompt_text, reply_to);
+            self.send_chat_prompt(bot, kind, chat, prompt_text, reply_to, true);
         }
     }
 
+    /// `written`: the person wrote or spoke all of it, with no file beside it.
     fn send_chat_prompt(
         &mut self,
         bot: &str,
@@ -13491,7 +13504,10 @@ impl Core {
         chat: &str,
         text: String,
         reply_to: Option<String>,
+        written: bool,
     ) {
+        // A group the owner writes in is not a chat of theirs: others read what comes there.
+        let own_words = written && !passed_on(&text) && self.paired(bot, kind, chat);
         let prompt = Outgoing {
             nonce: format!("chat-{}", sys::random_hex(6)),
             text,
@@ -13502,6 +13518,8 @@ impl Core {
             chat: chat.to_owned(),
             routine: None,
             reply_to: reply_to.clone(),
+            own_words,
+            due: None,
         };
         if let Err((_, e)) = self.send_prompt(bot, prompt, |p| Waiter::Peer { caller, prompt: p }) {
             self.say_in_thread(
@@ -13822,7 +13840,8 @@ impl Core {
         for reason in &skipped {
             parts.push(format!("[Attachment skipped: {reason}]"));
         }
-        self.send_chat_prompt(bot, kind, chat, parts.join("\n"), reply_to);
+        let written = saved.iter().all(|item| item.spoken) && skipped.is_empty();
+        self.send_chat_prompt(bot, kind, chat, parts.join("\n"), reply_to, written);
     }
 
     /// Handles an inline `Allow once` / `Deny` button tap from a paired channel chat.
@@ -14040,6 +14059,20 @@ impl Core {
             }
             Caller::Mail { seq } => {
                 self.answer_mail(seq, reply, None);
+            }
+            Caller::Chat {
+                kind,
+                chat,
+                reply_to,
+                due: Some(due),
+                ..
+            } => {
+                let chat = store::LaterChat {
+                    kind: kind.to_owned(),
+                    chat,
+                    reply_to,
+                };
+                self.answer_due(bot, chat, &due, reply);
             }
             Caller::Chat {
                 kind,
@@ -19430,7 +19463,9 @@ impl Core {
                 let mode = r.mode;
                 let stop = r.plan_stopped.take();
                 let stop = stop.filter(|_| *reason == proto::TurnEnd::Error);
-                (stop.map(|resets_at| PlanStop { resets_at, mode }), r.later)
+                // A turn for a chat tells the chat that it stopped, and does not go on by itself.
+                let own = r.later.filter(|_| r.call.is_none());
+                (stop.map(|resets_at| PlanStop { resets_at, mode }), own)
             }
             _ => (None, None),
         };
@@ -21086,6 +21121,7 @@ impl Core {
                         self.drain_queue(bot);
                     }
                     None => {
+                        self.set_chain(bot, offered);
                         let routine = match &caller {
                             Caller::Chat { routine, .. } => routine.clone(),
                             Caller::Bot { .. }
@@ -21144,14 +21180,44 @@ impl Core {
                     Some(e) => self.hold_refused(bot, &prompt.nonce, &e),
                 }
             }
-            Waiter::Later { id, prompt, .. } => {
+            Waiter::Later {
+                id,
+                prompt,
+                caller,
+                unpaired,
+                ..
+            } => {
                 self.settle_prompt(bot, &prompt, error.is_none(), false);
                 match error {
                     None => {
-                        if let Err((_, e)) = self.drop_later(bot, id) {
+                        self.set_chain(bot, offered);
+                        if let Some(caller) = caller {
+                            let typing = match &caller {
+                                Caller::Chat { kind, chat, .. } => {
+                                    self.start_typing(bot, kind, chat)
+                                }
+                                _ => None,
+                            };
+                            if let Some(r) = self.engines.get_mut(bot) {
+                                if let Some(prev) = std::mem::replace(&mut r.typing, typing) {
+                                    prev.store(true, Ordering::SeqCst);
+                                }
+                                r.call = Some(Call {
+                                    caller,
+                                    reply: String::new(),
+                                });
+                            }
+                            self.broadcast(&json!({"type": "later_changed", "bot": bot, "conversation": conversation}));
+                        } else if let Err((_, e)) = self.drop_later(bot, id) {
                             log!("bot {bot}: later turn {id} not removed: {e}");
                         }
-                        self.set_chain(bot, offered);
+                        if unpaired {
+                            self.record(
+                                bot,
+                                &conversation,
+                                json!({"type": "notice", "text": chat_later::UNPAIRED}),
+                            );
+                        }
                     }
                     // It stays waiting: the next time the bot is free it is tried again.
                     Some(e) => log!("bot {bot}: engine refused a later turn: {e}"),
@@ -22387,6 +22453,8 @@ impl Core {
                 run: String::new(),
             }),
             reply_to: reply_to.clone(),
+            own_words: false,
+            due: None,
         };
         let reply = Notify::Chat {
             kind,
@@ -23768,10 +23836,13 @@ impl Core {
         Ok(())
     }
 
-    /// The engine called `check_back`: answers it, with the later turn stored or why not.
+    /// The engine called `check_back` or `later_turns`: answers it, with the later turn stored,
+    /// with those that wait, or why not.
     fn on_check_back(&mut self, bot: &str, request: String, args: &serde_json::Map<String, Value>) {
         let later = match self.read_only_turn(bot).filter(|_| self.reads_only(bot)) {
             Some(why) => Err(why.into()),
+            None if args.contains_key("list") => self.show_later(bot, None),
+            None if args.contains_key("cancel") => self.show_later(bot, args.get("cancel")),
             None => self.set_later(bot, args),
         };
         let (output, error) = match later {
@@ -23811,13 +23882,7 @@ impl Core {
                 let minutes = (minutes.as_u64()).ok_or("`minutes` must be a whole number")?;
                 now.saturating_add(minutes.saturating_mul(60_000))
             }
-            (None, Some(at)) => {
-                let at = at.as_str().ok_or("`at` must be a string")?;
-                let at: jiff::Timestamp = at.parse().map_err(|e| {
-                    format!("`at` must be a date and time such as 2030-01-31T09:30:00+01:00: {e}")
-                })?;
-                u64::try_from(at.as_millisecond()).map_err(|_| "`at` is before 1970")?
-            }
+            (None, Some(at)) => parse_at(at.as_str().ok_or("`at` must be a string")?, now)?,
             _ => return Err("give `minutes` or `at`, and not both".into()),
         };
         if due < now + LATER_MIN_MS || due > now + LATER_MAX_MS {
@@ -23847,15 +23912,19 @@ impl Core {
                 "at most {LATER_PER_BOT} later turns can wait for a bot"
             ));
         }
+        let chat = self.later_chat(bot);
         (self.store)
-            .add_later(bot, &conversation, due, note, chain)
+            .add_later(bot, &conversation, due, note, chain, chat.as_ref())
             .map_err(|e| format!("the later turn was not stored: {e}"))?;
         self.later_due = self.later_due.min(due);
         self.broadcast(&json!({"type": "later_changed", "bot": bot, "conversation": conversation}));
-        let at = jiff::Timestamp::from_millisecond(due as i64)
-            .map_or_else(|_| due.to_string(), |t| t.to_string());
+        let heard = match chat {
+            Some(_) => " What you say last in it goes to this chat.",
+            None => "",
+        };
         Ok(format!(
-            "A later turn is set for {at}. It starts with your note."
+            "A later turn is set for {}. It starts with your note.{heard} Tell the user this time.",
+            at_in_full(due)
         ))
     }
 
@@ -23982,14 +24051,18 @@ impl Core {
 
     /// Sends `bot` its first later turn that is due, if the bot is free and may start one.
     fn start_later(&mut self, bot: &str) {
+        let rows = match self.store.due_later(now_ms(), Some(bot)) {
+            Ok(rows) => rows.into_iter().map(|(_, row)| row),
+            Err(e) => return log!("bot {bot}: later turns not read: {e}"),
+        };
+        // A chat is told of one cut off also while the bot may start nothing.
+        let rows: Vec<store::Later> = rows.filter(|row| !self.had_later(bot, row)).collect();
+        let Some(row) = rows.into_iter().next() else {
+            return;
+        };
         if self.is_paused(bot) || !self.free(bot) {
             return;
         }
-        let row = match self.store.due_later(now_ms(), Some(bot)) {
-            Ok(rows) => rows.into_iter().next().map(|(_, row)| row),
-            Err(e) => return log!("bot {bot}: later turns not read: {e}"),
-        };
-        let Some(row) = row else { return };
         // The checks every start has (a connector that needs a sign-in): the turn waits.
         if !matches!(
             self.gate(bot, &Routine::default(), false, true),
@@ -24010,6 +24083,8 @@ impl Core {
             Err(e) => return log!("bot {bot}: ledger not read: {e}"),
         }
         let (id, chain) = (row.id, row.chain);
+        let caller = self.later_caller(bot, &row);
+        let unpaired = row.chat.is_some() && caller.is_none();
         let prompt = Outgoing {
             nonce,
             text: match row.resume {
@@ -24021,7 +24096,13 @@ impl Core {
                 .unwrap_or_default(),
         };
         let sent = self.send_prompt_to(bot, Some(&row.conversation), prompt, |prompt| {
-            Waiter::Later { id, chain, prompt }
+            Waiter::Later {
+                id,
+                chain,
+                prompt,
+                caller,
+                unpaired,
+            }
         });
         if let Err((_, e)) = sent {
             log!("bot {bot}: later turn not sent: {e}");
@@ -24725,8 +24806,8 @@ fn later_text(note: &str) -> String {
 }
 
 /// Whether a prompt starts a turn in the bot's own chat, and how many turns that began from
-/// a note it follows in a row: the person's prompt (even one that waited in the queue) is 0.
-/// Only these turns may call `check_back`.
+/// a note it follows in a row: the person's prompt (even one that waited in the queue, or came
+/// from a chat of theirs) is 0. Only these turns may call `check_back`.
 fn own_chat_chain(waiter: &Waiter) -> Option<u32> {
     match waiter {
         Waiter::Window {
@@ -24739,6 +24820,12 @@ fn own_chat_chain(waiter: &Waiter) -> Option<u32> {
             caller: None,
             ..
         } if !prompt.nonce.starts_with("answer-") => Some(0),
+        Waiter::Peer {
+            caller: Caller::Chat {
+                own_words: true, ..
+            },
+            ..
+        } => Some(0),
         Waiter::Later { chain, .. } => Some(*chain),
         _ => None,
     }

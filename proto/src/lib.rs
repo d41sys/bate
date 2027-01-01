@@ -563,8 +563,9 @@ pub enum Event {
         args: Map<String, Value>,
     },
     /// The model set itself a later turn (`check_back`, with `minutes` or `at`, and `note`),
-    /// which the service stores. The engine waits until the service sends `check_back_result`
-    /// for `request`. Not part of the transcript.
+    /// which the service stores; or asked for those that wait (`later_turns`, with `list` or
+    /// `cancel`). The engine waits until the service sends `check_back_result` for `request`.
+    /// Not part of the transcript.
     CheckBack {
         request: String,
         args: Map<String, Value>,
