@@ -1940,6 +1940,26 @@ impl State {
         }
     }
 
+    /// The files of the message that were named by where they are on this Mac and are there no more:
+    /// each says so. True when there is one that did not say it before.
+    pub fn lost_files(&mut self) -> bool {
+        let mut lost = false;
+        for file in &mut self.files {
+            let Some(path) = file.path.as_deref().filter(|p| p.starts_with('/')) else {
+                continue;
+            };
+            let gone = || {
+                let found = std::fs::symlink_metadata(path);
+                found.is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+            };
+            if file.error.is_none() && gone() {
+                file.error = Some("It is not there any more, and is not sent.".to_owned());
+                lost = true;
+            }
+        }
+        lost
+    }
+
     /// A file the person attached is in the list while it is read and sent: this is its place.
     pub fn add_file(&mut self, name: &str) -> u64 {
         self.next_file += 1;

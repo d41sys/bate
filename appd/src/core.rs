@@ -64,7 +64,7 @@ use crate::tokens;
 use crate::turn_files;
 use crate::{
     adapters, apple, botfile, browser, catalog, changes, claude_code, desktop, egress, filmstrip,
-    oauth, project_server, surfaces, workplaces,
+    find_files, oauth, project_server, surfaces, workplaces,
 };
 use crate::{
     limit, listen, login_path, memory, paths, precheck, roles, schedule, skills, store, undo,
@@ -6888,6 +6888,35 @@ impl Core {
                         "check": check,
                         "warnings": exported.warnings,
                     }))
+                });
+                Ok(None)
+            }
+            "find_files" => {
+                let bot = self.bot_of(f)?;
+                let query = str_field(f, "query")?.to_owned();
+                if query.len() > 256 {
+                    return Err(bad("`query` may be at most 256 bytes"));
+                }
+                let mut roots = Vec::new();
+                if let Some(project) = self.project_of(&bot).map_err(internal)? {
+                    roots.push(PathBuf::from(project.folder));
+                }
+                let extra = self.store.extra_folders(&bot).map_err(internal)?;
+                roots.extend(extra.into_iter().map(|folder| folder.path));
+                let named = |path: PathBuf| find_files::Root {
+                    label: path.file_name().map_or_else(
+                        || path.to_string_lossy().into_owned(),
+                        |name| name.to_string_lossy().into_owned(),
+                    ),
+                    path,
+                };
+                let mut roots: Vec<_> = roots.into_iter().map(named).collect();
+                roots.push(find_files::Root {
+                    path: paths::bot_dir(&bot),
+                    label: "Its own folder".into(),
+                });
+                self.reply_later(client, id, "find_files", move || {
+                    Ok(json!({"files": find_files::find(&roots, &query)}))
                 });
                 Ok(None)
             }

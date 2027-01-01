@@ -2651,7 +2651,8 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
     let words = text_area(COMPOSER)
         .value(&app.text)
         .placeholder(&placeholder)
-        .on_change(|app: &mut App, _, new| {
+        .on_change(|app: &mut App, act, new| {
+            crate::at_files::typed(app, act, new);
             app.type_composer(new);
             crate::slash::changed(app);
         })
@@ -2820,6 +2821,7 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
         .child(el().h(SPACE_2).shrink(0.0))
         .child(foot(boxed, !starters::fresh(app)))
         .children(crate::slash::view(app, k))
+        .children(crate::at_files::view(app, k))
 }
 
 /// The `+` of the message box: attach files or a picture of a window, teach the bot a task in its

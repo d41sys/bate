@@ -22,6 +22,7 @@ mod doctor;
 mod download;
 mod egress;
 mod filmstrip;
+mod find_files;
 mod gate;
 mod heartbeat;
 mod hooks;

@@ -3513,6 +3513,7 @@ fn another_device_pairs_with_a_code_and_then_works_as_a_window() {
         // So are the files a bot is made from.
         "preview_bot_file",
         "import_bot",
+        "find_files",
         // The lists, and what they would install, are for the window on this Mac.
         "list_catalog",
         "preview_catalog",
@@ -20676,6 +20677,7 @@ const ANSWERS_LATER: &[&str] = &[
     "preview_skill",
     "preview_bot_file",
     "import_bot",
+    "find_files",
     "export_bot",
     "export_chat",
     "attach",
@@ -39250,6 +39252,7 @@ fn a_vault_that_reaches_bates_folders_for_bots_is_refused_and_says_why() {
         ("create_bot", json!({"name": "Bo"})),
         ("add_roles", json!({"projectId": project, "paths": [role]})),
         ("import_bot", json!({"path": role, "sha256": "0"})),
+        ("find_files", json!({"bot": bot, "query": ""})),
     ] {
         let said = w.err(command, fields);
         assert_eq!(said["code"], "vault_conflict", "{command}: {said}");
