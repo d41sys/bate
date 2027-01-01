@@ -1,4 +1,5 @@
-// bate-voice: the dictation helper of the Bate window.
+// bate-voice: the program that listens for the Bate window. `bate-voice record` records a meeting
+// (record.swift); with no argument it is the dictation helper.
 //
 // The window starts it when the person presses the microphone button or the talk key, and closes
 // its standard input when they press it again or let the key go. Line protocol:
@@ -253,6 +254,10 @@ if CommandLine.arguments.dropFirst().first == "--language" {
         exit(0)
     }
     dispatchMain()
+}
+
+if CommandLine.arguments.dropFirst().first == "record" {
+    recordMeeting(system: CommandLine.arguments.contains("--system"))
 }
 
 guard askMicrophone() else { exit(3) }

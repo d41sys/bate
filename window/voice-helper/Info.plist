@@ -7,7 +7,8 @@
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
     <key>CFBundleVersion</key><string>1</string>
     <key>CFBundleShortVersionString</key><string>1</string>
-    <key>NSMicrophoneUsageDescription</key><string>Bate uses the microphone when you dictate a message to a bot.</string>
+    <key>NSMicrophoneUsageDescription</key><string>Bate uses the microphone when you dictate a message to a bot or record a meeting.</string>
+    <key>NSAudioCaptureUsageDescription</key><string>Bate records what this Mac plays when you record a meeting and choose the Mac's sound.</string>
     <key>NSSpeechRecognitionUsageDescription</key><string>Bate uses speech recognition when you dictate a message to a bot.</string>
 </dict>
 </plist>

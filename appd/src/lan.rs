@@ -1686,6 +1686,8 @@ mod tests {
         "dictation_put",
         "list_windows",
         "take_picture",
+        "list_recordings",
+        "delete_recording",
         "get_channels",
         "set_channel",
         "pair_channel",

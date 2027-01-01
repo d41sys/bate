@@ -70,6 +70,7 @@ pub fn prepare(rt: &mut Runtime<App>) {
         app.maybe_mark_seen();
     });
     rt.on_file_choice(|app: &mut App, _, choice| app.file_chosen(choice));
+    rt.on_quit(crate::meeting::may_quit);
     rt.set_shortcuts(shortcuts());
     rt.on_key_window(key);
 }
@@ -324,6 +325,8 @@ struct Asked {
     shell: bool,
     /// A dictation that has already heard some words, to look at.
     voice: bool,
+    /// A made-up recorder, for a meeting.
+    meeting: bool,
     /// The same, with no way to reach a model: a chat says so.
     signed_out: bool,
     /// A person's first run: no bot, no project, and no way to reach a model.
@@ -349,6 +352,7 @@ fn ask(args: impl IntoIterator<Item = String>) -> Result<Asked, String> {
         projects: false,
         shell: false,
         voice: false,
+        meeting: false,
         signed_out: false,
         first_run: false,
         quick: false,
@@ -368,6 +372,7 @@ fn ask(args: impl IntoIterator<Item = String>) -> Result<Asked, String> {
             "--projects" => asked.projects = true,
             "--shell" => asked.shell = true,
             "--voice" => asked.voice = true,
+            "--meeting" => asked.meeting = true,
             "--signed-out" => asked.signed_out = true,
             "--first-run" => asked.first_run = true,
             "--quick" => asked.quick = true,
@@ -418,6 +423,7 @@ fn default_snapshots(script: &Path) -> PathBuf {
 /// - `--queue-paused`: the messages waiting behind Quill's turn are held;
 /// - `--bot-settings`: the made-up service answers what a bot's Settings reads and changes.
 /// - `--voice`: a dictation has heard some words by the time the microphone is open.
+/// - `--meeting`: a meeting can be recorded, by a recorder that hears nothing;
 /// - `--changes`: in the made-up world Maple wrote files that can be undone.
 /// - `--today`: the made-up service has a Brief, runs and spend for Today, and no bot is asked for,
 ///   so the window is on its first screen.
@@ -470,6 +476,9 @@ pub fn main(args: impl IntoIterator<Item = String>) -> Result<(), String> {
                 // The chat then also shows the Keychain notice, so its picture is made.
                 service.answer("get_keychain", serde_json::json!({"refused": true}));
             }
+        }
+        if asked.meeting {
+            crate::shell_made_up::reply_to_prompts(&service, crate::shell_made_up::NOTES);
         }
         if asked.quick {
             crate::shell_made_up::reply_to_prompts(&service, crate::shell_made_up::REPLY);
@@ -531,6 +540,15 @@ pub fn main(args: impl IntoIterator<Item = String>) -> Result<(), String> {
         let heard = crate::voice::MockVoiceBackend::default();
         heard.set_heard("check the failing unit");
         app.set_voice_backend(Arc::new(heard));
+    }
+    if asked.meeting {
+        let home = service.socket().with_file_name("meeting");
+        let recorder = crate::meeting::MadeUp::default();
+        recorder.begins_with(&[
+            crate::meeting::Event::Started,
+            crate::meeting::Event::Time(754),
+        ]);
+        crate::meeting::install(&app, Some(Arc::new(recorder)), &home);
     }
     if asked.projects {
         app.projects
