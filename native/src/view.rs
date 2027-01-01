@@ -1008,6 +1008,7 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> V {
             return s.child(crate::first_run::body(cx, app, k));
         }
         Screen::Today => return s.child(today::view(app, cx, k)),
+        Screen::Several => return s.child(crate::several::view(app, cx, k)),
         Screen::Settings => {
             let topic = app.settings.current.topic();
             return s
@@ -1901,6 +1902,8 @@ pub(crate) fn reply(app: &App, cx: &Cx, id: i64, words: &str) -> V {
             .reveal(true)
             .on_link(|app: &mut App, act, url| {
                 match (crate::pane::in_folder(url), app.bot().map(|b| b.id.clone())) {
+                    // Of another bot than the open one: its chat opens it.
+                    (Some(_), _) if app.screen == crate::app::Screen::Several => {}
                     (Some(path), Some(bot)) => crate::pane::open_file(app, &bot, &path),
                     _ => open_link(act, url),
                 }

@@ -111,6 +111,8 @@ pub mod settings_vault;
 #[cfg(feature = "gui")]
 pub mod settings_voice;
 #[cfg(feature = "gui")]
+pub mod several;
+#[cfg(feature = "gui")]
 pub mod sheet;
 #[cfg(feature = "gui")]
 pub mod skills;

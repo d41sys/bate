@@ -17,7 +17,7 @@ Early development. A version is released when it is on the [releases page](../..
 
 What the code does today:
 
-- **Routines:** a bot runs on a schedule, owned by the background service. What waits for you is on one page, Today.
+- **Routines:** a bot runs on a schedule, owned by the background service. What waits for you is on one page, Today. One question can go to several bots at once, and their answers stand side by side.
 - **Briefs:** a bot proposes actions on a card, such as a reply to a mail. Each one runs only when you approve it.
 - **Study:** from a Brief, a Study bot works on the topic with you and proposes a note for your notes vault.
 - **Connectors:** a bot uses MCP servers, over standard input and output or over HTTP.

@@ -86,6 +86,8 @@ pub enum Screen {
     ProjectSettings,
     /// The day at a glance: the first screen when bots exist.
     Today,
+    /// One question to several bots.
+    Several,
 }
 
 impl Screen {
@@ -93,7 +95,8 @@ impl Screen {
     /// resources of `State::watch`, the fields of `Forms`).
     pub fn prefix(self) -> Option<&'static str> {
         match self {
-            Screen::Chat => None,
+            // A question that is half written waits for the person.
+            Screen::Chat | Screen::Several => None,
             Screen::Today => Some("today:"),
             Screen::Settings => Some("settings:"),
             Screen::BotSettings => Some("bot:"),
@@ -215,6 +218,7 @@ pub struct App {
     pub rewind_keep_lesson: bool,
     /// Options chosen in the Export popover (`format`, `includeTools`, `includeThinking`).
     pub export_options: ExportOptions,
+    pub several: crate::several::Form,
     /// What the service has as the draft of the open conversation, as far as the box knows. Whatever
     /// else is in the box, however it came there, is unsaved: no draft that is read replaces it.
     saved: String,
@@ -403,6 +407,7 @@ impl App {
             plan_mode: false,
             rewind_keep_lesson: false,
             export_options: ExportOptions::default(),
+            several: Default::default(),
             saved: String::new(),
             dropped: false,
             saved_in: None,
@@ -1046,7 +1051,7 @@ impl App {
             Screen::Routines => crate::routines::enter(self),
             Screen::Memory => crate::memory::enter(self),
             Screen::Channels => crate::channels::enter(self),
-            Screen::Room => Vec::new(),
+            Screen::Room | Screen::Several => Vec::new(),
             Screen::ProjectBots => crate::project_bots::enter(self),
             Screen::Surfaces => crate::surfaces::enter(self),
             Screen::ProjectMemory => crate::memory::enter(self),
