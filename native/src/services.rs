@@ -76,7 +76,10 @@ fn read(board: &NSPasteboard) -> Handed {
     };
     let text = text.map_or_else(String::new, |text| {
         let text = text.to_string().replace("\r\n", "\n").replace('\r', "\n");
-        text.trim().to_owned()
+        if text.trim().is_empty() {
+            return String::new();
+        }
+        text.trim_matches('\n').to_owned()
     });
     Handed { text, files }
 }
@@ -123,14 +126,14 @@ mod tests {
     fn text_comes_whole_and_files_come_as_paths() {
         let board = NSPasteboard::pasteboardWithUniqueName();
         board.clearContents();
-        let text = "Late plums 🫐👩\u{200D}🌾\r\nkeep their shape.\rThey are firm.\n\nĐúng vậy.";
+        let text = "\r\n    Late plums 🫐👩\u{200D}🌾\r\n  keep their shape.\rThey are firm.\n\nĐúng vậy. \n";
         // SAFETY: a constant of AppKit.
         let kind = unsafe { NSPasteboardTypeString };
         assert!(board.setString_forType(&NSString::from_str(text), kind));
         assert_eq!(
             called(&board),
             [Handed {
-                text: "Late plums 🫐👩\u{200D}🌾\nkeep their shape.\nThey are firm.\n\nĐúng vậy."
+                text: "    Late plums 🫐👩\u{200D}🌾\n  keep their shape.\nThey are firm.\n\nĐúng vậy. "
                     .into(),
                 files: Vec::new(),
             }]
@@ -156,6 +159,11 @@ mod tests {
                 files: paths.iter().map(Into::into).collect(),
             }]
         );
+
+        let board = NSPasteboard::pasteboardWithUniqueName();
+        board.clearContents();
+        assert!(board.setString_forType(&NSString::from_str(" \n "), kind));
+        assert_eq!(called(&board), []);
 
         let board = NSPasteboard::pasteboardWithUniqueName();
         board.clearContents();

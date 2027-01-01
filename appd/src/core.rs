@@ -6328,7 +6328,9 @@ impl Core {
                     let windows = windows.map(|r| r.map(|lines| windows_of(&lines)));
                     let (read, quote_error) = split(read);
                     let (quote, field) = read.unwrap_or_default();
-                    let quote = quote.trim();
+                    // The spaces a first line begins with are part of it, as in code.
+                    let quote = quote.trim_matches(['\n', '\r']);
+                    let quote = if quote.trim().is_empty() { "" } else { quote };
                     let (windows, windows_error) = split(windows);
                     Ok(json!({
                         "quote": (!quote.is_empty()).then_some(quote),

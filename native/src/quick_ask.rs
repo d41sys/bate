@@ -809,8 +809,7 @@ pub fn message(text: &str, quote: Option<&str>, paths: &[String]) -> String {
         return String::new();
     }
     let quoted = quote
-        .map(str::trim)
-        .filter(|q| !q.is_empty())
+        .filter(|q| !q.trim().is_empty())
         .map(|q| {
             let lines: Vec<String> = q.split('\n').map(|line| format!("> {line}")).collect();
             format!("{TEXT_ALONE}\n\nSelected text:\n{}", lines.join("\n"))
@@ -1709,6 +1708,7 @@ fn asking(app: &App, cx: &Cx, k: &Tokens, panel: &Panel, root: V) -> V {
 
 /// `Selected text: “first line, cut at 60 characters…”`.
 pub fn quoted(quote: &str) -> String {
+    let quote = quote.trim();
     let first = quote.split('\n').next().unwrap_or_default();
     let head: String = first.chars().take(60).collect();
     let cut = quote.chars().count() > 60 || quote.contains('\n');
