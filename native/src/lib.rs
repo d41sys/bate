@@ -101,8 +101,9 @@ pub mod settings_general;
 #[cfg(feature = "gui")]
 pub mod settings_helper;
 #[cfg(feature = "gui")]
-pub mod settings_quick;
+pub mod settings_prompts;
 #[cfg(feature = "gui")]
+pub mod settings_quick;
 pub mod settings_sample;
 pub mod settings_shortcuts;
 #[cfg(feature = "gui")]

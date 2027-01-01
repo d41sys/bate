@@ -88,6 +88,7 @@ const REPORT: &str = "settings:run:report";
 pub enum Section {
     Appearance,
     About,
+    Prompts,
     ChatGpt,
     Claude,
     ClaudePlan,
@@ -155,9 +156,7 @@ impl Topic {
     /// The line under the title.
     pub fn line(self) -> &'static str {
         match self {
-            Topic::General => {
-                "How Bate looks, what bots know about you, and when this Mac stays awake."
-            }
+            Topic::General => "How Bate looks, what bots know about you, and the prompts you keep.",
             Topic::Models => "What your bots think with. One of these is enough.",
             Topic::Notifications => "When Bate may interrupt you.",
             Topic::Quick => "Ask a bot from any app, and speak instead of typing.",
@@ -182,7 +181,12 @@ impl Topic {
     /// Its sections, in the order they are shown.
     pub fn sections(self) -> &'static [Section] {
         match self {
-            Topic::General => &[Section::Appearance, Section::About, Section::General],
+            Topic::General => &[
+                Section::Appearance,
+                Section::About,
+                Section::Prompts,
+                Section::General,
+            ],
             Topic::Models => &[
                 Section::ChatGpt,
                 Section::ClaudePlan,
@@ -204,9 +208,10 @@ impl Topic {
 
 impl Section {
     /// Every section, as the pages list them.
-    pub const ALL: [Section; 16] = [
+    pub const ALL: [Section; 17] = [
         Section::Appearance,
         Section::About,
+        Section::Prompts,
         Section::General,
         Section::ChatGpt,
         Section::ClaudePlan,
@@ -226,7 +231,9 @@ impl Section {
     /// The page the section is on.
     pub fn topic(self) -> Topic {
         match self {
-            Section::Appearance | Section::About | Section::General => Topic::General,
+            Section::Appearance | Section::About | Section::Prompts | Section::General => {
+                Topic::General
+            }
             Section::ChatGpt | Section::ClaudePlan | Section::Claude | Section::Model => {
                 Topic::Models
             }
@@ -243,6 +250,7 @@ impl Section {
         match self {
             Section::Appearance => "appearance",
             Section::About => "about",
+            Section::Prompts => "prompts",
             Section::General => "general",
             Section::ChatGpt => "chatgpt",
             Section::Claude => "claude",
@@ -264,6 +272,7 @@ impl Section {
         match self {
             Section::Appearance => "Appearance",
             Section::About => "About you",
+            Section::Prompts => "Saved prompts",
             Section::General => "Sleep",
             Section::ChatGpt => "ChatGPT",
             Section::Claude => "Claude API key",
@@ -356,6 +365,8 @@ pub struct Page {
     pub pairing: u32,
     /// Inline form for creating or editing a named model-server profile.
     pub profile_form: Option<ProfileForm>,
+    /// What is open of the saved prompts.
+    pub prompts: crate::settings_prompts::Page,
     /// Masked API key buffer for the inline profile form; wiped on submit, cancel, leave, and drop.
     pub profile_api_key: String,
     /// How often the other devices are asked again while the screen is shown; none for a window
@@ -376,6 +387,7 @@ impl Default for Page {
             recording_talk: None,
             pairing: 0,
             profile_form: None,
+            prompts: Default::default(),
             profile_api_key: String::new(),
             every: None,
         }
@@ -461,6 +473,7 @@ pub fn enter(app: &mut App) -> Vec<String> {
     crate::dictate::ask_language(app);
     app.settings.current = Section::Appearance;
     app.settings.profile_form = None;
+    app.settings.prompts = Default::default();
     forms::wipe_string(&mut app.settings.profile_api_key);
     watch(
         app,
@@ -479,6 +492,12 @@ pub fn enter(app: &mut App) -> Vec<String> {
         crate::settings_about::ABOUT,
         "get_about_you",
         &["about_you_changed"],
+    );
+    watch(
+        app,
+        crate::settings_prompts::PROMPTS,
+        "list_saved_prompts",
+        &["saved_prompts_changed"],
     );
     watch(
         app,
@@ -559,6 +578,7 @@ pub fn after_lines(app: &mut App) {
     }
     shortcuts::forget_when_saved(app);
     crate::settings_about::forget_when_saved(app);
+    crate::settings_prompts::close_when_saved(app);
     vault::forget_when_saved(app);
     let saves = &app.state.pages.saves;
     if saves.saved(SAVE) || saves.saved(REMOVE) {
@@ -692,6 +712,7 @@ fn section(app: &App, cx: &Cx, k: &Tokens, section: Section) -> V {
     match section {
         Section::Appearance => appearance(app, k),
         Section::About => crate::settings_about::group(cx, app, k),
+        Section::Prompts => crate::settings_prompts::group(cx, app, k),
         Section::General => crate::settings_general::group(app, k),
         Section::ChatGpt => chatgpt(app, k),
         Section::Claude => claude(cx, app, k),
