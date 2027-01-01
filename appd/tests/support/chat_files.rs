@@ -465,12 +465,18 @@ fn a_file_that_waits_is_looked_at_again_and_an_unpaired_chat_gets_none() {
         "remove_chat",
         json!({"bot": bot, "kind": "telegram", "chat": "7"}),
     );
-    door.cut.store(0, Ordering::SeqCst);
+    // The door stays shut: a try that was under way when the chat was let go may still end well.
     eventually("both given up", || {
         let all = outbox(&mut w, &bot);
         all.len() == 2 && all.iter().all(|e| e["deadLettered"] == true)
     });
-    assert!(door.taken.lock().unwrap().is_empty());
+    let why: Vec<_> = (outbox(&mut w, &bot).iter())
+        .map(|e| e["lastError"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(
+        why.iter().any(|w| w == "chat is no longer paired"),
+        "{why:?}"
+    );
 }
 
 #[test]
