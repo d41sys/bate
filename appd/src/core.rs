@@ -5513,6 +5513,7 @@ impl Core {
                         staged,
                         source: Some(source),
                         off: true,
+                        copy_of: None,
                     })
                 });
                 Ok(None)
@@ -5825,13 +5826,19 @@ impl Core {
             "install_skill" => {
                 let bot = self.bot_of(f)?;
                 let source = self.skill_source(f)?;
-                let (from, off) = self.copied_from(f)?;
+                let copy_of = (f["fromBot"].as_str().zip(f["name"].as_str()))
+                    .map(|(from, name)| (from.to_owned(), name.to_owned()));
+                let (link, off) = match &copy_of {
+                    Some((from, name)) => self.copied_from(from, name)?,
+                    None => (None, false),
+                };
                 self.install_later(client, id, "install_skill", bot, move || {
                     let staged = skills::stage(&source).map_err(|e| ("invalid_skill", e))?;
                     Ok(skill_links::Incoming {
                         staged,
-                        source: from,
+                        source: link,
                         off,
+                        copy_of,
                     })
                 });
                 Ok(None)

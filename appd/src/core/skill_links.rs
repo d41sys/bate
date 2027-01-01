@@ -13,6 +13,8 @@ pub struct Incoming {
     pub source: Option<Source>,
     /// It is not told to the bot until the person switches it on.
     pub off: bool,
+    /// The bot and the skill there that it is a copy of.
+    pub copy_of: Option<(String, String)>,
 }
 
 impl Incoming {
@@ -22,6 +24,7 @@ impl Incoming {
             staged,
             source: None,
             off: false,
+            copy_of: None,
         }
     }
 }
@@ -49,12 +52,13 @@ impl Core {
         });
     }
 
-    /// The link that the copy an `install_skill` asks for came from, and whether it is off there. A
-    /// skill of the person's own is put on, as one from a folder is.
-    pub(super) fn copied_from(&self, f: &Value) -> Result<(Option<Source>, bool), Refusal> {
-        let (Some(from), Some(name)) = (f["fromBot"].as_str(), f["name"].as_str()) else {
-            return Ok((None, false));
-        };
+    /// The link that the skill `name` of the bot `from` came from, and whether a copy of it is off as
+    /// it is there. A skill of the person's own is put on, as one from a folder is.
+    pub(super) fn copied_from(
+        &self,
+        from: &str,
+        name: &str,
+    ) -> Result<(Option<Source>, bool), Refusal> {
         let source = self.store.skill_source(from, name).map_err(internal)?;
         let off = source.is_some() && self.is_off(from, name)?;
         Ok((source, off))
@@ -70,6 +74,15 @@ impl Core {
             return Err(("no_such_bot", format!("no bot `{bot}`")));
         }
         let Staged { skill, folder, .. } = &new.staged;
+        // The files were copied after this was read: another skill may have taken its place since.
+        if let Some((from, name)) = &new.copy_of
+            && self.copied_from(from, name)? != (new.source.clone(), new.off)
+        {
+            return Err((
+                "skill_changed",
+                format!("the skill {name} was changed while it was copied: look at it again"),
+            ));
+        }
         self.replace_skill(bot, &skill.name, new.source.as_ref(), new.off, || {
             skills::place(bot, folder, &skill.name)
                 .map_err(|e| format!("cannot install the skill: {e}"))
