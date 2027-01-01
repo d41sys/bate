@@ -790,8 +790,11 @@ pub enum Call {
     /// the service asks for when the person has switched it on. Needs Accessibility.
     Selection,
     /// Keeps the field that has the keys in the app in front, for dictated words to be put at its
-    /// cursor; nothing in it is read. Not a `desktop` action. Needs Accessibility.
-    Field,
+    /// cursor; nothing in it is read. Refused ([`NO_CURSOR_IN_TIME`]) when that app is not the
+    /// process `pid`, which was in front when the person began, or after `until` (as for
+    /// `put_in`): the cursor may be in another field by then. Not a `desktop` action. Needs
+    /// Accessibility.
+    Field { pid: i32, until: u64 },
     /// Puts `text` into the field of the request's `reading`, if it still has the keys in the app
     /// in front: in place of the text that a `selection` read there, if that is still what is
     /// selected, or at the cursor of a `field`. Not begun after `until` (milliseconds of the Unix
@@ -819,7 +822,7 @@ impl Call {
             // The `desktop` tool is asked about as `desktop`; reading messages is `apple_read`.
             Call::Messages { .. }
             | Call::Selection
-            | Call::Field
+            | Call::Field { .. }
             | Call::PutIn { .. }
             | Call::Windows
             | Call::Screen { .. } => {
@@ -937,7 +940,7 @@ impl Call {
             Call::ActiveContext => "context",
             Call::Messages { .. } => "messages",
             Call::Selection => "selection",
-            Call::Field => "field",
+            Call::Field { .. } => "field",
             Call::PutIn { .. } => "put_in",
             Call::Windows => "windows",
             Call::Screen { .. } => "screen",
@@ -1007,7 +1010,7 @@ impl Call {
             }
             Call::Messages { .. } => "read messages".to_owned(),
             Call::Selection => "read selected text".to_owned(),
-            Call::Field => "find the cursor".to_owned(),
+            Call::Field { .. } => "find the cursor".to_owned(),
             Call::PutIn { .. } => "put in text".to_owned(),
             Call::Windows => "list windows".to_owned(),
             Call::Screen { .. } => "take a picture of the screen".to_owned(),
@@ -1434,6 +1437,9 @@ pub fn is_service(exe: &Path) -> bool {
 pub const MAYBE_PUT_IN: &str =
     "The text may still have been put in: look there before you paste it.";
 
+/// Why a `field` was not kept: the window knows it by this very text, and goes on listening.
+pub const NO_CURSOR_IN_TIME: &str = "Bate could not find the cursor before the app or the field may have changed: nothing was put in.";
+
 /// Why the helper does nothing for an action on an element: its number is not of the helper's
 /// latest reading, or that reading is of another window. Said before anything is touched, so the
 /// service knows from this very text that the action was not done.
@@ -1513,7 +1519,7 @@ mod tests {
             json!({"action": "messages", "limit": 5}),
             // Nor Quick Ask's own: the selected text, the screen, the list of windows.
             json!({"action": "selection"}),
-            json!({"action": "field"}),
+            json!({"action": "field", "pid": 1, "until": 1}),
             json!({"action": "put_in", "text": "hi", "until": 1}),
             json!({"action": "windows"}),
             json!({"action": "screen"}),

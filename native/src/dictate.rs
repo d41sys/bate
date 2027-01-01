@@ -16,6 +16,7 @@ use crate::tokens::*;
 use crate::voice::{
     Action, PttEvent, PttState, PttVoice, VoiceController, VoiceEvent, VoiceState, ptt_decide,
 };
+use proto::desktop::{MAYBE_PUT_IN, NO_CURSOR_IN_TIME};
 use serde_json::json;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -42,8 +43,8 @@ enum Field {
     Asked,
     /// Its number; none where no text can be put.
     Known(Option<u64>),
-    /// The service went away before it said.
-    Lost,
+    /// It was not found, and why: what is said meanwhile is for the sign.
+    Missed(&'static str),
     /// The words are on their way to it.
     Writing,
 }
@@ -225,10 +226,15 @@ fn start(app: &mut App, at_ms: u64, act: &mut Act) {
         leave(app, act, String::new(), UNAVAILABLE);
         return;
     };
+    // Bate Helper may get to it only when the person is in another app.
+    let Some(pid) = app.shell.notifier.front_pid() else {
+        leave(app, act, String::new(), NO_FIELD);
+        return;
+    };
     app.state.unwatch(ASKED);
     app.shell.anywhere.press += 1;
     let key = app.shell.anywhere.asked("field");
-    app.run(&key, "dictation_field", json!({}), &[]);
+    app.run(&key, "dictation_field", json!({"pid": pid}), &[]);
     if !app.state.pages.saves.busy(&key) {
         let why = app.state.pages.saves.error(&key).unwrap_or(LOST).to_owned();
         leave(app, act, String::new(), &why);
@@ -319,7 +325,7 @@ fn put(app: &mut App, act: &mut Act) {
             wait(app);
             follow(app, act);
         }
-        Field::Lost => leave(app, act, text, LOST),
+        Field::Missed(why) => leave(app, act, text, why),
         Field::Known(None) => leave(app, act, text, NO_FIELD),
         Field::Asked | Field::Writing => show_state(app, act),
     }
@@ -350,7 +356,7 @@ pub fn give_up(app: &mut App, act: &mut Act) {
         return;
     };
     let why = if any.field == Field::Writing {
-        format!("No answer came. {}", proto::desktop::MAYBE_PUT_IN)
+        format!("No answer came. {MAYBE_PUT_IN}")
     } else {
         "Bate Helper did not answer in time: nothing was put in.".to_owned()
     };
@@ -364,7 +370,7 @@ pub fn follow(app: &mut App, act: &mut Act) {
     let key = match asked {
         Field::Asked => any.asked("field"),
         Field::Writing => any.asked("put"),
-        Field::Known(_) | Field::Lost => return,
+        Field::Known(_) | Field::Missed(_) => return,
     };
     let saves = &app.state.pages.saves;
     if saves.busy(&key) {
@@ -381,6 +387,11 @@ pub fn follow(app: &mut App, act: &mut Act) {
     }
     let why = saves.error(&key).map(str::to_owned);
     match why {
+        // The person went on to another app, or Bate Helper was busy: the words are kept.
+        Some(why) if asked == Field::Asked && why == NO_CURSOR_IN_TIME => {
+            any.field = Field::Missed(NO_CURSOR_IN_TIME);
+            put(app, act);
+        }
         // A password field or an app Bate keeps out of, most of all: it stops listening at once.
         Some(why) => {
             let words = any.words.take().unwrap_or_default();
@@ -389,7 +400,7 @@ pub fn follow(app: &mut App, act: &mut Act) {
         None if asked == Field::Writing => give_up(app, act),
         // What the person says is not lost with the connection.
         None => {
-            any.field = Field::Lost;
+            any.field = Field::Missed(LOST);
             put(app, act);
         }
     }

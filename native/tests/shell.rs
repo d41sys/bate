@@ -12,7 +12,7 @@ use native::app::{App, COMPOSER, picture_now};
 use native::bridge::Bridge;
 use native::dictate;
 use native::fixture::{Data, Fixture};
-use native::notify::Recorder;
+use native::notify::{FRONT_PID, Recorder};
 use native::quick_ask::{self, Edge, RecordedKeys};
 use native::shell::{self, RecordedDictation};
 use native::shell_made_up::{self, Machine, SELECTED, SHOT};
@@ -928,6 +928,8 @@ fn words_said_while_another_app_is_in_front_go_to_the_field_the_key_went_down_in
     dictating(&mut s);
     let (said, _) = sign_of(&s).expect("the sign");
     assert!(said.contains(&"Listening…".to_owned()), "{said:?}");
+    let asked = s.w.service.wait_request(|r| r["type"] == "dictation_field");
+    assert_eq!(asked["pid"], FRONT_PID, "the app the key went down in");
     let_go(&mut s);
     let sent = s.w.service.wait_request(|r| r["type"] == "dictation_put");
     assert_eq!(
@@ -1066,6 +1068,40 @@ fn words_that_no_answer_came_for_are_left_in_the_sign() {
     s.w.service.release("dictation_field");
     idle(&mut s.w);
     assert!(requests_of(&s.w.service, "dictation_put").is_empty());
+}
+
+#[test]
+fn words_are_kept_when_the_app_changed_before_the_field_was_found() {
+    let why = proto::desktop::NO_CURSOR_IN_TIME;
+    // The answer comes after the person let go, and while they still speak.
+    for speaks in [false, true] {
+        let mut s = shell();
+        s.w.service.refuse("dictation_field", "helper_failed", why);
+        s.w.service.hold("dictation_field");
+        let mic = dictating(&mut s);
+        if speaks {
+            s.w.service.release("dictation_field");
+            idle(&mut s.w);
+            assert_eq!(
+                *s.w.rt.state().shell.anywhere.state(),
+                VoiceState::Listening
+            );
+        }
+        s.keys.edge(DICTATE, Edge::Up, 2_000);
+        settle(&mut s.w.rt, |a| {
+            *a.shell.anywhere.state() == VoiceState::Idle
+        });
+        if !speaks {
+            s.w.service.release("dictation_field");
+            idle(&mut s.w);
+        }
+        assert_eq!((mic.finished_count(), mic.cancelled_count()), (1, 0));
+        let (said, copy) = sign_of(&s).expect("the sign");
+        assert!(said.contains(&"blue plums".to_owned()), "{said:?}");
+        assert!(said.iter().any(|t| t.contains(why)), "{said:?}");
+        assert!(copy);
+        assert!(requests_of(&s.w.service, "dictation_put").is_empty());
+    }
 }
 
 #[test]

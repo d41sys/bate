@@ -22,7 +22,8 @@ use core_foundation_sys::dictionary::CFDictionaryGetValue;
 use core_foundation_sys::string::CFStringGetCharacters;
 use proto::desktop::{
     ActiveContext, Denylist, LOOK_AGAIN, MAX_CONTEXT_BYTES, MAX_TREE_BYTES, MAYBE_PUT_IN, Modifier,
-    Permissions, SENSITIVE_APP_ERROR, TRUNCATED_MARKER, pid_exe, truncate_utf8_bytes,
+    NO_CURSOR_IN_TIME, Permissions, SENSITIVE_APP_ERROR, TRUNCATED_MARKER, pid_exe,
+    truncate_utf8_bytes,
 };
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString, c_void};
@@ -2401,9 +2402,23 @@ fn selection_of<F: Field>(focus: Option<Focus<F>>) -> (String, Option<Kept<F>>) 
 }
 
 /// The field at whose cursor the person is: of the app in front, which has the keys. None where
-/// text cannot be put, and while that app is Bate. Nothing in it is read.
-pub fn field(raw_wins: &[Win], denylist: &Denylist) -> Result<Option<Kept>, String> {
-    field_of(typed_into(raw_wins, denylist)?)
+/// text cannot be put, and while that app is Bate. Refused when the app in front is not `pid` any
+/// more, or after `until`. Nothing in it is read.
+pub fn field(
+    pid: i32,
+    until: u64,
+    raw_wins: &[Win],
+    denylist: &Denylist,
+) -> Result<Option<Kept>, String> {
+    let focus = typed_into(raw_wins, denylist)?;
+    field_of(focus, pid, || in_time(until))
+}
+
+/// Whether `until` (milliseconds of the Unix clock) is not over.
+fn in_time(until: u64) -> bool {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .is_ok_and(|now| now.as_millis() as u64 <= until)
 }
 
 /// [`focus_with`], only if nothing else takes what the person types: a window of Bate's, or
@@ -2416,11 +2431,17 @@ fn typed_into(raw_wins: &[Win], denylist: &Denylist) -> Result<Option<Focus<CFTy
     Ok(focus.filter(|f| focused_pid().is_none_or(|pid| pid == f.pid)))
 }
 
-fn field_of<F: Field>(focus: Option<Focus<F>>) -> Result<Option<Kept<F>>, String> {
+fn field_of<F: Field>(
+    focus: Option<Focus<F>>,
+    pid: i32,
+    in_time: impl Fn() -> bool,
+) -> Result<Option<Kept<F>>, String> {
     match focus {
+        Some(f) if f.pid != pid => Err(NO_CURSOR_IN_TIME.into()),
         Some(f) if f.field.is_password() => {
             Err("Bate does not dictate into a password field.".into())
         }
+        _ if !in_time() => Err(NO_CURSOR_IN_TIME.into()),
         Some(focus) if focus.field.takes_text() => Ok(Some(Kept {
             focus,
             selected: None,
@@ -2445,11 +2466,7 @@ pub fn put_in(
     } else {
         typed_into(raw_wins, denylist)?
     };
-    put_in_with(kept, text, now, || {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .is_ok_and(|now| now.as_millis() as u64 <= until)
-    })
+    put_in_with(kept, text, now, || in_time(until))
 }
 
 fn put_in_with<F: Field>(
@@ -2493,11 +2510,11 @@ fn put_in_with<F: Field>(
             }
             text
         }
-        // As typing does; after a word comes a space.
+        // As typing does; after a word comes a space, in a script that has them.
         None => {
-            let word = |c: char| !c.is_whitespace() && !"([{“‘«\"'/-".contains(c);
+            let word = |c: char| !c.is_whitespace() && !"([{“‘«\"'/-".contains(c) && !unspaced(c);
             let follows = now.field.before().is_some_and(word);
-            let space = follows && text.starts_with(char::is_alphanumeric);
+            let space = follows && text.starts_with(|c: char| c.is_alphanumeric() && !unspaced(c));
             format!("{}{text}", if space { " " } else { "" })
         }
     };
@@ -2521,6 +2538,24 @@ fn put_in_with<F: Field>(
         return Ok(());
     }
     Err(format!("{app} shows no change. {MAYBE_PUT_IN}"))
+}
+
+/// A character of a script that is written with no space between words: Thai and Lao, Burmese,
+/// Khmer, Chinese and Japanese, with their punctuation.
+fn unspaced(c: char) -> bool {
+    matches!(
+        c,
+        '\u{0E00}'..='\u{0EFF}'
+            | '\u{1000}'..='\u{109F}'
+            | '\u{1780}'..='\u{17FF}'
+            | '\u{2E80}'..='\u{312F}'
+            | '\u{31F0}'..='\u{31FF}'
+            | '\u{3400}'..='\u{4DBF}'
+            | '\u{4E00}'..='\u{9FFF}'
+            | '\u{F900}'..='\u{FAFF}'
+            | '\u{FF00}'..='\u{FF9F}'
+            | '\u{20000}'..='\u{3FFFF}'
+    )
 }
 
 fn differs<T: PartialEq>(now: &Option<T>, before: &Option<T>) -> bool {
@@ -3323,7 +3358,7 @@ mod tests {
     #[test]
     fn dictated_words_go_to_the_cursor_of_the_same_field_and_never_into_a_password() {
         let field = MadeUp::holding("");
-        let kept = field_of(field.focused(1)).unwrap().unwrap();
+        let kept = field_of(field.focused(1), 1, || true).unwrap().unwrap();
         let other = MadeUp {
             id: 2,
             ..field.clone()
@@ -3332,7 +3367,7 @@ mod tests {
             password: true,
             ..field.clone()
         };
-        assert!(field_of(secret.focused(1)).is_err());
+        assert!(field_of(secret.focused(1), 1, || true).is_err());
         for now in [None, field.focused(2), other.focused(1), secret.focused(1)] {
             assert!(put_in_with(&kept, "hello", now, || true).is_err());
         }
@@ -3340,20 +3375,37 @@ mod tests {
         put_in_with(&kept, "hello", field.focused(1), || true).unwrap();
         assert_eq!(field.now(), "hello");
 
-        // After a word there is a space.
-        let after = MadeUp {
-            before: Some('o'),
-            ..MadeUp::holding("")
-        };
-        let kept = field_of(after.focused(1)).unwrap().unwrap();
-        put_in_with(&kept, "world", after.focused(1), || true).unwrap();
-        assert_eq!(after.now(), " world");
+        // After a word there is a space, but not where the script has none.
+        for (before, text, now) in [
+            ('o', "world", " world"),
+            ('好', "世界", "世界"),
+            ('。', "world", "world"),
+        ] {
+            let after = MadeUp {
+                before: Some(before),
+                ..MadeUp::holding("")
+            };
+            let kept = field_of(after.focused(1), 1, || true).unwrap().unwrap();
+            put_in_with(&kept, text, after.focused(1), || true).unwrap();
+            assert_eq!(after.now(), now);
+        }
 
         let fixed = MadeUp {
             settable: false,
             ..MadeUp::holding("")
         };
-        assert!(field_of(fixed.focused(1)).unwrap().is_none());
+        assert!(field_of(fixed.focused(1), 1, || true).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_field_looked_for_after_the_app_changed_or_too_late_is_not_kept() {
+        let field = MadeUp::holding("");
+        // The key went down in app 1; the helper got to it when app 2 was in front.
+        let other = field_of(field.focused(2), 1, || true);
+        assert_eq!(other.err().unwrap(), NO_CURSOR_IN_TIME);
+        // The same app, but the cursor may be in another of its fields by now.
+        let late = field_of(field.focused(1), 1, || false);
+        assert_eq!(late.err().unwrap(), NO_CURSOR_IN_TIME);
     }
 
     #[test]
