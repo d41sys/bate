@@ -376,7 +376,7 @@ impl Core {
             reply_to: row.reply_to,
             routine: row.routine_id,
         };
-        let what = match why.starts_with("no answer") {
+        let what = match row.unsure || channels::answer_lost(why) {
             true => "may not have arrived",
             false => "was not sent",
         };

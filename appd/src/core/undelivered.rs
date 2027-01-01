@@ -17,6 +17,9 @@ impl Core {
             let file =
                 (row.file.as_ref()).map(|f| chat_files::shown_name(&f.path.to_string_lossy()));
             let mut why = plain_why(&row);
+            if row.unsure && !channels::answer_lost(row.last_error.trim()) {
+                why += " An earlier try may have arrived: look in the chat before you try again.";
+            }
             if row.pieces_sent > 0 {
                 why += " The start of the message is in the chat: Try again sends only the rest.";
             }
@@ -87,13 +90,10 @@ fn plain_why(row: &OutboxRow) -> String {
         }
         _ => {}
     }
-    let lost = || {
-        format!(
+    if channels::answer_lost(raw) {
+        return format!(
             "{app} did not answer, so it may have arrived. Look in the chat before you try again."
-        )
-    };
-    if raw.starts_with("no answer") {
-        return lost();
+        );
     }
     if raw.starts_with("no connection") {
         return format!("{app} could not be reached. Is this Mac online?");
@@ -124,11 +124,6 @@ fn plain_why(row: &OutboxRow) -> String {
         return format!(
             "{app} no longer accepts the bot's token. Save a new one in the bot's Channels first."
         );
-    }
-    // A time-out on the way, or a yes that could not be read.
-    let unread = status.starts_with('2') && said.is_empty();
-    if unread || matches!(status, "408" | "504") || any(&["request_timeout"]) {
-        return lost();
     }
     if any(&["blocked by the user"]) {
         return format!("The bot is blocked in this chat. Unblock it in {app} first.");

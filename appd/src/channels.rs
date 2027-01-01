@@ -446,6 +446,23 @@ impl std::fmt::Display for DeliveryError {
     }
 }
 
+/// Whether what was sent may have arrived though it failed with `error`, as `answer_classed` words
+/// it: the answer was lost, a time-out on the way, or a yes that could not be read.
+pub fn answer_lost(error: &str) -> bool {
+    if error.starts_with("no answer") {
+        return true;
+    }
+    let refused = error
+        .strip_prefix("refused (")
+        .and_then(|r| r.split_once(')'));
+    refused.is_some_and(|(status, said)| {
+        status.starts_with("408")
+            || status.starts_with("504")
+            || (status.starts_with('2') && said.trim_start_matches(':').trim().is_empty())
+            || said.contains("request_timeout")
+    })
+}
+
 /// How long to wait before the next try after a failure, or `None` to dead-letter at once.
 /// `prev_attempts` counts the failures before this one. `fixed` (the test setting) replaces the
 /// jittered wait; `rand` is the random source for the jitter: a wait between 5 s and

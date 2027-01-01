@@ -83,7 +83,7 @@ macro_rules! outbox_rows {
     ($($rest:tt)*) => {
         concat!(
             "SELECT id, bot, routine_id, kind, chat, text, attempts, next_retry_ms, last_error, \
-             dead_lettered, created_at, reply_to, file, conversation, pieces_sent \
+             dead_lettered, created_at, reply_to, file, conversation, pieces_sent, unsure \
              FROM delivery_outbox ",
             $($rest)*
         )
@@ -790,7 +790,7 @@ CREATE INDEX IF NOT EXISTS memory_vectors_bot ON memory_vectors(bot);
 CREATE INDEX IF NOT EXISTS memory_vectors_project ON memory_vectors(project);
 CREATE TABLE IF NOT EXISTS step_frames(id TEXT PRIMARY KEY, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, conversation TEXT, routine_id TEXT, step_index INTEGER NOT NULL, label TEXT NOT NULL, mime TEXT NOT NULL, bytes INTEGER NOT NULL, sha256 TEXT NOT NULL, filename TEXT NOT NULL, at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS step_frames_bot_at ON step_frames(bot, at DESC, id DESC);
-CREATE TABLE IF NOT EXISTS delivery_outbox(id INTEGER PRIMARY KEY AUTOINCREMENT, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, routine_id TEXT NOT NULL, kind TEXT NOT NULL, chat TEXT NOT NULL, text TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, next_retry_ms INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '', dead_lettered INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, reply_to TEXT, file TEXT, conversation TEXT, pieces_sent INTEGER NOT NULL DEFAULT 0, note_of INTEGER);
+CREATE TABLE IF NOT EXISTS delivery_outbox(id INTEGER PRIMARY KEY AUTOINCREMENT, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, routine_id TEXT NOT NULL, kind TEXT NOT NULL, chat TEXT NOT NULL, text TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, next_retry_ms INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '', dead_lettered INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, reply_to TEXT, file TEXT, conversation TEXT, pieces_sent INTEGER NOT NULL DEFAULT 0, note_of INTEGER, unsure INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS delivery_outbox_due ON delivery_outbox(dead_lettered, next_retry_ms, id);
 CREATE INDEX IF NOT EXISTS delivery_outbox_bot ON delivery_outbox(bot, dead_lettered, id);
 CREATE TABLE IF NOT EXISTS memory_provenance(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, name TEXT NOT NULL, sha256 TEXT NOT NULL, origin TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY(bot, name));
@@ -1691,7 +1691,11 @@ fn migrate(conn: &Connection) -> Result<()> {
             )?;
         }
     }
-    for column in ["pieces_sent INTEGER NOT NULL DEFAULT 0", "note_of INTEGER"] {
+    for column in [
+        "pieces_sent INTEGER NOT NULL DEFAULT 0",
+        "note_of INTEGER",
+        "unsure INTEGER NOT NULL DEFAULT 0",
+    ] {
         let name = column.split(' ').next().unwrap_or_default();
         if !has_column(&tx, "delivery_outbox", name)? {
             tx.execute(
@@ -8977,7 +8981,7 @@ impl Store {
     /// The first `pieces` of the text of outbox row `id` are in the chat.
     pub fn outbox_pieces_sent(&self, id: i64, pieces: usize) -> Result<()> {
         self.0.execute(
-            "UPDATE delivery_outbox SET pieces_sent = ?2 WHERE id = ?1",
+            "UPDATE delivery_outbox SET pieces_sent = ?2, unsure = 0 WHERE id = ?1",
             params![id, pieces as i64],
         )?;
         Ok(())
@@ -9010,6 +9014,7 @@ impl Store {
             return Ok(false);
         };
         let next_attempts = prev_attempts.saturating_add(1);
+        let lost = crate::channels::answer_lost(error);
         let wait = if next_attempts >= OUTBOX_MAX_ATTEMPTS {
             None
         } else {
@@ -9019,17 +9024,19 @@ impl Store {
             let next_retry = now_ms.saturating_add(delay);
             tx.execute(
                 "UPDATE delivery_outbox \
-                 SET attempts = ?2, next_retry_ms = ?3, last_error = ?4, dead_lettered = 0 \
+                 SET attempts = ?2, next_retry_ms = ?3, last_error = ?4, dead_lettered = 0, \
+                     unsure = unsure OR ?5 \
                  WHERE id = ?1",
-                params![id, next_attempts, next_retry, error],
+                params![id, next_attempts, next_retry, error, lost],
             )?;
             false
         } else {
             tx.execute(
                 "UPDATE delivery_outbox \
-                 SET attempts = ?2, next_retry_ms = 0, last_error = ?3, dead_lettered = 1 \
+                 SET attempts = ?2, next_retry_ms = 0, last_error = ?3, dead_lettered = 1, \
+                     unsure = unsure OR ?4 \
                  WHERE id = ?1",
-                params![id, next_attempts, error],
+                params![id, next_attempts, error, lost],
             )?;
             true
         };
@@ -9225,6 +9232,8 @@ pub struct OutboxRow {
     pub conversation: Option<String>,
     /// How many pieces of a long text are in the chat already.
     pub pieces_sent: usize,
+    /// A try of the piece that is next, or of the file, may have arrived: its answer was lost.
+    pub unsure: bool,
 }
 
 impl OutboxRow {
@@ -9304,6 +9313,7 @@ fn outbox_row_from(r: &rusqlite::Row<'_>) -> Result<OutboxRow> {
         file: (r.get::<_, Option<String>>(12)?).map(parse).transpose()?,
         conversation: r.get(13)?,
         pieces_sent: r.get::<_, i64>(14)?.max(0) as usize,
+        unsure: r.get(15)?,
     })
 }
 
@@ -9770,6 +9780,7 @@ mod tests {
             ("delivery_outbox", "conversation"),
             ("delivery_outbox", "pieces_sent"),
             ("delivery_outbox", "note_of"),
+            ("delivery_outbox", "unsure"),
         ] {
             store
                 .0
@@ -12302,6 +12313,27 @@ mod tests {
         store.dead_letter_outbox(id1, "still down").unwrap();
         assert_eq!(store.dismiss_outbox(id1).unwrap(), DismissOutbox::Deleted);
         assert!(store.outbox_row(id1).unwrap().is_none());
+
+        // That a try may have arrived outlives a later error, until the chat app took the piece.
+        let long = store
+            .enqueue_outbox("b1", "r1", "telegram", "c1", "long", 300)
+            .unwrap();
+        let fails = |error: &str| {
+            let class = FailClass::Transient;
+            store
+                .record_outbox_failure(long, error, 300, class, Some(1), 0)
+                .unwrap();
+            store.outbox_row(long).unwrap().unwrap().unsure
+        };
+        assert!(!fails("no connection: refused"));
+        assert!(fails("no answer: timeout: global"));
+        assert!(fails("no connection: refused"));
+        store.dead_letter_outbox(long, "still down").unwrap();
+        store.retry_outbox(long).unwrap();
+        assert!(fails("refused (500 Internal Server Error)"));
+        store.outbox_pieces_sent(long, 1).unwrap();
+        assert!(!fails("no connection: refused"));
+        store.delete_outbox(long).unwrap();
 
         // A note that a file was not sent waits while the file is tried again, and goes with it.
         let delivery = NewDelivery {
