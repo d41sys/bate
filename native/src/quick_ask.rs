@@ -88,6 +88,10 @@ pub const MOST_FILES: usize = 20;
 /// The most characters of text another app hands over. As a block quote, with every character
 /// written as JSON, they stay under the 1 MiB a line to the service may be.
 pub const MOST_TEXT: usize = 100_000;
+/// How long Enter sends nothing once something is handed over, and after each Enter in that time
+/// (milliseconds): the Return that chose the menu item may still be held, and comes again and again.
+const ENTER_WAITS: i64 = 1000;
+const ENTER_COMES_AGAIN: i64 = 500;
 /// How many rows of what goes with the question are seen at once: half a row shows there are more.
 const ROWS_SEEN: f32 = 2.5;
 
@@ -735,6 +739,8 @@ pub struct Panel {
     quote_handed: bool,
     /// The quote is only the beginning of the text.
     quote_cut: bool,
+    /// Enter sends nothing until then.
+    enter_from: i64,
     /// What was handed over while the question was on its way.
     handed: Handed,
     /// Where each file of the list is on this Mac.
@@ -772,6 +778,7 @@ impl Panel {
             quote: None,
             quote_handed: false,
             quote_cut: false,
+            enter_from: 0,
             handed: Handed::default(),
             files: Vec::new(),
             files_of: None,
@@ -1174,9 +1181,16 @@ fn context(app: &App) -> Option<Context> {
 /// What the person has written can be sent: a bot, words, and nothing on its way.
 fn can_send(app: &App) -> bool {
     let panel = panel_of(app);
-    bot_of(app).is_some()
-        && !app.text.trim().is_empty()
-        && panel.stage == Stage::Writing
+    bot_of(app).is_some() && !app.text.trim().is_empty() && panel.stage == Stage::Writing
+}
+
+/// Enter in the box, at `now`, is one that has been held since before the panel had it.
+fn held_over(panel: &mut Panel, now: i64) -> bool {
+    let held = (1..=ENTER_WAITS).contains(&(panel.enter_from - now));
+    if held {
+        panel.enter_from = panel.enter_from.max(now + ENTER_COMES_AGAIN);
+    }
+    held
 }
 
 /// Send: a conversation is made, a picture is taken if asked for, and the question goes.
@@ -1226,7 +1240,11 @@ fn make(app: &mut App, bot: String) {
 /// as the list of a chat's message has them. Nothing of a file leaves its place before Send. A
 /// question on its way is not changed, and one that is answered makes way for the next.
 pub fn take_up(app: &mut App, what: Handed) {
+    let now = app.now_ms();
     let panel = panel_mut(app);
+    if what != Handed::default() {
+        panel.enter_from = now + ENTER_WAITS;
+    }
     match panel.stage {
         Stage::Writing => {}
         Stage::Asked => {
@@ -1590,7 +1608,12 @@ fn asking(app: &App, cx: &Cx, k: &Tokens, panel: &Panel, root: V) -> V {
             app.text = new.to_owned();
             locked(&panel_of(app).draft).text = new.to_owned();
         })
-        .on_submit(|app: &mut App, _| send(app))
+        .on_submit(|app: &mut App, _| {
+            let now = app.now_ms();
+            if !held_over(panel_mut(app), now) {
+                send(app);
+            }
+        })
         .submit_on_enter(true)
         .grow(1.0)
         .h(0.0)
@@ -1609,7 +1632,12 @@ fn asking(app: &App, cx: &Cx, k: &Tokens, panel: &Panel, root: V) -> V {
         pills = pills.child(pill(
             k,
             "quick-quote",
-            words(quoted(quote, panel.quote_cut), SIZE_SMALL, LEADING_SMALL, k.fg),
+            words(
+                quoted(quote, panel.quote_cut),
+                SIZE_SMALL,
+                LEADING_SMALL,
+                k.fg,
+            ),
             "Do not send the selected text",
             |app: &mut App| panel_mut(app).quote = None,
         ));
@@ -2025,6 +2053,20 @@ mod tests {
             .extend([reply("It"), tool("web_search"), reply(" goes on.\n```")]);
         assert_eq!(shown_answer(&app), "The text.\n\nIt goes on.");
         assert_eq!(answer_of(&app.state.items).replies.len(), 2);
+    }
+
+    #[test]
+    fn a_return_held_since_the_menu_sends_nothing_however_long_it_is_held() {
+        let mut panel = Panel::new(None, None);
+        assert!(!held_over(&mut panel, 5_000), "nothing was handed over");
+        panel.enter_from = 5_000 + ENTER_WAITS;
+        for now in (5_200..9_000).step_by(100) {
+            assert!(held_over(&mut panel, now), "{now}");
+        }
+        assert!(!held_over(&mut panel, 9_500), "it was let go");
+        // The clock was set back.
+        panel.enter_from = 5_000 + ENTER_WAITS;
+        assert!(!held_over(&mut panel, 1_000));
     }
 
     #[test]

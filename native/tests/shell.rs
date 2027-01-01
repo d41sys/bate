@@ -542,6 +542,21 @@ fn a_text_that_is_too_long_says_it_was_cut_beside_the_question_and_in_it() {
 }
 
 #[test]
+fn the_return_that_chose_the_service_does_not_send_what_was_written_before() {
+    let mut s = shell();
+    let p = open_panel(&mut s);
+    panel_type(&p, "Half a question");
+    press_shortcut(&mut s);
+    hand(&mut s, text_from_app("Blue plums"));
+    let p = panel_of(&s);
+    settle_panel(&p);
+    assert!(p.runtime().focus("quick-text"));
+    p.runtime().key_down(&KeyEvent::new("Enter"));
+    assert!(quick_ask::is_writing(p.runtime().state()));
+    assert!(requests_of(&s.w.service, "new_conversation").is_empty());
+}
+
+#[test]
 fn files_from_another_app_go_to_the_chosen_bot_with_send_and_not_before() {
     let files = Files::new("send");
     let what = Handed {
