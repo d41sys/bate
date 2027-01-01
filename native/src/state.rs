@@ -2514,8 +2514,8 @@ impl State {
                     None => self.steer_taken((bot, conversation)),
                     Some(_) => None,
                 };
-                let queued =
-                    serde_json::from_str::<Value>(data).is_ok_and(|reply| reply["queued"] == true);
+                let reply = serde_json::from_str::<Value>(data).unwrap_or_default();
+                let queued = reply["queued"] == true;
                 let shown = self.sending.iter().any(|s| s.id == id);
                 if queued && shown {
                     self.keep_sending(|s| s.id != id);
@@ -2528,6 +2528,9 @@ impl State {
                             mode: None,
                         });
                     }
+                } else if reply["duplicate"] == true {
+                    // Another window sent it: its entry comes, or its refusal went there.
+                    self.keep_sending(|s| s.id != id);
                 } else if nonce.is_none() && !self.running {
                     // The turn it was put into is over: the service queued it, or it is in.
                     self.keep_sending(|s| s.id != id);

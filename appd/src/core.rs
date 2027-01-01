@@ -9422,8 +9422,16 @@ impl Core {
     }
 
     /// The engine answered a prompt: admitted (`sent`, and into the transcript) or refused (forgotten).
-    /// `own`: the person wrote these words here, and no routine, bot or chat.
-    fn settle_prompt(&mut self, bot: &str, p: &Outgoing, admitted: bool, own: bool) {
+    /// `own`: the person wrote these words here, and no routine, bot or chat. `reads_only`: a run
+    /// nobody started, that only reads.
+    fn settle_prompt(
+        &mut self,
+        bot: &str,
+        p: &Outgoing,
+        admitted: bool,
+        own: bool,
+        reads_only: bool,
+    ) {
         let stored = if admitted {
             let text_hash = prompt_text_hash(&p.text);
             self.store
@@ -9447,8 +9455,13 @@ impl Core {
         };
         if admitted {
             let mut entry = json!({"type": "prompt", "nonce": p.nonce, "text": p.text});
-            if p.mode.is_plan() {
-                entry["mode"] = json!(p.mode.as_str());
+            let mode = if reads_only {
+                TurnMode::ReadOnly
+            } else {
+                p.mode
+            };
+            if !mode.is_act() {
+                entry["mode"] = json!(mode.as_str());
             }
             if own {
                 entry["own"] = json!(true);
@@ -21456,7 +21469,7 @@ impl Core {
             } => {
                 match (&settles, &error) {
                     (Settles::Prompt(p), _) => {
-                        self.settle_prompt(bot, p, error.is_none(), true);
+                        self.settle_prompt(bot, p, error.is_none(), true, false);
                         if error.is_none() {
                             self.set_chain(bot, offered);
                         }
@@ -21592,12 +21605,12 @@ impl Core {
                 untrusted,
                 webhook,
             } => {
-                self.settle_prompt(bot, &prompt, error.is_none(), false);
+                let reads_only = self.run_reads_only(bot, &routine.routine, &prompt.nonce);
+                self.settle_prompt(bot, &prompt, error.is_none(), false, reads_only);
                 match error {
                     Some(e) => self.routine_failed(bot, &routine, e),
                     // Told at the end of the turn, if it stopped at its step limit.
                     None => {
-                        let reads_only = self.run_reads_only(bot, &routine.routine, &prompt.nonce);
                         if let Some(r) = self.engines.get_mut(bot) {
                             r.routine = Some(routine.clone());
                             r.cards.clear();
@@ -21642,7 +21655,9 @@ impl Core {
                 }
             }
             Waiter::Peer { caller, prompt } => {
-                self.settle_prompt(bot, &prompt, error.is_none(), false);
+                let reads_only = matches!(&caller, Caller::Chat { routine: Some(at), .. }
+                    if self.run_reads_only(bot, &at.routine, &prompt.nonce));
+                self.settle_prompt(bot, &prompt, error.is_none(), false, reads_only);
                 match error {
                     Some(e) => {
                         self.chat_routine_failed(bot, &caller, &e);
@@ -21663,9 +21678,6 @@ impl Core {
                             Caller::Chat { kind, chat, .. } => self.start_typing(bot, kind, chat),
                             _ => None,
                         };
-                        let reads_only = routine
-                            .as_ref()
-                            .is_some_and(|at| self.run_reads_only(bot, &at.routine, &prompt.nonce));
                         if let Some(r) = self.engines.get_mut(bot) {
                             if let Some(prev) = r.typing.take() {
                                 prev.store(true, Ordering::SeqCst);
@@ -21688,7 +21700,13 @@ impl Core {
                 caller,
                 own,
             } => {
-                self.settle_prompt(bot, &prompt, error.is_none(), own && caller.is_none());
+                self.settle_prompt(
+                    bot,
+                    &prompt,
+                    error.is_none(),
+                    own && caller.is_none(),
+                    false,
+                );
                 match error {
                     None => {
                         if let Err(e) = self.store.dequeue(bot, &prompt.nonce) {
@@ -21717,7 +21735,7 @@ impl Core {
                 unpaired,
                 ..
             } => {
-                self.settle_prompt(bot, &prompt, error.is_none(), false);
+                self.settle_prompt(bot, &prompt, error.is_none(), false, false);
                 match error {
                     None => {
                         self.set_chain(bot, offered);
