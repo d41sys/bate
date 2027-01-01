@@ -406,10 +406,17 @@ pub(crate) struct Row<'a> {
 
 pub(crate) fn tick_row(k: &Tokens, row: Row, press: impl Fn(&mut App) + 'static) -> V {
     let dim = |v: V| if row.off { v.opacity(0.6) } else { v };
+    let many = row.lines.len() > 1;
     let name = crate::forms::named(dim(words(row.name, SIZE_UI, LEADING, k.fg)), row.lines)
         .w(0.0)
         .grow(1.0);
+    // Beside more than one small line the mark stands by the name, not by the middle of them.
+    let side = match many {
+        true => Align::Start,
+        false => Align::Center,
+    };
     let b = crate::controls::button(k, row.key, row.name, row.off)
+        .align(side)
         .role(Role::Checkbox)
         .checked(row.on)
         .opacity(1.0)
@@ -417,7 +424,13 @@ pub(crate) fn tick_row(k: &Tokens, row: Row, press: impl Fn(&mut App) + 'static)
         .min_h(ROW_H)
         .pad_xy(SPACE_2, SPACE_1)
         .gap(SPACE_2)
-        .child(dim(checkbox(k, row.on)))
+        .child(
+            weft::row()
+                .h(LEADING)
+                .shrink(0.0)
+                .align(Align::Center)
+                .child(dim(checkbox(k, row.on))),
+        )
         .children(row.face.map(dim))
         .child(name);
     if row.off {

@@ -217,7 +217,7 @@ fn transport(entry: &Value) -> Result<Transport, String> {
             headers: words("headers")?,
         }),
         Some("sse") => Err(
-            "Its server speaks SSE, an older way that Bate does not. Look for its newer address, often one that ends in /mcp."
+            "Its server speaks SSE, an older way that Bate does not. Look for its newer address."
                 .to_owned(),
         ),
         Some(_) => Err("It is reached in a way that Bate does not know.".to_owned()),

@@ -316,7 +316,7 @@ fn connectors_of_claude_are_ticked_and_go_to_the_bots_that_have_none_of_the_name
     assert!(sheet_is_open(&mut w));
     assert!(shows(
         &mut w.rt,
-        "ORDERS_REGION, ORDERS_TOKEN will be kept in the Keychain."
+        "The Keychain keeps ORDERS_REGION, ORDERS_TOKEN."
     ));
     // Nothing goes without a connector, and one that cannot be added cannot be ticked.
     press(&mut w, "sheet-who-b1");

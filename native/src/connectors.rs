@@ -752,17 +752,14 @@ impl Found {
         }
         let mut said = format!("From {}.", self.from.join(" and "));
         if !self.keys.is_empty() {
-            said.push_str(&format!(
-                " {} will be kept in the Keychain.",
-                self.keys.join(", ")
-            ));
+            said.push_str(&format!(" The Keychain keeps {}.", self.keys.join(", ")));
         }
         if self.oauth {
             said.push_str(" You sign in once per bot.");
         }
         lines.push(addons::small(k, &said));
         lines.extend(self.note.iter().map(|note| addons::small(k, note)));
-        lines.extend(self.off.iter().map(|why| addons::small_error(k, why)));
+        lines.extend(self.off.iter().map(|why| addons::small(k, why)));
         lines
     }
 }
