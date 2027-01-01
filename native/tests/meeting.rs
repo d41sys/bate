@@ -156,12 +156,13 @@ fn a_recording_whose_conversation_goes_while_it_waits_is_offered_in_another() {
     settle(&mut w.rt, |a| a.state.loaded && a.state.idle());
     rest(&mut w.rt);
     assert!(!has_key(&mut w.rt, OFFER), "its message still waits");
-    w.service.change(|d| {
-        let talks = d.talks.get_mut("b1").unwrap();
-        talks.retain(|c| c["id"] != first.as_str());
+    w.rt.update(|app, _| {
+        let all = &app.state.conversations;
+        let gone = all.iter().find(|c| c.id == first).unwrap().clone();
+        native::conversation_delete::ask(app, &gone);
     });
-    w.service
-        .send(serde_json::json!({"type": "conversations_changed", "bot": "b1"}));
+    rest(&mut w.rt);
+    press(&mut w, "conversation-delete-go");
     settle(&mut w.rt, |a| {
         a.state.idle() && a.state.conversations.iter().all(|c| c.id != first)
     });
