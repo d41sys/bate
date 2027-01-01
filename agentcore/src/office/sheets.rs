@@ -12,62 +12,53 @@ const MAX_COLUMNS: usize = 1_000;
 /// What a cell holds at most in Excel, and a formula.
 const MAX_TEXT: usize = 32_767;
 const MAX_FORMULA: usize = 8_192;
+/// The first whole number with more digits than Excel keeps.
+const LONGEST: f64 = 1e15;
 /// The widest a column is made for its words; longer ones are broken into lines.
 const WIDEST: usize = 60;
 
-/// Functions that came after Excel 2007: a file names them with this before the name, or the cell
+/// The functions a formula may use, each with one answer and none that reaches out of the file.
+/// One that is not here is refused: Excel would show `#NAME?`, or ask the web.
+const KNOWN: &str = "ABS ACCRINT ACCRINTM ACOS ACOSH ADDRESS AND AREAS ASIN ASINH ATAN ATAN2 ATANH AVEDEV \
+    AVERAGE AVERAGEA AVERAGEIF AVERAGEIFS BIN2DEC BIN2HEX BIN2OCT BINOMDIST CEILING CHAR \
+    CHIDIST CHIINV CHITEST CHOOSE CLEAN CODE COLUMN COLUMNS COMBIN CONCATENATE CONFIDENCE \
+    CONVERT CORREL COS COSH COUNT COUNTA COUNTBLANK COUNTIF COUNTIFS COVAR CRITBINOM CUMIPMT \
+    CUMPRINC DATE DATEDIF DATEVALUE DAVERAGE DAY DAYS360 DB DCOUNT DCOUNTA DDB DEC2BIN \
+    DEC2HEX DEC2OCT DEGREES DELTA DEVSQ DGET DISC DMAX DMIN DOLLAR DOLLARDE DOLLARFR \
+    DPRODUCT DSTDEV DSTDEVP DSUM DURATION DVAR DVARP EDATE EFFECT EOMONTH ERF ERFC \
+    ERROR.TYPE EVEN EXACT EXP EXPONDIST FACT FACTDOUBLE FALSE FDIST FIND FINV FISHER \
+    FISHERINV FIXED FLOOR FORECAST FTEST FV FVSCHEDULE GAMMADIST GAMMAINV GAMMALN GCD \
+    GEOMEAN GESTEP HARMEAN HEX2BIN HEX2DEC HEX2OCT HLOOKUP HOUR HYPGEOMDIST IF IFERROR INDEX \
+    INDIRECT INT INTERCEPT INTRATE IPMT IRR ISBLANK ISERR ISERROR ISEVEN ISLOGICAL ISNA \
+    ISNONTEXT ISNUMBER ISODD ISPMT ISREF ISTEXT KURT LARGE LCM LEFT LEN LN LOG LOG10 LOGINV \
+    LOGNORMDIST LOOKUP LOWER MATCH MAX MAXA MDETERM MDURATION MEDIAN MID MIN MINA MINUTE \
+    MIRR MOD MODE MONTH MROUND MULTINOMIAL N NA NEGBINOMDIST NETWORKDAYS NOMINAL NORMDIST \
+    NORMINV NORMSDIST NORMSINV NOT NOW NPER NPV OCT2BIN OCT2DEC OCT2HEX ODD OFFSET OR \
+    PEARSON PERCENTILE PERCENTRANK PERMUT PI PMT POISSON POWER PPMT PRICE PRICEDISC PRICEMAT \
+    PROB PRODUCT PROPER PV QUARTILE QUOTIENT RADIANS RAND RANDBETWEEN RANK RATE RECEIVED \
+    REPLACE REPT RIGHT ROMAN ROUND ROUNDDOWN ROUNDUP ROW ROWS RSQ SEARCH SECOND SERIESSUM \
+    SIGN SIN SINH SKEW SLN SLOPE SMALL SQRT SQRTPI STANDARDIZE STDEV STDEVA STDEVP STDEVPA \
+    STEYX SUBSTITUTE SUBTOTAL SUM SUMIF SUMIFS SUMPRODUCT SUMSQ SUMX2MY2 SUMX2PY2 SUMXMY2 \
+    SYD T TAN TANH TBILLEQ TBILLPRICE TBILLYIELD TDIST TEXT TIME TIMEVALUE TINV TODAY TRIM \
+    TRIMMEAN TRUE TRUNC TTEST TYPE UPPER VALUE VAR VARA VARP VARPA VDB VLOOKUP WEEKDAY \
+    WEEKNUM WEIBULL WORKDAY XIRR XNPV YEAR YEARFRAC YIELD YIELDDISC YIELDMAT ZTEST";
+/// Those that came after Excel 2007: a file names them with `NEWER` before the name, or the cell
 /// shows `#NAME?`.
+const KNOWN_NEWER: &str = "ACOT ACOTH AGGREGATE ARABIC BASE BETA.DIST BETA.INV BINOM.DIST BINOM.DIST.RANGE \
+    BINOM.INV BITAND BITLSHIFT BITOR BITRSHIFT BITXOR CEILING.MATH CHISQ.DIST CHISQ.DIST.RT \
+    CHISQ.INV CHISQ.INV.RT CHISQ.TEST COMBINA CONCAT CONFIDENCE.NORM CONFIDENCE.T COT COTH \
+    COVARIANCE.P COVARIANCE.S CSC CSCH DAYS DECIMAL EXPON.DIST F.DIST F.DIST.RT F.INV \
+    F.INV.RT F.TEST FLOOR.MATH FORECAST.LINEAR FORMULATEXT GAMMA GAMMA.DIST GAMMA.INV \
+    GAMMALN.PRECISE GAUSS HYPGEOM.DIST IFNA IFS ISFORMULA ISOWEEKNUM LOGNORM.DIST \
+    LOGNORM.INV MAXIFS MINIFS MODE.SNGL NEGBINOM.DIST NORM.DIST NORM.INV NORM.S.DIST \
+    NORM.S.INV NUMBERVALUE PDURATION PERCENTILE.EXC PERCENTILE.INC PERCENTRANK.EXC \
+    PERCENTRANK.INC PERMUTATIONA PHI POISSON.DIST QUARTILE.EXC QUARTILE.INC RANK.AVG RANK.EQ \
+    RRI SEC SECH SHEET SHEETS SKEW.P STDEV.P STDEV.S SWITCH T.DIST T.DIST.2T T.DIST.RT T.INV \
+    T.INV.2T T.TEST TEXTAFTER TEXTBEFORE TEXTJOIN UNICHAR UNICODE VALUETOTEXT VAR.P VAR.S \
+    WEIBULL.DIST XLOOKUP XMATCH XOR Z.TEST";
 const NEWER: &str = "_xlfn.";
-const NEWER_NAMES: [&str; 48] = [
-    "ACOT",
-    "AGGREGATE",
-    "ARABIC",
-    "BASE",
-    "BINOM.DIST",
-    "CEILING.MATH",
-    "CHISQ.TEST",
-    "CONCAT",
-    "CONFIDENCE.NORM",
-    "COVARIANCE.P",
-    "COVARIANCE.S",
-    "DAYS",
-    "DECIMAL",
-    "EXPON.DIST",
-    "FLOOR.MATH",
-    "FORECAST.LINEAR",
-    "IFNA",
-    "IFS",
-    "ISFORMULA",
-    "ISOWEEKNUM",
-    "MAXIFS",
-    "MINIFS",
-    "MODE.SNGL",
-    "NORM.DIST",
-    "NORM.INV",
-    "NORM.S.DIST",
-    "NORM.S.INV",
-    "NUMBERVALUE",
-    "PDURATION",
-    "PERCENTILE.EXC",
-    "PERCENTILE.INC",
-    "PERCENTRANK.INC",
-    "QUARTILE.EXC",
-    "QUARTILE.INC",
-    "RANK.AVG",
-    "RANK.EQ",
-    "RRI",
-    "STDEV.P",
-    "STDEV.S",
-    "SWITCH",
-    "T.DIST",
-    "T.TEST",
-    "TEXTJOIN",
-    "VAR.P",
-    "VAR.S",
-    "XLOOKUP",
-    "XMATCH",
-    "XOR",
-];
+/// What a file puts before some of the newest, after `NEWER`.
+const NEWEST: &str = "_xlws.";
 /// Functions whose answer fills cells beside theirs: a file says so in a way this one does not.
 const SPREADING: [&str; 18] = [
     "CHOOSECOLS",
@@ -89,22 +80,6 @@ const SPREADING: [&str; 18] = [
     "WRAPCOLS",
     "WRAPROWS",
 ];
-/// Functions that reach out of the file, and two that a file writes in a way of their own.
-const REFUSED: [&str; 12] = [
-    "CALL",
-    "CUBEVALUE",
-    "EXEC",
-    "FILTERXML",
-    "HYPERLINK",
-    "IMAGE",
-    "LAMBDA",
-    "LET",
-    "REGISTER",
-    "REGISTER.ID",
-    "RTD",
-    "WEBSERVICE",
-];
-
 /// A way a cell is shown: its number format, and whether it is of the head row or broken into
 /// lines. Its place in the list is the number a cell names it by.
 #[derive(Clone, PartialEq, Eq, Default)]
@@ -119,7 +94,8 @@ enum Cell {
     Text(String),
     Number(f64, &'static str),
     Truth(bool),
-    Formula(String),
+    /// Whether it works on whole ranges at once, as `{=…}` does in Excel.
+    Formula(String, bool),
 }
 
 pub fn make(title: Option<&str>, sheets: &Value) -> Result<Made, String> {
@@ -149,9 +125,10 @@ pub fn make(title: Option<&str>, sheets: &Value) -> Result<Made, String> {
     package.part(
         "xl/workbook.xml",
         &format!("{TYPE}.sheet.main+xml"),
-        // No sum has its result in the file: the program that opens it works them out.
+        // No sum has its result in the file: the program that opens it works them out. Without a
+        // view of the book, which each sheet names, Excel may end when it is to print.
         format!(
-            r#"<workbook xmlns="{SPACE}" xmlns:r="{RELATIONS}"><sheets>{listed}</sheets><calcPr calcId="0" fullCalcOnLoad="1"/></workbook>"#
+            r#"<workbook xmlns="{SPACE}" xmlns:r="{RELATIONS}"><bookViews><workbookView/></bookViews><sheets>{listed}</sheets><calcPr calcId="0" fullCalcOnLoad="1"/></workbook>"#
         ),
     );
     let mut to: Vec<(&str, String)> = (parts.iter())
@@ -264,7 +241,7 @@ fn of_sheet(
             };
             let shown = match &cell {
                 // How long its result is, nobody knows; a sum is longer than what it adds.
-                Cell::Formula(_) => 12,
+                Cell::Formula(..) => 12,
                 // Room for the signs of the format.
                 Cell::Number(..) => shown + 3,
                 _ => shown,
@@ -280,7 +257,7 @@ fn of_sheet(
             let given = formats.get(c).copied().filter(|f| !f.is_empty());
             let style = Style {
                 format: match (&cell, head) {
-                    (Cell::Number(..) | Cell::Formula(_), false) => given.unwrap_or(own),
+                    (Cell::Number(..) | Cell::Formula(..), false) => given.unwrap_or(own),
                     _ => own,
                 }
                 .to_owned(),
@@ -349,11 +326,17 @@ fn write_cell(out: &mut String, place: &str, style: usize, cell: &Cell) {
             r#"<c r="{place}" s="{style}" t="b"><v>{}</v></c>"#,
             u8::from(*on)
         ),
-        Cell::Formula(formula) => write!(
-            out,
-            r#"<c r="{place}" s="{style}"><f>{}</f></c>"#,
-            escaped(formula)
-        ),
+        Cell::Formula(formula, whole) => {
+            let kind = match whole {
+                true => format!(r#" t="array" ref="{place}""#),
+                false => String::new(),
+            };
+            write!(
+                out,
+                r#"<c r="{place}" s="{style}"><f{kind}>{}</f></c>"#,
+                escaped(formula)
+            )
+        }
     };
 }
 
@@ -361,14 +344,27 @@ fn cell(value: &Value, sheets: &[String]) -> Result<Cell, String> {
     Ok(match value {
         Value::Null => Cell::Empty,
         Value::Bool(on) => Cell::Truth(*on),
-        Value::Number(n) => Cell::Number(n.as_f64().ok_or("not a number Excel can hold")?, ""),
+        Value::Number(n) => {
+            let size = n.as_f64().ok_or("not a number Excel can hold")?;
+            if n.is_f64() && size.abs() >= LONGEST {
+                return Err("a number this long loses its last digits: give it as text".into());
+            }
+            match size.abs() {
+                // An order or an account: Excel would change its last digits.
+                long if long >= LONGEST => Cell::Text(n.to_string()),
+                long if long >= 1e11 && !n.is_f64() => Cell::Number(size, "0"),
+                _ => Cell::Number(size, ""),
+            }
+        }
         Value::String(text) => {
             let text = text.replace("\r\n", "\n");
             if text.chars().count() > MAX_TEXT {
                 return Err(format!("more than {MAX_TEXT} letters"));
             }
             if let Some(formula) = text.strip_prefix('=') {
-                return formula_of(formula.trim(), sheets).map(Cell::Formula);
+                let formula = formula_of(formula.trim(), sheets)?;
+                let whole = works_on_ranges(&formula);
+                return Ok(Cell::Formula(formula, whole));
             }
             // As in Excel: what comes after it is text, whatever it looks like.
             if let Some(text) = text.strip_prefix('\'') {
@@ -430,6 +426,8 @@ fn number(text: &str) -> Option<(f64, &'static str)> {
         (true, _, true) => (n / 100.0, "0.0#%"),
         (_, true, false) => (n, "#,##0"),
         (_, true, true) => (n, "#,##0.00"),
+        // Else it is shown as 1.23457E+11.
+        _ if whole.len() > 11 && rest.is_none() => (n, "0"),
         _ => (n, ""),
     })
 }
@@ -514,6 +512,21 @@ fn formula_of(formula: &str, sheets: &[String]) -> Result<String, String> {
         {
             return Err(format!("`{c}` has nothing before it"));
         }
+        let compares = matches!(c, '=' | '<' | '>');
+        if compares
+            && !matches!((last, c), ('<', '>' | '=') | ('>', '='))
+            && matches!(
+                last,
+                ' ' | '+' | '-' | '*' | '/' | '^' | '&' | '=' | '<' | '>' | '(' | ','
+            )
+        {
+            return Err(format!("`{c}` has nothing before it"));
+        }
+        if (last == '"' && (c.is_alphanumeric() || matches!(c, '(' | '"' | '\'')))
+            || (c == '"' && (last.is_alphanumeric() || last == '"'))
+        {
+            return Err("a sign such as & is missing beside a text".into());
+        }
         if last == ')' && (c.is_alphanumeric() || matches!(c, '(' | '"' | '\'' | '$')) {
             return Err("a sign is missing after a closed parenthesis".into());
         }
@@ -536,6 +549,9 @@ fn formula_of(formula: &str, sheets: &[String]) -> Result<String, String> {
                 }
                 out.push_str(&word);
                 word.clear();
+                if c == '"' && inside.encode_utf16().count() > 255 {
+                    return Err("a text in a formula has at most 255 letters".into());
+                }
                 let twice = inside.replace(c, &format!("{c}{c}"));
                 let _ = write!(out, "{c}{twice}{c}");
                 if c == '\'' {
@@ -543,6 +559,7 @@ fn formula_of(formula: &str, sheets: &[String]) -> Result<String, String> {
                         return Err("text in a formula stands in double quotes".into());
                     }
                     known(&inside, sheets)?;
+                    once(&out[..out.len() - twice.len() - 2])?;
                 }
             }
             '(' => {
@@ -574,8 +591,9 @@ fn formula_of(formula: &str, sheets: &[String]) -> Result<String, String> {
             }
             '!' if last != '\'' => {
                 known(&word, sheets)?;
-                out.push_str(&std::mem::take(&mut word));
-                out.push(c);
+                once(&out)?;
+                // In quotes always: `2025` or `Q1` is a number or a cell without.
+                let _ = write!(out, "'{}'!", std::mem::take(&mut word));
             }
             c if c.is_alphanumeric() || matches!(c, '_' | '.') => word.push(c),
             c => {
@@ -600,6 +618,39 @@ fn formula_of(formula: &str, sheets: &[String]) -> Result<String, String> {
     Ok(out)
 }
 
+/// A range names its sheet once, before its first cell.
+fn once(before: &str) -> Result<(), String> {
+    match before.trim_end().ends_with(':') {
+        true => Err("a range names its sheet once, as in Sheet!A1:B2".into()),
+        false => Ok(()),
+    }
+}
+
+/// Whether a sign stands beside a range, as in `SUM(IF(A2:A9="x",B2:B9))`: Excel works such a
+/// formula out cell by cell only when the file says that it is one of ranges.
+fn works_on_ranges(formula: &str) -> bool {
+    let sign = |c: char| matches!(c, '+' | '-' | '*' | '/' | '^' | '&' | '=' | '<' | '>');
+    // Without the texts and the names of sheets.
+    let mut plain = String::new();
+    let mut quote = None;
+    for c in formula.chars() {
+        match quote {
+            Some(open) if c == open => quote = None,
+            Some(_) => {}
+            None if matches!(c, '"' | '\'') => quote = Some(c),
+            None if c.is_whitespace() || c == '!' => {}
+            None => plain.push(c),
+        }
+    }
+    let of_cell = |c: char| c.is_ascii_alphanumeric() || c == '$';
+    plain.match_indices(':').any(|(at, _)| {
+        let (before, after) = (&plain[..at], &plain[at + 1..]);
+        let before = before.trim_end_matches(of_cell).chars().next_back();
+        let after = after.trim_start_matches(of_cell).chars().next();
+        before.is_some_and(sign) || after.is_some_and(sign)
+    })
+}
+
 /// The sheet a formula names is one of this file's.
 fn known(name: &str, sheets: &[String]) -> Result<(), String> {
     if name.contains(['[', ']', '/', '\\']) {
@@ -614,24 +665,33 @@ fn known(name: &str, sheets: &[String]) -> Result<(), String> {
 
 /// The name before a parenthesis, as the file has it.
 fn function(name: &str) -> Result<String, String> {
+    if name.is_empty() {
+        return Ok(String::new());
+    }
     let upper = name.to_uppercase();
-    let of = |list: &[&str]| list.contains(&upper.as_str());
-    if of(&REFUSED) {
-        return Err(format!("{upper} is not used in a file made here"));
+    // As Excel itself writes them in a file.
+    let mut plain = upper.as_str();
+    for before in [NEWER, NEWEST] {
+        plain = (plain.strip_prefix(&before.to_uppercase())).unwrap_or(plain);
     }
-    if of(&SPREADING) {
-        return Err(format!(
-            "{upper} fills more than its own cell, which a file made here cannot say: write the rows out"
-        ));
+    let of = |list: &str| list.split(' ').any(|known| known == plain);
+    if of(KNOWN) {
+        return Ok(plain.to_owned());
     }
-    Ok(match of(&NEWER_NAMES) {
-        true => format!("{NEWER}{upper}"),
-        false => name.to_owned(),
+    if of(KNOWN_NEWER) {
+        return Ok(format!("{NEWER}{plain}"));
+    }
+    Err(match SPREADING.contains(&plain) {
+        true => format!(
+            "{plain} fills more than its own cell, which a file made here cannot say: write the rows out"
+        ),
+        false => format!("{plain} is not a function that a file made here may use"),
     })
 }
 
-/// Whether Excel takes `format`: it knows these letters only in quotes or after a backslash.
+/// Whether Excel takes `format`: it knows letters as parts of a date, or in quotes.
 fn format_ok(format: &str) -> bool {
+    let mut left = String::new();
     let mut chars = format.chars();
     let (mut quoted, mut bracket) = (false, false);
     while let Some(c) = chars.next() {
@@ -647,13 +707,20 @@ fn format_ok(format: &str) -> bool {
             ']' if bracket => bracket = false,
             '[' | ']' => return false,
             c if c.is_control() => return false,
-            c if bracket || !c.is_ascii_alphabetic() => {}
-            'y' | 'm' | 'd' | 'h' | 's' | 'Y' | 'M' | 'D' | 'H' | 'S' | 'E' | 'A' | 'P' | 'a'
-            | 'p' => {}
-            _ => return false,
+            _ if bracket => {}
+            c => left.push(c.to_ascii_lowercase()),
         }
     }
-    !quoted && !bracket && format.len() <= 200 && format.matches(';').count() <= 3
+    let left = (left.replace("am/pm", "").replace("a/p", ""))
+        .replace("e+", "")
+        .replace("e-", "");
+    !quoted
+        && !bracket
+        && format.len() <= 200
+        && format.matches(';').count() <= 3
+        && left
+            .chars()
+            .all(|c| !c.is_alphabetic() || "ymdhs".contains(c))
 }
 
 fn look(styles: &[Style]) -> String {

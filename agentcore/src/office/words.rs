@@ -25,7 +25,8 @@ pub fn make(title: Option<&str>, text: &Value) -> Result<Made, String> {
     let mut body = Body::default();
     if let Some(title) = title {
         body.look_of(title, Look::default());
-        body.paragraph("Title", "");
+        let side = body.side();
+        body.paragraph("Title", side);
     }
     for event in markdown(text) {
         body.take(event);
@@ -78,6 +79,8 @@ struct Body {
     code: bool,
     table: Option<Table>,
     linked: bool,
+    /// What the first letter of the paragraph says (`from_right`).
+    from_right: Option<bool>,
 }
 
 #[derive(Default)]
@@ -241,13 +244,18 @@ impl Body {
             );
         }
         for (on, mark) in [
-            (look.bold, "<w:b/>"),
-            (look.italic, "<w:i/>"),
+            (look.bold, "<w:b/><w:bCs/>"),
+            (look.italic, "<w:i/><w:iCs/>"),
             (look.struck, "<w:strike/>"),
         ] {
             if on {
                 set.push_str(mark);
             }
+        }
+        let right = super::from_right(words);
+        self.from_right = self.from_right.or(right);
+        if right == Some(true) {
+            set.push_str("<w:rtl/>");
         }
         if !set.is_empty() {
             let _ = write!(self.runs, "<w:rPr>{set}</w:rPr>");
@@ -277,15 +285,18 @@ impl Body {
     /// Writes the paragraph with what it stands in: a heading, a list, a quotation, code.
     fn close(&mut self) {
         let level = self.lists.len().min(LEVELS);
+        let side = self.side();
         let mut set = String::new();
         if let (true, Some(list)) = (std::mem::take(&mut self.marked), self.lists.last()) {
             let _ = write!(
                 set,
-                r#"<w:numPr><w:ilvl w:val="{}"/><w:numId w:val="{list}"/></w:numPr>"#,
+                r#"<w:numPr><w:ilvl w:val="{}"/><w:numId w:val="{list}"/></w:numPr>{side}"#,
                 level - 1
             );
         } else if level > 0 {
-            let _ = write!(set, r#"<w:ind w:left="{}"/>"#, level * 360);
+            let _ = write!(set, r#"{side}<w:ind w:left="{}"/>"#, level * 360);
+        } else {
+            set.push_str(side);
         }
         match self.heading {
             Some(level) => self.paragraph(&format!("Heading{level}"), &set),
@@ -293,6 +304,14 @@ impl Body {
             None if self.quotes > 0 => self.paragraph("Quote", &set),
             None if level > 0 => self.paragraph("ListParagraph", &set),
             None => self.paragraph("", &set),
+        }
+    }
+
+    /// That the paragraph that ends is read from the right, when it is.
+    fn side(&mut self) -> &'static str {
+        match self.from_right.take() {
+            Some(true) => "<w:bidi/>",
+            _ => "",
         }
     }
 
@@ -307,6 +326,7 @@ impl Body {
 
     fn cell(&mut self) {
         let runs = std::mem::take(&mut self.runs);
+        let right = self.side();
         let Some(table) = &mut self.table else {
             return;
         };
@@ -325,7 +345,7 @@ impl Body {
         let width = WIDTH / table.columns.len().max(1);
         let _ = write!(
             table.row,
-            r#"<w:tc><w:tcPr><w:tcW w:w="{width}" w:type="dxa"/>{fill}</w:tcPr><w:p><w:pPr><w:pStyle w:val="{style}"/>{side}</w:pPr>{runs}</w:p></w:tc>"#
+            r#"<w:tc><w:tcPr><w:tcW w:w="{width}" w:type="dxa"/>{fill}</w:tcPr><w:p><w:pPr><w:pStyle w:val="{style}"/>{right}{side}</w:pPr>{runs}</w:p></w:tc>"#
         );
         table.at += 1;
     }
@@ -384,7 +404,7 @@ fn styles() -> String {
         "Title",
         "Title",
         r#"<w:spacing w:after="240" w:line="240" w:lineRule="auto"/>"#,
-        r#"<w:b/><w:sz w:val="48"/>"#,
+        r#"<w:b/><w:bCs/><w:sz w:val="48"/><w:szCs w:val="48"/>"#,
     );
     for (level, size, before) in [(1, 32, 360), (2, 26, 280), (3, 23, 220), (4, 22, 200)] {
         style(
@@ -394,7 +414,7 @@ fn styles() -> String {
                 r#"<w:keepNext/><w:keepLines/><w:spacing w:before="{before}" w:after="100"/><w:outlineLvl w:val="{}"/>"#,
                 level - 1
             ),
-            &format!(r#"<w:b/><w:sz w:val="{size}"/>"#),
+            &format!(r#"<w:b/><w:bCs/><w:sz w:val="{size}"/><w:szCs w:val="{size}"/>"#),
         );
     }
     style(
@@ -414,15 +434,20 @@ fn styles() -> String {
         "Code",
         "Code",
         r#"<w:shd w:val="clear" w:color="auto" w:fill="F5F5F5"/><w:spacing w:after="140" w:line="240" w:lineRule="auto"/><w:contextualSpacing/>"#,
-        r#"<w:rFonts w:ascii="Courier New" w:hAnsi="Courier New" w:cs="Courier New"/><w:sz w:val="19"/>"#,
+        r#"<w:rFonts w:ascii="Courier New" w:hAnsi="Courier New" w:cs="Courier New"/><w:sz w:val="19"/><w:szCs w:val="19"/>"#,
     );
     let close = r#"<w:spacing w:after="0" w:line="252" w:lineRule="auto"/>"#;
-    style("TableText", "Table Text", close, r#"<w:sz w:val="20"/>"#);
+    style(
+        "TableText",
+        "Table Text",
+        close,
+        r#"<w:sz w:val="20"/><w:szCs w:val="20"/>"#,
+    );
     style(
         "TableHead",
         "Table Head",
         &format!("<w:keepNext/>{close}"),
-        r#"<w:b/><w:sz w:val="20"/>"#,
+        r#"<w:b/><w:bCs/><w:sz w:val="20"/><w:szCs w:val="20"/>"#,
     );
     out.push_str("</w:styles>");
     out

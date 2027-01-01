@@ -268,6 +268,9 @@ pub fn action(tool: &str, args: &Map<String, Value>) -> Option<(Kind, String, St
         }
         // Asked about file by file: `patch_targets`.
         "apply_patch" => return None,
+        "write_document" if args.get("replace") == Some(&Value::Bool(true)) => {
+            (Kind::Write, path.to_owned(), format!("Replace {path}"))
+        }
         "write" | "write_document" => (Kind::Write, path.to_owned(), format!("Write {path}")),
         "edit" => (Kind::Write, path.to_owned(), format!("Edit {path}")),
         "run" => {

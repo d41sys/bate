@@ -179,7 +179,7 @@ fn of_slide(slide: &Value, words: &mut String) -> Result<(Layout, String), Strin
     }
     let size = if opening { 40 } else { 30 };
     let most = if opening { 4 } else { 2 };
-    if lines(title.chars().count(), size, WIDTH) > most {
+    if lines(letters(title), size, WIDTH) > most {
         return Err("its `title` is too long".into());
     }
     let mut shapes = placeholder(
@@ -294,6 +294,20 @@ fn rows(table: &[Value]) -> Result<Vec<Vec<Runs>>, String> {
     Ok(rows)
 }
 
+/// How many letters `text` takes the room of: one of Chinese, Japanese or Korean, or a picture, is
+/// twice as wide as one of Arial.
+fn letters(text: &str) -> usize {
+    text.chars()
+        .map(|c| {
+            if c >= '\u{1100}' && !matches!(c, '\u{1e00}'..='\u{2e7f}') {
+                2
+            } else {
+                1
+            }
+        })
+        .sum()
+}
+
 /// How many lines so many letters of `size` points take in `width`. A letter of Arial is about
 /// half as wide as it is high; a little more, so that what is said to fit does.
 fn lines(letters: usize, size: usize, width: usize) -> usize {
@@ -307,8 +321,7 @@ fn height(points: &[Point], size: usize) -> usize {
         .map(|p| {
             let size = of_level(size, p.level);
             let width = WIDTH - (p.level + 1) * 22 * POINT;
-            let letters = plain(&p.runs).chars().count();
-            (lines(letters, size, width) * size * 120 / 100 + 8) * POINT
+            (lines(letters(&plain(&p.runs)), size, width) * size * 120 / 100 + 8) * POINT
         })
         .sum()
 }
@@ -331,7 +344,13 @@ fn set_paragraph(set: &str, level: usize, size: Option<usize>, runs: &Runs) -> S
     let size = size.map_or(String::new(), |size| {
         format!(r#" sz="{}""#, of_level(size, level) * 100)
     });
-    let mut out = format!("<a:p><a:pPr{set}/>");
+    // From the right, unless it is set to a side already.
+    let right = match runs.iter().find_map(|(words, _)| super::from_right(words)) {
+        Some(true) if set.contains("algn") => r#" rtl="1""#,
+        Some(true) => r#" algn="r" rtl="1""#,
+        _ => "",
+    };
+    let mut out = format!("<a:p><a:pPr{set}{right}/>");
     for (words, look) in runs {
         let mut set = size.clone();
         for (on, mark) in [
@@ -394,7 +413,7 @@ impl Frame {
     fn holding(self, rows: &[Vec<Runs>], size: usize) -> Option<String> {
         let longest: Vec<usize> = (0..rows[0].len())
             .map(|c| {
-                let of = rows.iter().map(|row| plain(&row[c]).chars().count());
+                let of = rows.iter().map(|row| letters(&plain(&row[c])));
                 of.max().unwrap_or(0).clamp(4, 40)
             })
             .collect();
@@ -408,7 +427,7 @@ impl Frame {
         let mut high = 0;
         for (r, row) in rows.iter().enumerate() {
             let tallest = (row.iter().zip(&widths))
-                .map(|(cell, width)| lines(plain(cell).chars().count(), size, width - 2 * CELL.0))
+                .map(|(cell, width)| lines(letters(&plain(cell)), size, width - 2 * CELL.0))
                 .max()
                 .unwrap_or(1);
             let h = tallest * size * POINT * 120 / 100 + 2 * CELL.1;

@@ -98,6 +98,14 @@ fn escaped(text: &str) -> Cow<'_, str> {
     Cow::Owned(quick_xml::escape::escape(&text).into_owned())
 }
 
+/// Whether `text` is read from the right, as Arabic and Hebrew are: its first letter says. `None`
+/// when it has none.
+fn from_right(text: &str) -> Option<bool> {
+    text.chars().find(|c| c.is_alphabetic()).map(
+        |c| matches!(c, '\u{590}'..='\u{8ff}' | '\u{fb1d}'..='\u{fdff}' | '\u{fe70}'..='\u{fefc}'),
+    )
+}
+
 /// The parts of a file, in the order they are written.
 struct Package {
     parts: Vec<(String, String)>,
@@ -325,7 +333,7 @@ mod tests {
             ]}),
         );
         let wanted = format!(
-            "[sheet: Costs]\nrow 1: Item\tWhen\tCost\tPart\nrow 2: {ODD}\t2026-03-05\t1200000\t0.25\nrow 3: two\t2026-03-05 14:30\t1500\t0.125\nrow 4: three\t\tTRUE\t=no\nrow 5: 00123\t1200\t-1.5\t1E5\nrow 6: Sum\t\t=SUM(C2:C3)\t=IFS(C2>1, \"a, b\", TRUE, 2)\n[sheet: It's two]\nrow 1: =Costs!C6*2\t='It''s two'!A1\n"
+            "[sheet: Costs]\nrow 1: Item\tWhen\tCost\tPart\nrow 2: {ODD}\t2026-03-05\t1200000\t0.25\nrow 3: two\t2026-03-05 14:30\t1500\t0.125\nrow 4: three\t\tTRUE\t=no\nrow 5: 00123\t1200\t-1.5\t1E5\nrow 6: Sum\t\t=SUM(C2:C3)\t=IFS(C2>1, \"a, b\", TRUE, 2)\n[sheet: It's two]\nrow 1: ='Costs'!C6*2\t='It''s two'!A1\n"
         );
         assert_eq!(read, wanted);
     }
@@ -343,6 +351,11 @@ mod tests {
             ("=cmd|' /C calc'!A0", "`|`"),
             ("=FILTER(A1:A2,B1:B2>1)", "FILTER"),
             ("=A1+", "ends"),
+            ("=_xlfn.WEBSERVICE(\"https://x.example\")", "WEBSERVICE"),
+            ("=_XLFN._xlws.FILTER(A1:A2,B1:B2>1)", "FILTER"),
+            ("=IF(A1==\"x\",1,2)", "before"),
+            ("=\"a\" \"b\"", "missing"),
+            ("=NOSUCH(A1)", "NOSUCH"),
             ("=", "empty"),
         ] {
             let said = refused(
@@ -366,6 +379,44 @@ mod tests {
             let said = refused("a.xlsx", json!({"sheets": sheets}));
             assert!(said.contains(why), "{said}");
         }
+    }
+
+    #[test]
+    fn a_workbook_holds_numbers_and_formulas_as_excel_reads_them() {
+        let made = made(
+            "a.xlsx",
+            json!({"sheets": [
+                {"name": "2025", "rows": [["x"], [1234567890123456789i64, 123456789012i64, "123456789012"]]},
+                {"name": "Q1", "formats": ["#,##0 \"AED\""], "rows": [["x"], [
+                    "=2025!B2+Q1!A1", "=SUM(IF(A2:A9=\"x\",B2:B9))", "=_xlfn.T.INV.2T(0.1,2)", "=SUM(A2:A9)",
+                ]]},
+            ]}),
+        )
+        .unwrap();
+        let part = |name: &str| {
+            let mut zip = zip::ZipArchive::new(Cursor::new(&made.bytes)).unwrap();
+            let mut text = String::new();
+            std::io::Read::read_to_string(&mut zip.by_name(name).unwrap(), &mut text).unwrap();
+            text
+        };
+        assert!(part("xl/workbook.xml").contains("<bookViews><workbookView/></bookViews><sheets>"));
+        let first = part("xl/worksheets/sheet1.xml");
+        assert!(first.contains(">1234567890123456789</t>"), "{first}");
+        assert_eq!(first.matches("<v>123456789012</v>").count(), 2, "{first}");
+        let second = part("xl/worksheets/sheet2.xml").replace("&apos;", "'");
+        for formula in [
+            "<f>'2025'!B2+'Q1'!A1</f>",
+            r#"<f t="array" ref="B2">SUM(IF(A2:A9=&quot;x&quot;,B2:B9))</f>"#,
+            "<f>_xlfn.T.INV.2T(0.1,2)</f>",
+            "<f>SUM(A2:A9)</f>",
+        ] {
+            assert!(second.contains(formula), "{formula}: {second}");
+        }
+        let said = refused(
+            "a.xlsx",
+            json!({"sheets": [{"formats": ["#,##0 AED"], "rows": [[1]]}]}),
+        );
+        assert!(said.contains("number format"), "{said}");
     }
 
     #[test]
