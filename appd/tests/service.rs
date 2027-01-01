@@ -2962,14 +2962,16 @@ fn a_recording_that_a_waiting_message_has_is_not_deleted() {
     let id = w.send("delete_recording", json!({"bot": bot, "name": waits}));
     let refused = w.wait_for(|f| f["type"] == "response" && f["id"] == id.as_str());
     assert_eq!(refused["code"], "busy");
-    assert!(Path::new(&second).exists());
+    // A bot in no project gets the path inside its folder.
+    let there = |path: &str| home.join("bots").join(&bot).join(path).exists();
+    assert!(there(&second));
 
     // The other one is in no waiting message.
     let found = listed(&mut w, told).unwrap();
     assert_eq!(found["waits"], false);
     assert_eq!(found["conversation"], one);
     w.ok("delete_recording", json!({"bot": bot, "name": told}));
-    assert!(!Path::new(&first).exists() && Path::new(&second).exists());
+    assert!(!there(&first) && there(&second));
 }
 
 #[test]
