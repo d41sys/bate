@@ -466,12 +466,20 @@ fn conversations_list(app: &App, k: &Tokens, tall: f32) -> V {
 /// Popover for choosing `export_chat` options (`format`, `includeTools`, `includeThinking`).
 fn export_popover(app: &App, k: &Tokens) -> V {
     let opts = app.export_options;
-    let formats = [ExportFormat::Markdown, ExportFormat::Json];
+    let formats = [
+        ExportFormat::Markdown,
+        ExportFormat::Json,
+        ExportFormat::Pdf,
+    ];
     let format = controls::segments(
         k,
-        weft_kit::Segmented::new("export-format", "Export format", ["Markdown", "JSON"])
-            .selected(formats.iter().position(|&f| f == opts.format))
-            .on_select(move |app: &mut App, _, at| app.export_options.format = formats[at]),
+        weft_kit::Segmented::new(
+            "export-format",
+            "Export format",
+            ["Markdown", "JSON", "PDF"],
+        )
+        .selected(formats.iter().position(|&f| f == opts.format))
+        .on_select(move |app: &mut App, _, at| app.export_options.format = formats[at]),
     );
     let toggle_row = |key: &str, label: &str, checked: bool, on_press: fn(&mut App)| {
         controls::button(k, key.to_owned(), label, false)

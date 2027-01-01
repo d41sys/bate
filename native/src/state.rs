@@ -654,6 +654,7 @@ pub enum ExportFormat {
     #[default]
     Markdown,
     Json,
+    Pdf,
 }
 
 impl ExportFormat {
@@ -661,6 +662,7 @@ impl ExportFormat {
         match self {
             ExportFormat::Markdown => "markdown",
             ExportFormat::Json => "json",
+            ExportFormat::Pdf => "pdf",
         }
     }
 }

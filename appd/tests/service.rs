@@ -29704,6 +29704,15 @@ fn export_chat_supports_json_filters_0600_mode_and_scrubs_secrets_and_credential
         "{doc}"
     );
 
+    // The PDF is read as Bate reads one: it is made from the Markdown, so nothing comes back.
+    let pdf = w.ok(
+        "export_chat",
+        json!({"bot": bot, "format": "pdf", "includeThinking": true}),
+    );
+    let pdf_text = read_pdf(Path::new(pdf["path"].as_str().unwrap()));
+    assert_scrubbed(&pdf_text);
+    assert!(pdf_text.contains("Spoofed Heading"), "{pdf_text}");
+
     // 4. JSON with includeTools: true, includeThinking: false includes scrubbed tool blocks.
     let json_tools_path = w.ok(
         "export_chat",
@@ -29722,6 +29731,87 @@ fn export_chat_supports_json_filters_0600_mode_and_scrubs_secrets_and_credential
         !entries_tools.iter().any(|e| e.get("thinking").is_some()),
         "{doc_tools}"
     );
+}
+
+/// What Bate's own `read` finds in the PDF at `path`.
+fn read_pdf(path: &Path) -> String {
+    build_engine();
+    let out = Command::new(Path::new(env!("CARGO_BIN_EXE_appd")).with_file_name("agentcore"))
+        .args(["__document", "pdf"])
+        .stdin(fs::File::open(path).unwrap())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    String::from_utf8(out.stdout).unwrap()
+}
+
+#[test]
+fn a_pdf_of_a_chat_is_whole_asks_for_nothing_and_gives_no_secret_its_marks_kept_apart() {
+    let home = home("export-pdf");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let conv = w.ok("open_bot", json!({"bot": bot}))["conversation"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // Nobody may knock here.
+    let door = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    door.set_nonblocking(true).unwrap();
+    let at = door.local_addr().unwrap();
+
+    let token = ["ghp", "_", &"C".repeat(24)].concat();
+    let marked = token.replace('_', "\\_");
+    let long: String = (0..60).map(|n| format!("argument_{n}=\"{n}\" ")).collect();
+    let rows: String = (0..90)
+        .map(|n| format!("| row-{n:03} | một giá trị khá dài để xuống dòng trong ô này | {n} |\n"))
+        .collect();
+    let said = format!(
+        "## Kết quả 🎉\n\nTiếng Việt: Thử nghiệm đường dẫn. Token {marked}\n\n\
+         ![a plum](http://{at}/plum.png) [site](http://{at}/page) [local](file:///etc/hosts)\n\n\
+         ```sh\n{long}\n```\n\n| Name | Words | n |\n|---|---|--:|\n{rows}\nThe end.\n"
+    );
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    db.execute(
+        "INSERT INTO transcript(conversation, at, entry) VALUES (?1, 1000, ?2)",
+        rusqlite::params![&conv, json!({"type": "text", "delta": said}).to_string()],
+    )
+    .unwrap();
+    drop(db);
+
+    let path = w.ok("export_chat", json!({"bot": bot, "format": "pdf"}))["path"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let bare = |s: &str| s.split_whitespace().collect::<String>();
+    let text = bare(&read_pdf(Path::new(&path)));
+    for whole in [
+        "Kết quả",
+        "Thử nghiệm đường dẫn",
+        &long,
+        "[Picture: a plum]",
+        "The end.",
+    ] {
+        assert!(text.contains(&bare(whole)), "{whole} is not in: {text}");
+    }
+    for n in 0..90 {
+        assert!(text.contains(&format!("row-{n:03}")), "row {n} is cut off");
+    }
+    assert!(
+        !text.contains(&token) && text.contains("[redacted]"),
+        "{text}"
+    );
+    let bytes = String::from_utf8_lossy(&fs::read(&path).unwrap()).into_owned();
+    assert!(bytes.contains("/page") && !bytes.contains("file:"), "links");
+    assert_eq!(
+        door.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock,
+        "the export asked for something"
+    );
+    let left: Vec<_> = (fs::read_dir(home.join("exports")).unwrap())
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(left.len(), 1, "{left:?}");
 }
 
 #[test]

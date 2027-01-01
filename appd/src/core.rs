@@ -6790,7 +6790,8 @@ impl Core {
                     None | Some(Value::Null) => attach::ExportFormat::Markdown,
                     Some(Value::String(s)) if s == "markdown" => attach::ExportFormat::Markdown,
                     Some(Value::String(s)) if s == "json" => attach::ExportFormat::Json,
-                    Some(_) => return Err(bad("`format` must be `markdown` or `json`")),
+                    Some(Value::String(s)) if s == "pdf" => attach::ExportFormat::Pdf,
+                    Some(_) => return Err(bad("`format` must be `markdown`, `json` or `pdf`")),
                 };
                 let include_tools = match f.get("includeTools") {
                     None | Some(Value::Null) => true,

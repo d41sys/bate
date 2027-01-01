@@ -1,7 +1,8 @@
 //! Files the user attaches to a message, put in `attachments/` in the bot's folder, and a
 //! chat written out as Markdown.
 
-use crate::{memory, paths};
+use crate::{memory, paths, pdf, sys};
+use proto::dir::Dir;
 use serde_json::{Value, json};
 use std::io::{self, Write};
 
@@ -117,6 +118,7 @@ fn quoted(text: &str) -> String {
 pub enum ExportFormat {
     Markdown,
     Json,
+    Pdf,
 }
 
 /// Options controlling how `export_chat` renders a conversation.
@@ -722,7 +724,7 @@ pub fn json_export(
 }
 
 /// Writes the scrubbed chat export to `exports/` in the service's home with `0o600` permissions
-/// and returns its path.
+/// and returns its path. It gets its name only when it is whole.
 pub fn export_with(
     bot: &str,
     name: &str,
@@ -732,10 +734,8 @@ pub fn export_with(
     secrets: &[(&str, &str)],
     now_ms: u64,
 ) -> io::Result<String> {
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-
     let dir = paths::home().join("exports");
-    crate::sys::create_private_dir(&dir)?;
+    sys::create_private_dir(&dir)?;
     let (ext, bytes) = match opts.format {
         ExportFormat::Markdown => (
             "md",
@@ -747,30 +747,38 @@ pub fn export_with(
             body.push(b'\n');
             ("json", body)
         }
-    };
-    let mut at = now_ms;
-    loop {
-        let path = dir.join(format!("bate-chat-{bot}-{at}.{ext}"));
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&path)
-        {
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => at += 1,
-            Ok(mut file) => {
-                let written = file
-                    .write_all(&bytes)
-                    .and_then(|()| file.set_permissions(std::fs::Permissions::from_mode(0o600)));
-                if let Err(e) = written {
-                    let _ = std::fs::remove_file(&path);
-                    return Err(e);
-                }
-                return Ok(path.to_string_lossy().into_owned());
-            }
-            Err(e) => return Err(e),
+        ExportFormat::Pdf => {
+            let text = markdown_with(name, history, opts, secrets);
+            let date = jiff::Timestamp::from_millisecond(now_ms as i64)
+                .map_err(io::Error::other)?
+                .to_zoned(jiff::tz::TimeZone::system())
+                .strftime("%-d %B %Y")
+                .to_string();
+            let clean = |text: &str| scrub_export_text(text, secrets);
+            (
+                "pdf",
+                pdf::of_chat(&text, &date, &clean).map_err(io::Error::other)?,
+            )
         }
+    };
+    let folder = Dir::open(&dir)?;
+    let part = format!(".bate-tmp-{}", sys::random_hex(8));
+    let written = folder.create(&part).and_then(|mut file| {
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        let mut at = now_ms;
+        loop {
+            let name = format!("bate-chat-{bot}-{at}.{ext}");
+            match folder.rename_new(&part, &name) {
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => at += 1,
+                renamed => return renamed.map(|()| dir.join(name)),
+            }
+        }
+    });
+    if written.is_err() {
+        let _ = folder.remove(&part);
     }
+    Ok(written?.to_string_lossy().into_owned())
 }
 
 #[cfg(test)]
