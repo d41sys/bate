@@ -21,7 +21,7 @@ export function Conversations({ bot, want, slot, showChanges, shownAs, children 
   showChanges?: (conversation: string) => void;
   /** Told which conversation is shown, at first and after each switch: the sidebar marks it. */
   shownAs?: (conversation: string) => void;
-  children: (conversation: string, show: (id: string) => void, offerCompact: (item: { run: () => void; disabled: boolean } | null) => void) => ReactNode;
+  children: (conversation: string, show: (id: string) => void, offerCompact: (item: { run: () => void; disabled: boolean } | null) => void, row: Conversation | undefined) => ReactNode;
 }) {
   const [all, setAll] = useState<Conversation[]>([]);
   const [current, setCurrent] = useState<string>();
@@ -227,7 +227,7 @@ export function Conversations({ bot, want, slot, showChanges, shownAs, children 
         )}
       {error && <p className="error" role="alert">{error}</p>}
       {saved && <p className="note" role="status">Saved to <code>{saved}</code></p>}
-      {children(shown, show, offerCompact)}
+      {children(shown, show, offerCompact, all.find((c) => c.id === shown))}
     </>
   );
 }
