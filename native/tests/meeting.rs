@@ -200,6 +200,62 @@ fn a_chip_taken_out_of_one_window_leaves_the_copy_that_another_has_sent() {
 }
 
 #[test]
+fn a_recording_used_in_another_window_leaves_the_first_and_is_never_lost() {
+    let (mut one, home) = with(&MadeUp::default());
+    recorded(&mut one);
+    let conversation = {
+        let open = one.rt.state().state.open.as_ref().unwrap();
+        open.conversation.clone().unwrap()
+    };
+    // Another window of the program, on the same service.
+    let sibling = one.rt.state().sibling();
+    let mut two = native::window::runtime(sibling, (1180.0, 760.0), 1.0, false);
+    settle(&mut two, |a| {
+        a.connected() && !a.state.bots.is_empty() && a.state.idle()
+    });
+    two.update(|app, _| app.open_conversation("b1", &conversation));
+    settle(&mut two, |a| a.state.loaded && a.state.idle());
+    rest(&mut two);
+    assert!(two.press_key(USE));
+    settle(&mut two, attached);
+    one.rt.run_proxied();
+    rest(&mut one.rt);
+    assert!(
+        one.rt.state().state.files.is_empty(),
+        "one window has it at a time"
+    );
+    let deleted = requests_of(&one.service, "delete_recording").len();
+    one.rt.update(|app, _| meeting::follow(app));
+    settle(&mut one.rt, |a| a.state.idle());
+    assert_eq!(
+        requests_of(&one.service, "delete_recording").len(),
+        deleted,
+        "the other window needs the copy"
+    );
+    two.update(|app, _| {
+        let id = app.state.files[0].id;
+        app.state.remove_file(id);
+        meeting::follow(app);
+    });
+    settle(&mut two, |a| a.state.idle());
+    assert_eq!(kept(&home).len(), 1);
+}
+
+#[test]
+fn a_message_whose_copy_is_gone_does_not_take_the_persons_own() {
+    let (mut w, home) = with(&MadeUp::default());
+    recorded(&mut w);
+    w.service
+        .answer("list_recordings", serde_json::json!({"recordings": []}));
+    press(&mut w, SEND);
+    sent(&w, |r| r["type"] == "prompt");
+    settle(&mut w.rt, |a| a.state.idle() && a.state.sending.is_empty());
+    rest(&mut w.rt);
+    assert_eq!(kept(&home).len(), 1);
+    assert!(has_key(&mut w.rt, OFFER));
+}
+
+#[test]
 fn a_refused_message_keeps_the_recording_and_offers_it_when_it_is_taken_out() {
     let (mut w, home) = with(&MadeUp::default());
     // In one part, and where the service puts the files of a bot with no project.

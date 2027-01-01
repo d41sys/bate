@@ -56,7 +56,7 @@ pub const QUIT_SURE: &str = "meeting-quit-sure";
 /// Where the recordings of the open bot's folder are kept (`State::pages`).
 const LIST: &str = "meetings:";
 /// What is said in the sign, and in a notification while the person looks elsewhere.
-const NO_MICROPHONE: &str = "The microphone gives no sound. Is it still connected?";
+const NO_MICROPHONE: &str = "The microphone gives no sound. Is it muted or unplugged?";
 const NO_SYSTEM: &str = "Only the microphone: macOS does not give what this Mac plays.";
 /// How long the recorder may take to end the file after Stop.
 const ENDS_WITHIN: Duration = Duration::from_secs(10);
@@ -414,6 +414,8 @@ enum Quit {
 #[derive(Default)]
 pub struct Page {
     pub shared: Shared,
+    /// Tells this window from the others.
+    me: Arc<()>,
     /// The bot and the conversation the dialog asks about.
     asking: Option<(String, String)>,
     given: Vec<Given>,
@@ -742,9 +744,35 @@ fn clean(app: &mut App, of: &Kept) {
     app.run(&key, "delete_recording", fields, &[]);
 }
 
+/// This window has the recording `name` now: one in two message boxes would be taken from the bot by
+/// the first and missed by the second.
+fn take(app: &App, name: &str) {
+    let (me, name) = (app.meeting.me.clone(), name.to_owned());
+    app.tell_windows(move |app, _| {
+        if Arc::ptr_eq(&me, &app.meeting.me) {
+            return;
+        }
+        // Before the file, so that its going is not taken for the person's wish.
+        app.meeting.given.retain(|g| g.of.name != name);
+        app.meeting.cleaned.retain(|(of, _)| of.name != name);
+        let files: Vec<u64> = (app.state.files.iter())
+            .filter(|f| meeting_of(&f.name) == Some(name.as_str()))
+            .map(|f| f.id)
+            .collect();
+        for id in files {
+            app.state.remove_file(id);
+        }
+    });
+}
+
 /// "Write notes" and "Delete for good": first no copy of it may be left with the bot.
 fn clean_then(app: &mut App, of: Kept, then: Then) {
     app.meeting.sure = None;
+    // Another window may have sent or deleted it since this one was drawn.
+    if !(lock(&app.meeting.shared.0).kept.iter()).any(|k| k.name == of.name && !k.sent) {
+        return;
+    }
+    take(app, &of.name);
     if app.state.bots.iter().any(|b| b.id == of.bot) {
         clean(app, &of);
         app.meeting.cleaned.push((of, then));
@@ -886,12 +914,19 @@ pub fn follow(app: &mut App) {
     }
 }
 
-/// The recordings of the open conversation: whether a message of it has them.
+/// The recordings of the open conversation: whether a message of it has them. The person's own copy
+/// goes only when the service says that the bot's is there.
 fn settle(app: &mut App) {
     let Some((bot, conversation)) = (app.state.open.as_ref().filter(|_| app.state.loaded))
         .and_then(|o| Some((&o.bot, o.conversation.as_ref()?)))
     else {
         return;
+    };
+    let list = list_key(app);
+    let there = |name: &str| {
+        let list = list.as_ref().filter(|key| key.contains(name))?;
+        let found = app.state.pages.get(list)?["recordings"].as_array()?;
+        Some((found.iter()).any(|r| r["name"].as_str().and_then(meeting_of) == Some(name)))
     };
     let mut done = Vec::new();
     let going = &mut app.meeting.going;
@@ -904,12 +939,16 @@ fn settle(app: &mut App) {
             Item::Steered { text, .. } => has(text, &kept.name),
             _ => false,
         });
-        if in_it {
-            done.push(kept.clone());
-        } else if app.state.has_sent(|text| has(text, &kept.name)) {
+        if app.state.has_sent(|text| has(text, &kept.name)) {
             kept.sent = true;
             if !going.contains(&kept.name) {
                 going.push(kept.name.clone());
+            }
+        } else if in_it {
+            match there(&kept.name) {
+                Some(true) => done.push(kept.clone()),
+                Some(false) => kept.sent = false,
+                None => kept.sent = true,
             }
         } else if let Some(at) = going.iter().position(|name| *name == kept.name) {
             going.remove(at);
@@ -937,6 +976,21 @@ pub fn may_quit(app: &mut App, act: &mut Act, why: weft::QuitReason) -> bool {
     app.meeting.quit = Quit::Asked;
     act.show_main_window();
     false
+}
+
+/// Whether one of the dialogs below is open: no key may reach what is behind it.
+pub fn asks(app: &App) -> bool {
+    app.meeting.asking.is_some() || (app.meeting.quit == Quit::Asked && runs(app))
+}
+
+/// Escape shuts the dialog that is open. True when there was one.
+pub fn escape(app: &mut App) -> bool {
+    let asked = asks(app);
+    if asked {
+        app.meeting.asking = None;
+        app.meeting.quit = Quit::No;
+    }
+    asked
 }
 
 // ---- The dialogs ----
@@ -1266,16 +1320,24 @@ fn recorded(text: &str) -> impl Iterator<Item = &str> {
         .filter(|name| is_meeting(name))
 }
 
-/// Where the recordings are kept while a message in sight has one. A message more makes another
-/// key, so they are asked for again.
+/// The words of a message of the person's, or of one put into a turn that ran.
+fn message(shown: &Shown) -> Option<&str> {
+    match shown {
+        Shown::Item(Item::User(said)) => Some(&said.text),
+        Shown::Item(Item::Steered { text, .. }) => Some(text),
+        _ => None,
+    }
+}
+
+/// Where the recordings are kept while a message in sight has one. It names them, so that one more
+/// makes another key and they are asked for again.
 fn list_key(app: &App) -> Option<String> {
     let bot = &app.state.open.as_ref()?.bot;
-    let count = (app.shown.iter())
-        .filter(
-            |s| matches!(s, Shown::Item(Item::User(said)) if recorded(&said.text).next().is_some()),
-        )
-        .count();
-    (count > 0).then(|| format!("{LIST}{bot}:{count}"))
+    let names: Vec<&str> = (app.shown.iter())
+        .filter_map(message)
+        .flat_map(recorded)
+        .collect();
+    (!names.is_empty()).then(|| format!("{LIST}{bot}:{}", names.join(",")))
 }
 
 /// Under the last thing of a turn that was given recorded meetings, for each that is there: that it
@@ -1284,11 +1346,11 @@ pub fn kept_row(app: &App, i: usize, k: &Tokens) -> Option<V> {
     if !crate::turn_files::ends_at(app, i) {
         return None;
     }
-    let said = app.shown[..=i].iter().rev().find_map(|s| match s {
-        Shown::Item(Item::User(said)) => Some(said),
-        _ => None,
-    })?;
-    let mut names = recorded(&said.text).peekable();
+    let turn = (app.shown[..=i].iter()).rposition(|s| matches!(s, Shown::Item(Item::User(_))))?;
+    let mut names = (app.shown[turn..=i].iter())
+        .filter_map(message)
+        .flat_map(recorded)
+        .peekable();
     names.peek()?;
     let list = list_key(app)?;
     let found = app.state.pages.get(&list)?;
