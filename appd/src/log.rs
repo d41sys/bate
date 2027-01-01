@@ -716,6 +716,20 @@ pub fn redacted_head(text: &str, chars: usize) -> String {
     redact(text).chars().take(chars).collect()
 }
 
+/// Whether `bytes` hold a stored secret of any bot or one of `more`, in any form of it.
+pub fn holds_secret(bytes: &[u8], more: &[&str]) -> bool {
+    // Only the forms are made under the lock: every line of the log waits for it, and `bytes` may
+    // be a large file.
+    let forms: Vec<String> = {
+        let guard = SECRETS.lock().unwrap_or_else(|e| e.into_inner());
+        let stored = guard.values().map(|(_, value)| ("", value.as_str()));
+        let all = stored.chain(more.iter().map(|value| ("", *value)));
+        let forms = proto::secrets::scrub_forms(all);
+        forms.into_iter().map(|(form, _)| form).collect()
+    };
+    (forms.iter()).any(|form| memchr::memmem::find(bytes, form.as_bytes()).is_some())
+}
+
 /// Scrubs `text` against active secrets belonging to `bot`.
 pub fn redact_for_bot(bot: &str, text: &str) -> String {
     let prefix = format!("secret:{bot}:");

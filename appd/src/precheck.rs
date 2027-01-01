@@ -37,14 +37,25 @@ pub enum Checked {
 /// Runs `command` to its end, or until `cancel` is set or `wait` is over, which kill it, and keeps
 /// `most` bytes of its output. An error: it could not be started.
 pub fn run(
+    command: Command,
+    cancel: &AtomicBool,
+    wait: Duration,
+    most: usize,
+) -> io::Result<Checked> {
+    run_on(command, Stdio::null(), cancel, wait, most)
+}
+
+/// The same for a command that reads `input`.
+pub fn run_on(
     mut command: Command,
+    input: Stdio,
     cancel: &AtomicBool,
     wait: Duration,
     most: usize,
 ) -> io::Result<Checked> {
     let (reader, writer) = io::pipe()?;
     command
-        .stdin(Stdio::null())
+        .stdin(input)
         .stdout(writer.try_clone()?)
         .stderr(writer)
         .process_group(0);

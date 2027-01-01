@@ -20,7 +20,8 @@ use proto::brief::{ActionStatus, BriefAction, BriefCard, Risk};
 use proto::connectors::{Connector, Transport};
 use proto::deadlines;
 use proto::permissions::{
-    ALWAYS, APPROVE, BROWSER_TARGET, CONVERSATION, DENY, Grant, GrantScope, Kind, Level,
+    ALWAYS, APPROVE, CONVERSATION, DENY, Grant, GrantScope, Kind, Level, asked_folder,
+    folder_target,
 };
 use proto::projects::{Peer, Project, ProjectConnector, Room};
 use proto::risk::{BrowserContext, DesktopContext, RiskSummary};
@@ -72,6 +73,7 @@ use crate::{
 
 mod awake;
 mod brief_chat;
+mod chat_files;
 mod chat_later;
 mod missed;
 use missed::often;
@@ -83,7 +85,7 @@ mod told;
 
 use chat_later::{Due, at_in_full, parse_at, passed_on};
 use missed::LATE_MS;
-use notes::{Listed, VaultAsker, VaultFound, vault_forbids};
+use notes::{CallAsker, Listed, VaultFound, vault_forbids};
 
 /// Prepared recipe install work produced off `Core::run` for `install_recipe`.
 pub struct PreparedRecipeInstall {
@@ -192,8 +194,16 @@ pub enum Msg {
     /// What a `vault` call of a bot found on the disk.
     VaultAnswered {
         bot: String,
-        asker: VaultAsker,
+        asker: CallAsker,
         found: VaultFound,
+    },
+    /// A file a bot sends to a chat was looked at.
+    FileLooked {
+        bot: String,
+        asker: CallAsker,
+        place: chat_files::Place,
+        name: String,
+        looked: chat_files::Looked,
     },
     /// The waiting proposals, held against their notes.
     NotesListed {
@@ -538,6 +548,7 @@ impl Msg {
             Msg::WorkplaceApproved { .. } => "WorkplaceApproved".into(),
             Msg::VaultChecked { .. } => "VaultChecked".into(),
             Msg::VaultAnswered { .. } => "VaultAnswered".into(),
+            Msg::FileLooked { .. } => "FileLooked".into(),
             Msg::NotesListed { .. } => "NotesListed".into(),
             Msg::NoteDone { .. } => "NoteDone".into(),
             Msg::VaultScanned(..) => "VaultScanned".into(),
@@ -661,6 +672,7 @@ const LATER_CHAIN: u32 = 3;
 const RESUME_CHAIN: u32 = 6;
 const RESUME_AFTER_MS: u64 = 60_000;
 /// What the windows show of the turn that goes on.
+const FOLDER_NOTE: &str = "Goes on with the folder you opened.";
 const RESUME_NOTE: &str = "Goes on by itself after the plan's limit.";
 /// A routine started by another bot's turn can start no further such routine beyond this
 /// depth, and starts at most this often in an hour.
@@ -1688,6 +1700,9 @@ struct AtWork {
     step: Option<(String, Value)>,
 }
 
+/// The notepad key of what a run keeps for the next one with `note_for_next_run`.
+const RUN_NOTE: &str = "next-run";
+
 /// One run of a routine whose prompt was sent: what its end is recorded on.
 #[derive(Clone)]
 struct RunRef {
@@ -1746,6 +1761,8 @@ struct Running {
     blocked: Option<String>,
     /// Next step index for visual audit filmstrip frames recorded in the running turn.
     filmstrip_step: u32,
+    /// The files the running turn asked to send to a chat.
+    files: u32,
     /// The engine's call of `browser` or `desktop` that runs: its pictures are that call's.
     picture_call: Option<String>,
     /// True when the running routine turn was triggered by a webhook (`POST /hooks/<token>`).
@@ -1769,6 +1786,12 @@ struct Running {
     /// bot's own notes it follows in a row (0 when the person wrote it). `check_back` is
     /// offered while it is under `LATER_CHAIN`; a turn begun from a note is unattended work.
     later: Option<u32>,
+    /// The person opened a folder for the bot in this turn: an engine takes its folders when it
+    /// starts, so the turn goes on in a new one.
+    folder_opened: bool,
+    /// The bot's folders and `folder_opened` from before the answer that the engine has yet to
+    /// take: put back when it does not.
+    folders_before: Option<(Vec<limit::ExtraFolder>, bool)>,
     /// How many starts after another bot's turn led to the running turn.
     depth: u32,
     /// What the bot said since its last tool call: at the turn's end, its last words.
@@ -2008,6 +2031,8 @@ enum Caller {
         /// The person's own words in a chat of theirs that is paired: this turn may set a later
         /// one.
         own_words: bool,
+        /// The chat was not a paired one when the turn began: a group, where others read too.
+        group: bool,
         /// The later turn this is, set in the chat before.
         due: Option<Due>,
     },
@@ -2067,6 +2092,21 @@ fn step_args(args: &serde_json::Map<String, Value>) -> Value {
 
 /// Whether the prompt that `waiter` carries is one the person wrote (at a window, or in a room
 /// or a chat of a channel), not a routine's, the service's or another bot's.
+/// Whether the turn is a run of a routine.
+fn runs_routine(waiter: &Waiter) -> bool {
+    matches!(
+        waiter,
+        Waiter::Routine { .. }
+            | Waiter::Peer {
+                caller: Caller::Chat {
+                    routine: Some(_),
+                    ..
+                },
+                ..
+            }
+    )
+}
+
 fn person_started(waiter: &Waiter) -> bool {
     match waiter {
         Waiter::Window { .. } => true,
@@ -3328,6 +3368,13 @@ impl Core {
                 result,
             } => self.on_vault_checked(client, &id, set, result),
             Msg::VaultAnswered { bot, asker, found } => self.on_vault_answered(&bot, asker, found),
+            Msg::FileLooked {
+                bot,
+                asker,
+                place,
+                name,
+                looked,
+            } => self.on_file_looked(&bot, asker, place, &name, looked),
             Msg::NotesListed { client, id, listed } => self.on_notes_listed(client, &id, listed),
             Msg::NoteDone {
                 asked,
@@ -4184,6 +4231,26 @@ impl Core {
                         (kind, target, scope)
                     });
                 let by = self.answerer(client);
+                // Kept before the engine hears of it: it is told of a folder it will have.
+                if let Some((Kind::HardStop, target)) = &approved
+                    && let Some((path, write)) = asked_folder(target)
+                {
+                    let (folder, folders) = self
+                        .folder_to_open(&bot, path, write)
+                        .map_err(|why| ("conflict", why))?;
+                    if folder != Path::new(path) {
+                        return Err(("conflict", "that folder is another one now".into()));
+                    }
+                    let before = self.store.extra_folders(&bot).map_err(internal)?;
+                    self.store
+                        .set_extra_folders(&bot, &folders)
+                        .map_err(internal)?;
+                    if let Some(r) = self.engines.get_mut(&bot) {
+                        r.folders_before = Some((before, r.folder_opened));
+                        r.folder_opened = true;
+                    }
+                    self.broadcast(&json!({"type": "bots_changed"}));
+                }
                 let op = Op::Answer {
                     question: question.into(),
                     choice: if saves { APPROVE } else { choice }.into(),
@@ -4209,6 +4276,7 @@ impl Core {
                     if let Some(r) = self.engines.get_mut(&bot) {
                         r.answering_questions.remove(question);
                     }
+                    self.folder_not_opened(&bot);
                     return Err(e);
                 }
                 if let Some((kind, target)) = approved {
@@ -4740,7 +4808,7 @@ impl Core {
                 if due < now + LATER_MIN_MS || due > now + LATER_MAX_MS {
                     return Err(bad("`atMs` must be from 1 minute to 90 days from now"));
                 }
-                self.resume_at(&bot, &conversation, due, mode, 1)?;
+                self.resume_at(&bot, &conversation, due, RESUME_NOTE, mode, 1)?;
                 Ok(Some(json!({})))
             }
             "cancel_later" => {
@@ -7930,6 +7998,8 @@ impl Core {
                 if !self.store.delete_chat(&bot, kind, chat).map_err(internal)? {
                     return Err(("no_such_chat", "no such chat".into()));
                 }
+                // What it wrote and is not answered yet goes with it.
+                self.coalescer.clear_chat(&bot, kind, chat);
                 self.broadcast(&json!({"type": "channels_changed", "bot": bot}));
                 Ok(Some(json!({})))
             }
@@ -9018,6 +9088,7 @@ impl Core {
             check_back: !is_ephemeral
                 && own_chat_chain(&waiter).is_some_and(|chain| chain < LATER_CHAIN)
                 && mode == TurnMode::Act,
+            routine: runs_routine(&waiter),
             mode,
             ephemeral: is_ephemeral,
             output_schema,
@@ -9620,6 +9691,7 @@ impl Core {
                 reads_only: false,
                 blocked: None,
                 filmstrip_step: 0,
+                files: 0,
                 picture_call: None,
                 routine_webhook: false,
                 cut_read: Arc::default(),
@@ -9630,6 +9702,8 @@ impl Core {
                 structured_output: None,
                 checking: HashMap::new(),
                 later: None,
+                folder_opened: false,
+                folders_before: None,
                 depth: 0,
                 said: String::new(),
                 telling: Vec::new(),
@@ -13110,9 +13184,9 @@ impl Core {
                     .dead_letter_outbox(row.id, "unknown channel kind");
                 continue;
             };
-            match self.store.chats(&row.bot, kind) {
-                Ok(chats) if chats.iter().any(|(known, _)| known == &row.chat) => {}
-                Ok(_) => {
+            match self.may_deliver(&row, kind) {
+                Ok(true) => {}
+                Ok(false) => {
                     let _ = self
                         .store
                         .dead_letter_outbox(row.id, "chat is no longer paired");
@@ -13134,6 +13208,10 @@ impl Core {
             match self.store.channel(&row.bot, kind) {
                 Ok(Some(token)) => {
                     self.outbox_inflight.insert(row.id);
+                    if row.file.is_some() {
+                        self.deliver_file(&row, kind, &token);
+                        continue;
+                    }
                     channels::send_tracked(
                         row.id,
                         kind,
@@ -13198,12 +13276,15 @@ impl Core {
                     channels::outbox_fixed_wait_ms(),
                     sys::random_u64(),
                 ) {
-                    Ok(true) => log!(
-                        "bot {}: routine {} delivery to {} dead-lettered: {err}",
-                        row.bot,
-                        row.routine_id,
-                        row.kind
-                    ),
+                    Ok(true) => {
+                        log!(
+                            "bot {}: routine {} delivery to {} dead-lettered: {err}",
+                            row.bot,
+                            row.routine_id,
+                            row.kind
+                        );
+                        self.file_given_up(row, &err);
+                    }
                     Ok(false) => log!(
                         "bot {}: routine {} delivery to {} failed (will retry): {err}",
                         row.bot,
@@ -13573,6 +13654,7 @@ impl Core {
             routine: None,
             reply_to: reply_to.clone(),
             own_words,
+            group: !self.paired(bot, kind, chat),
             due: None,
         };
         if let Err((_, e)) = self.send_prompt(bot, prompt, |p| Waiter::Peer { caller, prompt: p }) {
@@ -15096,51 +15178,28 @@ impl Core {
             }
             // A card and nothing else: the person's press makes the routine.
             "propose_routine" => Ok((Kind::Read, "routine".into(), "Propose a routine".into())),
+            "send_file" => {
+                let path = arg_str("path").ok_or("`path` is required")?;
+                Ok((
+                    Kind::Connector,
+                    proto::tooldefs::SEND_FILE_TARGET.into(),
+                    proto::tooldefs::send_file_title(path),
+                ))
+            }
             "browser" => {
                 let parsed = browser::Action::parse(arguments)?;
-                let action = arg_str("action").unwrap_or("act");
-                let is_read = matches!(
-                    action,
-                    "open"
-                        | "look"
-                        | "back"
-                        | "forward"
-                        | "reload"
-                        | "scroll"
-                        | "wait"
-                        | "wait_for"
-                        | "screenshot"
-                        | "tabs"
-                        | "page_watch_hash"
-                        | "page_tools"
-                );
-                let submit = arguments
-                    .get("submit")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
                 let opened = match &parsed {
                     browser::Action::Open(url)
                     | browser::Action::OpenTab(url)
                     | browser::Action::PageWatchHash { url, .. } => Some(url),
                     _ => None,
                 };
-                let (kind, target) = if let Some(url) = opened {
-                    (Kind::BrowserRead, site_target(url))
-                } else if is_read {
-                    (Kind::BrowserRead, format!("browser_read:{action}"))
-                } else if let browser::Action::CallPageTool { name, .. } = &parsed {
-                    let page = self.browser_ctx.get(bot).map(|c| c.url.as_str());
-                    (
-                        Kind::BrowserAct,
-                        proto::browser::call_page_tool_target(page, name),
-                    )
-                } else if submit {
-                    (
-                        Kind::BrowserAct,
-                        format!("browser_act:submit:true:{action}"),
-                    )
-                } else {
-                    (Kind::BrowserAct, format!("browser_act:{action}"))
+                let (kind, target) = match opened {
+                    Some(url) => (Kind::BrowserRead, site_target(url)),
+                    None => {
+                        let page = self.browser_ctx.get(bot).map(|c| c.url.as_str());
+                        proto::browser::permission_target(arguments, page)?
+                    }
                 };
                 Ok((kind, target, parsed.describe()))
             }
@@ -15222,7 +15281,7 @@ impl Core {
             }
             "list_peers" => Ok((Kind::Connector, "peers".into(), "List project peers".into())),
             "approve" => classify_approve(arguments),
-            "nothing_to_report" | "emit_brief_card" => {
+            "nothing_to_report" | "note_for_next_run" | "emit_brief_card" => {
                 Ok((Kind::Read, tool.to_owned(), tool.to_owned()))
             }
             "message_bot" => {
@@ -15483,6 +15542,7 @@ impl Core {
                     | "list_peers"
                     | "emit_brief_card"
                     | "nothing_to_report"
+                    | "note_for_next_run"
             )
         {
             return Some(DENY);
@@ -15493,7 +15553,12 @@ impl Core {
         // The names of the project's bots are in the bot's own instructions already.
         if matches!(
             tool,
-            "nothing_to_report" | "emit_brief_card" | "propose_routine" | "vault" | "list_peers"
+            "nothing_to_report"
+                | "note_for_next_run"
+                | "emit_brief_card"
+                | "propose_routine"
+                | "vault"
+                | "list_peers"
         ) {
             return Some(APPROVE);
         }
@@ -15600,7 +15665,11 @@ impl Core {
         if reply.turn().is_none()
             && matches!(
                 tool.as_str(),
-                "request_secret" | "nothing_to_report" | "emit_brief_card"
+                "request_secret"
+                    | "nothing_to_report"
+                    | "note_for_next_run"
+                    | "emit_brief_card"
+                    | "send_file"
             )
         {
             let why = Err(format!("`{tool}` is only for a bot's own turn"));
@@ -16116,12 +16185,20 @@ impl Core {
                 }
             }
             "vault" => {
-                let asker = VaultAsker::Bridge {
+                let asker = CallAsker::Bridge {
                     conversation: conversation.to_owned(),
                     call_id,
                     reply,
                 };
                 self.on_vault(bot, &arguments, asker);
+            }
+            "send_file" => {
+                let asker = CallAsker::Bridge {
+                    conversation: conversation.to_owned(),
+                    call_id,
+                    reply,
+                };
+                self.on_send_file(bot, &arguments, asker);
             }
             "apple" => {
                 let apple_tool = arguments
@@ -16361,6 +16438,17 @@ impl Core {
                     .peers_of(bot)
                     .map(|(peers, _)| serde_json::to_string(&peers).unwrap_or_else(|_| "[]".into()))
                     .map_err(|e| e.to_string());
+                self.finish_mcp_bridge(bot, conversation, call_id, res, reply);
+            }
+            "note_for_next_run" => {
+                let res = if self.engines.get(bot).is_some_and(|r| r.routine.is_some()) {
+                    proto::tooldefs::run_note(&arguments).map(|note| {
+                        self.on_event(bot, Event::RunNote { note });
+                        proto::tooldefs::RUN_NOTE_KEPT.to_owned()
+                    })
+                } else {
+                    Err("This is not a run of a routine.".to_owned())
+                };
                 self.finish_mcp_bridge(bot, conversation, call_id, res, reply);
             }
             "nothing_to_report" => {
@@ -17617,15 +17705,11 @@ impl Core {
             .get("profile")
             .and_then(Value::as_str)
             .filter(|p| !p.is_empty());
-        let prepared = self
-            .authorize_privileged(bot, Kind::Connector, BROWSER_TARGET)
+        let page = self.browser_ctx.get(bot).map(|c| c.url.clone());
+        let prepared = proto::browser::permission_target(action, page.as_deref())
+            .and_then(|(kind, target)| self.authorize_privileged(bot, kind, &target))
             .and_then(|()| browser::Action::parse(action))
             .and_then(|mut parsed| {
-                if let browser::Action::CallPageTool { name, .. } = &parsed {
-                    let page = self.browser_ctx.get(bot).map(|c| c.url.as_str());
-                    let target = proto::browser::call_page_tool_target(page, name);
-                    self.authorize_privileged(bot, Kind::BrowserAct, &target)?;
-                }
                 let mut confirmed = false;
                 if let Some(summary) =
                     proto::risk::classify_browser_action(action, self.browser_ctx.get(bot))
@@ -19331,6 +19415,37 @@ impl Core {
         if let Event::Question {
             question,
             title,
+            kind: Some(Kind::HardStop),
+            target: Some(target),
+            ..
+        } = &mut ev
+            && let Some((path, write)) = asked_folder(target)
+        {
+            match self.folder_to_open(bot, path, write) {
+                // The card names the folder that is opened, whatever link or file led to it.
+                Ok((folder, _)) => {
+                    *title = match write {
+                        true => "Read and change the files in this folder",
+                        false => "Read the files in this folder",
+                    }
+                    .into();
+                    *target = folder_target(&folder.to_string_lossy(), write);
+                }
+                Err(why) => {
+                    let op = Op::Asked {
+                        question: question.clone(),
+                        error: Some(why),
+                    };
+                    if let Err((_, e)) = self.send_op(bot, op, Waiter::Quiet) {
+                        log!("bot {bot}: refusal of a folder not sent: {e}");
+                    }
+                    return;
+                }
+            }
+        }
+        if let Event::Question {
+            question,
+            title,
             options,
             kind: Some(kind),
             target,
@@ -19377,7 +19492,8 @@ impl Core {
             // in, so it has no grant for one either.
             let held = self.askers(bot).map_or(true, |askers| !askers.is_empty());
             let routine = self.engines.get(bot).is_some_and(|r| r.routine.is_some());
-            let choices: &[&str] = if hard_stop || risk.is_some() || held {
+            let once = target == proto::tooldefs::SEND_FILE_TARGET;
+            let choices: &[&str] = if hard_stop || risk.is_some() || held || once {
                 &[APPROVE, DENY]
             } else if routine || (*kind == Kind::Connector && self.across(bot, target)) {
                 // Across projects the grant is for the pair or for nothing.
@@ -19427,11 +19543,22 @@ impl Core {
                 return;
             };
             r.untrusted_turn = true;
-            let asker = VaultAsker::Engine {
+            let asker = CallAsker::Engine {
                 generation: r.generation,
                 request: request.clone(),
             };
             return self.on_vault(bot, args, asker);
+        }
+        if let Event::SendFile { request, args } = &ev {
+            // Not for the transcript either: the tool call is there.
+            let Some(r) = self.engines.get(bot) else {
+                return;
+            };
+            let asker = CallAsker::Engine {
+                generation: r.generation,
+                request: request.clone(),
+            };
+            return self.on_send_file(bot, args, asker);
         }
         if let Event::ProposeRoutine { request, args } = &ev {
             // The card is the entry the transcript gets.
@@ -19737,6 +19864,7 @@ impl Core {
                     r.silent = None;
                     r.structured_output = None;
                     r.filmstrip_step = 0;
+                    r.files = 0;
                 } else {
                     r.mode = TurnMode::Act;
                     r.cut_read = Arc::default();
@@ -20084,6 +20212,19 @@ impl Core {
             Event::Silent { reason } => {
                 r.silent = Some(reason.clone());
             }
+            Event::RunNote { note } => {
+                let Some(routine) = r.routine.as_ref().map(|at| at.routine.clone()) else {
+                    return;
+                };
+                let note = self.scrub_for(bot, note);
+                let note = Some(note.as_str()).filter(|note| !note.is_empty());
+                if let Err(e) =
+                    (self.store).set_routine_notepad(bot, &routine, RUN_NOTE, note, now_ms())
+                {
+                    log!("bot {bot}: a run's note for the next one was not kept: {e:?}");
+                }
+                return;
+            }
             Event::StructuredOutput { value } => {
                 r.structured_output = Some(value.clone());
             }
@@ -20322,16 +20463,6 @@ impl Core {
         if matches!(ev, Event::TurnEnd { .. }) && self.project_restarts.contains(bot) {
             self.on_engine_gone(bot);
         }
-        if let (Some((said, depth, structured)), Event::TurnEnd { reason, error }) = (ended, &ev) {
-            self.after_turn(
-                bot,
-                *reason,
-                error.as_deref(),
-                &said,
-                structured.as_ref(),
-                depth,
-            );
-        }
         if let Event::TurnEnd { reason, .. } = &ev {
             if let Some(r) = self.engines.get_mut(bot) {
                 let steered = std::mem::take(&mut r.steered);
@@ -20339,6 +20470,12 @@ impl Core {
             }
             if let Some(chain) = own {
                 self.settle_resume(bot, &conversation, *reason, stop, chain);
+                self.settle_folder(bot, &conversation, *reason, chain);
+            }
+            // After the folder: that stops the engine, and a routine may start in it here.
+            if let (Some((said, depth, structured)), Event::TurnEnd { error, .. }) = (ended, &ev) {
+                let (error, structured) = (error.as_deref(), structured.as_ref());
+                self.after_turn(bot, *reason, error, &said, structured, depth);
             }
             if matches!(reason, proto::TurnEnd::Aborted)
                 && !cancel
@@ -20849,6 +20986,12 @@ impl Core {
         if vault_forbids(kind, target).is_some() {
             return Some(DENY);
         }
+        if kind == Kind::Connector && target == proto::tooldefs::SEND_FILE_TARGET {
+            return self.decide_file(bot).unwrap_or_else(|e| {
+                log!("bot {bot}: permissions not read: {e}");
+                None
+            });
+        }
         let hard_stop = self.is_hard_stop_action(bot, kind, target, title);
         let known = self.store.level_for(bot, kind, target).and_then(|level| {
             let blocked = kind == Kind::Connector && self.store.is_blocked(bot, target)?;
@@ -20859,6 +21002,9 @@ impl Core {
                 // Tier-3 hard-stops and high-risk actions ALWAYS ask, overriding Level::Always and any grants.
                 _ if hard_stop || high_risk => None,
                 Level::Always => Some(APPROVE),
+                Level::Ask if kind == Kind::Run && proto::permissions::tells_time(target) => {
+                    Some(APPROVE)
+                }
                 Level::ReadOnly
                     if kind == Kind::Connector && self.store.is_confirmed_read(bot, target)? =>
                 {
@@ -21084,6 +21230,7 @@ impl Core {
                     // A question is closed only once the engine took the answer.
                     (Settles::Question(q, grant, _, risk_approval), None) => {
                         if let Some(r) = self.engines.get_mut(bot) {
+                            r.folders_before = None;
                             r.answering_questions.remove(q);
                         }
                         match self.take_question(bot, &conversation, q) {
@@ -21124,6 +21271,7 @@ impl Core {
                         if let Some((kind, target)) = approved {
                             self.revoke_approval(bot, *kind, target);
                         }
+                        self.folder_not_opened(bot);
                     }
                     // A fork goes on in a new conversation and leaves this one as it was.
                     // In place, the engine's conversation no longer has these entries, so history must not show them.
@@ -21880,6 +22028,7 @@ impl Core {
             r.watch = old.and_then(|o| o.watch.clone());
             r.deliver_channel = old.and_then(|o| o.deliver_channel.clone());
             r.deliver_chat = old.and_then(|o| o.deliver_chat.clone());
+            r.deliver_files = old.is_some_and(|o| o.deliver_files);
             r.output_schema = old.and_then(|o| o.output_schema.clone());
             r.webhook_hmac_header = old.and_then(|o| o.webhook_hmac_header.clone());
             r.webhook_rate_limit = old.and_then(|o| o.webhook_rate_limit);
@@ -22633,6 +22782,7 @@ impl Core {
             }),
             reply_to: reply_to.clone(),
             own_words: false,
+            group: !self.paired(bot, kind, chat),
             due: None,
         };
         let reply = Notify::Chat {
@@ -23995,7 +24145,11 @@ impl Core {
         stop: Option<PlanStop>,
         chain: u32,
     ) {
-        if matches!(reason, proto::TurnEnd::Done | proto::TurnEnd::Aborted) {
+        // What the person wrote meanwhile goes first, and the turn their folder was for after it.
+        let folder = reason == proto::TurnEnd::Done
+            && (self.store.later(bot, Some(conversation)))
+                .is_ok_and(|rows| rows.iter().any(|row| row.note == FOLDER_NOTE));
+        if matches!(reason, proto::TurnEnd::Done | proto::TurnEnd::Aborted) && !folder {
             match self.store.drop_resume(conversation) {
                 Ok(true) => self.broadcast(
                     &json!({"type": "later_changed", "bot": bot, "conversation": conversation}),
@@ -24014,9 +24168,90 @@ impl Core {
         if due > now + LATER_MAX_MS {
             return;
         }
-        if let Err((_, e)) = self.resume_at(bot, conversation, due, mode, chain + 1) {
+        if let Err((_, e)) = self.resume_at(bot, conversation, due, RESUME_NOTE, mode, chain + 1) {
             log!("bot {bot}: the stopped turn does not go on by itself: {e}");
         }
+    }
+
+    /// The engine did not take the answer that opened a folder: the turn was over, so nobody
+    /// uses the folder and the bot does not keep it.
+    fn folder_not_opened(&mut self, bot: &str) {
+        let Some(r) = self.engines.get_mut(bot) else {
+            return;
+        };
+        let Some((folders, opened)) = r.folders_before.take() else {
+            return;
+        };
+        r.folder_opened = opened;
+        if let Err(e) = self.store.set_extra_folders(bot, &folders) {
+            log!("bot {bot}: a folder nobody uses is still open to it: {e}");
+        }
+        self.broadcast(&json!({"type": "bots_changed"}));
+    }
+
+    /// The turn in which the person opened a folder ended: it goes on at once, in an engine that
+    /// has the folder.
+    fn settle_folder(&mut self, bot: &str, conversation: &str, reason: proto::TurnEnd, chain: u32) {
+        if !(self.engines.get(bot)).is_some_and(|r| r.folder_opened) {
+            return;
+        }
+        self.stop_engine(bot);
+        if reason != proto::TurnEnd::Done {
+            return;
+        }
+        let (now, mode) = (now_ms(), TurnMode::Act);
+        if let Err((_, e)) = self.resume_at(bot, conversation, now, FOLDER_NOTE, mode, chain) {
+            log!("bot {bot}: it does not go on by itself with its new folder: {e}");
+        }
+    }
+
+    /// The folder a bot asks for, as it would be added, and the list with it; or why it cannot
+    /// have it, in words for the model.
+    fn folder_to_open(
+        &self,
+        bot: &str,
+        path: &str,
+        write: bool,
+    ) -> Result<(PathBuf, Vec<limit::ExtraFolder>), String> {
+        // Offered in the person's own turn only: nobody else may widen what the bot reaches.
+        if (self.engines.get(bot)).is_none_or(|r| r.later.is_none())
+            || self.turn_denies(bot, Kind::HardStop, "", "")
+        {
+            return Err("A folder can only be asked for in the user's own conversation.".into());
+        }
+        const SYSTEM: &str = "Bate lets you in there already: macOS refused. The user can allow \
+             it in System Settings › Privacy & Security › Files and Folders, for Bate.";
+        if self.store.whole_disk(bot).map_err(|e| e.to_string())? {
+            return Err(SYSTEM.into());
+        }
+        let asked = Path::new(path);
+        let folder = match asked.is_dir() {
+            true => asked,
+            false => asked.parent().unwrap_or(asked),
+        };
+        let other = "Ask the user to drop the file onto this chat instead, which gives you a copy.";
+        let folder = folder.to_str().ok_or("that path is not text")?;
+        let folder = limit::resolve_extra_folder(folder).map_err(|e| format!("{e}. {other}"))?;
+        let mut folders = self.store.extra_folders(bot).map_err(|e| e.to_string())?;
+        if (folders.iter()).any(|f| folder.starts_with(&f.path) && !(write && f.read_only)) {
+            return Err(SYSTEM.into());
+        }
+        if let Some(f) = folders.iter_mut().find(|f| f.path == folder) {
+            f.read_only = false;
+        } else if folders.len() >= limit::MAX_EXTRA_FOLDERS {
+            return Err(format!(
+                "You have {} extra folders, which is the most. The user can take one off in your Settings. {other}",
+                limit::MAX_EXTRA_FOLDERS
+            ));
+        } else {
+            folders.push(limit::ExtraFolder {
+                path: folder.clone(),
+                read_only: !write,
+            });
+        }
+        self.vault_refuses_folders(bot, &folders)
+            .map_err(|(_, e)| e)?;
+        Ok((folder, folders))
     }
 
     /// What a plan's limit stopped in `conversation` goes on at `due`, and no earlier or later
@@ -24026,11 +24261,12 @@ impl Core {
         bot: &str,
         conversation: &str,
         due: u64,
+        note: &str,
         mode: TurnMode,
         chain: u32,
     ) -> Result<(), Refusal> {
         self.store
-            .set_resume(bot, conversation, due, RESUME_NOTE, chain, mode.as_str())
+            .set_resume(bot, conversation, due, note, chain, mode.as_str())
             .map_err(internal)?;
         self.later_due = self.later_due.min(due);
         self.broadcast(&json!({"type": "later_changed", "bot": bot, "conversation": conversation}));
@@ -24289,6 +24525,7 @@ impl Core {
         let prompt = Outgoing {
             nonce,
             text: match row.resume {
+                Some(_) if row.note == FOLDER_NOTE => FOLDER_TEXT.to_owned(),
                 Some(_) => RESUME_TEXT.to_owned(),
                 None => later_text(&row.note),
             },
@@ -24999,6 +25236,7 @@ fn retry_text(sender: &str, command: &str, how: &str, output: &str) -> String {
 
 /// The prompt of a turn that goes on after a plan's limit. What came before it is in the
 /// conversation, the messages the limit kept from being answered too.
+const FOLDER_TEXT: &str = "[Bate: the person let you into the folder you asked for, and it is open now. The person did not write this message.]\nGo on with what they asked for.";
 const RESUME_TEXT: &str = "[Bate: the limit of the person's plan stopped your last turn in this conversation before it was over, and it has started over since. The person did not write this message.]\nLook first at what you have already done here, and do not do it a second time. Then finish what the person asked for and did not get.";
 
 /// A later turn's prompt: the note, marked as the bot's own.
@@ -25158,6 +25396,8 @@ pub fn clean_routine(r: &mut Routine) -> Result<(), String> {
     r.deliver_channel.take_if(|c| c.is_empty());
     r.deliver_chat = r.deliver_chat.take().map(|c| c.trim().to_owned());
     r.deliver_chat.take_if(|c| c.is_empty());
+    // Files go to no chat of Messages.
+    r.deliver_files &= (r.deliver_channel.as_deref()).is_some_and(|kind| kind != "imessage");
     match (&r.deliver_channel, &r.deliver_chat) {
         (None, None) => {}
         (Some(ch), Some(_)) if channels::KINDS.contains(&ch.as_str()) => {}

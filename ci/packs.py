@@ -36,7 +36,8 @@ RULES = [
     (r"Cargo\.lock$", ["build"]),  # and the parts whose dependencies changed: `bumped`
     (r"(Cargo\.toml|clippy\.toml|rust-toolchain\.toml)$", ["build", "engine-linux"]),
     (r"\.nvmrc$", ["page"]),
-    (r"(ci|docs|evals)/", []),
+    (r"evals/", ["engine"]),
+    (r"(ci|docs)/", []),
     (r"(Makefile|deny\.toml|LICENSE|NOTICE|[A-Z-]+\.md|\.git(attributes|ignore))$", []),
 ]
 
