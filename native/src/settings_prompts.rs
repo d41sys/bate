@@ -61,6 +61,8 @@ pub fn close_when_saved(app: &mut App) {
 
 fn open(app: &mut App, was: Option<SavedPrompt>) {
     app.state.pages.saves.clear(&saving());
+    // What the last form saved is no reason to shut this one.
+    app.state.pages.saves.edit(&saving());
     app.forms.forget_prefix(&format!("{PROMPTS}:"));
     app.settings.prompts = Page {
         form: Some(Form { was, error: None }),
