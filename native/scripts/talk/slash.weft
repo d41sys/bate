@@ -1,0 +1,37 @@
+# What a `/` in the message box calls up: the whole list, what is left of it as a word is typed, and
+# its end while the bot works; light, then dark. Run it with `--scale 1`.
+# `wait` is this window's own line: the script goes on when the service has answered everything.
+size 900 720
+press bot-b1
+wait
+settle
+focus composer
+type /
+wait
+settle
+snapshot native-talk-slash-light
+dark on
+settle
+snapshot native-talk-slash-dark
+type n
+settle
+snapshot native-talk-slash-typed-dark
+dark off
+settle
+snapshot native-talk-slash-typed-light
+key Escape
+key Backspace
+key Backspace
+press bot-b2
+wait
+settle
+focus composer
+type /
+wait
+settle
+key ArrowUp
+settle
+snapshot native-talk-slash-end-light
+dark on
+settle
+snapshot native-talk-slash-end-dark
