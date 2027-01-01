@@ -526,7 +526,7 @@ fn json_has_a_key(json: &Value) -> bool {
                 let from_env = said
                     .strip_prefix("${")
                     .and_then(|name| name.strip_suffix('}'));
-                !said.is_empty() && !from_env.is_some_and(|name| !name.contains(':'))
+                !said.is_empty() && from_env.is_none_or(|name| name.contains(':'))
             }
             Value::Number(_) => true,
             Value::Array(all) => all.iter().any(here),
@@ -656,8 +656,9 @@ fn of_an_address(word: &str) -> bool {
     // `image:tag@sha256:<digest>` and `npm:package@1.0.0` have no password, and `git` is no key.
     let signs = rest.split_once('@').is_some_and(|(who, at)| {
         let password = who.split_once(':').is_some_and(|(_, p)| !p.is_empty());
-        !at.starts_with("sha256:")
-            && !(scheme.is_empty() && ["npm:", "jsr:"].iter().any(|from| who.starts_with(from)))
+        let package = scheme.is_empty() && (who.starts_with("npm:") || who.starts_with("jsr:"));
+        !package
+            && !at.starts_with("sha256:")
             && (password || (scheme.contains("http") && who != "git" && !who.contains('/')))
     });
     let asked = rest.split_once('?').map_or("", |(_, asked)| asked);
