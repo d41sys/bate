@@ -238,6 +238,9 @@ pub struct State {
     pub queue: Vec<Queued>,
     /// Whether the open bot's queue is paused after an `abort` until resumed (`resume_queue`).
     pub queue_paused: bool,
+    /// The replies of the open conversation that the person keeps, by the number of their first
+    /// entry.
+    pub kept_replies: Vec<i64>,
     /// Last unsent draft fetched from the service for the open conversation (`open_bot` / `get_draft`).
     pub draft: Option<String>,
     /// Monotonic counter bumped whenever the service delivers a draft for the open conversation.
@@ -728,6 +731,8 @@ struct Opened {
     #[serde(default)]
     queue_paused: bool,
     #[serde(default)]
+    kept: Vec<i64>,
+    #[serde(default)]
     draft: Option<String>,
 }
 
@@ -912,6 +917,7 @@ impl State {
             questions: Vec::new(),
             queue: Vec::new(),
             queue_paused: false,
+            kept_replies: Vec::new(),
             draft: None,
             draft_synced: 0,
             context_report: None,
@@ -1048,6 +1054,17 @@ impl State {
                 }
                 _ => Vec::new(),
             },
+            Some("kept_changed") => {
+                let here = self.open.as_ref().is_some_and(|open| {
+                    bot.as_deref() == Some(&open.bot)
+                        && open.conversation.as_deref() == frame["conversation"].as_str()
+                });
+                if here {
+                    let kept = frame["kept"].as_array().into_iter().flatten();
+                    self.kept_replies = kept.filter_map(Value::as_i64).collect();
+                }
+                Vec::new()
+            }
             Some("history_changed") => {
                 // Only the conversation that is open: its entries were removed, so read it again.
                 let same = self.open.as_ref().is_some_and(|open| {
@@ -1177,6 +1194,7 @@ impl State {
         self.questions.clear();
         self.queue.clear();
         self.queue_paused = false;
+        self.kept_replies.clear();
         self.draft = None;
         self.context_report = None;
         self.context_report_loading = false;
@@ -1282,6 +1300,7 @@ impl State {
         self.questions.clear();
         self.queue.clear();
         self.queue_paused = false;
+        self.kept_replies.clear();
         self.draft = None;
         self.context_report = None;
         self.context_report_loading = false;
@@ -1865,6 +1884,18 @@ impl State {
             Change::Name(name) => fields["name"] = json!(name),
         }
         vec![self.request(Asked::Other, "set_conversation", fields)]
+    }
+
+    /// The person keeps the reply `seq` of the open conversation, or lets go of it.
+    pub fn keep_reply(&mut self, seq: i64, on: bool) -> Vec<String> {
+        let Some((open, conversation)) = self
+            .connected_open()
+            .and_then(|open| Some((open.bot.clone(), open.conversation.clone()?)))
+        else {
+            return Vec::new();
+        };
+        let fields = json!({"bot": open, "conversation": conversation, "seq": seq, "on": on});
+        vec![self.request(Asked::Other, "keep_reply", fields)]
     }
 
     /// The person saves the open conversation as a file; where it went comes in `saved`.
@@ -2713,8 +2744,10 @@ impl State {
             questions,
             queue,
             queue_paused,
+            kept,
             draft,
         } = opened;
+        self.kept_replies = kept;
         // What came while the reply was awaited may be in it or not.
         for (of, row) in std::mem::take(&mut self.live) {
             if of == conversation && row.seq > history.last {

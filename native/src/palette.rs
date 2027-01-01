@@ -358,6 +358,7 @@ pub fn run_it(app: &mut App, act: &mut Act, run: Do) {
         }
         Do::Today => app.go(Screen::Today),
         Do::Usage => app.go(Screen::Usage),
+        Do::Kept => app.go(Screen::Kept),
         Do::AppSettings => app.go(Screen::Settings),
         Do::Section(id) => {
             if let Some(section) = Section::ALL.iter().copied().find(|s| s.id() == id) {

@@ -4067,6 +4067,7 @@ impl Core {
                     "questions": self.store.questions(&conversation).map_err(internal)?,
                     "queue": self.queue_of(&bot, &conversation)?,
                     "queuePaused": self.queue_paused.contains(&bot),
+                    "kept": self.store.kept_in(&conversation).map_err(internal)?,
                 });
                 if let Some((text, _)) = self.store.draft(&conversation).map_err(internal)? {
                     let scrubbed = self.scrub_text(&bot, &text);
@@ -5124,6 +5125,33 @@ impl Core {
                     .map_err(internal)?;
                 self.broadcast(&json!({"type": "conversations_changed", "bot": bot}));
                 Ok(Some(json!({})))
+            }
+            "keep_reply" => {
+                let bot = self.bot_of(f)?;
+                if f.get("conversation").is_none_or(Value::is_null) {
+                    return Err(bad("`conversation` must be a conversation's id"));
+                }
+                let conversation = self.conversation_of(f, &bot)?;
+                let seq = (f.get("seq").and_then(Value::as_i64))
+                    .ok_or_else(|| bad("`seq` must be the number of an entry"))?;
+                let on = (f.get("on").and_then(Value::as_bool))
+                    .ok_or_else(|| bad("`on` must be true or false"))?;
+                let store = &self.store;
+                if !(store.keep_reply(&conversation, seq, on, now_ms())).map_err(internal)? {
+                    return Err(bad("there is no reply here that can be kept"));
+                }
+                let kept = store.kept_in(&conversation).map_err(internal)?;
+                self.broadcast(&json!({"type": "kept_changed", "bot": bot,
+                    "conversation": conversation, "kept": kept}));
+                Ok(Some(json!({})))
+            }
+            "list_kept" => {
+                let text = f.get("text").and_then(Value::as_str).unwrap_or_default();
+                if text.len() > 200 {
+                    return Err(bad("`text` must be at most 200 bytes"));
+                }
+                let (kept, more) = self.store.kept_replies(text, 200).map_err(internal)?;
+                Ok(Some(json!({"kept": kept, "more": more})))
             }
             "delete_conversation" => {
                 let bot = self.bot_of(f)?;

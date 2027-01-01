@@ -15,7 +15,7 @@ import { ArrowDown, ArrowUp, CalendarClock, Circle, CircleAlert, CircleCheck, Ci
 import { upload } from "./upload.ts";
 import { useLater } from "./useLater.ts";
 
-type Opened = { history: Row[]; more: boolean; questions: Question[]; queue: QueuedPrompt[] };
+type Opened = { history: Row[]; more: boolean; questions: Question[]; queue: QueuedPrompt[]; kept: number[] };
 
 /** Entries asked for at a time; a reply is many of them (one per delta). */
 const PAGE = 2000;
@@ -65,6 +65,7 @@ export function Chat({ bot, bots, go, conversation, onFork, jump, find = false, 
 }) {
   // Prompts the service holds until the bot is free, in the order they go.
   const [waiting, setWaiting] = useState<QueuedPrompt[]>([]);
+  const [kept, setKept] = useState<number[]>([]);
   // Turns the bot set for itself, still waiting for their time.
   const { later } = useLater(bot.id, conversation);
   const [items, setItems] = useState<Item[]>([]);
@@ -227,6 +228,7 @@ export function Chat({ bot, bots, go, conversation, onFork, jump, find = false, 
         setQuestions(openQuestions);
         prunePending(openQuestions);
         setWaiting(d.queue);
+        setKept(d.kept);
         looked();
       }, (e) => {
         if (gone || mine !== openSeq) return;
@@ -297,6 +299,8 @@ export function Chat({ bot, bots, go, conversation, onFork, jump, find = false, 
           (d) => gone || setWaiting(d.queue),
           (e: Error) => gone || setError(e.message),
         );
+      } else if (frame.type === "kept_changed") {
+        setKept(frame.kept as number[]);
       } else if (frame.type === "history_changed") {
         open();
       }
@@ -642,6 +646,7 @@ export function Chat({ bot, bots, go, conversation, onFork, jump, find = false, 
                     proceed={proceed}
                     latest={row.index === lastIndex}
                     fork={fork}
+                    kept={kept.includes(item.id)}
                     reading={reading === item.id}
                     read={canRead ? read : undefined}
                     stopReading={stopReading}
@@ -823,6 +828,8 @@ type Actions = {
   changes?: () => void;
   /** The bot's id: what Undo names. */
   bot: string;
+  /** The person keeps this reply; it is done in the Mac's own window. */
+  kept: boolean;
   /** Whether this reply is being read aloud; `read` is missing where the page can't speak. */
   reading: boolean;
   read?: (id: number, text: string) => void;
@@ -836,12 +843,12 @@ type Actions = {
   setFold: (open: boolean) => void;
 };
 
-function Row({ item, busy, working, since, firstOfDay, chosen, setFold, fixed, retry, again, edit, fork, proceed, latest, open, changes, bot, reading, read, stopReading }: { item: Shown; working: boolean } & Actions) {
+function Row({ item, busy, working, since, firstOfDay, chosen, setFold, fixed, retry, again, edit, fork, proceed, latest, open, changes, bot, kept, reading, read, stopReading }: { item: Shown; working: boolean } & Actions) {
   switch (item.kind) {
     case "user":
       return <Said item={item} busy={busy} fixed={fixed} retry={retry} edit={edit} fork={fork} firstOfDay={firstOfDay} chosen={chosen} setFold={setFold} />;
     case "reply":
-      return <Reply item={item} busy={busy} open={open} reading={reading} read={read} stopReading={stopReading} />;
+      return <Reply item={item} busy={busy} open={open} kept={kept} reading={reading} read={read} stopReading={stopReading} />;
     case "run":
       return <Run parts={item.parts} live={working} bot={bot} changes={changes} chosen={chosen} setFold={setFold} />;
     case "plan":
@@ -1030,10 +1037,11 @@ function Undo({ part, bot }: { part: Extract<Part, { kind: "tool" }>; bot: strin
   );
 }
 
-function Reply({ item, busy, open, reading, read, stopReading }: {
+function Reply({ item, busy, open, kept, reading, read, stopReading }: {
   item: Extract<Item, { kind: "reply" }>;
   busy: boolean;
   open?: (path: string) => void;
+  kept: boolean;
   reading: boolean;
   read?: (id: number, text: string) => void;
   stopReading: () => void;
@@ -1044,6 +1052,7 @@ function Reply({ item, busy, open, reading, read, stopReading }: {
       <div ref={text} className="bubble">
         <Markdown text={item.text} open={open} />
       </div>
+      {kept && <small className="note">Kept</small>}
       <div className="actions">
         <CopyButton label="Copy the reply" text={() => item.text} />
         {read &&

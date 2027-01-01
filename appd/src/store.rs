@@ -677,6 +677,8 @@ CREATE TABLE IF NOT EXISTS earlier_sessions(conversation TEXT NOT NULL REFERENCE
 CREATE TABLE IF NOT EXISTS deleting(conversation TEXT PRIMARY KEY, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, sessions TEXT NOT NULL, frames TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS transcript(seq INTEGER PRIMARY KEY AUTOINCREMENT, conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, at INTEGER NOT NULL, entry TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS transcript_conversation ON transcript(conversation, seq);
+CREATE TABLE IF NOT EXISTS kept_replies(seq INTEGER PRIMARY KEY REFERENCES transcript(seq) ON DELETE CASCADE, conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS kept_replies_conversation ON kept_replies(conversation);
 CREATE TABLE IF NOT EXISTS ledger(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, nonce TEXT NOT NULL, state TEXT NOT NULL, at INTEGER NOT NULL, text_hash TEXT, PRIMARY KEY(bot, nonce));
 CREATE TABLE IF NOT EXISTS queue(seq INTEGER PRIMARY KEY, conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, nonce TEXT NOT NULL, text TEXT NOT NULL, mode TEXT NOT NULL DEFAULT 'act', own INTEGER NOT NULL DEFAULT 0, UNIQUE(conversation, nonce));
 CREATE TABLE IF NOT EXISTS later(id INTEGER PRIMARY KEY AUTOINCREMENT, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, due_ms INTEGER NOT NULL, note TEXT NOT NULL, chain INTEGER NOT NULL, resume TEXT, chat_kind TEXT, chat TEXT, reply_to TEXT);
@@ -2589,6 +2591,22 @@ pub enum UsageBy {
     QuarterHour,
 }
 
+/// A reply the person keeps, as the page Kept shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeptReply {
+    pub bot: String,
+    pub conversation: String,
+    /// What the conversation is called, or its first words.
+    pub title: String,
+    /// The number of the reply's first entry.
+    pub seq: i64,
+    /// When it was written.
+    pub at_ms: u64,
+    /// Its first words, or those round what was searched for.
+    pub snippet: String,
+}
+
 /// Something the person is told when quiet hours or a snooze end, if it still holds then.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HeldNotice {
@@ -3903,6 +3921,7 @@ impl Store {
                     params![redacted, seq],
                 )?;
                 tx.execute("DELETE FROM search_items WHERE seq = ?1", [seq])?;
+                tx.execute("DELETE FROM kept_replies WHERE seq = ?1", [seq])?;
             }
             tx.commit()?;
         }
@@ -5859,6 +5878,78 @@ impl Store {
             })
             .collect();
         Ok(hits)
+    }
+
+    /// Keeps the reply that the entry `seq` is part of, or lets go of it. False when there is none
+    /// there: the entry is gone or is no reply, or the conversation is off the record.
+    pub fn keep_reply(&self, conversation: &str, seq: i64, on: bool, now: u64) -> Result<bool> {
+        let reply: Option<i64> = self
+            .0
+            .prepare_cached(
+                "SELECT max(s.seq) FROM search_items s WHERE s.conversation = ?1 AND s.kind = 'reply' AND s.seq <= ?2 \
+                 AND EXISTS (SELECT 1 FROM transcript t WHERE t.seq = ?2 AND t.conversation = ?1 \
+                     AND json_extract(t.entry, '$.type') = 'text')",
+            )?
+            .query_row(params![conversation, seq], |r| r.get(0))?;
+        let Some(reply) = reply else {
+            return Ok(false);
+        };
+        if on {
+            self.0.execute(
+                "INSERT OR IGNORE INTO kept_replies(seq, conversation, at) VALUES (?1, ?2, ?3)",
+                params![reply, conversation, now],
+            )?;
+        } else {
+            self.0
+                .execute("DELETE FROM kept_replies WHERE seq = ?1", [reply])?;
+        }
+        Ok(true)
+    }
+
+    /// The numbers of the kept replies of a conversation, oldest first.
+    pub fn kept_in(&self, conversation: &str) -> Result<Vec<i64>> {
+        self.0
+            .prepare_cached("SELECT seq FROM kept_replies WHERE conversation = ?1 ORDER BY seq")?
+            .query_map([conversation], |r| r.get(0))?
+            .collect()
+    }
+
+    /// The `limit` replies kept last that have every word of `words`, and whether there are more.
+    pub fn kept_replies(&self, words: &str, limit: usize) -> Result<(Vec<KeptReply>, bool)> {
+        let folded = proto::fold::fold(words);
+        let wanted: Vec<&str> = folded.split_whitespace().collect();
+        let mut stmt = self.0.prepare_cached(
+            "SELECT c.bot, k.conversation, CASE c.name WHEN '' THEN c.title ELSE c.name END, k.seq, s.at, s.text \
+             FROM kept_replies k JOIN search_items s ON s.seq = k.seq JOIN conversations c ON c.id = k.conversation \
+             ORDER BY k.at DESC, k.seq DESC",
+        )?;
+        let mut rows = stmt.query([])?;
+        let mut kept = Vec::new();
+        while let Some(row) = rows.next()? {
+            let text: String = row.get(5)?;
+            let snippet = match wanted.first() {
+                None => fallback_snippet(&text, false),
+                Some(first) => {
+                    let folded = proto::fold::fold(&text);
+                    if !wanted.iter().all(|word| folded.contains(word)) {
+                        continue;
+                    }
+                    snippet(&text, first).unwrap_or_else(|| fallback_snippet(&text, false))
+                }
+            };
+            if kept.len() == limit {
+                return Ok((kept, true));
+            }
+            kept.push(KeptReply {
+                bot: row.get(0)?,
+                conversation: row.get(1)?,
+                title: row.get(2)?,
+                seq: row.get(3)?,
+                at_ms: row.get(4)?,
+                snippet,
+            });
+        }
+        Ok((kept, false))
     }
 
     /// Removes the prompt entry with `nonce` and everything after it. Does nothing if there is none.
@@ -10991,6 +11082,64 @@ mod tests {
             .unwrap();
         let (gone, held) = sweep();
         assert_eq!((gone.len(), held), (1, false));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_kept_reply_is_found_by_its_words_and_goes_with_what_it_was_said_in() {
+        let dir = std::env::temp_dir().join(format!("appd-store-kept-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("app.db");
+        let store = Store::open(&file).unwrap();
+        store.create_bot("a", "A", 1).unwrap();
+        let chat = store.current_conversation("a").unwrap();
+        let prompt = |nonce: &str| json!({"type": "prompt", "nonce": nonce, "text": "ask"});
+        let said = |chat: &str, delta: &str| {
+            let entry = json!({"type": "text", "delta": delta});
+            store.append(chat, 7, &entry).unwrap()
+        };
+        let asked = store.append(&chat, 1, &prompt("n1")).unwrap();
+        let first = said(&chat, "A long answer about ");
+        let middle = said(&chat, "cà phê and its price");
+        let call = json!({"type": "tool_start", "call": "c", "tool": "x", "args": {}});
+        let call = store.append(&chat, 7, &call).unwrap();
+        store.append(&chat, 8, &prompt("n2")).unwrap();
+        let second = said(&chat, "Another answer");
+
+        // By any part of it, twice as once; what is no reply is refused.
+        assert!(store.keep_reply(&chat, middle, true, 10).unwrap());
+        assert!(store.keep_reply(&chat, first, true, 11).unwrap());
+        assert!(store.keep_reply(&chat, second, true, 12).unwrap());
+        assert!(!store.keep_reply(&chat, asked, true, 12).unwrap());
+        assert!(!store.keep_reply(&chat, call, true, 12).unwrap());
+        assert_eq!(store.kept_in(&chat).unwrap(), [first, second]);
+
+        // What is off the record is not kept.
+        let secret = store.new_conversation_ephemeral("a", 1, true).unwrap().id;
+        let whispered = said(&secret, "hush");
+        assert!(!store.keep_reply(&secret, whispered, true, 12).unwrap());
+
+        drop(store);
+        let store = Store::open(&file).unwrap();
+        let seqs = |words: &str, limit| {
+            let (kept, more) = store.kept_replies(words, limit).unwrap();
+            (kept.iter().map(|k| k.seq).collect::<Vec<_>>(), more)
+        };
+        assert_eq!(seqs("", 200), (vec![second, first], false));
+        assert_eq!(seqs("", 1), (vec![second], true));
+        assert_eq!(seqs("price ca phe", 200), (vec![first], false));
+        assert_eq!(seqs("price tea", 200), (vec![], false));
+
+        // Going back before one, and deleting what the other was said in.
+        store.rewind_transcript(&chat, "n2").unwrap();
+        assert_eq!(seqs("", 200), (vec![first], false));
+        assert!(store.keep_reply(&chat, middle, false, 13).unwrap());
+        assert_eq!(seqs("", 200), (vec![], false));
+        assert!(store.keep_reply(&chat, first, true, 14).unwrap());
+        store.delete_conversation("a", &chat, &[]).unwrap();
+        assert_eq!(count(&store, "kept_replies", "seq", &first.to_string()), 0);
+        drop(store);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

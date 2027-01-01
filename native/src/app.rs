@@ -88,6 +88,8 @@ pub enum Screen {
     Today,
     /// What all bots used and cost.
     Usage,
+    /// The replies the person keeps.
+    Kept,
 }
 
 impl Screen {
@@ -98,6 +100,7 @@ impl Screen {
             Screen::Chat => None,
             Screen::Today => Some("today:"),
             Screen::Usage => Some("usage:"),
+            Screen::Kept => Some("kept:"),
             Screen::Settings => Some("settings:"),
             Screen::BotSettings => Some("bot:"),
             Screen::Addons => Some("addons:"),
@@ -249,6 +252,7 @@ pub struct App {
     /// The local day Today asked about.
     pub today: crate::today::Page,
     pub usage: crate::usage::Page,
+    pub kept: crate::kept::Page,
     /// The Brief actions whose editor is open.
     pub brief_editors: crate::brief::Editors,
     /// The Brief card of Today whose Start Study is open.
@@ -423,6 +427,7 @@ impl App {
             land: want.is_none(),
             today: Default::default(),
             usage: Default::default(),
+            kept: Default::default(),
             brief_editors: Default::default(),
             study: None,
             editing: None,
@@ -1063,6 +1068,7 @@ impl App {
             }
             Screen::Today => crate::today::enter(self),
             Screen::Usage => crate::usage::enter(self),
+            Screen::Kept => crate::kept::enter(self),
         };
         self.send_all(requests);
         crate::pane::sync(self);

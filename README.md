@@ -19,6 +19,7 @@ What the code does today:
 
 - **Routines:** a bot runs on a schedule, owned by the background service. What waits for you is on one page, Today.
 - **Usage:** one page says what your bots used and about what it cost, per day, by bot, by model and by what started the work.
+- **Kept replies:** press Keep under a good answer. All of them are on one page, with a search, and each opens where it was said.
 - **Briefs:** a bot proposes actions on a card, such as a reply to a mail. Each one runs only when you approve it.
 - **Study:** from a Brief, a Study bot works on the topic with you and proposes a note for your notes vault.
 - **Connectors:** a bot uses MCP servers, over standard input and output or over HTTP.

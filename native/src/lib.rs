@@ -170,6 +170,8 @@ pub mod handover;
 #[cfg(feature = "gui")]
 pub mod helpers;
 #[cfg(feature = "gui")]
+pub mod kept;
+#[cfg(feature = "gui")]
 pub mod mail;
 #[cfg(feature = "gui")]
 pub mod memory;
