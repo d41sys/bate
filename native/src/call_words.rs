@@ -176,6 +176,10 @@ fn words(call: &Call) -> Option<Phrase> {
             "search the web",
             &arg(call, "query").map_or(String::new(), |q| format!("for {q}")),
         ),
+        "make_picture" => {
+            let of = arg(call, "prompt").map_or(String::new(), |p| format!(": {p}"));
+            phrase("Made", "Making", "make", &format!("a picture{of}"))
+        }
         "browser" => browser(call)?,
         "desktop" => match arg(call, "action")? {
             "apps" => phrase("Listed", "Listing", "list", "the open apps"),

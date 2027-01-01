@@ -259,13 +259,31 @@ impl Data {
                 now - 25 * 3_600_000,
             ),
         );
-        // The service stopped in the middle of the pear turn, and says what became of a file.
+        // The pear conversation has a reply that used the web, with its sources. Then the
+        // service stopped in the middle of its next turn, and says what became of a file.
         data.older.insert(
             "c-b1-pears".into(),
             numbered(
                 vec![
-                    json!({"type": "prompt", "nonce": "n-pear", "text": "Write down when to prune each pear tree."}),
+                    json!({"type": "prompt", "nonce": "n-pear", "text": "When do I prune the pear trees?"}),
                     json!({"type": "turn_start", "nonce": "n-pear"}),
+                    json!({"type": "tool_start", "call": "c-pear-1", "tool": "web_search",
+                        "args": {"query": "when to prune pear trees"}}),
+                    json!({"type": "tool_end", "call": "c-pear-1", "isError": false,
+                        "output": "1. Pruning pear trees\n   https://www.garden.example/pears/pruning\n   Prune in late winter, before the buds open."}),
+                    json!({"type": "tool_start", "call": "c-pear-2", "tool": "web_fetch",
+                        "args": {"url": "https://www.garden.example/pears/pruning"}}),
+                    json!({"type": "tool_end", "call": "c-pear-2", "isError": false,
+                        "output": "Prune in late winter, before the buds open."}),
+                    json!({"type": "text", "delta": "In **late winter**, on a dry day, before the buds open. Take out dead and crossing branches first, and leave the rest for the summer."}),
+                    json!({"type": "sources", "sources": [
+                        {"title": "Pruning pear trees", "url": "https://www.garden.example/pears/pruning"},
+                        {"title": "The orchard year, month by month: what to prune, graft, thin and pick, and what to leave alone", "url": "https://orchard-society.example/calendar"},
+                        {"title": "", "url": "https://notes.a-very-long-name-of-a-garden.example/2026/winter-work"},
+                    ]}),
+                    json!({"type": "turn_end", "reason": "done"}),
+                    json!({"type": "prompt", "nonce": "n-pear-2", "text": "Write down when to prune each pear tree."}),
+                    json!({"type": "turn_start", "nonce": "n-pear-2"}),
                     json!({"type": "text", "delta": "I'll read the notes first, then add a date for each tree."}),
                     json!({"type": "turn_end", "reason": "error", "error": "Bate stopped before the bot was done.",
                         "interrupted": {"mode": "act"}}),
@@ -471,7 +489,7 @@ fn sample_change(path: &str) -> Value {
 }
 
 /// `entries` as rows from `at` on: each 4 s after the one before.
-fn numbered(entries: Vec<Value>, at: i64) -> Vec<Value> {
+pub(crate) fn numbered(entries: Vec<Value>, at: i64) -> Vec<Value> {
     entries
         .into_iter()
         .enumerate()
@@ -1354,6 +1372,22 @@ fn answer(shared: &Shared, request: &Value) -> (String, Vec<Value>) {
             json!({})
         }
         "list_models" => json!({"models": inner.data.models}),
+        "set_model" if request["conversation"].is_string() => {
+            let clock = inner.clock;
+            let all = talks_of(&mut inner.data, bot_id, clock);
+            if let Some(talk) = all.iter_mut().find(|c| c["id"] == request["conversation"]) {
+                let own = request["model"].as_str().is_some_and(|m| !m.is_empty());
+                for key in ["model", "effort"] {
+                    talk[key] = if own {
+                        request[key].clone()
+                    } else {
+                        Value::Null
+                    };
+                }
+            }
+            frames.push(json!({"type": "conversations_changed", "bot": bot_id}));
+            json!({})
+        }
         "set_model" => {
             if let Some(bot) = inner.data.bots.iter_mut().find(|b| b["id"] == bot_id)
                 && let Some(fields) = bot.as_object_mut()
@@ -1361,6 +1395,7 @@ fn answer(shared: &Shared, request: &Value) -> (String, Vec<Value>) {
                 fields.remove("model");
                 fields.remove("effort");
                 if request["model"].as_str().is_some_and(|m| !m.is_empty()) {
+                    fields.remove("needsModel");
                     fields.insert("model".to_owned(), request["model"].clone());
                     if let Some(effort) = request.get("effort") {
                         fields.insert("effort".to_owned(), effort.clone());
@@ -1392,6 +1427,21 @@ fn answer(shared: &Shared, request: &Value) -> (String, Vec<Value>) {
             let current = all.first().map(|c| c["id"].clone());
             frames.push(json!({"type": "conversations_changed", "bot": bot_id}));
             json!({"current": current})
+        }
+        "archive_conversations" => {
+            let clock = inner.clock;
+            let mut changed = Vec::new();
+            for talk in talks_of(&mut inner.data, bot_id, clock) {
+                let asked = request["conversations"]
+                    .as_array()
+                    .is_some_and(|ids| ids.contains(&talk["id"]));
+                if asked && talk["archived"] != request["archived"] {
+                    talk["archived"] = request["archived"].clone();
+                    changed.push(talk["id"].clone());
+                }
+            }
+            frames.push(json!({"type": "conversations_changed", "bot": bot_id}));
+            json!({"conversations": changed})
         }
         "export_chat" => {
             let here = conversation_of(bot_id);
@@ -1513,6 +1563,7 @@ fn answer(shared: &Shared, request: &Value) -> (String, Vec<Value>) {
         "get_awake" => json!({"enabled": false, "onBattery": false, "holding": false}),
         "list_proposals" => json!({"vault": null, "proposals": []}),
         "get_vault" => json!({"vault": null}),
+        "get_import" => json!({"import": null}),
         "list_changes" => sample_changes(),
         "turn_files" => json!({"files": []}),
         "list_recordings" => {

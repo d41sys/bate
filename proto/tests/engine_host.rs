@@ -139,6 +139,8 @@ fn the_service_runs_the_engine_named_by_appd_engine_over_stdio() {
                 mode: proto::TurnMode::Act,
                 ephemeral: false,
                 output_schema: None,
+                pictures: proto::pictures::Maker::Nobody,
+                search: proto::sources::Searcher::Nobody,
             },
         )
         .unwrap();

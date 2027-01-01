@@ -79,6 +79,17 @@ pub fn send_file() -> Value {
             "required": ["path"]}})
 }
 
+/// Offered only where the model server has a picture model named for it.
+pub fn make_picture() -> Value {
+    json!({"name": crate::pictures::TOOL,
+        "description": "Make a picture from words, or change pictures with `from`. It is kept as a new file in the folder `pictures` and shown to the user under your reply; you are not shown it. One call makes one picture and can take minutes. Call it only when the user wants a picture.",
+        "parameters": {"type": "object", "properties": {
+            "prompt": {"type": "string", "description": "What the picture shows, in full: the subject, the setting, the style, and any words in it. With `from`: what to change and what to leave"},
+            "size": {"type": "string", "description": "`<width>x<height>` in pixels, such as `1024x1024` or `1536x1024`; the server's own when left out"},
+            "from": {"type": "array", "items": {"type": "string"}, "description": "The paths of 1 to 4 PNG, JPEG or WebP files to work from, such as one the user attached"}},
+            "required": ["prompt"]}})
+}
+
 pub fn emit_brief_card() -> Value {
     json!({"name": "emit_brief_card",
             "description": "Emit an Actionable Brief Card with pre-drafted proposed actions that the user can Approve, Edit, or Dismiss in one click (e.g. morning brief replies, calendar drafts, or follow-ups). Never executes actions itself.",
