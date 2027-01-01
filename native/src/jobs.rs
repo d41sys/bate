@@ -17,11 +17,12 @@ pub const LISTED: &str = "jobs:recipes";
 const INSTALL: &str = "jobs:install";
 const BOT_FIELD: &str = "jobs:bot";
 const ANSWER: &str = "jobs:answer";
+const CHAT_FIELD: &str = "jobs:chat";
 
 #[derive(Debug, Default)]
 pub struct Page {
-    /// The job whose terms are shown.
-    open: Option<String>,
+    /// The job whose terms are shown, and the bot they are about: its chats are the ones read.
+    open: Option<(String, String)>,
     /// The bot it goes to where no conversation says (Today).
     bot: String,
     /// What was said once one was installed, and to which bot.
@@ -81,9 +82,10 @@ fn terms(recipe: &Recipe, bot: &str) -> Vec<String> {
 pub fn close(app: &mut App) {
     app.jobs.open = None;
     app.forms.set(ANSWER, "");
+    app.forms.forget(CHAT_FIELD);
 }
 
-fn install(app: &mut App, bot: &str, recipe: &str, grant: &[String]) {
+fn install(app: &mut App, bot: &str, recipe: &str, grant: &[String], send: bool) {
     if app.state.pages.saves.busy(INSTALL) {
         return;
     }
@@ -93,6 +95,9 @@ fn install(app: &mut App, bot: &str, recipe: &str, grant: &[String]) {
     let answer = app.forms.value(ANSWER, "").trim();
     if !answer.is_empty() {
         fields["answer"] = serde_json::json!(answer);
+    }
+    if send {
+        plugins::add_chat(app, CHAT_FIELD, bot, &mut fields);
     }
     app.jobs.installing = bot.to_owned();
     app.jobs.done = None;
@@ -190,7 +195,7 @@ pub fn view(app: &App, cx: &Cx, k: &Tokens, bot: Option<&str>) -> Option<V> {
 
 fn job(app: &App, cx: &Cx, k: &Tokens, recipe: &Recipe, bot: &str, choose: bool) -> V {
     let id = recipe.id.clone();
-    let open = app.jobs.open.as_deref() == Some(id.as_str());
+    let open = (app.jobs.open.as_ref()).is_some_and(|(job, on)| *job == id && on == bot);
     let at = |name: &str| format!("jobs-{id}-{name}");
     let mut head = row().gap(SPACE_3).align(Align::Center).child(
         forms::named(
@@ -200,15 +205,20 @@ fn job(app: &App, cx: &Cx, k: &Tokens, recipe: &Recipe, bot: &str, choose: bool)
         .w(0.0)
         .grow(1.0),
     );
+    let send = plugins::asks_chat(recipe, bot);
     if !open {
         let id = id.clone();
+        let on = bot.to_owned();
         head = head.child(
             forms::action(k, at("set-up"), "Set up…", Kind::Fill, true, true)
                 .label(format!("Set up {}", recipe.name))
                 .on_press(move |app: &mut App| {
                     close(app);
-                    app.jobs.open = Some(id.clone());
+                    app.jobs.open = Some((id.clone(), on.clone()));
                     app.state.pages.saves.clear(INSTALL);
+                    if send {
+                        plugins::watch_chats(app, &on);
+                    }
                 }),
         );
     }
@@ -248,12 +258,28 @@ fn job(app: &App, cx: &Cx, k: &Tokens, recipe: &Recipe, bot: &str, choose: bool)
                 .align(Align::Center)
                 .child(small(k, "For"))
                 .child(
-                    forms::select(app, cx, BOT_FIELD, "Install for", &bots, bot, |app, v| {
-                        app.jobs.bot = v.to_owned();
-                    })
+                    forms::select(
+                        app,
+                        cx,
+                        BOT_FIELD,
+                        "Install for",
+                        &bots,
+                        bot,
+                        move |app, v| {
+                            app.jobs.bot = v.to_owned();
+                            if let Some((_, on)) = &mut app.jobs.open {
+                                v.clone_into(on);
+                            }
+                            app.forms.forget(CHAT_FIELD);
+                            plugins::watch_chats(app, v);
+                        },
+                    )
                     .w(CONTROL_W_SHORT + SPACE_5),
                 ),
         );
+    }
+    if send {
+        tile = tile.child(plugins::chat_choice(app, cx, k, CHAT_FIELD, bot));
     }
     let label = match recipe.allows() {
         Some(_) => "Allow and Install",
@@ -261,7 +287,8 @@ fn job(app: &App, cx: &Cx, k: &Tokens, recipe: &Recipe, bot: &str, choose: bool)
     };
     let (bot, grant, rid) = (bot.to_owned(), recipe.reads.clone(), id.clone());
     let ready = !app.state.pages.saves.busy(INSTALL)
-        && (recipe.question().is_none() || !app.forms.value(ANSWER, "").trim().is_empty());
+        && (recipe.question().is_none() || !app.forms.value(ANSWER, "").trim().is_empty())
+        && (!send || plugins::chats_known(app, &bot));
     tile.child(
         wrap_row()
             .gap(SPACE_2)
@@ -272,7 +299,7 @@ fn job(app: &App, cx: &Cx, k: &Tokens, recipe: &Recipe, bot: &str, choose: bool)
             .child(
                 forms::action(k, at("install"), label, Kind::Primary, false, ready)
                     .label(format!("{label} {}", recipe.name))
-                    .on_press(move |app: &mut App| install(app, &bot, &rid, &grant)),
+                    .on_press(move |app: &mut App| install(app, &bot, &rid, &grant, send)),
             ),
     )
 }

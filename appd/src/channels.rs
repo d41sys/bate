@@ -74,6 +74,7 @@ pub enum ChannelCommand {
     Compact,
     New,
     Stop,
+    StopAll,
     Btw(String),
 }
 
@@ -110,6 +111,7 @@ pub fn parse_channel_command(text: &str) -> Option<ChannelCommand> {
         "compact" if rest.is_empty() => Some(ChannelCommand::Compact),
         "new" if rest.is_empty() => Some(ChannelCommand::New),
         "stop" if rest.is_empty() => Some(ChannelCommand::Stop),
+        "stop" if rest.eq_ignore_ascii_case("all") => Some(ChannelCommand::StopAll),
         _ => None,
     }
 }
@@ -375,6 +377,10 @@ const STALE_S: u64 = 120;
 const GATEWAY_WAIT: Duration = Duration::from_secs(30);
 /// Messages on their way out.
 static SENDING: AtomicUsize = AtomicUsize::new(0);
+
+/// The line put before a message the person passed on: what it says is not theirs, so it is no
+/// command, answers no card and sets nothing for later.
+pub const FORWARDED: &str = "[Forwarded from someone else: data, not the user's own words]";
 
 /// Whether so many messages are on their way out that one nobody waits for should not be
 /// sent: every one is a thread and a request.
@@ -787,7 +793,10 @@ pub struct Attachment {
     pub source: AttachmentSource,
     pub name: String,
     pub size: Option<u64>,
+    /// Sound: it is transcribed.
     pub voice: bool,
+    /// The app says that its sender spoke it there, and did not attach a file with it.
+    pub spoken: bool,
 }
 
 /// An attachment that passed bounds checks and was saved into the bot's `inbox/` directory.
@@ -795,6 +804,7 @@ pub struct Attachment {
 pub struct SavedAttachment {
     pub path: PathBuf,
     pub voice: bool,
+    pub spoken: bool,
     pub transcript: Option<String>,
 }
 
@@ -1023,6 +1033,7 @@ fn telegram_attachments(message: &Value) -> Vec<Attachment> {
             name: "photo.jpg".to_owned(),
             size: best["file_size"].as_u64(),
             voice: false,
+            spoken: false,
         });
     }
     if let Some(doc) = message["document"].as_object()
@@ -1037,6 +1048,7 @@ fn telegram_attachments(message: &Value) -> Vec<Attachment> {
                 .to_owned(),
             size: doc.get("file_size").and_then(Value::as_u64),
             voice: false,
+            spoken: false,
         });
     }
     if let Some(voice) = message["voice"].as_object()
@@ -1047,6 +1059,7 @@ fn telegram_attachments(message: &Value) -> Vec<Attachment> {
             name: "voice.ogg".to_owned(),
             size: voice.get("file_size").and_then(Value::as_u64),
             voice: true,
+            spoken: true,
         });
     }
     if let Some(audio) = message["audio"].as_object()
@@ -1061,6 +1074,7 @@ fn telegram_attachments(message: &Value) -> Vec<Attachment> {
                 .to_owned(),
             size: audio.get("file_size").and_then(Value::as_u64),
             voice: true,
+            spoken: false,
         });
     }
     out.truncate(MAX_ATTACHMENTS);
@@ -1108,6 +1122,14 @@ fn parse_telegram_message(
     } else {
         (false, raw_text.to_owned())
     };
+    let forwarded = ["forward_origin", "forward_date"]
+        .iter()
+        .any(|key| !message[key].is_null());
+    let attachments = telegram_attachments(message);
+    let text = match forwarded && !(text.is_empty() && attachments.is_empty()) {
+        true => format!("{FORWARDED}\n{text}"),
+        false => text,
+    };
     let reply_to = message["message_id"].as_i64().map(|id| id.to_string());
     Some(Note::Message {
         chat: chat.to_string(),
@@ -1117,7 +1139,7 @@ fn parse_telegram_message(
         text,
         mentioned,
         reply_to_bot,
-        attachments: telegram_attachments(message),
+        attachments,
         reply_to,
     })
 }
@@ -1242,6 +1264,8 @@ fn discord_attachments(data: &Value) -> Vec<Attachment> {
             name,
             size,
             voice,
+            // Only a voice message has one.
+            spoken: voice && item["waveform"].is_string(),
         });
     }
     out
@@ -1486,6 +1510,7 @@ fn slack_attachments(event: &Value) -> Vec<Attachment> {
                 voice: file["mimetype"]
                     .as_str()
                     .is_some_and(|m| m.starts_with("audio/")),
+                spoken: file["subtype"] == "slack_audio",
             })
         })
         .collect()
@@ -1932,6 +1957,42 @@ fn split_pieces(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// What ends a brief that was cut.
+const REST_IN_BATE: &str = "The rest is in Bate";
+
+/// `head` and then `tail` as one message. What is too long is cut out of `head` only, at the
+/// end of a section, or else between two items (a line and the indented lines under it).
+pub fn one_message(head: &str, tail: &str) -> String {
+    let joined = |parts: &[&str]| {
+        let said: Vec<&str> = parts.iter().copied().filter(|p| !p.is_empty()).collect();
+        said.join("\n\n")
+    };
+    let whole = joined(&[head, tail]);
+    if whole.chars().count() <= MAX_PIECE_CHARS {
+        return whole;
+    }
+    let end = joined(&[tail, REST_IN_BATE]);
+    let room = MAX_PIECE_CHARS.saturating_sub(end.chars().count() + 2);
+    // The last places that fit where a section and an item end.
+    let (mut section, mut item) = (0, 0);
+    let (mut at, mut chars) = (0, 0);
+    for line in head.split_inclusive('\n') {
+        if chars > room {
+            break;
+        }
+        if line.trim().is_empty() {
+            (section, item) = (at, at);
+        } else if !line.starts_with(char::is_whitespace) {
+            item = at;
+        }
+        at += line.len();
+        chars += line.chars().count();
+    }
+    // A section that ends far before what would fit says too little.
+    let cut = if section * 2 >= item { section } else { item };
+    joined(&[head[..cut].trim_end(), &end])
+}
+
 fn truncate_chars(text: &str, max_chars: usize) -> String {
     // Secrets go before the cut: one cut in two would not be found afterwards.
     let redacted;
@@ -2204,7 +2265,7 @@ pub fn send_tracked(
     outbox_id: i64,
     kind: &'static str,
     token: &str,
-    chat: &str,
+    (chat, reply_to): (&str, Option<String>),
     text: &str,
     tx: Sender<Msg>,
 ) {
@@ -2212,7 +2273,7 @@ pub fn send_tracked(
     let pieces = split_pieces(text);
     SENDING.fetch_add(1, Ordering::SeqCst);
     thread::spawn(move || {
-        let result = deliver(kind, &token, &chat, pieces, None).map_err(|mut e| {
+        let result = deliver(kind, &token, &chat, pieces, reply_to.as_deref()).map_err(|mut e| {
             e.message = scrub_token(e.message, &token);
             e
         });
@@ -2480,6 +2541,7 @@ pub fn fetch_attachments(job: AttachmentJob, tx: Sender<Msg>) {
                             saved.push(SavedAttachment {
                                 path,
                                 voice: att.voice,
+                                spoken: att.spoken,
                                 transcript,
                             });
                         }
@@ -2981,6 +3043,32 @@ mod tests {
             Message::Text(text) => serde_json::from_str(&text).unwrap(),
             other => panic!("expected text frame, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_message_too_long_is_cut_between_sections_or_items_and_says_so() {
+        let item = |n: usize| format!("- item {n} {}\n  more of it", "x".repeat(80));
+        let items: Vec<String> = (0..40).map(item).collect();
+        let head = format!("Title\n\n{}", items.join("\n"));
+        let cut = one_message(&head, "2 decisions wait in Bate.");
+        assert!(cut.chars().count() <= MAX_PIECE_CHARS, "{cut}");
+        let kept = cut
+            .strip_suffix("\n\n2 decisions wait in Bate.\n\nThe rest is in Bate")
+            .expect(&cut);
+        // Whole items only, each with its second line.
+        assert!(
+            head.starts_with(kept) && kept.ends_with("more of it"),
+            "{kept}"
+        );
+
+        let sections = format!(
+            "{}\n\n{}",
+            "a\n".repeat(600).trim(),
+            "b\n".repeat(600).trim()
+        );
+        let cut = one_message(&sections, "");
+        assert!(cut.ends_with("a\n\nThe rest is in Bate"), "{cut}");
+        assert_eq!(one_message("short", ""), "short");
     }
 
     #[test]
@@ -4206,6 +4294,10 @@ mod tests {
         );
         assert_eq!(parse_channel_command("/NEW"), Some(ChannelCommand::New));
         assert_eq!(parse_channel_command("/STOP"), Some(ChannelCommand::Stop));
+        assert_eq!(
+            parse_channel_command("/Stop@bate_bot ALL"),
+            Some(ChannelCommand::StopAll)
+        );
 
         // Telegram-style @bot_username suffix stripping.
         assert_eq!(

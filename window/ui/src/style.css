@@ -176,6 +176,8 @@ button.title:focus-visible, button.crumb:focus-visible { outline-offset: -2px; }
 /* A name and the small lines under it, in a row of settings or of a list. */
 .what > small { display: block; line-height: var(--leading-small); }
 .what > :not(small) + small { margin-top: var(--space-1); }
+/* A button among the small lines is a part of its own: as far from the words over it as from those under it. */
+.what > small + button, .what > button + small { margin-top: var(--space-3); }
 .setting { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0 var(--space-4); min-height: var(--row-h); padding: var(--space-2) 0; }
 .setting .what { min-width: 0; overflow-wrap: anywhere; }
 .setting > .error { grid-column: 1 / -1; margin: 0; padding-bottom: var(--space-1); }
