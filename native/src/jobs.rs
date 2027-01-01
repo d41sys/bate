@@ -18,6 +18,7 @@ const INSTALL: &str = "jobs:install";
 const BOT_FIELD: &str = "jobs:bot";
 const ANSWER: &str = "jobs:answer";
 const CHAT_FIELD: &str = "jobs:chat";
+const PICKS: &str = "jobs:read";
 
 #[derive(Debug, Default)]
 pub struct Page {
@@ -83,6 +84,7 @@ pub fn close(app: &mut App) {
     app.jobs.open = None;
     app.forms.set(ANSWER, "");
     app.forms.forget(CHAT_FIELD);
+    app.forms.forget_prefix(PICKS);
 }
 
 fn install(app: &mut App, bot: &str, recipe: &str, grant: &[String], send: bool) {
@@ -103,15 +105,6 @@ fn install(app: &mut App, bot: &str, recipe: &str, grant: &[String], send: bool)
     app.jobs.done = None;
     app.state.pages.saves.edit(INSTALL);
     app.run(INSTALL, "install_recipe", fields, &[LISTED]);
-}
-
-/// "A", "A and B", "A, B and C".
-fn listed_names(names: &[&str]) -> String {
-    match names.split_last() {
-        Some((last, [])) => (*last).to_owned(),
-        Some((last, before)) => format!("{} and {last}", before.join(", ")),
-        None => String::new(),
-    }
 }
 
 /// The jobs to offer: in `bot`'s conversation those it has not; on Today (`None`) those no bot
@@ -166,7 +159,7 @@ pub fn view(app: &App, cx: &Cx, k: &Tokens, bot: Option<&str>) -> Option<V> {
         let need = if unable.len() == 1 { "needs" } else { "need" };
         let said = format!(
             "{} {need} a bot on Bate's own engine.",
-            listed_names(&unable)
+            plugins::listed_names(&unable)
         );
         list = list.child(small(k, &said));
     }
@@ -227,6 +220,10 @@ fn job(app: &App, cx: &Cx, k: &Tokens, recipe: &Recipe, bot: &str, choose: bool)
     if !open {
         return tile;
     }
+    let pick = plugins::pick_choice(app, k, PICKS, recipe);
+    let recipe = &plugins::picked(app, PICKS, recipe);
+    // Above the terms, which grow with a tick: the ticks stay where they are.
+    tile = tile.children(pick);
     let terms: Vec<V> = (terms(recipe, bot).iter()).map(|t| small(k, t)).collect();
     if !terms.is_empty() {
         tile = tile.child(col().gap(NAME_GAP).children(terms));

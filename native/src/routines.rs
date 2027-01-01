@@ -2338,7 +2338,7 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
 // ---- The dialog (`Sheet.tsx` with fields as its children) ----
 
 /// A checkbox and its words, powered by [`weft_kit::Checkbox`].
-fn check(
+pub(crate) fn check(
     k: &Tokens,
     key: &str,
     label: &str,

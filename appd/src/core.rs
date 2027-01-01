@@ -8,9 +8,9 @@ use std::fs;
 use std::io::{self, BufRead, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -710,7 +710,7 @@ fn prepare_recipe(
     bot: &str,
     sock: &str,
 ) -> Result<PreparedRecipeInstall, Refusal> {
-    let recipe = match source {
+    let mut recipe = match source {
         Ok(rid) => crate::recipes::list_all()
             .into_iter()
             .find(|r| r.id == rid)
@@ -728,6 +728,9 @@ fn prepare_recipe(
     }
     crate::recipes::answer(&recipe, &mut crate::recipes::to_routine(&recipe), answer)
         .map_err(|why| ("answer_needed", why))?;
+    if recipe.pick {
+        recipe.reads.retain(|app| granted.contains(app));
+    }
     if recipe.reads.iter().any(|app| !granted.contains(app)) {
         return Err((
             "permission_needed",
@@ -1731,6 +1734,10 @@ struct Running {
     mode: TurnMode,
     /// Set once the turn was not given a message whole: see `apple::Tools::cut_read`.
     cut_read: Arc<AtomicBool>,
+    /// The Apple apps the running turn read.
+    seen: apple::Seen,
+    /// What the running run keeps for the next one, once it has ended well.
+    run_note: Option<String>,
     /// The active turn's nonce (`Event::TurnStart { nonce }`), cleared on `TurnEnd` or engine exit.
     turn_id: Option<String>,
     /// `compact` and `rewind { keepLesson: true }` requests the engine has not answered yet.
@@ -8490,8 +8497,9 @@ impl Core {
                 };
                 let granted: Vec<String> = match f.get("grant") {
                     None | Some(Value::Null) => Vec::new(),
-                    Some(v) => serde_json::from_value(v.clone())
-                        .map_err(|_| bad("`grant` must be a list of `mail` and `calendar`"))?,
+                    Some(v) => serde_json::from_value(v.clone()).map_err(|_| {
+                        bad("`grant` must be a list of `mail`, `calendar` and `reminders`")
+                    })?,
                 };
                 let answer = match f.get("answer") {
                     None | Some(Value::Null) => String::new(),
@@ -9672,6 +9680,8 @@ impl Core {
                 picture_call: None,
                 routine_webhook: false,
                 cut_read: Arc::default(),
+                seen: Arc::default(),
+                run_note: None,
                 limited: None,
                 plan_stopped: None,
                 silent: None,
@@ -16198,11 +16208,11 @@ impl Core {
                         return;
                     }
                 };
-                // A call of a running turn knows what that turn read cut off.
-                let cut_read = reply
+                // A call of a running turn knows what that turn read, and what of it cut off.
+                let (cut_read, seen) = reply
                     .turn()
                     .and_then(|_| self.engines.get(bot))
-                    .map(|r| r.cut_read.clone())
+                    .map(|r| (r.cut_read.clone(), r.seen.clone()))
                     .unwrap_or_default();
                 let (bot, conversation, tx, helper) = (
                     bot.to_owned(),
@@ -16217,6 +16227,7 @@ impl Core {
                         None => {
                             let tools = apple::Tools {
                                 cut_read,
+                                seen,
                                 ..apple::Tools::system(folder)
                             };
                             (apple::run(&tools, &apple_tool, &inner), reply)
@@ -18076,8 +18087,8 @@ impl Core {
         tool: String,
         args: serde_json::Map<String, Value>,
     ) {
-        let Some((generation, cut_read)) =
-            (self.engines.get(bot)).map(|r| (r.generation, r.cut_read.clone()))
+        let Some((generation, cut_read, seen)) =
+            (self.engines.get(bot)).map(|r| (r.generation, r.cut_read.clone(), r.seen.clone()))
         else {
             return;
         };
@@ -18112,6 +18123,7 @@ impl Core {
                 None => {
                     let tools = apple::Tools {
                         cut_read,
+                        seen,
                         ..apple::Tools::system(folder)
                     };
                     apple::run(&tools, &tool, &args)
@@ -19678,6 +19690,7 @@ impl Core {
         let delegated = matches!(ev, Event::TurnEnd { .. }) && self.working_mail(bot).is_some();
         let mut renew = false;
         let browser_let_go;
+        let (mut seen, mut note) = (apple::Seen::default(), None);
         let r = self.engines.get_mut(bot).expect("checked by generation");
         let mut stepped = false;
         match &ev {
@@ -19845,6 +19858,8 @@ impl Core {
                 } else {
                     r.mode = TurnMode::Act;
                     r.cut_read = Arc::default();
+                    seen = std::mem::take(&mut r.seen);
+                    note = r.run_note.take();
                     r.untrusted_turn = false;
                     r.pending_untrusted_turn = false;
                 }
@@ -19859,7 +19874,7 @@ impl Core {
                 }
                 let answered = if r.busy { None } else { r.call.take() };
                 let routine = if r.busy { None } else { r.routine.take() };
-                let blocked = if r.busy { None } else { r.blocked.take() };
+                let mut blocked = if r.busy { None } else { r.blocked.take() };
                 // What a run that only reads says to a chat carries no address: see `without_addresses`.
                 let reads_only = r.reads_only;
                 r.reads_only &= r.busy;
@@ -19911,6 +19926,19 @@ impl Core {
                     Caller::Chat { kind, chat, .. } => Some((*kind, chat.clone())),
                     _ => None,
                 });
+                if let (Some(run), Event::TurnEnd { reason, .. }) = (&routine, &ev) {
+                    let done = *reason == proto::TurnEnd::Done;
+                    if done && silent.is_some() && blocked.is_none() {
+                        blocked = self.not_looked(bot, &run.routine, &seen);
+                    }
+                    // Kept only now: what a failed run found was not told, so the next one finds
+                    // it again.
+                    if let Some(note) = note
+                        && ((done && blocked.is_none()) || *reason == proto::TurnEnd::Limit)
+                    {
+                        self.keep_run_note(bot, &run.routine, &note);
+                    }
+                }
                 let brief = match (&routine, &ev) {
                     (
                         Some(run),
@@ -20190,15 +20218,8 @@ impl Core {
                 r.silent = Some(reason.clone());
             }
             Event::RunNote { note } => {
-                let Some(routine) = r.routine.as_ref().map(|at| at.routine.clone()) else {
-                    return;
-                };
-                let note = self.scrub_for(bot, note);
-                let note = Some(note.as_str()).filter(|note| !note.is_empty());
-                if let Err(e) =
-                    (self.store).set_routine_notepad(bot, &routine, RUN_NOTE, note, now_ms())
-                {
-                    log!("bot {bot}: a run's note for the next one was not kept: {e:?}");
+                if r.routine.is_some() {
+                    r.run_note = Some(note.clone());
                 }
                 return;
             }
@@ -20614,8 +20635,11 @@ impl Core {
             routine.prompt = new.prompt;
             routine.schedule = new.schedule;
             routine.watch = new.watch;
-        } else if differs {
-            crate::recipes::replace_answer(&recipe, &mut routine, &answer);
+        } else {
+            crate::recipes::pick_again(&recipe, &mut routine);
+            if differs {
+                crate::recipes::replace_answer(&recipe, &mut routine, &answer);
+            }
         }
         routine.recipe_left = Some(note);
         if let Some((app, chat)) = deliver {
@@ -20819,6 +20843,38 @@ impl Core {
             && let Some(r) = self.engines.get_mut(bot)
         {
             r.blocked = Some(e.clone());
+        }
+    }
+
+    /// Why a run of `routine` that said there is nothing to report cannot say so: an app its
+    /// recipe reads was not read. Silence must never mean that looking failed.
+    fn not_looked(&self, bot: &str, routine: &str, seen: &apple::Seen) -> Option<String> {
+        let reads = (self.store.routines_without_tokens(bot).ok()?.into_iter())
+            .find(|r| r.id.as_deref() == Some(routine))?
+            .reads;
+        let seen = seen.lock().unwrap_or_else(PoisonError::into_inner);
+        reads.iter().find_map(|app| {
+            let label = apple::label(app);
+            match seen.get(app) {
+                Some(None) => None,
+                Some(Some(e)) => {
+                    let mut e = e.clone();
+                    cut(&mut e, 500);
+                    Some(format!("Bate could not read {label}: {e}"))
+                }
+                None => Some(format!(
+                    "The bot found nothing to report, but it did not read {label}."
+                )),
+            }
+        })
+    }
+
+    /// Keeps what a run of `routine` left for the next one; an empty note clears it.
+    fn keep_run_note(&self, bot: &str, routine: &str, note: &str) {
+        let note = self.scrub_for(bot, note);
+        let note = Some(note.as_str()).filter(|note| !note.is_empty());
+        if let Err(e) = (self.store).set_routine_notepad(bot, routine, RUN_NOTE, note, now_ms()) {
+            log!("bot {bot}: a run's note for the next one was not kept: {e:?}");
         }
     }
 
