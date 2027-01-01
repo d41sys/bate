@@ -44,6 +44,8 @@ pub const MAX_PAGES: usize = 5_000;
 const MAX_MEMORY: u64 = 512 << 20;
 /// How long the look for empty pages in a PDF may take.
 const WAIT_EMPTY: Duration = Duration::from_secs(5);
+/// How long a scan that could not be looked at is not looked at again.
+const FAILED_FOR: Duration = Duration::from_secs(120);
 /// How long the reading of one document may take.
 const WAIT: Duration = Duration::from_secs(30);
 /// How long the listening to one recording may take: hours of speech on a busy Mac.
@@ -160,8 +162,9 @@ pub fn read(file: File, path: &Path, kind: Kind, control: &Control) -> Result<St
     // parts: those of the last one are kept. The lock is held meanwhile, so that two parts asked
     // for at once are one piece of work.
     static HEARD: Last<String> = Mutex::new(None);
-    // Also why a scan could not be looked at: the next part would wait as long for the same.
-    static SEEN: Last<Result<String, String>> = Mutex::new(None);
+    // Also why a scan could not be looked at, and when: the next part would wait as long for the
+    // same. Not for good, as the reason may be another bot's scan.
+    static SEEN: Last<(Instant, Result<String, String>)> = Mutex::new(None);
     if !matches!(kind, Kind::Recording | Kind::Pdf) {
         return read_anew(file, kind, control);
     }
@@ -187,9 +190,10 @@ pub fn read(file: File, path: &Path, kind: Kind, control: &Control) -> Result<St
     if !scan::has_pictures(&text) {
         return Ok(text);
     }
-    let found = kept(&SEEN, id, || match scan::ask(path, control) {
+    lock(&SEEN).take_if(|(_, (at, found))| found.is_err() && at.elapsed() > FAILED_FOR);
+    let (_, found) = kept(&SEEN, id, || match scan::ask(path, control) {
         Err(why) if control.aborted() => Err(why),
-        found => Ok(found),
+        found => Ok((Instant::now(), found)),
     })?;
     let found = found.as_deref().map_err(String::as_str);
     scan::with_pictures(&text, found).map(folded)
