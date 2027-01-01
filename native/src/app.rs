@@ -1096,6 +1096,7 @@ impl App {
         if shown == Screen::Settings {
             crate::claude_key::end(self);
             crate::forms::wipe_string(&mut self.settings.profile_api_key);
+            self.settings.backup.shut();
         } else if shown == Screen::BotSettings {
             crate::forms::wipe_string(&mut self.bot_settings.secret_value);
         }
@@ -1716,6 +1717,9 @@ impl App {
             crate::workplaces::FOLDER_PANEL => crate::workplaces::chosen(self, &paths[0]),
             crate::connectors::PROGRAM_PANEL => crate::connectors::chose_program(self, &paths[0]),
             crate::newbot::IMPORT_PANEL => crate::newbot::chosen(self, &paths[0]),
+            crate::settings_backup::FOLDER_PANEL | crate::settings_backup::FILE_PANEL => {
+                crate::settings_backup::chosen(self, &choice.tag, &paths[0])
+            }
             crate::settings_vault::PANEL => crate::settings_vault::chosen(self, &paths[0]),
             crate::bot_settings::EXTRA_FOLDER_PANEL => {
                 crate::bot_settings::chosen_extra_folder(self, &paths[0])

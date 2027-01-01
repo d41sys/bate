@@ -584,6 +584,15 @@ impl Dir {
     // shortcut: a folder with more entries is listed in part, in no order; page the listing
     // if a bot's memory or skills ever need that many.
     pub fn names(&self) -> io::Result<Vec<String>> {
+        self.some_names(MAX_NAMES)
+    }
+
+    /// Every name in this folder, however many: for work on a thread of its own.
+    pub fn all_names(&self) -> io::Result<Vec<String>> {
+        self.some_names(usize::MAX)
+    }
+
+    fn some_names(&self, most: usize) -> io::Result<Vec<String>> {
         // SAFETY: `dup` gives a descriptor of our own, which `fdopendir` takes over and
         // `closedir` closes; `readdir`'s entry is read before the next call.
         unsafe {
@@ -601,7 +610,7 @@ impl Dir {
             libc::rewinddir(stream);
             let mut names = Vec::new();
             let mut failed = None;
-            while names.len() < MAX_NAMES {
+            while names.len() < most {
                 clear_errno();
                 let entry = libc::readdir(stream);
                 if entry.is_null() {
