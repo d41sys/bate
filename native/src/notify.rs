@@ -11,7 +11,7 @@ use crate::app::App;
 use crate::chat::Question;
 use crate::reveal::has_hidden;
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 use weft::Act;
 
@@ -26,6 +26,8 @@ pub struct Policy {
     pub quiet_start: String,
     pub quiet_end: String,
     pub snooze_until_ms: u64,
+    /// Of which finished turns the person is told: `never`, `long` or `always`.
+    pub done: String,
 }
 
 impl Default for Policy {
@@ -35,6 +37,7 @@ impl Default for Policy {
             quiet_start: "22:00".to_owned(),
             quiet_end: "08:00".to_owned(),
             snooze_until_ms: 0,
+            done: "long".to_owned(),
         }
     }
 }
@@ -84,13 +87,13 @@ pub fn allows_approval(policy: &Policy, now_ms: i64, local_minutes: u16) -> bool
     !in_quiet_hours(policy, local_minutes)
 }
 
-/// What a notification for a waiting question says, and whether it has the buttons "Allow once"
-/// and "Deny".
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What a notification says, and whether it has the buttons "Allow once" and "Deny", or Reply.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Notice {
     pub title: String,
     pub body: String,
     pub actions: bool,
+    pub reply: bool,
 }
 
 /// The kinds that are asked about once and may be granted. Not here: `apple_change` (a send or
@@ -128,7 +131,7 @@ pub fn notice_for(bot: &str, q: &Question) -> Notice {
             title: "A bot needs you".to_owned(),
             body: "Open Bate to read what it asks: some characters in it cannot be seen."
                 .to_owned(),
-            actions: false,
+            ..Notice::default()
         };
     }
     // A secret is typed in the card, never answered from a notification; the why is the bot's
@@ -140,7 +143,7 @@ pub fn notice_for(bot: &str, q: &Question) -> Notice {
                 "{bot} asks for a secret for {}. Open Bate to give or refuse it.",
                 secret.site
             ),
-            actions: false,
+            ..Notice::default()
         };
     }
     let target = crate::ask::named(target);
@@ -167,6 +170,7 @@ pub fn notice_for(bot: &str, q: &Question) -> Notice {
             && q.kind.as_deref().is_some_and(|k| BUTTONS_FOR.contains(&k))
             && plain("Approve")
             && plain("Deny"),
+        reply: false,
     }
 }
 
@@ -201,12 +205,22 @@ impl Post {
 /// The buttons' own identifiers.
 pub const ALLOW: &str = "allow";
 pub const DENY: &str = "deny";
+pub const REPLY: &str = "reply";
 
 /// What a person did with a notification.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Click {
-    /// The body: show the bot.
-    Open { bot: String },
+    /// The body: show the bot, at the conversation the notification is about.
+    Open {
+        bot: String,
+        conversation: Option<String>,
+    },
+    /// Reply, and the words the person wrote there.
+    Reply {
+        bot: String,
+        conversation: String,
+        text: String,
+    },
     /// A button: only "Approve" and "Deny", never "Always" or "Conversation".
     Answer {
         bot: String,
@@ -217,28 +231,33 @@ pub enum Click {
 }
 
 impl Click {
-    /// What `action` of the notification `identifier` is: a button answers, the body (or any
-    /// other action) opens the bot. None when the identifier names no bot.
-    pub fn of(identifier: &str, action: &str) -> Option<Click> {
+    /// What `action` of the notification `identifier` is: a button answers, Reply sends what was
+    /// `typed`, the body (or any other action) opens the bot. None when the identifier names no bot.
+    pub fn of(identifier: &str, action: &str, typed: &str) -> Option<Click> {
         let mut parts = identifier.splitn(3, '\n');
         let (bot, conversation, question) = (parts.next()?, parts.next(), parts.next());
         if !is_id(bot) {
             return None;
         }
+        let bot = bot.to_owned();
+        let conversation = conversation.filter(|c| is_id(c)).map(str::to_owned);
         let choice = match action {
             ALLOW => "Approve",
             DENY => "Deny",
-            _ => {
-                return Some(Click::Open {
-                    bot: bot.to_owned(),
+            REPLY if !typed.trim().is_empty() => {
+                return Some(Click::Reply {
+                    bot,
+                    conversation: conversation?,
+                    text: typed.trim().to_owned(),
                 });
             }
+            _ => return Some(Click::Open { bot, conversation }),
         };
-        let (conversation, question) = (conversation?, question?);
-        (is_id(conversation) && !question.is_empty()).then(|| Click::Answer {
-            bot: bot.to_owned(),
-            conversation: conversation.to_owned(),
-            question: question.to_owned(),
+        let question = question.filter(|q| !q.is_empty())?.to_owned();
+        Some(Click::Answer {
+            bot,
+            conversation: conversation?,
+            question,
             choice,
         })
     }
@@ -327,7 +346,16 @@ impl Recorder {
 
     /// The person clicks a notification (`action` is its body, or "allow" or "deny").
     pub fn click(&self, identifier: &str, action: &str) {
-        let click = Click::of(identifier, action).expect("the identifier names a bot");
+        self.act(identifier, action, "");
+    }
+
+    /// The person writes `text` into a notification's Reply.
+    pub fn reply(&self, identifier: &str, text: &str) {
+        self.act(identifier, REPLY, text);
+    }
+
+    fn act(&self, identifier: &str, action: &str, typed: &str) {
+        let click = Click::of(identifier, action, typed).expect("the identifier names a bot");
         let call = self
             .clicked
             .lock()
@@ -369,6 +397,20 @@ impl Notifier for Recorder {
 pub struct Page {
     /// The count the Dock shows, once it has been set.
     badge: Option<usize>,
+    /// The replies written in a notification that the service has not answered yet.
+    sent: Vec<Reply>,
+    /// Those it did not take: each goes into the message box of its conversation when that is open.
+    unsent: Vec<Reply>,
+}
+
+/// What a person wrote into a notification's Reply.
+#[derive(Debug)]
+struct Reply {
+    /// What its outcome is kept under.
+    key: String,
+    bot: String,
+    conversation: String,
+    text: String,
 }
 
 impl Page {
@@ -441,8 +483,11 @@ fn told(app: &App, line: &str) -> bool {
         bot: String,
         title: String,
         message: String,
+        #[serde(default)]
+        conversation: String,
     }
-    const KINDS: [&str; 5] = [
+    const KINDS: [&str; 6] = [
+        "done",
         "routine_failed",
         "routine_missed",
         "routine_limit",
@@ -458,22 +503,34 @@ fn told(app: &App, line: &str) -> bool {
     if app.shell.notifier.frontmost() {
         return true;
     }
-    let (title, body) = if has_hidden([frame.title.as_str(), frame.message.as_str()]) {
+    let done = frame.kind == "done";
+    let hidden = has_hidden([frame.title.as_str(), frame.message.as_str()]);
+    let (title, body) = if hidden {
         let body = "Open Bate to read it: some characters in it cannot be seen.";
-        ("A bot needs you".to_owned(), body.to_owned())
+        let title = if done {
+            "A bot is done"
+        } else {
+            "A bot needs you"
+        };
+        (title.to_owned(), body.to_owned())
     } else {
         (frame.title, frame.message)
     };
-    // The routine or the question told of again takes the place of its older banner.
-    let question = format!("{}: {title}", frame.kind);
+    // The routine or the question told of again takes the place of its older banner, and so does
+    // the next turn of a conversation.
+    let question = match done {
+        true => frame.kind,
+        false => format!("{}: {title}", frame.kind),
+    };
     let _ = app.shell.notifier.post(&Post {
         bot: frame.bot,
-        conversation: String::new(),
+        conversation: frame.conversation,
         question,
         notice: Notice {
             title,
             body,
             actions: false,
+            reply: done && !hidden,
         },
     });
     true
@@ -482,6 +539,7 @@ fn told(app: &App, line: &str) -> bool {
 /// The Dock's badge follows what waits for the person (Today's "Needs you"): set when the count changes, and once the service has said. It is the application's
 /// (`Act::set_badge`), so it holds with no window open.
 pub fn after_lines(app: &mut App, act: &mut Act) {
+    follow_replies(app);
     if app.state.attention.is_none() {
         return;
     }
@@ -496,13 +554,86 @@ pub fn after_lines(app: &mut App, act: &mut Act) {
     }
 }
 
+/// What became of the replies written in notifications. One the service did not take is told, and
+/// its words wait for their conversation to be opened.
+fn follow_replies(app: &mut App) {
+    let saves = &mut app.state.pages.saves;
+    let (over, sent) = std::mem::take(&mut app.shell.notices.sent)
+        .into_iter()
+        .partition::<Vec<_>, _>(|r| saves.saved(&r.key) || saves.error(&r.key).is_some());
+    app.shell.notices.sent = sent;
+    for reply in over {
+        let why = saves.error(&reply.key).map(str::to_owned);
+        saves.clear(&reply.key);
+        let Some(why) = why else {
+            continue;
+        };
+        let bots = &app.state.bots;
+        let name = (bots.iter().find(|b| b.id == reply.bot)).map_or("the bot", |b| &b.name);
+        let _ = app.shell.notifier.post(&Post {
+            bot: reply.bot.clone(),
+            conversation: reply.conversation.clone(),
+            question: "reply".to_owned(),
+            notice: Notice {
+                title: format!("Your reply may not have reached {name}"),
+                body: format!("It is in the message box of that chat. {why}"),
+                ..Notice::default()
+            },
+        });
+        app.shell.notices.unsent.push(reply);
+    }
+    if app.shell.notices.unsent.is_empty() || app.editing.is_some() || app.draft_unread() {
+        return;
+    }
+    let Some(open) = (app.state.open.as_ref()).and_then(|o| o.conversation.clone()) else {
+        return;
+    };
+    let (here, later) = std::mem::take(&mut app.shell.notices.unsent)
+        .into_iter()
+        .partition::<Vec<_>, _>(|r| r.conversation == open);
+    app.shell.notices.unsent = later;
+    for reply in here {
+        let text = match app.text.trim().is_empty() {
+            true => reply.text,
+            false => format!("{}\n\n{}", app.text, reply.text),
+        };
+        app.type_composer(&text);
+    }
+}
+
 /// A click on a notification: the body shows the bot; a button answers its question.
 pub fn clicked(app: &mut App, act: &mut Act, click: Click) {
     match click {
         // The body shows the bot, in a window: the application runs on with none open.
-        Click::Open { bot } => {
-            app.open(&bot);
+        Click::Open { bot, conversation } => {
+            match conversation {
+                Some(conversation) => app.open_conversation(&bot, &conversation),
+                None => app.open(&bot),
+            }
+            follow_replies(app);
             act.show_main_window();
+        }
+        Click::Reply {
+            bot,
+            conversation,
+            text,
+        } => {
+            let nonce = app.nonce();
+            let key = format!("notify:{nonce}");
+            app.run(
+                &key,
+                "prompt",
+                json!({"bot": bot, "conversation": conversation, "nonce": nonce, "text": text}),
+                &[],
+            );
+            app.shell.notices.sent.push(Reply {
+                key,
+                bot,
+                conversation,
+                text,
+            });
+            // Without a connection it is refused at once.
+            follow_replies(app);
         }
         Click::Answer {
             bot,
@@ -519,7 +650,7 @@ pub use system::Dock;
 /// The Mac's notification centre and Dock tile.
 #[cfg(target_os = "macos")]
 mod system {
-    use super::{ALLOW, Click, DENY, Notifier, Post};
+    use super::{ALLOW, Click, DENY, Notifier, Post, REPLY};
     use block2::{DynBlock, RcBlock};
     use objc2::rc::Retained;
     use objc2::runtime::{Bool, ProtocolObject};
@@ -539,7 +670,8 @@ mod system {
     use objc2_user_notifications::{
         UNAuthorizationOptions, UNMutableNotificationContent, UNNotificationAction,
         UNNotificationActionOptions, UNNotificationCategory, UNNotificationCategoryOptions,
-        UNNotificationRequest, UNNotificationResponse, UNUserNotificationCenter,
+        UNNotificationRequest, UNNotificationResponse, UNTextInputNotificationAction,
+        UNTextInputNotificationResponse, UNUserNotificationCenter,
         UNUserNotificationCenterDelegate,
     };
     use std::ptr::NonNull;
@@ -549,6 +681,8 @@ mod system {
 
     /// The category of a notification with buttons.
     const CATEGORY: &str = "bate.question";
+    /// The category of one that can be answered with words.
+    const DONE: &str = "bate.done";
 
     struct Ivars {
         on_click: OnClick,
@@ -575,7 +709,10 @@ mod system {
             ) {
                 let id = response.notification().request().identifier().to_string();
                 let action = response.actionIdentifier().to_string();
-                if let Some(click) = Click::of(&id, &action) {
+                let typed = response
+                    .downcast_ref::<UNTextInputNotificationResponse>()
+                    .map_or_else(String::new, |r| r.userText().to_string());
+                if let Some(click) = Click::of(&id, &action, &typed) {
                     (self.ivars().on_click)(click);
                 }
                 done.call(());
@@ -626,7 +763,11 @@ mod system {
             }
             let id = post.identifier();
             let (title, body) = (post.notice.title.clone(), post.notice.body.clone());
-            let actions = post.notice.actions;
+            let category = match (post.notice.actions, post.notice.reply) {
+                (true, _) => Some(CATEGORY),
+                (false, true) => Some(DONE),
+                (false, false) => None,
+            };
             let granted = RcBlock::new(move |granted: Bool, _error: *mut NSError| {
                 if !granted.as_bool() {
                     return;
@@ -634,8 +775,8 @@ mod system {
                 let content = UNMutableNotificationContent::new();
                 content.setTitle(&NSString::from_str(&title));
                 content.setBody(&NSString::from_str(&body));
-                if actions {
-                    content.setCategoryIdentifier(&NSString::from_str(CATEGORY));
+                if let Some(category) = category {
+                    content.setCategoryIdentifier(&NSString::from_str(category));
                 }
                 let request = UNNotificationRequest::requestWithIdentifier_content_trigger(
                     &NSString::from_str(&id),
@@ -770,14 +911,25 @@ mod system {
                 button(ALLOW, "Allow once", UNNotificationActionOptions::empty()),
                 button(DENY, "Deny", UNNotificationActionOptions::Destructive),
             ]);
-            let category =
+            let reply = UNTextInputNotificationAction::actionWithIdentifier_title_options_textInputButtonTitle_textInputPlaceholder(
+                &NSString::from_str(REPLY),
+                &NSString::from_str("Reply"),
+                UNNotificationActionOptions::empty(),
+                &NSString::from_str("Send"),
+                &NSString::from_str("Next message"),
+            );
+            let category = |id: &str, actions: &NSArray<UNNotificationAction>| {
                 UNNotificationCategory::categoryWithIdentifier_actions_intentIdentifiers_options(
-                    &NSString::from_str(CATEGORY),
-                    &actions,
+                    &NSString::from_str(id),
+                    actions,
                     &NSArray::new(),
                     UNNotificationCategoryOptions::empty(),
-                );
-            center.setNotificationCategories(&NSSet::from_retained_slice(&[category]));
+                )
+            };
+            center.setNotificationCategories(&NSSet::from_retained_slice(&[
+                category(CATEGORY, &actions),
+                category(DONE, &NSArray::from_retained_slice(&[reply.into_super()])),
+            ]));
         }
     }
 }

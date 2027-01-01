@@ -40,7 +40,8 @@ pub fn answer(command: &str) -> Option<Value> {
             "level": "approvals_only",
             "quietStart": "22:00",
             "quietEnd": "08:00",
-            "snoozeUntilMs": 0
+            "snoozeUntilMs": 0,
+            "done": "long"
         }),
         "get_update" | "check_update" => update,
         "install_update" => json!({"state": "waiting", "current": "0.9.0",

@@ -674,7 +674,7 @@ fn notice(app: &App, of: &Kept, body: &str) {
         notice: Notice {
             title: "Recording a meeting".to_owned(),
             body: body.to_owned(),
-            actions: false,
+            ..Notice::default()
         },
     };
     // With no leave to post, the sign in the window and the menu bar say it.

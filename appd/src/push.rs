@@ -201,6 +201,19 @@ pub fn payload_for_done(bot_name: &str, summary: &str) -> Value {
     })
 }
 
+/// The first two lines of a reply, for a banner: without the marks of its Markdown.
+pub fn first_words(reply: &str) -> String {
+    let lines: Vec<String> = (reply.lines())
+        .map(|line| {
+            let line = line.trim().trim_start_matches(['#', '>']).trim_start();
+            line.replace("**", "").replace('`', "")
+        })
+        .filter(|line| line.chars().any(char::is_alphanumeric))
+        .take(2)
+        .collect();
+    clip(&lines.join(" "), MAX_BODY_CHARS)
+}
+
 fn clip(s: &str, max_chars: usize) -> String {
     let clean: String = s.chars().filter(|c| !c.is_control()).collect();
     match clean.char_indices().nth(max_chars) {

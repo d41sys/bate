@@ -475,6 +475,64 @@ fn a_secret_and_a_question_that_is_asked_every_time_have_no_buttons() {
     );
 }
 
+/// The bot `b3` is done in its conversation, as the service says it.
+fn done(s: &Shell) {
+    s.w.service.send(
+        json!({"type": "notice", "bot": "b3", "conversation": "c-b3", "kind": "done",
+            "title": "Cedar is done", "message": "The rows are sorted."}),
+    );
+}
+
+#[test]
+fn a_finished_turn_is_told_away_from_bate_and_its_reply_goes_to_that_conversation() {
+    let mut s = shell();
+    s.notes.set_frontmost(true);
+    done(&s);
+    say(&mut s.w, "b3", json!({"type": "text", "delta": "x"}));
+    idle(&mut s.w);
+    assert!(s.notes.posts().is_empty(), "the person looks at Bate");
+
+    s.notes.set_frontmost(false);
+    done(&s);
+    posted(&mut s, 1);
+    let post = s.notes.posts().remove(0);
+    assert_eq!(post.notice.body, "The rows are sorted.");
+    assert!(post.notice.reply);
+    s.notes.reply(&post.identifier(), "  Now by date. ");
+    s.w.rt.run_proxied();
+    s.w.service
+        .wait_request(|r| r["type"] == "prompt" && r["text"] == "Now by date.");
+    idle(&mut s.w);
+    let sent = requests_of(&s.w.service, "prompt");
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        (&sent[0]["bot"], &sent[0]["conversation"]),
+        (&json!("b3"), &json!("c-b3"))
+    );
+    assert_eq!(s.notes.posts().len(), 1);
+}
+
+#[test]
+fn a_reply_the_service_did_not_take_waits_in_the_message_box_of_its_chat() {
+    let mut s = shell();
+    s.w.service
+        .refuse("prompt", "queue_full", "20 messages wait already");
+    done(&s);
+    posted(&mut s, 1);
+    let post = s.notes.posts().remove(0);
+    s.notes.reply(&post.identifier(), "Now by date.");
+    s.w.rt.run_proxied();
+    posted(&mut s, 2);
+    let told = s.notes.posts().remove(1);
+    assert!(told.notice.body.contains("20 messages wait already"));
+    assert_eq!(s.w.rt.state().text, "");
+    s.notes.click(&told.identifier(), "body");
+    s.w.rt.run_proxied();
+    settle(&mut s.w.rt, |a| a.text == "Now by date.");
+    let open = s.w.rt.state().state.open.as_ref().map(|o| o.bot.clone());
+    assert_eq!(open.as_deref(), Some("b3"));
+}
+
 #[test]
 fn the_buttons_answer_that_question_once_or_deny_it() {
     let mut s = shell();

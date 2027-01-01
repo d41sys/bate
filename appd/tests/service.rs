@@ -16392,6 +16392,68 @@ fn a_bad_bot_file_makes_nothing_and_says_why_and_a_changed_one_is_not_imported()
 }
 
 #[test]
+fn the_window_is_told_that_a_turn_the_person_asked_for_is_over_and_of_no_other() {
+    let home = home("told-done");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let prompt = |w: &mut Window, nonce: &str, text: &str| {
+        w.ok("prompt", json!({"bot": bot, "nonce": nonce, "text": text}));
+    };
+    // Reads to the turn's end and a reply after it: nothing of the turn is still to come then.
+    let untold = |w: &mut Window| {
+        let none = |f: &Value| assert_ne!(f["kind"], "done", "{f}");
+        w.wait_for(|f| {
+            none(f);
+            f["entry"]["type"] == "turn_end"
+        });
+        let id = w.send("list_bots", json!({}));
+        w.wait_for(|f| {
+            none(f);
+            f["type"] == "response" && f["id"] == id.as_str()
+        });
+    };
+    let policy = w.ok(
+        "set_notifications",
+        json!({"quietStart": "", "quietEnd": ""}),
+    );
+    assert_eq!(policy["done"], "long");
+    prompt(&mut w, "n1", "checking");
+    untold(&mut w);
+
+    w.ok("set_notifications", json!({"done": "always"}));
+    prompt(&mut w, "n2", "checking");
+    let told = w.wait_for(|f| f["kind"] == "done");
+    assert_eq!(
+        (&told["bot"], &told["title"]),
+        (&json!(bot), &json!("Ada is done")),
+        "{told}"
+    );
+    assert!(
+        told["message"].as_str().unwrap().contains("second"),
+        "{told}"
+    );
+    let open = w.ok("open_bot", json!({"bot": bot}));
+    assert_eq!(told["conversation"], open["conversation"], "{open}");
+    prompt(&mut w, "n3", "break");
+    let told = w.wait_for(|f| f["kind"] == "done");
+    assert_eq!(told["message"], "the model server refused");
+
+    // One the person stopped, and one of a routine.
+    prompt(&mut w, "n4", "work");
+    w.wait_for(|f| f["entry"]["delta"] == "working");
+    w.send("abort", json!({"bot": bot}));
+    untold(&mut w);
+    let id = new_routine(&mut w, &bot, "Brief", daily_at_nine(), None);
+    w.send("run_routine", json!({"bot": bot, "routineId": id}));
+    untold(&mut w);
+
+    w.ok("set_notifications", json!({"level": "silent"}));
+    prompt(&mut w, "n5", "checking");
+    untold(&mut w);
+}
+
+#[test]
 fn export_bot_scrubs_cached_secrets_and_preview_flags_risky_bot_files() {
     let home = home("bot-file-security");
     let _service = Service::start(&home);

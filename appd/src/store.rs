@@ -723,7 +723,7 @@ CREATE TABLE IF NOT EXISTS brief_cards(id TEXT PRIMARY KEY, bot TEXT NOT NULL RE
 CREATE INDEX IF NOT EXISTS brief_cards_bot ON brief_cards(bot, at);
 CREATE TABLE IF NOT EXISTS routine_cards(id TEXT PRIMARY KEY, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, conversation TEXT NOT NULL, card TEXT NOT NULL, notice TEXT, at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS routine_cards_bot ON routine_cards(bot, at);
-CREATE TABLE IF NOT EXISTS notification_prefs(id INTEGER PRIMARY KEY CHECK (id = 1), level TEXT NOT NULL, quiet_start TEXT NOT NULL, quiet_end TEXT NOT NULL, snooze_until_ms INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS notification_prefs(id INTEGER PRIMARY KEY CHECK (id = 1), level TEXT NOT NULL, quiet_start TEXT NOT NULL, quiet_end TEXT NOT NULL, snooze_until_ms INTEGER NOT NULL DEFAULT 0, done TEXT NOT NULL DEFAULT 'long');
 CREATE TABLE IF NOT EXISTS step_limits(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, steps INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS checks(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, kind TEXT NOT NULL, with_what TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS paused(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, by_all INTEGER NOT NULL DEFAULT 0);
@@ -1634,6 +1634,13 @@ fn migrate(conn: &Connection) -> Result<()> {
     if !has_column(&tx, "notification_prefs", "snooze_until_ms")? {
         tx.execute(
             "ALTER TABLE notification_prefs ADD COLUMN snooze_until_ms INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    // And whether the end of a turn the person asked for is told.
+    if !has_column(&tx, "notification_prefs", "done")? {
+        tx.execute(
+            "ALTER TABLE notification_prefs ADD COLUMN done TEXT NOT NULL DEFAULT 'long'",
             [],
         )?;
     }
@@ -3756,20 +3763,21 @@ impl Store {
 
     /// Notification policy (`approvals_only` + quiet hours `22:00-08:00` by default).
     pub fn notification_policy(&self) -> Result<crate::notify::Policy> {
-        let row: Option<(String, String, String, i64)> = self
+        let row: Option<(String, String, String, i64, String)> = self
             .0
             .query_row(
-                "SELECT level, quiet_start, quiet_end, snooze_until_ms FROM notification_prefs WHERE id = 1",
+                "SELECT level, quiet_start, quiet_end, snooze_until_ms, done FROM notification_prefs WHERE id = 1",
                 [],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )
             .optional()?;
         Ok(match row {
-            Some((level, quiet_start, quiet_end, snooze_until_ms)) => crate::notify::Policy {
+            Some((level, quiet_start, quiet_end, snooze_until_ms, done)) => crate::notify::Policy {
                 level: crate::notify::NotificationLevel::parse(&level).unwrap_or_default(),
                 quiet_start,
                 quiet_end,
                 snooze_until_ms: u64::try_from(snooze_until_ms).unwrap_or(0),
+                done: crate::notify::TellDone::parse(&done).unwrap_or_default(),
             },
             None => crate::notify::Policy::default(),
         })
@@ -3779,13 +3787,14 @@ impl Store {
         let snooze = i64::try_from(policy.snooze_until_ms).unwrap_or(i64::MAX);
         self.0
             .execute(
-                "INSERT INTO notification_prefs(id, level, quiet_start, quiet_end, snooze_until_ms) VALUES (1, ?1, ?2, ?3, ?4) \
-                 ON CONFLICT(id) DO UPDATE SET level = ?1, quiet_start = ?2, quiet_end = ?3, snooze_until_ms = ?4",
+                "INSERT INTO notification_prefs(id, level, quiet_start, quiet_end, snooze_until_ms, done) VALUES (1, ?1, ?2, ?3, ?4, ?5) \
+                 ON CONFLICT(id) DO UPDATE SET level = ?1, quiet_start = ?2, quiet_end = ?3, snooze_until_ms = ?4, done = ?5",
                 params![
                     policy.level.as_str(),
                     policy.quiet_start,
                     policy.quiet_end,
                     snooze,
+                    policy.done.as_str(),
                 ],
             )
             .map(drop)
@@ -12093,6 +12102,7 @@ mod tests {
                 quiet_start: "21:30".to_owned(),
                 quiet_end: "07:15".to_owned(),
                 snooze_until_ms: 0,
+                done: crate::notify::TellDone::Long,
             }
         );
 
@@ -12101,6 +12111,7 @@ mod tests {
             quiet_start: String::new(),
             quiet_end: String::new(),
             snooze_until_ms: 1_765_432_100_000,
+            done: crate::notify::TellDone::Never,
         };
         store.set_notification_policy(&updated).unwrap();
         assert_eq!(store.notification_policy().unwrap(), updated);

@@ -79,6 +79,7 @@ const GLASS: &str = "settings:run:glass";
 const SETS: &str = "settings:run:colours";
 const SIGN: &str = "settings:run:chatgpt";
 const NOTIFY_LEVEL: &str = "settings:run:notify-level";
+const NOTIFY_DONE: &str = "settings:run:notify-done";
 const NOTIFY_QUIET: &str = "settings:run:notify-quiet";
 const NOTIFY_SNOOZE: &str = "settings:run:notify-snooze";
 const REPORT: &str = "settings:run:report";
@@ -1736,6 +1737,13 @@ const NOTIFICATION_LEVELS: [(&str, &str); 3] = [
     ("silent", "Silent"),
 ];
 
+/// Of which finished turns the person is told.
+const NOTIFY_DONE_OF: [(&str, &str); 3] = [
+    ("long", "Longer than a minute"),
+    ("always", "All"),
+    ("never", "None"),
+];
+
 /// Local 08:00 on the calendar day after `now_ms`, computed deterministically from `zone`.
 pub fn until_tomorrow_ms(zone: Zone, now_ms: i64) -> u64 {
     let today_midnight = zone.midnight(now_ms);
@@ -1799,11 +1807,42 @@ fn notifications(app: &App, cx: &Cx, k: &Tokens) -> V {
                 k,
                 "Level",
                 Some(
-                    "When Bate alerts you while the window is not in front. A problem is a routine that failed or did not run. Everything adds finished work.",
+                    "When Bate alerts you while the window is not in front. A problem is a routine that failed or did not run. Everything adds what a routine wrote, on your phone.",
                 ),
                 controls_of(app, k, NOTIFY_LEVEL, vec![level_select]),
             ),
             NOTIFY_LEVEL,
+        ));
+
+        let done_select = forms::row_select(
+            app,
+            cx,
+            "settings-notify-done",
+            "Finished turns",
+            &NOTIFY_DONE_OF,
+            &policy.done,
+            |app, next| {
+                app.run(
+                    NOTIFY_DONE,
+                    "set_notifications",
+                    json!({"done": next}),
+                    &[NOTIFICATIONS, notify::POLICY],
+                );
+            },
+        )
+        .min_w(CONTROL_W);
+        rows.push(with_error(
+            app,
+            k,
+            forms::setting(
+                k,
+                "Finished turns",
+                Some(
+                    "Tells you when a bot is done with what you asked, and lets you reply from the notification. Not while the level is Silent.",
+                ),
+                controls_of(app, k, NOTIFY_DONE, vec![done_select]),
+            ),
+            NOTIFY_DONE,
         ));
 
         let start_field = forms::field(
