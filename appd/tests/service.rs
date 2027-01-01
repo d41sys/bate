@@ -3513,6 +3513,8 @@ fn another_device_pairs_with_a_code_and_then_works_as_a_window() {
         // So are the files a bot is made from.
         "preview_bot_file",
         "import_bot",
+        "list_instruction_versions",
+        "restore_instructions",
         // The lists, and what they would install, are for the window on this Mac.
         "list_catalog",
         "preview_catalog",
@@ -16389,6 +16391,52 @@ fn a_bad_bot_file_makes_nothing_and_says_why_and_a_changed_one_is_not_imported()
     let again = w.ok("preview_bot_file", json!({"path": path}))["sha256"].clone();
     let made = w.ok("import_bot", json!({"path": path, "sha256": again}));
     assert_eq!(made["bot"]["instructions"], "Do something else.");
+}
+
+#[test]
+fn an_earlier_text_of_the_instructions_comes_back_and_the_others_stay() {
+    let home = home("instruction-versions");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let other = w.create_bot();
+    w.ok("set_bot", json!({"bot": bot, "instructions": "Be brief."}));
+    w.ok(
+        "set_bot",
+        json!({"bot": bot, "instructions": "Be brief.", "name": "Ada"}),
+    );
+    let list =
+        |w: &mut Window| w.ok("list_instruction_versions", json!({"bot": bot}))["versions"].clone();
+    assert_eq!(
+        list(&mut w),
+        json!([]),
+        "the one it has is not an earlier one"
+    );
+    sql(&home, "UPDATE instruction_versions SET at = at - 600000");
+    w.ok("set_bot", json!({"bot": bot, "instructions": "Be long."}));
+    let all = list(&mut w);
+    assert_eq!(all.as_array().map(Vec::len), Some(1), "{all}");
+    assert_eq!(all[0]["text"], "Be brief.");
+    let diff = all[0]["diff"].as_str().unwrap();
+    assert!(
+        diff.contains("-Be brief.") && diff.contains("+Be long."),
+        "{diff}"
+    );
+
+    let back = json!({"bot": bot, "version": all[0]["version"]});
+    let of_other = json!({"bot": other, "version": all[0]["version"]});
+    assert_eq!(
+        refused(&mut w, "restore_instructions", of_other),
+        "no_such_version"
+    );
+    w.ok("restore_instructions", back);
+    let bots = w.ok("list_bots", json!({}))["bots"].clone();
+    let has = (bots.as_array().unwrap().iter()).find(|b| b["id"] == bot.as_str());
+    assert_eq!(has.unwrap()["instructions"], "Be brief.");
+    let texts: Vec<Value> = (list(&mut w).as_array().unwrap().iter())
+        .map(|v| v["text"].clone())
+        .collect();
+    assert_eq!(texts, [json!("Be long."), json!("Be brief.")]);
 }
 
 #[test]
@@ -39250,6 +39298,7 @@ fn a_vault_that_reaches_bates_folders_for_bots_is_refused_and_says_why() {
         ("create_bot", json!({"name": "Bo"})),
         ("add_roles", json!({"projectId": project, "paths": [role]})),
         ("import_bot", json!({"path": role, "sha256": "0"})),
+        ("list_instruction_versions", json!({"bot": bot})),
     ] {
         let said = w.err(command, fields);
         assert_eq!(said["code"], "vault_conflict", "{command}: {said}");

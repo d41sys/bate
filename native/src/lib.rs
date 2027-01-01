@@ -154,6 +154,8 @@ pub mod bot_settings_rows;
 #[cfg(feature = "gui")]
 pub mod bot_settings_usage;
 #[cfg(feature = "gui")]
+pub mod bot_versions;
+#[cfg(feature = "gui")]
 pub mod botpages_made_up;
 
 #[cfg(feature = "gui")]

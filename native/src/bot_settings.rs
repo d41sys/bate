@@ -94,6 +94,7 @@ pub fn shut(app: &mut App) {
         return;
     };
     app.forms.set_open(&key(&id, "confirm-delete"), false);
+    crate::bot_versions::close(app, &id);
     for name in ["limit-day", "limit-month", "limit-stops", "limit-handover"] {
         app.forms.forget(&key(&id, name));
     }
@@ -178,6 +179,10 @@ pub fn sync(app: &mut App) {
     let Some(bot) = app.bot().cloned() else {
         return;
     };
+    let saves = &mut app.state.pages.saves;
+    if saves.saved(&key(&bot.id, "versions-back")) {
+        crate::bot_versions::close(app, &bot.id);
+    }
     let saves = &mut app.state.pages.saves;
     if app.bot_settings.ask.is_some() && saves.saved(&key(&bot.id, "adapter")) {
         saves.edit(&key(&bot.id, "adapter"));

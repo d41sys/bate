@@ -193,7 +193,7 @@ fn tile(app: &App, k: &Tokens, change: &Change, main: bool) -> V {
 }
 
 /// Every line of the difference: what is approved is what is written.
-fn difference(k: &Tokens, id: &str, diff: &str) -> V {
+pub fn difference(k: &Tokens, id: &str, diff: &str) -> V {
     let rows = diff::parse(diff);
     let numbers = gutter(&rows);
     let lines = rows.iter().enumerate().map(|(n, r)| {
