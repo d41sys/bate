@@ -18291,13 +18291,18 @@ impl Core {
         else {
             return;
         };
-        let authorized = proto::apple::permission_target(&tool, &args)
-            .and_then(|(kind, target, _title)| self.authorize_privileged(bot, kind, &target))
-            .and_then(|()| {
-                self.store
-                    .shortcuts_folder()
-                    .map_err(|e| format!("could not read the Shortcuts folder setting: {e}"))
-            });
+        // The engine may have asked just before it read that the turn is stopped.
+        let allowed = if self.engines[bot].aborted {
+            Err("the turn was stopped".into())
+        } else {
+            proto::apple::permission_target(&tool, &args)
+                .and_then(|(kind, target, _title)| self.authorize_privileged(bot, kind, &target))
+        };
+        let authorized = allowed.and_then(|()| {
+            self.store
+                .shortcuts_folder()
+                .map_err(|e| format!("could not read the Shortcuts folder setting: {e}"))
+        });
         let folder = match authorized {
             Ok(folder) => folder,
             Err(e) => {
@@ -23721,6 +23726,9 @@ impl Core {
         // The answer as the engine gives it is what is compared; only the copies kept and shown to
         // the bot are cut.
         let hash = answer_hash(&answer);
+        let whole = answer.len() <= KEPT_ANSWER;
+        // A connector may say a key back: what is stored and what the bot is told have none.
+        let answer = proto::safety::redact_tool_secrets(&self.scrub_str_for_bot(bot, &answer)).0;
         let kept = cap_utf8(&answer, KEPT_ANSWER);
         let history = r.dedupe_history.unwrap_or(1) as usize;
         let before = r.last_check.take().unwrap_or_default();
@@ -23738,6 +23746,7 @@ impl Core {
             changed,
             error: None,
             hash: hash.clone(),
+            whole: whole && kept.len() == answer.len(),
             last: kept.clone(),
         });
         if deduped {
@@ -23754,10 +23763,11 @@ impl Core {
             return self.store_routine(bot, &r);
         }
         // The start records its run with the routine as it is here, so the new answer is kept with it.
-        let mut shown = changed_lines(
-            (&before.last, answer_hash(&before.last) == before.hash),
-            (&kept, kept.len() == answer.len()),
-        );
+        let both = before.whole && r.last_check.as_ref().is_some_and(|now| now.whole);
+        let mut shown = match both {
+            true => changed_lines(&before.last, &kept),
+            false => "Which lines went and came is not known: an answer was too long to be kept whole.\n\nThe answer now:\n".to_owned(),
+        };
         shown.push_str(&cap_utf8(&answer, MAX_WATCHED));
         if answer.len() > MAX_WATCHED {
             shown.push_str("\n[The answer is longer: it was cut here.]");
@@ -25381,10 +25391,9 @@ fn answer_hash(answer: &str) -> String {
 }
 
 /// The lines of a watch's answer that went and that came, in front of the answer: in a long one
-/// the bot would have to guess what changed, having never seen the one before. Each answer comes
-/// with whether it is whole. What is not in a cut one may have been behind the cut, so nothing is
-/// said to have gone from it or to be new beside it.
-fn changed_lines(before: (&str, bool), now: (&str, bool)) -> String {
+/// the bot would have to guess what changed, having never seen the one before. Both are whole: of
+/// a line that is not in a cut one nobody knows whether it went or stands behind the cut.
+fn changed_lines(before: &str, now: &str) -> String {
     const MOST: usize = 2048;
     fn lines(text: &str) -> std::collections::HashSet<&str> {
         text.lines().map(str::trim).collect()
@@ -25406,17 +25415,10 @@ fn changed_lines(before: (&str, bool), now: (&str, bool)) -> String {
         found
     };
     let mut text = String::new();
-    for (head, of, beside) in [
-        ("Lines that are gone", before, now),
-        ("Lines that are new", now, before),
+    for (head, found) in [
+        ("Lines that are gone", only(before, now)),
+        ("Lines that are new", only(now, before)),
     ] {
-        if !beside.1 {
-            text.push_str(&format!(
-                "{head}: not known, an answer was too long to be kept whole.\n\n"
-            ));
-            continue;
-        }
-        let found = only(of.0, beside.0);
         if !found.is_empty() {
             text.push_str(&format!("{head}:\n{found}\n"));
         }
