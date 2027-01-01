@@ -9,7 +9,10 @@ on run argv
 			if theQuery is not "" then set found to (people whose name contains theQuery)
 			repeat with p in found
 				set n to n + 1
-				if n > 50 then exit repeat
+				if n > 50 then
+					set out to out & my cutNote(50)
+					exit repeat
+				end if
 				set mails to ""
 				repeat with m in emails of p
 					set mails to mails & (value of m) & " "

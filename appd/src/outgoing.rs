@@ -172,7 +172,7 @@ fn document_text(file: &Taken, engine: &Path) -> Option<String> {
         scope.spawn(move || {
             let _ = feed.write_all(&file.bytes);
         });
-        precheck::run_on(reader, Stdio::from(input), &stop, READING, MOST_TEXT)
+        precheck::run_on(reader, Stdio::from(input), &stop, READING, MOST_TEXT, || ())
     });
     match read {
         Ok(Checked::Passed(text)) => Some(text),

@@ -25,7 +25,10 @@ on run argv
 			if theQuery is not "" then set found to (messages of inbox whose subject contains theQuery or sender contains theQuery)
 			set out to ""
 			repeat with i from 1 to (count of found)
-				if i > 25 then exit repeat
+				if i > 25 then
+					set out to out & my cutNote(25)
+					exit repeat
+				end if
 				set m to item i of found
 				set out to out & my row({id of m, my isoDate(date received of m), sender of m, subject of m})
 			end repeat

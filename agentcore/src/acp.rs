@@ -308,6 +308,12 @@ struct Bridge {
     skills_off: Vec<String>,
     desired_model: Option<String>,
     desired_effort: Option<String>,
+    /// What to go on with when the agent does not offer the desired model (`Op::InsteadModel`).
+    instead: Option<(Option<String>, Option<String>)>,
+    /// What the open conversation was on before it was given a model and an effort: it goes back
+    /// to them when none is desired any more.
+    was_model: Option<String>,
+    was_effort: Option<String>,
     config_options: Vec<Value>,
     available_modes: Vec<String>,
     /// The agent's mode, as it last said; empty when it names none.
@@ -724,7 +730,7 @@ fn read_text_file_in(
     let head = reader.fill_buf().map_err(&at)?;
     let first = line.unwrap_or(1).max(1);
     if let Some(kind) = crate::document::kind(&resolved, head) {
-        let text = crate::document::read(reader.into_inner(), kind, control)
+        let text = crate::document::read(reader.into_inner(), &resolved, kind, control)
             .map_err(|why| format!("{}: {why}", resolved.display()))?;
         let (head, body) = text.split_once('\n').unwrap_or((&text, ""));
         let mut out = format!("{head}\n");
@@ -1496,6 +1502,27 @@ impl Bridge {
         self.last_sent_model = None;
         self.last_sent_effort = None;
         self.last_sent_mode = None;
+        self.was_model = None;
+        self.was_effort = None;
+    }
+
+    /// The desired model is gone: what was named for that case takes its place, and the service is
+    /// told. `false` when nothing was.
+    fn go_on_instead(&mut self) -> bool {
+        let Some((model, effort)) = self.instead.take() else {
+            return false;
+        };
+        if let Some(gone) = std::mem::replace(&mut self.desired_model, model) {
+            out(&Event::ModelGone { model: gone });
+        }
+        self.desired_effort = effort;
+        true
+    }
+
+    /// What the agent says it is on, of its options of `category`.
+    fn on_now(&self, category: &str) -> Option<String> {
+        let option = (self.config_options.iter()).find(|o| o["category"] == category)?;
+        option["currentValue"].as_str().map(str::to_owned)
     }
 
     /// Replaces `config_options` when `value["configOptions"]` is an array; reports whether it did.
@@ -1701,14 +1728,27 @@ impl Bridge {
             return;
         };
 
+        let offered = |model: &str| {
+            find_config_option_id(&self.config_options, &["model"], &["model"], model).is_some()
+                || self.available_modes.iter().any(|mode| mode == model)
+        };
+        if self.config_options.iter().any(|o| o["category"] == "model")
+            && self.desired_model.as_deref().is_some_and(|m| !offered(m))
+        {
+            self.go_on_instead();
+        }
+
         let mut model_matched = false;
-        if let Some(model) = self.desired_model.clone()
+        if let Some(model) = (self.desired_model.clone())
+            // Only what was changed is put back.
+            .or_else(|| self.last_sent_model.as_ref().and(self.was_model.clone()))
             && let Some(config_id) =
                 find_config_option_id(&self.config_options, &["model"], &["model"], &model)
         {
             model_matched = true;
             if self.last_sent_model.as_deref() != Some(model.as_str()) {
                 self.last_sent_model = Some(model.clone());
+                self.was_model = self.was_model.take().or_else(|| self.on_now("model"));
                 self.request(
                     "session/set_config_option",
                     json!({"sessionId": &sid, "configId": config_id, "value": model}),
@@ -1718,7 +1758,8 @@ impl Bridge {
         }
 
         let mut effort_matched = false;
-        if let Some(effort) = self.desired_effort.clone()
+        if let Some(effort) = (self.desired_effort.clone())
+            .or_else(|| self.last_sent_effort.as_ref().and(self.was_effort.clone()))
             && let Some(config_id) = find_config_option_id(
                 &self.config_options,
                 &["thought_level"],
@@ -1729,6 +1770,8 @@ impl Bridge {
             effort_matched = true;
             if self.last_sent_effort.as_deref() != Some(effort.as_str()) {
                 self.last_sent_effort = Some(effort.clone());
+                let was = self.was_effort.take();
+                self.was_effort = was.or_else(|| self.on_now("thought_level"));
                 self.request(
                     "session/set_config_option",
                     json!({"sessionId": &sid, "configId": config_id, "value": effort}),
@@ -1929,6 +1972,13 @@ impl Bridge {
             Op::SetModel { model, effort } => {
                 self.desired_model = Some(model).filter(|m| !m.trim().is_empty());
                 self.desired_effort = effort.filter(|e| !e.trim().is_empty());
+                self.instead = None;
+                respond(id, Ok(()));
+                self.sync_config();
+            }
+            Op::InsteadModel { model, effort } => {
+                let named = |s: &String| !s.trim().is_empty();
+                self.instead = Some((Some(model).filter(named), effort.filter(named)));
                 respond(id, Ok(()));
                 self.sync_config();
             }
@@ -1944,7 +1994,7 @@ impl Bridge {
                 self.skills_off = names;
                 respond(id, Ok(()));
             }
-            // The agent has no other bots to reach, and handles its own fallback, limits, and web search.
+            // The agent has no other bots to reach, and handles its own fallback and limits.
             Op::FallbackModel { .. }
             | Op::FastModel { .. }
             | Op::Peers { .. }
@@ -1952,7 +2002,6 @@ impl Bridge {
             | Op::BlockedTools { .. }
             | Op::RetryConnector { .. }
             | Op::StepLimit { .. }
-            | Op::WebSearch { .. }
             // An agent of its own reaches the vault through the service's bridge.
             | Op::Vault { .. } => respond(id, Ok(())),
             Op::Steer { .. } => {
@@ -1992,6 +2041,11 @@ impl Bridge {
             | Op::SendFileResult { request, .. } => {
                 respond(id, Err(format!("request {request} is not open")))
             }
+            Op::RecogniseResult {
+                request,
+                output,
+                error,
+            } => respond(id, crate::scan::answered(&request, output, error)),
             Op::Token { .. } => respond(
                 id,
                 Err("this agent manages its own models and tokens".into()),
@@ -2363,8 +2417,15 @@ impl Bridge {
                         }
                         // Another one picked since is still to be taken.
                         if wanted.as_ref() == Some(&value) {
-                            *wanted = None;
-                            refused = Some((model, value));
+                            if model && self.go_on_instead() {
+                                self.sync_config();
+                            } else if model {
+                                self.desired_model = None;
+                                refused = Some((model, value));
+                            } else {
+                                self.desired_effort = None;
+                                refused = Some((model, value));
+                            }
                         }
                     }
                 }
@@ -3541,6 +3602,7 @@ fn spawn_agent(
 }
 
 fn start(program: &str, args: &[String]) -> io::Result<(Child, Bridge, mpsc::Receiver<Input>)> {
+    crate::scan::ask_through(out);
     let (tx, rx) = mpsc::sync_channel(256);
     let (child, agent) = spawn_agent(program, args, 0, tx.clone(), &[])?;
     let bridge_tx: SyncSender<Input> = tx.clone();
@@ -3585,6 +3647,9 @@ fn start(program: &str, args: &[String]) -> io::Result<(Child, Bridge, mpsc::Rec
         skills_off: Vec::new(),
         desired_model: None,
         desired_effort: None,
+        instead: None,
+        was_model: None,
+        was_effort: None,
         config_options: Vec::new(),
         available_modes: Vec::new(),
         mode: String::new(),

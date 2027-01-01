@@ -7,8 +7,14 @@ mod ai_tools;
 mod backup;
 #[path = "support/chat_files.rs"]
 mod chat_files;
+#[path = "support/chat_model.rs"]
+mod chat_model;
 #[path = "support/delete_conversation.rs"]
 mod delete_conversation;
+#[path = "support/import_chats.rs"]
+mod import_chats;
+#[path = "support/scans.rs"]
+mod scans;
 #[path = "support/skill_draft.rs"]
 mod skill_draft;
 #[path = "support/stand_ins.rs"]
@@ -379,7 +385,7 @@ while IFS= read -r line; do
         *'"text":"ask"'*)
           echo "$ok"; echo "{\"type\":\"turn_start\",\"nonce\":\"$nonce\"}"
           echo '{"type":"question","question":"q1","title":"Write file?","options":["Approve","Deny"]}' ;;
-        *'"text":"work"'*)
+        *'"text":"work"'*|*'\n\nwork"'*)
           echo "$ok"; echo "{\"type\":\"turn_start\",\"nonce\":\"$nonce\"}"
           echo '{"type":"text","delta":"working"}' ;;
         *)
@@ -444,7 +450,6 @@ while IFS= read -r line; do
     *'"type":"blocked_tools"'*) printf '%s\n' "$line" >> blocked.log; echo "$ok" ;;
     *'"type":"instructions"'*) printf '%s\n' "$line" >> instructions.log; echo "$ok" ;;
     *'"type":"step_limit"'*) printf '%s\n' "$line" >> step_limits.log; echo "$ok" ;;
-    *'"type":"web_search"'*) printf '%s\n' "$line" >> web_search.log; echo "$ok" ;;
     *'"type":"set_model"'*) printf '%s\n' "$line" >> models.log; [ -e refusal ] && cat refusal; echo "$ok" ;;
     *'"type":"check_back_result"'*) printf '%s\n' "$line" >> later.log; echo "$ok"; echo '{"type":"turn_end","reason":"done"}' ;;
     *'"type":"apple_result"'*)
@@ -896,6 +901,145 @@ fn a_nonce_reaches_the_engine_once_even_across_a_crash() {
         json!({"duplicate": true, "uncertain": true})
     );
     assert_eq!(prompts_received(&home, &bot, "n2"), 1);
+}
+
+/// The person's turn, one off the record, a routine's run, one that only reads and work for
+/// another bot: each is closed once, and nothing but Continue starts a turn.
+#[test]
+fn a_turn_the_service_died_in_is_closed_once_and_goes_on_only_when_asked() {
+    let home = home("interrupted");
+    let mut service = brief_service(&home);
+    let mut w = Window::connect(&home);
+    let [bot, apart, timed, reader, lead, worker] = [(); 6].map(|()| w.create_bot());
+    let entries = |w: &mut Window, bot: &str, conversation: &str| -> Vec<Value> {
+        let opened = w.ok(
+            "open_bot",
+            json!({"bot": bot, "conversation": conversation}),
+        );
+        (opened["history"].as_array().unwrap().iter())
+            .map(|row| row["entry"].clone())
+            .collect()
+    };
+    let kinds = |entries: &[Value], kind: &str| -> Vec<Value> {
+        (entries.iter().filter(|e| e["type"] == kind).cloned()).collect()
+    };
+    let id = |made: Value| made["conversation"].as_str().unwrap().to_owned();
+
+    // One conversation whose turn really ended, and another of the same bot that is asked.
+    let ended = id(w.ok("open_bot", json!({"bot": bot})));
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "n1", "text": "nothing"}),
+    );
+    eventually("the first turn to end", || {
+        kinds(&entries(&mut w, &bot, &ended), "turn_end").len() == 1
+    });
+    let asked = id(w.ok("new_conversation", json!({"bot": bot})));
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "conversation": asked, "nonce": "n2", "text": "ask"}),
+    );
+    let hidden = id(w.ok("new_conversation", json!({"bot": apart, "ephemeral": true})));
+    w.ok(
+        "prompt",
+        json!({"bot": apart, "conversation": hidden, "nonce": "n3", "text": "work", "mode": "plan"}),
+    );
+    let run = id(w.ok("open_bot", json!({"bot": timed})));
+    let routine = w.ok(
+        "set_routine",
+        json!({"bot": timed, "routine": {"name": "Brief", "prompt": "work", "enabled": true,
+            "schedule": {"frequency": "daily", "time": "09:00", "timezone": "UTC"}}}),
+    )["routine"]["id"]
+        .clone();
+    w.ok("run_routine", json!({"bot": timed, "routineId": routine}));
+    // Nobody starts this one: the end says that it only read, so that no window goes on with it.
+    let read = id(w.ok("open_bot", json!({"bot": reader})));
+    let recipe = install_markdown(&mut w, &reader, &reading_recipe("work", &[]));
+    let hook = hook_of(&mut w, &reader, &recipe["routine"]);
+    assert_eq!(post(&hook), 202);
+    let mailed = id(w.ok("open_bot", json!({"bot": worker})));
+    w.ok(
+        "set_project",
+        json!({"project": {"name": "Team", "bots": [lead, worker], "lead": lead}}),
+    );
+    w.ok(
+        "prompt",
+        json!({"bot": lead, "nonce": "n5", "text": format!("tell {worker} work")}),
+    );
+    eventually("the question, and the other turns to begin", || {
+        kinds(&entries(&mut w, &bot, &asked), "question").len() == 1
+            && kinds(&entries(&mut w, &apart, &hidden), "turn_start").len() == 1
+            && kinds(&entries(&mut w, &timed, &run), "turn_start").len() == 1
+            && kinds(&entries(&mut w, &reader, &read), "turn_start").len() == 1
+            && kinds(&entries(&mut w, &worker, &mailed), "turn_start").len() == 1
+    });
+
+    let sent = |bot: &str| complete_lines(&home.join("bots").join(bot).join("prompts.log")).len();
+    for start in ["the first", "the second"] {
+        drop(w);
+        service.kill();
+        service = brief_service(&home);
+        w = Window::connect(&home);
+        for (bot, conversation, mode) in [
+            (&bot, &asked, "act"),
+            (&apart, &hidden, "plan"),
+            (&timed, &run, "act"),
+            (&reader, &read, "read_only"),
+            (&worker, &mailed, "act"),
+        ] {
+            let entries = entries(&mut w, bot, conversation);
+            let ends = kinds(&entries, "turn_end");
+            assert_eq!(ends.len(), 1, "{start} start: {entries:?}");
+            assert_eq!(ends[0]["interrupted"], json!({"mode": mode}), "{ends:?}");
+            assert_eq!(ends[0]["reason"], "error");
+        }
+        let whole = kinds(&entries(&mut w, &bot, &ended), "turn_end");
+        assert_eq!(whole, [json!({"type": "turn_end", "reason": "done"})]);
+        assert_eq!(
+            [&bot, &apart, &timed, &reader, &worker].map(|b| sent(b)),
+            [2, 1, 1, 1, 1]
+        );
+    }
+    let runs = w.ok(
+        "list_routine_runs",
+        json!({"bot": timed, "routineId": routine}),
+    )["runs"]
+        .clone();
+    assert_eq!(runs.as_array().unwrap().len(), 1, "{runs}");
+    assert_eq!(runs[0]["outcome"], "failed", "{runs}");
+    assert_eq!(
+        refused(
+            &mut w,
+            "answer",
+            json!({"bot": bot, "conversation": asked, "question": "q1", "choice": "Approve"}),
+        ),
+        "no_such_question"
+    );
+
+    // Continue, pressed in two windows at the same moment: one turn.
+    let opened = w.ok("open_bot", json!({"bot": bot, "conversation": asked}));
+    let end = (opened["history"].as_array().unwrap().iter())
+        .rfind(|row| row["entry"]["type"] == "turn_end")
+        .unwrap()["seq"]
+        .clone();
+    let go_on = json!({"bot": bot, "conversation": asked,
+        "nonce": format!("continue-{asked}-{end}"), "text": "nothing"});
+    let mut other = Window::connect(&home);
+    let presses = [&mut w, &mut other].map(|window| {
+        let id = window.send("prompt", go_on.clone());
+        (window, id)
+    });
+    let second = presses.map(|(window, id)| {
+        let reply = window.wait_for(|f| f["type"] == "response" && f["id"] == id.as_str());
+        assert_eq!(reply["success"], true, "{reply}");
+        reply["data"]["duplicate"] == true
+    });
+    assert_eq!(second.iter().filter(|again| **again).count(), 1);
+    eventually("the turn of Continue to end", || {
+        let ends = kinds(&entries(&mut w, &bot, &asked), "turn_end");
+        ends.len() == 2 && ends[1]["reason"] == "done"
+    });
+    assert_eq!(sent(&bot), 3);
 }
 
 #[test]
@@ -1864,7 +2008,7 @@ fn a_key_from_the_environment_is_not_written_to_disk() {
     let mut w = Window::connect(&home);
     assert_eq!(
         w.ok("get_provider", json!({})),
-        json!({"url": "http://127.0.0.1:9/v1", "hasKey": true, "fromEnv": true, "model": null})
+        json!({"url": "http://127.0.0.1:9/v1", "hasKey": true, "fromEnv": true, "model": null, "pictureModel": null})
     );
     // Saved as the form sends it: the same server, no key typed.
     w.ok(
@@ -1873,7 +2017,7 @@ fn a_key_from_the_environment_is_not_written_to_disk() {
     );
     assert_eq!(
         w.ok("get_provider", json!({})),
-        json!({"url": "http://127.0.0.1:9/v1", "hasKey": false, "fromEnv": false, "model": null})
+        json!({"url": "http://127.0.0.1:9/v1", "hasKey": false, "fromEnv": false, "model": null, "pictureModel": null})
     );
     for file in ["app.db", "app.db-wal"] {
         let bytes = fs::read(home.join(file)).unwrap_or_default();
@@ -2192,6 +2336,50 @@ fn a_chatgpt_sign_in_macos_would_ask_about_is_neither_ended_nor_lost_while_it_wa
     say_yes(&home, "chatgpt.access");
     w.wait_for(|f| f["type"] == "keychain_changed");
     chatgpt_state(&mut w, true, true);
+}
+
+#[test]
+fn a_waiting_prompt_is_kept_while_macos_asks_about_the_sign_in_and_goes_after_a_yes() {
+    let openai = ChatGpt::start();
+    let home = home("keychain-asks-queue");
+    let start = || {
+        start_asking(&home, |c| {
+            c.env("BATE_CHATGPT_AUTH", &openai.base)
+                .env("BATE_CHATGPT_API", format!("{}/v1", openai.base));
+        })
+    };
+    let mut service = start();
+    let mut w = Window::connect(&home);
+    let accounts = ["chatgpt.access", "chatgpt.refresh"];
+    for account in accounts {
+        say_yes(&home, account);
+    }
+    sign_in_chatgpt(&mut w, &openai);
+    let bot = w.create_bot();
+    w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": "ask"}));
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question");
+    let after = json!({"bot": bot, "nonce": "n2", "text": "after"});
+    assert_eq!(w.ok("prompt", after), json!({"queued": true}));
+    drop(w);
+    service.kill();
+    for account in accounts {
+        forget_yes(&home, account);
+    }
+
+    let _service = start();
+    let mut w = Window::connect(&home);
+    eventually("the child to ask", || asked(&home, accounts[0]) == 1);
+    let queue = |w: &mut Window| w.ok("list_queue", json!({"bot": bot}))["queue"].clone();
+    assert_eq!(queue(&mut w)[0]["nonce"], "n2");
+    // Nothing else of the bot has to wait for that.
+    w.ok("set_bot", json!({"bot": bot, "name": "Plum"}));
+    for account in accounts {
+        say_yes(&home, account);
+    }
+    eventually("the prompt to go", || {
+        prompts_log(&home, &bot).contains("\"after\"")
+    });
+    eventually("the queue to be empty", || queue(&mut w) == json!([]));
 }
 
 #[test]
@@ -2573,6 +2761,95 @@ fn a_bot_has_many_conversations_titled_after_the_first_reply_and_found_again() {
         let refused = w.wait_for(|f| f["type"] == "response" && f["id"] == id.as_str());
         assert_eq!(refused["code"], "no_such_conversation", "{refused}");
     }
+}
+
+#[test]
+fn archiving_all_leaves_what_waits_for_the_person_and_undo_brings_back_just_those() {
+    let home = home("conversations-archive");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let asks = conversations(&mut w, &bot)[0]["id"].clone();
+    w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": "ask"}));
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question");
+    let mut new = || w.ok("new_conversation", json!({"bot": bot}))["conversation"].clone();
+    let (queued, pinned, before, idle) = (new(), new(), new(), new());
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "n2", "conversation": queued, "text": "after"}),
+    );
+    for (id, field) in [(&pinned, "pinned"), (&before, "archived")] {
+        w.ok(
+            "set_conversation",
+            json!({"bot": bot, "conversation": id, field: true}),
+        );
+    }
+    let other = w.create_bot();
+    let theirs = conversations(&mut w, &other)[0]["id"].clone();
+    let all = json!([asks, queued, pinned, before, idle, theirs, "gone"]);
+    let put = |w: &mut Window, ids: &Value, archived: bool| {
+        w.ok(
+            "archive_conversations",
+            json!({"bot": bot, "conversations": ids, "archived": archived}),
+        )["conversations"]
+            .clone()
+    };
+    let archived = |w: &mut Window| -> Vec<Value> {
+        conversations(w, &bot)
+            .iter()
+            .filter(|c| c["archived"] == true)
+            .map(|c| c["id"].clone())
+            .collect()
+    };
+    let waiting: Vec<Value> = conversations(&mut w, &bot)
+        .iter()
+        .filter(|c| c["waiting"] == true)
+        .map(|c| c["id"].clone())
+        .collect();
+    assert!(waiting.len() == 2 && waiting.contains(&asks) && waiting.contains(&queued));
+
+    let took = put(&mut w, &all, true);
+    assert_eq!(took, json!([idle]));
+    assert_eq!(archived(&mut w).len(), 2);
+    assert_eq!(conversations(&mut w, &other)[0]["archived"], false);
+    assert_eq!(put(&mut w, &took, false), took);
+    assert_eq!(archived(&mut w), [before]);
+}
+
+#[test]
+fn archiving_the_current_conversation_gives_a_routine_a_new_one_and_undo_gives_it_back() {
+    let home = home("conversations-archive-current");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let private = conversations(&mut w, &bot)[0]["id"].clone();
+    let used = w.ok("new_conversation", json!({"bot": bot}))["conversation"].clone();
+    let prompt = json!({"bot": bot, "nonce": "n1", "conversation": used, "text": "hi"});
+    w.ok("prompt", prompt);
+    turn_ended(&mut w);
+    webhook_routine(&mut w, &bot, "say hi");
+    let current =
+        |w: &mut Window| w.ok("list_conversations", json!({"bot": bot}))["current"].clone();
+    assert_eq!(current(&mut w), used);
+    let put = |w: &mut Window, ids: Value, archived: bool| {
+        let fields = json!({"bot": bot, "conversations": ids, "archived": archived});
+        w.ok("archive_conversations", fields)["conversations"].clone()
+    };
+
+    assert_eq!(put(&mut w, json!([used]), true), json!([used]));
+    let fresh = current(&mut w);
+    assert!(fresh != used && fresh != private, "{fresh}");
+    // An empty one stays: pressing it again adds no other.
+    assert_eq!(put(&mut w, json!([fresh]), true), json!([]));
+    assert_eq!(current(&mut w), fresh);
+    assert_eq!(conversations(&mut w, &bot).len(), 3);
+    assert_eq!(put(&mut w, json!([used]), false), json!([used]));
+    assert_eq!(current(&mut w), used);
+
+    let one = json!({"bot": bot, "conversation": used, "archived": true});
+    w.ok("set_conversation", one);
+    let now = current(&mut w);
+    assert!(now != used && now != private, "{now}");
 }
 
 #[test]
@@ -3709,6 +3986,10 @@ fn another_device_pairs_with_a_code_and_then_works_as_a_window() {
         "list_instruction_versions",
         "restore_instructions",
         "find_files",
+        "preview_conversations",
+        "import_conversations",
+        "stop_import",
+        "get_import",
         // The lists, and what they would install, are for the window on this Mac.
         "list_catalog",
         "preview_catalog",
@@ -9247,6 +9528,8 @@ struct Telegram {
     files: TelegramFiles,
     /// When `true`, `sendMessage` returns HTTP 500 with an error description echoing the bot token.
     fail_send: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// A `sendMessage` with this in its text is answered as with `fail_send`; empty: none is.
+    refuse: std::sync::Arc<std::sync::Mutex<String>>,
     /// When `true`, the next `sendMessage` returns HTTP 429 asking to retry after 1 second, and
     /// the flag clears.
     rate_limit_next: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -9275,6 +9558,12 @@ impl Telegram {
         );
         let rate_limit_next = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let rate_limit_flag = rate_limit_next.clone();
+        let refuse = Arc::new(Mutex::new(String::new()));
+        let refused = refuse.clone();
+        let refuses = move |body: &[u8]| {
+            let part = refused.lock().unwrap();
+            !part.is_empty() && String::from_utf8_lossy(body).contains(&*part)
+        };
         let (queue, log, log_raw, typing_log, cb_log, file_map, fail_send_flag) = (
             updates.clone(),
             sent.clone(),
@@ -9368,7 +9657,9 @@ impl Telegram {
                                     "parameters": {"retry_after": 1},
                                 }),
                             )
-                        } else if fail_send_flag.load(std::sync::atomic::Ordering::SeqCst) {
+                        } else if fail_send_flag.load(std::sync::atomic::Ordering::SeqCst)
+                            || refuses(&body)
+                        {
                             (
                                 500,
                                 json!({
@@ -9442,6 +9733,7 @@ impl Telegram {
             callbacks_answered,
             files,
             fail_send,
+            refuse,
             rate_limit_next,
             next: std::sync::atomic::AtomicI64::new(1000),
         }
@@ -10733,6 +11025,17 @@ fn bots_run_on_a_chatgpt_sign_in_that_is_renewed_and_can_be_ended() {
     );
     let calls = openai.seen("POST /v1/responses");
     assert!(calls[0].contains("| Bearer plan-at-2 |"), "{calls:?}");
+    // The plan's own search is on by itself, and Bate's is not beside it.
+    let search = |w: &mut Window| {
+        let row = bot_row(w, &bot);
+        (row["searcher"].clone(), row["webSearch"].clone())
+    };
+    assert_eq!(search(&mut w), (json!("provider"), json!(true)));
+    assert!(
+        calls[0].contains("\"type\":\"web_search\"")
+            && !calls[0].contains("\"name\":\"web_search\""),
+        "{calls:?}"
+    );
     // The renewed token is good for an hour: the next turn does not renew.
     let end = turn(&mut w, "n2");
     assert_eq!(end["reason"], "done", "{end}");
@@ -10753,6 +11056,7 @@ fn bots_run_on_a_chatgpt_sign_in_that_is_renewed_and_can_be_ended() {
     // Signing out ends the session at OpenAI and keeps the registration.
     w.ok("sign_out_chatgpt", json!({}));
     chatgpt_state(&mut w, false, true);
+    assert_eq!(search(&mut w), (json!("bate"), json!(false)));
     eventually("the session is revoked", || {
         let revoked = openai.seen("POST /oauth/revoke");
         revoked
@@ -12460,96 +12764,71 @@ fn a_bot_on_an_installed_agent_refuses_steer_and_still_queues() {
 }
 
 #[test]
-fn a_bots_web_search_switch_is_on_by_default_kept_across_a_restart_and_sent_to_the_engine() {
+fn a_bot_on_a_model_server_searches_nothing_until_the_switch_is_pressed_whatever_was_saved_before()
+{
     let home = home("web-search");
     let mut service = Service::start(&home);
     let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    let told = || {
-        fs::read_to_string(home.join("bots").join(&bot).join("web_search.log")).unwrap_or_default()
+    let (saved, unsaved) = (w.create_bot(), w.create_bot());
+    drop(w);
+    service.kill();
+    // As it was before Bate had a search of its own: an "on" was for the provider's.
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    db.execute_batch("ALTER TABLE web_search DROP COLUMN own")
+        .unwrap();
+    db.execute("INSERT INTO web_search VALUES (?1, 1)", [&saved])
+        .unwrap();
+    drop(db);
+
+    let mut service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    // Who searches in a turn of `bot`, as its engine is told.
+    let turn = |w: &mut Window, bot: &str, nonce: &str| -> Value {
+        w.ok("prompt", json!({"bot": bot, "nonce": nonce, "text": "hi"}));
+        w.wait_for(|f| {
+            f["type"] == "transcript" && f["bot"] == bot && f["entry"]["type"] == "turn_end"
+        });
+        let log = prompts_log(&home, bot);
+        let last: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+        assert_eq!(last["nonce"], nonce, "{last}");
+        last["search"].clone()
     };
-    let on = |w: &mut Window| {
-        let bots = w.ok("list_bots", json!({}))["bots"].clone();
-        bots.as_array()
-            .unwrap()
-            .iter()
-            .find(|b| b["id"] == bot.as_str())
-            .unwrap()["webSearch"]
-            .clone()
+    for bot in [&saved, &unsaved] {
+        let row = bot_row(&mut w, bot);
+        assert_eq!(
+            (&row["searcher"], &row["webSearch"]),
+            (&json!("bate"), &json!(false))
+        );
+        assert_eq!(turn(&mut w, bot, "n1"), Value::Null);
+    }
+
+    w.ok("set_bot", json!({"bot": saved, "webSearch": true}));
+    assert_eq!(turn(&mut w, &saved, "n2"), "bate");
+    assert_eq!(turn(&mut w, &unsaved, "n2"), Value::Null);
+
+    // It is kept, and under a network limit it does not count.
+    let stopped = |w: &mut Window| {
+        eventually("the engine to stop", || {
+            bot_row(w, &saved)["running"] == false
+        });
     };
-
-    assert_eq!(on(&mut w), true);
-    let id = w.send("set_bot", json!({"bot": bot, "webSearch": "no"}));
-    let reply = w.wait_for(|f| f["type"] == "response" && f["id"] == id.as_str());
-    assert_eq!(reply["code"], "bad_request");
-    w.ok("set_bot", json!({"bot": bot, "webSearch": false}));
-    assert_eq!(on(&mut w), false);
-
-    // The engine has it from its start, and each change.
-    w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": "hi"}));
-    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
-    assert!(told().contains("\"on\":false"), "{}", told());
-    w.ok("set_bot", json!({"bot": bot, "webSearch": true}));
-    eventually("the switch back on", || told().contains("\"on\":true"));
-    w.ok("set_bot", json!({"bot": bot, "webSearch": false}));
-    assert_eq!(on(&mut w), false);
-
     drop(w);
     service.kill();
     let _service = Service::start(&home);
     let mut w = Window::connect(&home);
-    assert_eq!(on(&mut w), false);
-}
-
-#[test]
-fn a_bot_with_a_network_limit_is_told_web_search_is_off_whatever_its_switch_says() {
-    let home = home("web-search-limit");
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    let told = || -> Vec<bool> {
-        let log = fs::read_to_string(home.join("bots").join(&bot).join("web_search.log"))
-            .unwrap_or_default();
-        log.lines().map(|l| l.contains("\"on\":true")).collect()
-    };
-    let switch = |w: &mut Window| w.ok("list_bots", json!({}))["bots"][0]["webSearch"].clone();
-    let turn = |w: &mut Window, nonce: &str| {
-        w.ok("prompt", json!({"bot": bot, "nonce": nonce, "text": "hi"}));
-        w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
-    };
-
-    // No limit: on, as the switch says.
-    turn(&mut w, "n1");
-    assert_eq!(told(), [true]);
-
-    // The limit goes on: the idle engine stops, and the next one is told off; the switch stays.
-    w.ok("set_network", json!({"bot": bot, "hosts": ["example.com"]}));
-    wait_for_stop(&mut w);
-    turn(&mut w, "n2");
-    assert_eq!(told(), [true, false]);
-    assert_eq!(switch(&mut w), true);
-
-    // A change of the switch under the limit is kept, and the running engine is told off again.
-    w.ok("set_bot", json!({"bot": bot, "webSearch": false}));
-    w.ok("set_bot", json!({"bot": bot, "webSearch": true}));
-    eventually("the running engine told", || told().len() == 4);
-    assert_eq!(told(), [true, false, false, false]);
-
-    // The project's hosts only add to the bot's own list: the limit is still the bot's.
+    assert_eq!(turn(&mut w, &saved, "n3"), "bate");
     w.ok(
-        "set_project",
-        json!({"project": {"name": "Site", "bots": [bot], "hosts": ["example.org"]}}),
+        "set_network",
+        json!({"bot": saved, "hosts": ["example.com"]}),
     );
-    wait_for_stop(&mut w);
-    turn(&mut w, "n3");
-    assert_eq!(told().last(), Some(&false));
-
-    // The limit goes off: the next engine is told on again.
-    w.ok("set_network", json!({"bot": bot, "hosts": null}));
-    wait_for_stop(&mut w);
-    turn(&mut w, "n4");
-    assert_eq!(told().last(), Some(&true));
-    assert_eq!(switch(&mut w), true);
+    stopped(&mut w);
+    assert_eq!(turn(&mut w, &saved, "n4"), Value::Null);
+    assert_eq!(bot_row(&mut w, &saved)["webSearch"], true);
+    w.ok("set_network", json!({"bot": saved, "hosts": null}));
+    stopped(&mut w);
+    assert_eq!(turn(&mut w, &saved, "n5"), "bate");
+    w.ok("set_bot", json!({"bot": saved, "webSearch": false}));
+    assert_eq!(turn(&mut w, &saved, "n6"), Value::Null);
 }
 
 /// A program that serves MCP over HTTP on the unix socket the service gives it, with a tool
@@ -15070,7 +15349,22 @@ fn a_database_from_before_foreign_keys_is_moved_once_and_all_of_it_is_found_afte
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .unwrap();
-    assert_eq!((rows, mail), (3, 1));
+    // One more than was there: the end of the turn that had none, once for both starts.
+    assert_eq!((rows, mail), (4, 1));
+    let entries: Vec<Value> = db
+        .prepare("SELECT entry FROM transcript ORDER BY seq")
+        .unwrap()
+        .query_map([], |r| r.get::<_, String>(0))
+        .unwrap()
+        .map(|entry| serde_json::from_str(&entry.unwrap()).unwrap())
+        .collect();
+    assert_eq!(entries.len(), 2, "{entries:?}");
+    assert_eq!(
+        entries[0],
+        json!({"type": "prompt", "text": "hi", "nonce": "n1"})
+    );
+    assert_eq!(entries[1]["type"], "turn_end");
+    assert_eq!(entries[1]["interrupted"], json!({"mode": "act"}));
     let log = fs::read_to_string(home.join("logs/appd.log")).unwrap();
     assert!(
         log.contains("rows of transcript pointed at a bot that does not exist"),
@@ -21042,6 +21336,8 @@ const ANSWERS_LATER: &[&str] = &[
     "list_claude_connectors",
     "add_claude_connector",
     "delete_conversation",
+    "preview_conversations",
+    "import_conversations",
     "ask_aside",
     "draft_skill",
     "prompt",
@@ -21114,6 +21410,7 @@ const ANSWERS_LATER: &[&str] = &[
     "preview_workplace",
     "forget_memory",
     "get_step_frame",
+    "get_picture",
     "list_plugins",
     "list_recipes",
     "install_recipe",
@@ -21129,7 +21426,8 @@ const FRAMES_PER_BATCH: usize = 16;
 
 /// The fields of `set_model` and `rewind`, which serde reads from the whole frame (the source
 /// of the service names them nowhere else).
-const OP_FIELDS: [(&str, Want); 5] = [
+const OP_FIELDS: [(&str, Want); 6] = [
+    ("conversation", Want::Text),
     ("model", Want::Text),
     ("effort", Want::Text),
     ("entry", Want::Text),
@@ -25588,6 +25886,7 @@ fn multi_provider_profiles_and_per_bot_routing() {
             "name": "Alt Gateway",
             "url": alt_url,
             "defaultModel": "alt-default",
+            "pictureModel": null,
             "hasKey": true,
         }])
     );
@@ -28088,6 +28387,14 @@ fn lan_device_is_refused_test_routine_and_policy_fields_and_preserves_them_on_ed
     )["routine"]
         .clone();
     let rid = made["id"].as_str().unwrap().to_owned();
+
+    // It may turn Bate's own web search off, and not on.
+    let on = ask("set_bot", json!({"bot": bot, "webSearch": true}));
+    assert_eq!(on["code"], "forbidden", "{on}");
+    w.ok("set_bot", json!({"bot": bot, "webSearch": true}));
+    let off = ask("set_bot", json!({"bot": bot, "webSearch": false}));
+    assert_eq!(off["success"], true, "{off}");
+    assert_eq!(bot_row(&mut w, &bot)["webSearch"], false);
 
     // Paired LAN device is refused test_routine.
     let dry = ask("test_routine", json!({"bot": bot, "routineId": rid}));
@@ -32246,11 +32553,35 @@ fn outbox_rpcs_list_retry_dismiss_and_lan_guard() {
         assert_eq!(batch[0]["code"], "forbidden", "{batch}");
     }
 
+    // Today lists it for the person. Tried while the chat app is still down, it is given up again
+    // after that one try, and stays listed.
+    let today = json!({"sinceMs": 0, "dayStartMs": 0});
+    let listed = w.ok("list_today", today.clone())["undelivered"].clone();
+    assert_eq!(listed.as_array().unwrap().len(), 1, "{listed}");
+    assert_eq!(listed[0]["id"], entry_id, "{listed}");
+    assert_eq!(listed[0]["bot"], bot, "{listed}");
+    assert_eq!(listed[0]["name"], "OutboxRpcRoutine", "{listed}");
+    assert!(listed[0]["chatName"].is_string(), "{listed}");
+    assert!(!listed.to_string().contains("Summary"), "{listed}");
+    w.ok("retry_outbox", json!({"entryId": entry_id}));
+    eventually("given up again after one try", || {
+        let entry = w.ok("list_outbox", json!({"bot": bot}))["entries"][0].clone();
+        let listed = w.ok("list_today", today.clone())["undelivered"].clone();
+        assert_eq!(listed[0]["id"], entry_id, "gone though not sent: {listed}");
+        entry["deadLettered"] == true && entry["attempts"] == 9
+    });
+
     // Retry from local window once upstream recovers -> delivers immediately and clears outbox.
+    // Asked twice, it is sent once: the second finds it on its way or gone.
     telegram
         .fail_send
         .store(false, std::sync::atomic::Ordering::SeqCst);
-    w.ok("retry_outbox", json!({"entryId": entry_id}));
+    w.send("retry_outbox", json!({"entryId": entry_id}));
+    let second = w.err("retry_outbox", json!({"entryId": entry_id}));
+    assert!(
+        second["code"] == "busy" || second["code"] == "no_such_outbox",
+        "{second}"
+    );
     let delivered = telegram.heard(7, 2);
     assert!(
         delivered.contains("Summary") && delivered.contains("[secret rpc_secret]"),
@@ -32282,7 +32613,43 @@ fn outbox_rpcs_list_retry_dismiss_and_lan_guard() {
     let missing_dismiss = w.err("dismiss_outbox", json!({"entryId": 999_999}));
     assert_eq!(missing_dismiss["code"], "no_such_outbox");
 
-    w.ok("dismiss_outbox", json!({"entryId": dead_id}));
+    // Whoever shows the list is told.
+    w.send("dismiss_outbox", json!({"entryId": dead_id}));
+    w.wait_for(|f| f["type"] == "outbox_changed");
+    let listed = w.ok("list_today", today)["undelivered"].clone();
+    assert_eq!(listed, json!([]), "dismissed");
+    let arrived = |part: &str| {
+        let sent = telegram.sent.lock().unwrap();
+        sent.iter().filter(|(_, text)| text.contains(part)).count()
+    };
+    assert_eq!(arrived("Summary"), 1, "sent once");
+
+    // A text of two pieces whose second is refused: no try sends the first again.
+    telegram
+        .fail_send
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    *telegram.refuse.lock().unwrap() = "TAIL".into();
+    let long = format!("say HEAD{}TAIL", "a".repeat(1900));
+    w.ok(
+        "set_routine",
+        json!({"bot": bot, "routine": {"id": routine_id, "name": "OutboxRpcRoutine",
+            "prompt": long, "enabled": true, "webhook": true, "chat": false,
+            "deliverChannel": "telegram", "deliverChat": "7"}}),
+    );
+    w.ok("run_routine", json!({"bot": bot, "routineId": routine_id}));
+    let mut entry = Value::Null;
+    eventually("the long text given up", || {
+        entry = w.ok("list_outbox", json!({"bot": bot}))["entries"][0].clone();
+        entry["deadLettered"] == true
+    });
+    assert_eq!(entry["attempts"], 8, "{entry}");
+    assert_eq!((arrived("HEAD"), arrived("TAIL")), (1, 0));
+    telegram.refuse.lock().unwrap().clear();
+    w.ok("retry_outbox", json!({"entryId": entry["id"]}));
+    eventually("the rest sent", || {
+        w.ok("list_outbox", json!({"bot": bot}))["entries"] == json!([])
+    });
+    assert_eq!((arrived("HEAD"), arrived("TAIL")), (1, 1));
     assert!(
         w.ok("list_outbox", json!({"bot": bot}))["entries"]
             .as_array()
@@ -36472,7 +36839,8 @@ touch "$dir/done"
         json!({"bot": bot, "question": question, "choice": "Approve"}),
     );
     eventually("the app to be asked", || home.join("started").exists());
-    w.ok("abort", json!({"bot": bot}));
+    // Not `ok`, which skips what comes before the answer: the end of the call may.
+    w.send("abort", json!({"bot": bot}));
     assert_refused(&call.join().unwrap(), "turn ended");
     fs::write(home.join("release"), "").unwrap();
     let ended = w.wait_for(|f| {
@@ -36775,18 +37143,16 @@ fn nothing_left_of_a_plan_turn_acts_in_the_next_turn() {
 #[test]
 fn nothing_left_of_a_run_that_only_reads_acts_in_the_next_turn() {
     let mut s = Working::new("acp-after-reads-only", &[]);
-    // A recipe's consent reads Mail and Calendar: the stand-ins answer.
-    let (osascript, shortcuts) = apple_standins(&s.home);
-    s.service = None;
-    s.service = Some(Service::start_with(&s.home, |c| {
-        c.env_remove("APPD_ENGINE")
-            .env("BATE_OSASCRIPT", osascript)
-            .env("BATE_SHORTCUTS", shortcuts);
-    }));
-    s.w = Window::connect(&s.home);
     let bot = s.bot.clone();
-    let routine =
-        install_markdown(&mut s.w, &bot, &reading_recipe("START-BG", &[]))["routine"].clone();
+    // A job that reads the Apple apps is for Bate's own engine.
+    let reads = reading_recipe("START-BG", &[]);
+    let refused = s.w.err(
+        "install_recipe",
+        json!({"bot": bot, "markdown": reads,
+        "grant": ["mail", "calendar"]}),
+    );
+    assert_eq!(refused["code"], "unsupported_engine", "{refused}");
+    let routine = install_markdown(&mut s.w, &bot, &no_reads(&reads))["routine"].clone();
     let url = hook_of(&mut s.w, &bot, &routine);
     assert_eq!(post(&url), 202);
     assert_eq!(s.entry("turn_end")["reason"], "done");
@@ -37002,6 +37368,7 @@ case "$src" in
   *'application "Mail"'*) app=mail ;;
   *'application "Calendar"'*) app=calendar ;;
   *'application "Contacts"'*) app=contacts ;;
+  *'application "Reminders"'*) app=reminders ;;
   *) app=other ;;
 esac
 printf '%s %s id=%s\n' "$app" "$1" "$3" >> "$dir/osascript.log"
@@ -37064,6 +37431,11 @@ fn reading_recipe(body: &str, plugins: &[&str]) -> String {
     format!(
         "---\nid: probe-brief\nname: Probe Brief\ndescription: d\nreads:\n  - mail\n  - calendar\nreadOnly: true\nschedule:\n  frequency: daily\n  time: \"07:30\"\n{plugins}---\n{body}\n"
     )
+}
+
+/// `recipe` with no Apple app to read, which an installed agent may have.
+fn no_reads(recipe: &str) -> String {
+    recipe.replace("reads:\n  - mail\n  - calendar\n", "")
 }
 
 fn install_markdown(w: &mut Window, bot: &str, markdown: &str) -> Value {
@@ -37482,7 +37854,12 @@ fn an_installed_agents_apple_tool_sends_nothing_in_a_run_nobody_started() {
     installed_agent_bridge(&mut w, &home, &bot);
     w.ok("abort", json!({"bot": bot}));
     w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
-    let routine = install_markdown(&mut w, &bot, &reading_recipe("work", &[]))["routine"].clone();
+    let routine =
+        install_markdown(&mut w, &bot, &no_reads(&reading_recipe("work", &[])))["routine"].clone();
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "apple_read", "level": "always"}),
+    );
     let url = hook_of(&mut w, &bot, &routine);
     let _ = fs::remove_file(home.join("osascript.log"));
     assert_eq!(post(&url), 202);
@@ -38096,6 +38473,86 @@ fn a_run_nobody_started_sends_nothing_to_the_web_with_bates_engine() {
 }
 
 #[test]
+fn a_bot_on_a_model_server_searches_the_web_and_its_sources_are_kept_unless_its_hosts_are_limited()
+{
+    build_engine();
+    let home = home("own-web-search");
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}/", server.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let found = "Title: Plums\nURL: https://plums.example/keep\nHighlights:\nThey keep.";
+        let answer = json!({"jsonrpc": "2.0", "id": 1,
+            "result": {"content": [{"type": "text", "text": found}]}})
+        .to_string();
+        for stream in server.incoming() {
+            let mut stream = stream.unwrap();
+            // The whole question, which may come in pieces: what is left unread cuts the answer off.
+            let mut asked = Vec::new();
+            let whole = |asked: &[u8]| {
+                let body = asked.windows(4).position(|w| w == b"\r\n\r\n");
+                body.is_some_and(|at| serde_json::from_slice::<Value>(&asked[at + 4..]).is_ok())
+            };
+            while !whole(&asked) {
+                let mut piece = [0; 4096];
+                let n = stream.read(&mut piece).unwrap();
+                assert!(n > 0, "the question ended early");
+                asked.extend_from_slice(&piece[..n]);
+            }
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{answer}",
+                answer.len()
+            );
+        }
+    });
+    let said = |text: &str| json!({"choices": [{"index": 0, "delta": {"content": text}}]});
+    let (url, requests) = scripted_model(vec![
+        tool_call_chunk("c1", "web_search", json!({"query": "plums"})),
+        said("See https://plums.example/keep."),
+        said("Hello."),
+    ]);
+    let start = || {
+        Service::start_with(&home, |c| {
+            c.env_remove("APPD_ENGINE")
+                .env_remove("BATE_MODEL_API_KEY")
+                .env("BATE_MODEL_BASE_URL", &url)
+                .env("BATE_WEB_FETCH_ALLOW_LOCAL", "1")
+                .env("BATE_WEB_SEARCH_SERVICE_URL", &address);
+        })
+    };
+    let service = start();
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok("set_model", json!({"bot": bot, "model": "m1"}));
+    w.ok("set_bot", json!({"bot": bot, "webSearch": true}));
+    let turn = |w: &mut Window, nonce: &str| {
+        w.ok("prompt", json!({"bot": bot, "nonce": nonce, "text": "hi"}));
+        w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+    };
+    turn(&mut w, "n1");
+    assert!(questions(&mut w, &bot).is_empty());
+    let offers = |request: Value| request["tools"].to_string().contains("\"web_search\"");
+    assert!(offers(requests.recv().unwrap()));
+    requests.recv().unwrap();
+
+    drop(w);
+    drop(service);
+    let _service = start();
+    let mut w = Window::connect(&home);
+    let kept = transcript_of(&mut w, &bot);
+    let sources: Vec<&Value> = kept.iter().filter(|e| e["type"] == "sources").collect();
+    assert_eq!(
+        sources,
+        [&json!({"type": "sources", "sources": [
+            {"title": "Plums", "url": "https://plums.example/keep"}]})]
+    );
+
+    w.ok("set_network", json!({"bot": bot, "hosts": ["example.com"]}));
+    turn(&mut w, "n2");
+    assert!(!offers(requests.recv().unwrap()));
+}
+
+#[test]
 fn a_card_proposes_no_new_mail_after_a_message_was_read_cut_off() {
     build_engine();
     let home = home("recipe-cut-card");
@@ -38368,6 +38825,207 @@ fn the_brief_reaches_the_chat_chosen_at_install_as_one_message() {
     assert_eq!(refused(&mut w, "install_recipe", wrong), "bad_request");
 }
 
+/// The three ends of a check-in, with the shipped job: news is said and not told twice, nothing
+/// new is silent, and a source that failed is never silence.
+#[test]
+fn a_check_in_is_silent_only_after_it_read_all_that_was_picked() {
+    build_engine();
+    let home = home("check-in");
+    let (osascript, shortcuts) = apple_standins(&home);
+    let calendar = || tool_call_chunk("c1", "calendar", json!({"action": "list"}));
+    let reminders = || tool_call_chunk("c2", "reminders", json!({"action": "list"}));
+    let note = |note: &str| tool_call_chunk("c3", "note_for_next_run", json!({"note": note}));
+    let quiet = || tool_call_chunk("c4", "nothing_to_report", json!({}));
+    let say = |said: &str| json!({"choices": [{"index": 0, "delta": {"content": said}}]});
+    let (url, requests) = scripted_model(vec![
+        // News.
+        calendar(),
+        reminders(),
+        note("told: dentist, 3 March 10:00"),
+        say("Dentist at 10:00."),
+        // Nothing new.
+        calendar(),
+        reminders(),
+        quiet(),
+        say("Done."),
+        // The calendar fails, and the bot is quiet about it.
+        calendar(),
+        reminders(),
+        note("told: nothing at all"),
+        quiet(),
+        say("Done."),
+        // It fails again, and the bot says so.
+        calendar(),
+        reminders(),
+        say("Calendar could not be read."),
+        // A source is not looked at.
+        reminders(),
+        quiet(),
+        say("Done."),
+    ]);
+    let asked = std::thread::spawn(move || requests.iter().collect::<Vec<Value>>());
+    let _service = Service::start_with(&home, |c| {
+        c.env_remove("APPD_ENGINE")
+            .env_remove("BATE_MODEL_API_KEY")
+            .env("BATE_MODEL_BASE_URL", &url)
+            .env("BATE_OSASCRIPT", osascript)
+            .env("BATE_SHORTCUTS", shortcuts);
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok("set_model", json!({"bot": bot, "model": "m1"}));
+    // Mail is not picked: it is not read, and the bot gets no permission for it.
+    let installed = w.ok(
+        "install_recipe",
+        json!({"bot": bot, "recipeId": "daily-check-in", "grant": ["calendar", "reminders"],
+            "answer": "What is due?"}),
+    );
+    let routine = installed["routine"].clone();
+    assert_eq!(routine["readOnly"], true, "{routine}");
+    let allowed = ["calendar", "reminders"].map(|app| ("apple_read".to_owned(), app.to_owned()));
+    assert_eq!(grants_of(&mut w, &bot), allowed);
+    assert_eq!(
+        apple_calls(&home),
+        ["calendar list id=", "reminders list id="]
+    );
+    let hook = hook_of(&mut w, &bot, &routine);
+    let id = routine["id"].as_str().unwrap();
+    let mut run = |nth: usize, outcome: &str| {
+        assert_eq!(post(&hook), 202);
+        eventually(&format!("run {nth} to end {outcome}"), || {
+            let runs = runs_of(&mut w, &bot, id);
+            runs.len() == nth && runs[0]["outcome"] == outcome
+        });
+        runs_of(&mut w, &bot, id)[0]["error"].to_string()
+    };
+    run(1, "done");
+    run(2, "silent");
+    fs::write(home.join("flood-calendar"), "").unwrap();
+    let why = run(3, "failed");
+    assert!(why.contains("could not read Calendar"), "{why}");
+    run(4, "done");
+    fs::remove_file(home.join("flood-calendar")).unwrap();
+    let why = run(5, "failed");
+    assert!(why.contains("did not read Calendar"), "{why}");
+
+    let asked = asked.join().unwrap();
+    let start = |at: usize| {
+        let messages = asked[at]["messages"].as_array().unwrap();
+        messages.last().unwrap()["content"].to_string()
+    };
+    assert!(start(0).contains("Apps you may read: calendar, reminders."));
+    assert!(!start(0).contains("told: dentist"), "{}", start(0));
+    assert!(start(4).contains("told: dentist"), "{}", start(4));
+    // The note of the run that failed is not kept: what it left out comes again.
+    assert!(start(13).contains("told: dentist"), "{}", start(13));
+    assert!(!start(13).contains("nothing at all"), "{}", start(13));
+}
+
+/// News beside a source that cannot be read, a folder the bot may not read and a run cut short
+/// by a limit: nothing the check-in found or could not see is lost.
+#[test]
+#[cfg(target_os = "macos")]
+fn a_check_in_tells_what_it_found_beside_a_source_it_could_not_read() {
+    let (home, telegram) = (home("check-in-part"), Telegram::start());
+    set_clock(&home, BEFORE_DST);
+    let outside = self::home("check-in-folder");
+    let outside = outside.canonicalize().unwrap();
+    fs::write(outside.join("invoice.pdf"), "").unwrap();
+    let calendar = || tool_call_chunk("c1", "calendar", json!({"action": "list"}));
+    let mail = || tool_call_chunk("c2", "mail", json!({"action": "search"}));
+    let find = || tool_call_chunk("c3", "find_files", json!({"path": outside}));
+    let note = |note: &str| tool_call_chunk("c4", "note_for_next_run", json!({"note": note}));
+    let say = |said: &str| json!({"choices": [{"index": 0, "delta": {"content": said}}]});
+    build_engine();
+    let (osascript, shortcuts) = apple_standins(&home);
+    let (url, requests) = scripted_model(vec![
+        // Mail is refused, and so is the folder.
+        mail(),
+        calendar(),
+        find(),
+        note("told: dentist"),
+        say("Dentist at ten. Mail could not be read."),
+        // The same the day after.
+        mail(),
+        calendar(),
+        note("told: dentist, school"),
+        say("School is closed."),
+        // All can be read, but the limit comes before the answer.
+        find(),
+        note("told: rent"),
+        say("I got as far as the rent."),
+        say("Rent is due."),
+    ]);
+    let asked = std::thread::spawn(move || requests.iter().collect::<Vec<Value>>());
+    let _service = Service::start_with(&home, |c| {
+        c.env_remove("APPD_ENGINE")
+            .env_remove("BATE_MODEL_API_KEY")
+            .env("BATE_MODEL_BASE_URL", &url)
+            .env("BATE_OSASCRIPT", osascript)
+            .env("BATE_SHORTCUTS", shortcuts)
+            .env("BATE_TELEGRAM_API", &telegram.base);
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok("set_model", json!({"bot": bot, "model": "m1"}));
+    w.ok(
+        "set_channel",
+        json!({"bot": bot, "kind": "telegram", "token": Telegram::TOKEN}),
+    );
+    pair_telegram(&mut w, &telegram, &bot, 7);
+    let mut routine = w.ok(
+        "install_recipe",
+        json!({"bot": bot, "recipeId": "daily-check-in", "grant": ["calendar", "mail"],
+            "answer": "What is due?"}),
+    )["routine"]
+        .clone();
+    let id = routine["id"].as_str().unwrap().to_owned();
+    routine["schedule"] = daily_at_nine();
+    routine["deliverChannel"] = json!("telegram");
+    routine["deliverChat"] = json!("7");
+    w.ok("set_routine", json!({"bot": bot, "routine": routine}));
+    fs::write(home.join("deny-mail"), "").unwrap();
+    let run = |w: &mut Window, nth: usize, outcome: &str| {
+        let day = nth as u64 - 1;
+        set_clock(&home, BEFORE_DST + (day * 24 + 9) * HOUR + 1000);
+        eventually(&format!("run {nth} to end {outcome}"), || {
+            let runs = runs_of(w, &bot, &id);
+            runs.len() == nth && runs[0]["outcome"] == outcome
+        });
+    };
+    let heard = |what: &str| {
+        eventually(what, || {
+            (telegram.sent.lock().unwrap().iter()).any(|(_, said)| said.contains(what))
+        });
+    };
+    run(&mut w, 1, "failed");
+    heard("Dentist at ten.");
+    run(&mut w, 2, "failed");
+    heard("School is closed.");
+    fs::remove_file(home.join("deny-mail")).unwrap();
+    let folders = json!([{"path": outside, "readOnly": true}]);
+    w.ok(
+        "set_bot",
+        json!({"bot": bot, "extraFolders": folders, "stepLimit": 2}),
+    );
+    run(&mut w, 3, "limit");
+    w.ok("set_bot", json!({"bot": bot, "stepLimit": 50}));
+    run(&mut w, 4, "done");
+
+    let asked = asked.join().unwrap();
+    let last = |at: usize| {
+        let messages = asked[at]["messages"].as_array().unwrap();
+        messages.last().unwrap()["content"].to_string()
+    };
+    assert!(last(3).contains("Operation not permitted"), "{}", last(3));
+    // What was told beside the failure is not told again.
+    assert!(last(5).contains("told: dentist"), "{}", last(5));
+    assert!(last(10).contains("invoice.pdf"), "{}", last(10));
+    // What the limit kept from being told comes again.
+    assert!(last(12).contains("dentist, school"), "{}", last(12));
+    assert!(!last(12).contains("told: rent"), "{}", last(12));
+}
+
 #[test]
 fn a_brief_tells_what_failed_and_did_not_run_and_a_quiet_one_is_one_line() {
     let (home, telegram) = (home("brief-bots"), Telegram::start());
@@ -38381,7 +39039,9 @@ fn a_brief_tells_what_failed_and_did_not_run_and_a_quiet_one_is_one_line() {
             json!({"error": {"message": "the model is gone"}}),
             tool_call_chunk("c1", "emit_brief_card", card),
             done.clone(),
-            tool_call_chunk("c2", "nothing_to_report", json!({"reason": "quiet"})),
+            tool_call_chunk("c2", "mail", json!({"action": "search"})),
+            tool_call_chunk("c3", "calendar", json!({"action": "list"})),
+            tool_call_chunk("c4", "nothing_to_report", json!({"reason": "quiet"})),
             done,
         ],
     );
@@ -47372,4 +48032,171 @@ fn an_event_routine_has_no_default_limit_before_a_day_with_runs_and_a_month_is_a
         routine_row(&mut w, &bot, &hooked)["cost"]["limit"],
         3_000_000
     );
+}
+
+/// A model server that gives `replies` in order, one a request, and keeps the requests' first lines.
+fn picture_server(
+    replies: Vec<(&'static str, String)>,
+) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let asked = seen.clone();
+    std::thread::spawn(move || {
+        for (stream, (kind, reply)) in listener.incoming().zip(replies) {
+            let mut stream = stream.unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let (mut first, mut length) = (String::new(), 0);
+            reader.read_line(&mut first).unwrap();
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = v.trim().parse().unwrap();
+                }
+            }
+            reader.read_exact(&mut vec![0; length]).unwrap();
+            asked.lock().unwrap().push(first.trim().to_owned());
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\ncontent-type: {kind}\r\nconnection: close\r\n\r\n{reply}"
+            )
+            .unwrap();
+        }
+    });
+    (url, seen)
+}
+
+#[test]
+fn a_picture_a_bot_made_is_a_file_of_its_own_and_is_shown_after_a_restart() {
+    build_engine();
+    let mut picture = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+    picture.extend_from_slice(&[0, 0, 2, 0, 0, 0, 1, 0]);
+    let data = proto::base64::encode(&picture);
+    let says = |delta: Value| {
+        let chunk = json!({"choices": [{"index": 0, "delta": delta}]});
+        (
+            "text/event-stream",
+            format!("data: {chunk}\n\ndata: [DONE]\n\n"),
+        )
+    };
+    let (url, asked) = picture_server(vec![
+        says(
+            json!({"tool_calls": [{"index": 0, "id": "p1", "type": "function", "function":
+            {"name": "make_picture", "arguments": "{\"prompt\":\"a fox in the snow\"}"}}]}),
+        ),
+        (
+            "application/json",
+            json!({"data": [{"b64_json": data}],
+                "usage": {"input_tokens": 12, "output_tokens": 340}})
+            .to_string(),
+        ),
+        says(json!({"content": "Here it is."})),
+    ]);
+    let home = home("picture");
+    let start = || {
+        Service::start_with(&home, |c| {
+            c.env_remove("APPD_ENGINE");
+        })
+    };
+    let mut service = start();
+    let mut w = Window::connect(&home);
+    w.ok(
+        "set_provider",
+        json!({"url": url, "key": "sk-painter-key", "model": "m1", "pictureModel": "painter"}),
+    );
+    let bot = w.create_bot();
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "n1", "text": "Draw a fox in the snow"}),
+    );
+    let end = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+    assert_eq!(end["entry"]["reason"], "done", "{end}");
+    let requests = asked.lock().unwrap().clone();
+    assert_eq!(requests[1], "POST /v1/images/generations HTTP/1.1");
+    // The tokens of the picture are in the bot's own count, which its limits are held to.
+    let usage = w.ok("get_usage", json!({"bot": bot}));
+    assert_eq!(usage["today"]["output"], 340, "{usage}");
+
+    drop(w);
+    service.kill();
+    let _service = start();
+    let mut w = Window::connect(&home);
+    let history = w.ok("open_bot", json!({"bot": bot}))["history"].clone();
+    assert!(!history.to_string().contains(&data), "the bytes are a file");
+    let made = (history.as_array().unwrap().iter())
+        .find(|row| row["entry"]["type"] == "picture")
+        .unwrap_or_else(|| panic!("{history}"))["entry"]
+        .clone();
+    let path = made["path"].as_str().unwrap();
+    let folder = home.join("bots").join(&bot);
+    assert_eq!(fs::read(folder.join(path)).unwrap(), picture);
+    let shown = w.ok("get_picture", json!({"bot": bot, "path": path}));
+    assert_eq!(shown, json!({"mime": "image/png", "data": data}));
+
+    // Nothing but a picture of this folder is given.
+    fs::write(home.join("secret.png"), &picture).unwrap();
+    std::os::unix::fs::symlink(home.join("secret.png"), folder.join("pictures/link.png")).unwrap();
+    fs::write(folder.join("pictures/notes.png"), "no picture").unwrap();
+    for (path, code) in [
+        ("pictures/../../../secret.png", "bad_request"),
+        ("secret.png", "bad_request"),
+        ("pictures/link.png", "no_such_picture"),
+        ("pictures/notes.png", "no_such_picture"),
+        ("pictures/none.png", "no_such_picture"),
+    ] {
+        let reply = w.err("get_picture", json!({"bot": bot, "path": path}));
+        assert_eq!(reply["code"], code, "{path}: {reply}");
+    }
+    let log = fs::read_to_string(home.join("logs/appd.log")).unwrap();
+    assert!(!log.contains("sk-painter-key") && !history.to_string().contains("sk-painter-key"));
+}
+
+#[test]
+fn who_makes_a_bots_pictures_follows_its_server_its_switch_and_its_network_limit() {
+    let openai = ChatGpt::start();
+    let home = home("picture-maker");
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("BATE_CHATGPT_AUTH", &openai.base)
+            .env("BATE_CHATGPT_API", format!("{}/v1", openai.base));
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok("set_model", json!({"bot": bot, "model": "gpt-test"}));
+    let mut n = 0;
+    let mut maker = |w: &mut Window| -> Value {
+        n += 1;
+        let nonce = format!("n{n}");
+        w.ok("prompt", json!({"bot": bot, "nonce": nonce, "text": "hi"}));
+        w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+        let log = prompts_log(&home, &bot);
+        let last: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+        assert_eq!(last["nonce"], nonce.as_str());
+        last["pictures"].clone()
+    };
+    let url = "http://127.0.0.1:9/v1";
+    w.ok("set_provider", json!({"url": url}));
+    assert_eq!(maker(&mut w), "no_model");
+    w.ok(
+        "set_provider",
+        json!({"url": url, "pictureModel": "painter"}),
+    );
+    assert_eq!(maker(&mut w), "server");
+    // A change that does not name the picture model keeps it.
+    w.ok("set_provider", json!({"url": url, "model": "m1"}));
+    assert_eq!(w.ok("get_provider", json!({}))["pictureModel"], "painter");
+    w.ok("set_bot", json!({"bot": bot, "makePictures": false}));
+    assert_eq!(maker(&mut w), Value::Null);
+    w.ok("set_bot", json!({"bot": bot, "makePictures": true}));
+
+    sign_in_chatgpt(&mut w, &openai);
+    assert_eq!(maker(&mut w), "provider");
+    // What the provider makes, it makes outside the limit.
+    w.ok("set_network", json!({"bot": bot, "hosts": ["example.com"]}));
+    wait_for_stop(&mut w);
+    assert_eq!(maker(&mut w), Value::Null);
 }

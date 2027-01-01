@@ -121,6 +121,7 @@ fn provider_profile_crud_sends_set_and_delete_and_wipes_key_buffer() {
             "name": "Local GPU",
             "url": "http://127.0.0.1:1234/v1",
             "defaultModel": "fast-7b",
+            "pictureModel": null,
             "apiKey": made_up_key,
         })
     );
@@ -726,6 +727,62 @@ fn choose_vault_folder(w: &mut World, path: &str) {
     assert!(options.directories && !options.multiple);
     assert!(w.rt.answer_panel(vec![path.into()]));
     idle(w);
+}
+
+/// What the service says of a chosen export, and of an import of it.
+fn made_up_export(w: &World) {
+    w.service.answer(
+        "preview_conversations",
+        json!({"sha256": "abc", "app": "chatgpt", "new": 388, "known": 12, "grown": 3, "empty": 2,
+            "broken": 1, "fromMs": 1_678_000_000_000_i64, "toMs": 1_733_000_000_000_i64,
+            "left": {"pictures": 31, "files": 4, "tools": 120}}),
+    );
+}
+
+fn import_stands(w: &mut World, state: &str, done: u64, error: Option<&str>) {
+    w.service.answer(
+        "get_import",
+        json!({"import": {"state": state, "bot": "b1", "done": done, "total": 403, "added": done,
+            "known": 12, "grown": 3, "empty": 2, "broken": 1, "error": error}}),
+    );
+    let asked = requests_of(&w.service, "get_import").len();
+    w.service.send(json!({"type": "import_progress"}));
+    let service = &w.service;
+    settle(&mut w.rt, |a| {
+        requests_of(service, "get_import").len() > asked && a.state.idle()
+    });
+}
+
+#[test]
+fn an_export_is_shown_before_it_is_brought_in_and_an_import_can_be_stopped() {
+    let mut w = world();
+    made_up_export(&w);
+    w.service
+        .answer("import_conversations", json!({"bot": "b1"}));
+    w.service.answer("stop_import", json!({}));
+    press(&mut w, "settings");
+    category(&mut w, "import");
+    idle(&mut w);
+    press(&mut w, "settings-import-choose");
+    assert!(w.rt.answer_panel(vec!["/Users/made-up/export.zip".into()]));
+    idle(&mut w);
+    assert!(shows(&mut w.rt, "388 new conversations from ChatGPT"));
+    assert!(requests_of(&w.service, "import_conversations").is_empty());
+    let bot = w.rt.state().state.bots[0].name.clone();
+    choose(&mut w, "settings-import-into", &bot);
+    press(&mut w, "settings-import-start");
+    idle(&mut w);
+    assert_eq!(
+        last_of(&w, "import_conversations"),
+        json!({"path": "/Users/made-up/export.zip", "sha256": "abc", "bot": "b1"})
+    );
+    import_stands(&mut w, "running", 120, None);
+    assert!(shows(&mut w.rt, "120 of 403 conversations"));
+    press(&mut w, "settings-import-stop");
+    idle(&mut w);
+    assert_eq!(requests_of(&w.service, "stop_import").len(), 1);
+    import_stands(&mut w, "failed", 120, Some("the disk is full"));
+    assert!(shows(&mut w.rt, "the disk is full"));
 }
 
 #[test]

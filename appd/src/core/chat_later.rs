@@ -218,12 +218,12 @@ impl Core {
             text: &text,
             file: None,
             conversation: Some(conversation),
+            note_of: None,
         };
-        if let Err(e) = self.store.answer_later(id, &delivery, now_ms()) {
-            return log!("bot {bot}: the answer of later turn {id} not stored: {e}");
+        match self.store.answer_later(id, &delivery, now_ms()) {
+            Ok(made_room) => self.delivery_stored(made_room),
+            Err(e) => log!("bot {bot}: the answer of later turn {id} not stored: {e}"),
         }
-        self.outbox_due = 0;
-        let _ = self.run_due_outbox();
     }
 
     /// The model's `later_turns`: what waits in this conversation, one of it cancelled first if

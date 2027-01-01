@@ -11,6 +11,7 @@ pub mod context;
 mod find;
 mod jump;
 mod meter;
+pub mod passage;
 
 pub use aside::{
     ASK, Aside, CARD as ASIDE, INPUT as ASIDE_INPUT, card as aside_card, open_aside,

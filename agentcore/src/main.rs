@@ -21,15 +21,18 @@ mod memory;
 mod model;
 mod office;
 mod outline;
+mod pictures;
 mod processes;
 #[cfg(target_os = "macos")]
 mod recording;
 mod router;
 mod safety;
+mod scan;
 mod session;
 mod skills;
 mod tools;
 mod turn;
+mod web_search;
 
 use proto::deadlines;
 use proto::{Event, MAX_EVENT_FRAME, MAX_OP_FRAME, Op, Request, TurnMode};
@@ -146,8 +149,6 @@ struct Engine {
     session_nonce: String,
     /// Tool rounds a turn may take; set by the service.
     steps: u32,
-    /// Whether the provider's web search tool is offered; set by the service.
-    web_search: bool,
     /// Whether the `vault` tool is offered; set by the service.
     vault: bool,
     /// What each model server refused (its web search tool, the usage option, reasoning
@@ -158,6 +159,8 @@ struct Engine {
     asides: HashMap<String, Aside>,
     model: Option<String>,
     effort: Option<String>,
+    /// What to go on with when the server has `model` no more (`Op::InsteadModel`).
+    instead: Option<turn::Choice>,
     fallback_model: Option<String>,
     fallback: Option<(model::FallbackPolicy, Arc<Mutex<model::CircuitBreaker>>)>,
     fast_model: Option<String>,
@@ -207,6 +210,15 @@ fn main() {
         #[allow(clippy::disallowed_methods)]
         std::process::exit(document::listen(args.get(1).map_or("", String::as_str)));
     }
+    if args.first().is_some_and(|arg| arg == document::OPEN_ARG) {
+        // The bytes of one PDF, for the service, which has its pages looked at with the next one.
+        #[allow(clippy::disallowed_methods)]
+        std::process::exit(document::open(args.get(1).map_or("", String::as_str)));
+    }
+    if args.first().is_some_and(|arg| arg == scan::ARG) {
+        #[allow(clippy::disallowed_methods)]
+        std::process::exit(document::look());
+    }
     if args.first().is_some_and(|arg| arg == "acp") {
         // Top-level dispatch to the ACP engine mode; forward its exact process exit code.
         #[allow(clippy::disallowed_methods)]
@@ -221,6 +233,8 @@ fn main() {
     out.send(&Event::Ready {
         protocol: proto::PROTOCOL,
     });
+    let asks = out.clone();
+    scan::ask_through(move |event| asks.send(event));
     let (inputs, rx) = mpsc::channel();
     let reader = inputs.clone();
     thread::spawn(move || {
@@ -270,13 +284,13 @@ fn main() {
         instructions: String::new(),
         session_nonce: turn::new_session_nonce(),
         steps: proto::STEP_LIMIT,
-        web_search: true,
         vault: false,
         refused: Arc::default(),
         running: None,
         asides: HashMap::new(),
         model: default_model(),
         effort: None,
+        instead: None,
         fallback_model: None,
         fallback,
         fast_model: default_fast_model(),
@@ -453,12 +467,16 @@ impl Engine {
                 mode,
                 ephemeral,
                 output_schema,
+                pictures,
+                search,
             } => match self.begin_turn(check, mode) {
                 Ok((mut turn, mut work)) => {
                     turn.check_back = check_back;
                     turn.routine = routine;
                     turn.ephemeral = ephemeral;
                     turn.output_schema = output_schema;
+                    turn.pictures = pictures;
+                    turn.search = search;
                     // The response goes first: the service records the prompt before the turn's events.
                     self.respond(id, Ok(()));
                     let inputs = self.inputs.clone();
@@ -507,7 +525,13 @@ impl Engine {
                 // Empty: back to the default.
                 self.model = Some(model).filter(|m| !m.is_empty()).or_else(default_model);
                 self.effort = effort;
+                self.instead = None;
                 *lock(&self.last_context) = None;
+                self.respond(id, Ok(()));
+            }
+            Op::InsteadModel { model, effort } => {
+                let model = Some(model).filter(|m| !m.is_empty()).or_else(default_model);
+                self.instead = Some(turn::Choice { model, effort });
                 self.respond(id, Ok(()));
             }
             Op::FallbackModel { model } => {
@@ -737,10 +761,6 @@ impl Engine {
                 self.instructions = text;
                 self.respond(id, Ok(()));
             }
-            Op::WebSearch { on } => {
-                self.web_search = on;
-                self.respond(id, Ok(()));
-            }
             Op::Vault { on } => {
                 self.vault = on;
                 self.respond(id, Ok(()));
@@ -775,6 +795,11 @@ impl Engine {
                     });
                 self.settle(id, ("message", prefix), &message, reply(text, error), image);
             }
+            Op::RecogniseResult {
+                request,
+                output,
+                error,
+            } => self.respond(id, scan::answered(&request, output, error)),
             Op::DesktopResult {
                 request,
                 output,
@@ -992,6 +1017,8 @@ impl Engine {
             provider: model::Provider::new(self.refused.clone()),
             model: self.model.clone(),
             effort: self.effort.clone(),
+            instead: self.instead.clone(),
+            gone: AtomicBool::new(false),
             fallback_model: self.fallback_model.clone(),
             fast_model: self.fast_model.clone(),
             auto_route_fast: self.auto_route_fast,
@@ -1018,7 +1045,9 @@ impl Engine {
             instructions: self.instructions.clone(),
             session_nonce: self.session_nonce.clone(),
             steps: self.steps,
-            web_search: self.web_search,
+            search: proto::sources::Searcher::Nobody,
+            seen: Mutex::default(),
+            pictures: proto::pictures::Maker::Nobody,
             vault: self.vault,
             check: false,
             mode: TurnMode::Act,

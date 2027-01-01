@@ -446,6 +446,23 @@ impl std::fmt::Display for DeliveryError {
     }
 }
 
+/// Whether what was sent may have arrived though it failed with `error`, as `answer_classed` words
+/// it: the answer was lost, a time-out on the way, or a yes that could not be read.
+pub fn answer_lost(error: &str) -> bool {
+    if error.starts_with("no answer") {
+        return true;
+    }
+    let refused = error
+        .strip_prefix("refused (")
+        .and_then(|r| r.split_once(')'));
+    refused.is_some_and(|(status, said)| {
+        status.starts_with("408")
+            || status.starts_with("504")
+            || (status.starts_with('2') && said.trim_start_matches(':').trim().is_empty())
+            || said.contains("request_timeout")
+    })
+}
+
 /// How long to wait before the next try after a failure, or `None` to dead-letter at once.
 /// `prev_attempts` counts the failures before this one. `fixed` (the test setting) replaces the
 /// jittered wait; `rand` is the random source for the jitter: a wait between 5 s and
@@ -965,6 +982,32 @@ fn answer(
     answer_classed(result, token).map_err(|e| e.message)
 }
 
+/// Whether a request that failed with `e` surely did not reach the other side. After any other
+/// error it may have arrived, with only the answer lost.
+fn never_left(e: &ureq::Error) -> bool {
+    use ureq::{Error, Timeout};
+    match e {
+        Error::HostNotFound
+        | Error::ConnectionFailed
+        | Error::ConnectProxyFailed(_)
+        | Error::Tls(_)
+        | Error::Timeout(Timeout::Resolve | Timeout::Connect) => true,
+        Error::Io(e) => {
+            matches!(
+                e.kind(),
+                ErrorKind::ConnectionRefused
+                    | ErrorKind::HostUnreachable
+                    | ErrorKind::NetworkUnreachable
+                    | ErrorKind::NetworkDown
+                    | ErrorKind::AddrNotAvailable
+            )
+            // A name that is not found has no kind of its own.
+            || e.to_string().contains("failed to lookup address")
+        }
+        _ => false,
+    }
+}
+
 /// Like `answer`, with the failure class: 429 (and a channel's own "retry after") is
 /// `RateLimited`, other 4xx except 408 are `Permanent`, the rest `Transient`.
 fn answer_classed(
@@ -972,8 +1015,13 @@ fn answer_classed(
     token: &str,
 ) -> Result<Value, DeliveryError> {
     let clean = |text: String| text.replace(token, "[removed]");
-    let response =
-        result.map_err(|e| DeliveryError::transient(clean(format!("no connection: {e}"))))?;
+    let response = result.map_err(|e| {
+        let what = match never_left(&e) {
+            true => "no connection",
+            false => "no answer",
+        };
+        DeliveryError::transient(clean(format!("{what}: {e}")))
+    })?;
     let status = response.status();
     let header_retry: Option<f64> = response
         .headers()
@@ -2261,28 +2309,36 @@ pub fn send_in_thread(
     let pieces = split_pieces(text);
     SENDING.fetch_add(1, Ordering::SeqCst);
     thread::spawn(move || {
-        if let Err(e) = deliver(kind, &token, &chat, pieces, reply_to.as_deref()) {
+        if let Err(e) = deliver(kind, &token, &chat, &pieces, reply_to.as_deref(), |_| ()) {
             log!("{kind}: a message was not sent: {e}");
         }
         SENDING.fetch_sub(1, Ordering::SeqCst);
     });
 }
 
-/// Sends `text` to `chat` off `Core::run` and posts `Msg::OutboxResult` with the outcome
-/// (with `token` scrubbed on error).
+/// Sends `text` to `chat` off `Core::run`, without its first `sent` pieces, which are in the chat
+/// already. Posts `Msg::OutboxPieces` after each piece but the last, then `Msg::OutboxResult` with
+/// the outcome (with `token` scrubbed on error).
 pub fn send_tracked(
     outbox_id: i64,
     kind: &'static str,
     token: &str,
     (chat, reply_to): (&str, Option<String>),
-    text: &str,
+    (text, sent): (&str, usize),
     tx: Sender<Msg>,
 ) {
     let (token, chat) = (token.to_owned(), chat.to_owned());
     let pieces = split_pieces(text);
     SENDING.fetch_add(1, Ordering::SeqCst);
     thread::spawn(move || {
-        let result = deliver(kind, &token, &chat, pieces, reply_to.as_deref()).map_err(|mut e| {
+        let left = pieces.get(sent..).unwrap_or_default();
+        let result = deliver(kind, &token, &chat, left, reply_to.as_deref(), |n| {
+            let _ = tx.send(Msg::OutboxPieces {
+                id: outbox_id,
+                sent: sent + n,
+            });
+        })
+        .map_err(|mut e| {
             e.message = scrub_token(e.message, &token);
             e
         });
@@ -2831,25 +2887,28 @@ fn run_bounded_transcriber_with_timeout(
     if text.is_empty() { None } else { Some(text) }
 }
 
+/// Sends `pieces` one after the other. `went` is told how many went before each one but the first.
 fn deliver(
     kind: &str,
     token: &str,
     chat: &str,
-    pieces: Vec<String>,
+    pieces: &[String],
     reply_to: Option<&str>,
+    went: impl Fn(usize),
 ) -> Result<(), DeliveryError> {
     let agent = agent(Duration::from_secs(30));
-    for (n, piece) in pieces.into_iter().enumerate() {
+    for (n, piece) in pieces.iter().enumerate() {
         // Both let a bot write about once a second to one chat.
         if n > 0 {
+            went(n);
             thread::sleep(Duration::from_secs(1));
         }
         if kind == "imessage" {
-            send_imessage(chat, &piece)
+            send_imessage(chat, piece)
                 .map_err(|e| DeliveryError::transient(scrub_token(e, token)))?;
             continue;
         }
-        let payload = thread_message_payload(kind, chat, &piece, reply_to);
+        let payload = thread_message_payload(kind, chat, piece, reply_to);
         if kind == "slack" {
             slack_post(&agent, slack_tokens(token).0, &payload)?;
             continue;

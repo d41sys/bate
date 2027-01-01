@@ -153,12 +153,6 @@ pub fn enter(app: &mut App) -> Vec<String> {
         json!({}),
         &[],
     ));
-    app.watch(Resource::new(
-        key(&id, "chatgpt"),
-        "get_chatgpt",
-        json!({}),
-        &["chatgpt_changed"],
-    ));
     // What can check the bot's answers: the models on offer.
     app.state.ask_models()
 }

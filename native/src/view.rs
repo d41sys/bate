@@ -12,7 +12,7 @@ use crate::bot_lists;
 use crate::brief;
 use crate::call_words;
 use crate::changes;
-use crate::chat::{self, Call, Item, Part, Said, Shown, Status};
+use crate::chat::{self, Call, Interrupted, Item, Part, Said, Shown, Status};
 use crate::controls::Kind;
 use crate::controls::{self, Tip};
 use crate::conversations;
@@ -1599,8 +1599,12 @@ fn message(app: &App, cx: &Cx, i: usize) -> V {
             ];
             buttons.extend(crate::kept::button(app, *id, &k));
             let actions = tray(buttons);
-            inner = (inner.child(reply(app, cx, *id, text)))
-                .children(crate::kept::ribbon(app, *id, &k));
+            let mut said = reply(app, cx, *id, text);
+            // Not while it is being written.
+            if !live {
+                said = said.selection_action("Comment", talk::passage::comment);
+            }
+            inner = (inner.child(said)).children(crate::kept::ribbon(app, *id, &k));
             // The newest reply's actions are under it, to be seen. While it is still being
             // written the dots under it hold about that room. An older one's lie over its
             // end while it is pointed at, so that reading is not broken by a row of buttons.
@@ -1634,8 +1638,20 @@ fn message(app: &App, cx: &Cx, i: usize) -> V {
                 app, cx, &k, *id, parts, going, room,
             ));
         }
-        Shown::Item(item) => inner = inner.child(line(cx, app, item, latest, &k)),
+        Shown::Item(item) => {
+            // What the service says after a turn's end leaves that end the newest.
+            let newest = (app.shown.iter().skip(i + 1))
+                .all(|later| matches!(later, Shown::Item(Item::Notice { .. })));
+            inner = inner.child(line(cx, app, item, newest, &k));
+        }
     }
+    inner = inner.children(crate::made_pictures::under(
+        app,
+        cx,
+        i,
+        column_room(app, cx),
+        &k,
+    ));
     if let Some(files) = crate::turn_files::chips(app, i, &k) {
         inner = inner.child(files);
     }
@@ -1779,8 +1795,8 @@ fn user_message(app: &App, cx: &Cx, said: &Said, ringed: bool, k: &Tokens) -> Ve
         );
     }
     // Retry, Edit and Fork go back in the conversation: not past what it has been taken back to,
-    // and not for an installed agent's.
-    if !said.past && !on_its_way && app.can_go_back() {
+    // not for an installed agent's, and not to what came in with an import.
+    if !said.past && !on_its_way && app.can_go_back() && !said.nonce.starts_with("imported-") {
         let (id, nonce) = (said.id, said.nonce.clone());
         let words = said.text.clone();
         let (retry, edit, fork) = (
@@ -2068,11 +2084,11 @@ fn dot(color: Color) -> V {
 
 /// How far the arrow of a fold's head is drawn from the head's start: its padding, and the room in
 /// the arrow's own square.
-const FOLD_IN: f32 = SPACE_1 + SIZE_SMALL * 9.0 / 24.0;
+pub(crate) const FOLD_IN: f32 = SPACE_1 + SIZE_SMALL * 9.0 / 24.0;
 
 /// The head of a fold, as weft's disclosure row draws one: the chevron, a glyph where it says
 /// something, and the words. [`controls::fold`] makes it the control, with its keys and its states.
-fn fold_head(mark: Option<V>, words: &str, open: bool, k: &Tokens) -> V {
+pub(crate) fn fold_head(mark: Option<V>, words: &str, open: bool, k: &Tokens) -> V {
     row()
         .gap(SPACE_2)
         .pad_xy(SPACE_1, SPACE_0)
@@ -2381,7 +2397,25 @@ fn line(cx: &Cx, app: &App, item: &Item, latest: bool, k: &Tokens) -> V {
                 .on_press(|app: &mut App| app.again())
         })
     };
+    // A turn that stopped: what stopped it, and Continue if it can go on.
+    let stopped = |words: String, interrupted: Option<Interrupted>| {
+        let offered = latest && interrupted.as_ref().is_none_or(Interrupted::goes_on);
+        let end = item.id();
+        let go_on = offered.then(|| {
+            controls::small(k, "continue-turn".to_owned(), "Continue", "Continue", busy)
+                .on_press(move |app: &mut App| app.proceed(end, interrupted.as_ref()))
+        });
+        row()
+            .gap(SPACE_2)
+            .align(Align::Center)
+            .child(quiet(words))
+            .children(go_on)
+    };
     match item {
+        Item::Ended {
+            interrupted: Some(turn),
+            ..
+        } => stopped("This was interrupted.".to_owned(), Some(turn.clone())),
         Item::Ended {
             reason,
             error,
@@ -2389,17 +2423,8 @@ fn line(cx: &Cx, app: &App, item: &Item, latest: bool, k: &Tokens) -> V {
             ..
         } => match reason.as_str() {
             "limit" => {
-                let mut r = row().gap(SPACE_2).align(Align::Center).child(quiet(format!(
-                    "The turn stopped: {}.",
-                    error.as_deref().unwrap_or("it reached its step limit")
-                )));
-                if latest {
-                    r = r.child(
-                        controls::small(k, "continue-turn".to_owned(), "Continue", "Continue", busy)
-                            .on_press(|app: &mut App| app.proceed()),
-                    );
-                }
-                r
+                let why = error.as_deref().unwrap_or("it reached its step limit");
+                stopped(format!("The turn stopped: {why}."), None)
             }
             _ => {
                 let aborted = reason == "aborted";
@@ -2447,6 +2472,7 @@ follows: true,
             note,
             by.as_deref().unwrap_or(""),
         )),
+        Item::Sources { id, sources } => crate::sources::fold(app, *id, sources, k),
         Item::Steered { text, .. } => quiet(format!("You steered: {text}")),
         Item::Forked { .. } => quiet(
             "Forked here. The bot goes on from before the greyed messages above; they are kept to read."
