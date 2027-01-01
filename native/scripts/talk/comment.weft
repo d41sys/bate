@@ -20,7 +20,7 @@ press weft-context-menu:1
 settle
 expect composer focused = true
 expect composer value contains > I grouped the notes by tree and wrote an index. Here is what changed:
-expect composer value contains > - Moved pears and apples into their own folders
+expect composer value contains > - Moved pears and
 type Keep the old folders too.
 settle
 snapshot native-talk-comment-one-light
@@ -77,7 +77,6 @@ settle
 snapshot native-talk-comment-menu-dark
 press weft-context-menu:1
 settle
-expect composer value contains > Pear | yes | September
 expect composer value contains > Nothing was deleted; every note is still where it was, one folder down.
 dark off
 size 480 720

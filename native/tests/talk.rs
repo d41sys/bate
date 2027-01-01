@@ -10,7 +10,8 @@ mod support;
 use native::app::{App, COMPOSER, SEND, STOP, picture_now};
 use native::bridge::Bridge;
 use native::fixture::{Data, Fixture, Reply};
-use native::talk::{ASIDE, ASIDE_INPUT, ASK};
+use native::state::MAX_DRAFT_BYTES;
+use native::talk::{ASIDE, ASIDE_INPUT, ASK, passage::TOO_LONG, passage::comment};
 use native::window::{rest, runtime, settle};
 use native::zone::Zone;
 use serde_json::{Value, json};
@@ -295,6 +296,68 @@ fn a_passage_goes_under_what_is_typed_as_a_quote_and_only_send_sends_it() {
          >     matches!(kind, \"pear\" | \"apple\")\n> }\nCount them.\n\n\
          > Started the plum note; it needs a few more facts, so I stopped here.\nWhich facts?"
     );
+}
+
+/// What is drawn is not what is written where there is a formula: what comes after one is still
+/// what was selected.
+#[test]
+fn a_passage_after_a_formula_is_the_one_that_was_selected() {
+    let mut data = Data::sample();
+    let rows = [
+        json!({"type": "prompt", "nonce": "n-f", "text": "What is left?"}),
+        json!({"type": "turn_start", "nonce": "n-f"}),
+        json!({"type": "text", "delta": "The rate $\\alpha$ is small. Delete the old folder.\n\n\
+            - Keep $n \\le 5$ trees\n- Move the pears\n- Delete the plums\n- Done"}),
+        json!({"type": "turn_end", "reason": "done"}),
+    ];
+    let rows = (1..).zip(rows);
+    let rows = rows.map(|(seq, entry)| json!({"seq": seq, "at": picture_now(), "entry": entry}));
+    data.transcripts.insert("b5".into(), rows.collect());
+    let mut w = opened_on(data, "b5");
+
+    select(&mut w, "Move the pears", "Delete the plums");
+    press(&mut w, COMMENT);
+    let items = "> - Move the pears\n> - Delete the plums\n";
+    assert_eq!(w.rt.state().text, items);
+
+    let tree = w.rt.tree();
+    let line = find(&tree, &|n| {
+        n["text"]
+            .as_str()
+            .is_some_and(|t| t.starts_with("The rate"))
+    });
+    let at = bounds_of(line.expect("the line is drawn"));
+    let (x, y) = (at.x + 150.0, at.y + 8.0);
+    w.rt.pointer_down(x, y);
+    w.rt.pointer_move(at.x + at.w - 1.0, y);
+    w.rt.pointer_up(at.x + at.w - 1.0, y);
+    let lit = w.rt.selected_text().expect("words are selected");
+    assert!(
+        lit.ends_with("the old folder.") && !lit.contains("rate"),
+        "{lit}"
+    );
+    assert!(w.rt.context_click(x + 10.0, y));
+    press(&mut w, COMMENT);
+    assert_eq!(
+        w.rt.state().text,
+        format!("{items}\n> {}\n", lit.trim_end())
+    );
+}
+
+/// The service keeps no draft that long, so the quote would be gone with the conversation left.
+#[test]
+fn a_passage_that_makes_the_draft_too_long_is_refused_in_words() {
+    let mut w = opened_on(Data::sample(), "b1");
+    let typed = "x".repeat(MAX_DRAFT_BYTES - 10);
+    // The box is emptied before it is drawn: to lay out that many words takes many seconds.
+    w.rt.update(|app, act| {
+        app.type_composer(&typed);
+        comment(app, act, "Started the plum note");
+        assert!(app.text == typed, "what was typed stays as it was");
+        app.type_composer("");
+    });
+    rest(&mut w.rt);
+    assert!(shows(&mut w.rt, TOO_LONG));
 }
 
 #[test]

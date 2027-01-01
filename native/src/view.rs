@@ -1588,10 +1588,7 @@ fn message(app: &App, cx: &Cx, i: usize) -> V {
             let mut said = reply(app, cx, *id, text);
             // Not while it is being written.
             if !live {
-                let id = *id;
-                said = said.selection_action("Comment", move |app: &mut App, act, picked| {
-                    talk::passage::comment(app, act, id, picked);
-                });
+                said = said.selection_action("Comment", talk::passage::comment);
             }
             inner = inner.child(said);
             // The newest reply's actions are under it, to be seen. While it is still being
