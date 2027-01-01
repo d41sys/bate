@@ -47,8 +47,8 @@ jobs:
       fail-fast: false
       matrix:
         pack: ${{ fromJSON(needs.rules.outputs.packs) }}
-    # What can run on Linux does: runners with macOS are few, and a change waits for them.
-    runs-on: ${{ contains(fromJSON('["page", "proto", "engine-linux"]'), matrix.pack) && 'ubuntu-latest' || 'macos-latest' }}
+    # The rest holds code and tests that are there on macOS only.
+    runs-on: ${{ contains(fromJSON('["page", "engine-linux"]'), matrix.pack) && 'ubuntu-latest' || 'macos-latest' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
