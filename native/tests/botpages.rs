@@ -145,11 +145,14 @@ fn a_file_is_opened_by_its_own_turn_one_that_is_gone_is_not_and_its_chat_is_gone
     w.service.refuse(
         "turn_file",
         "refused",
-        "It has changed since the bot wrote it.",
+        "It is not as in the last change Bate has on record.",
     );
     press(&mut w, &format!("{report}-open"));
     quiet(&mut w);
-    assert!(said(&mut w, "It has changed since the bot wrote it."));
+    assert!(said(
+        &mut w,
+        "It is not as in the last change Bate has on record."
+    ));
     assert!(!has_key(&mut w.rt, &format!("{report}-open")));
 
     let jam = row("notes/plum-jam.md");

@@ -160,7 +160,8 @@ fn look(file: &Changed, rights: &Rights) -> Result<Found, &'static str> {
         return Err("It is over 64 MiB, too large to check that it is what the bot wrote.");
     };
     if !file.left.contains(&sum) {
-        return Err("It has changed since the bot wrote it.");
+        // By anyone, or by this bot in a conversation whose records are gone.
+        return Err("It is not as in the last change Bate has on record.");
     }
     Ok(Found {
         bytes,
@@ -398,19 +399,23 @@ pub fn list(files: &[Changed], rights: &Rights) -> Value {
 
 /// `{files: [entry and {atMs, turnId?, conversation?}], more}`: what `bot_files` answers, the
 /// newest `limit` of the files of `bot` with `text` in their name, matched whatever its case and
-/// marks.
+/// marks. `None` when `wanted_still` says no before a file is read.
 pub fn list_of_bot(
     store: &Store,
     bot: &str,
     text: &str,
     limit: usize,
     rights: &Rights,
-) -> rusqlite::Result<Value> {
+    wanted_still: &dyn Fn() -> bool,
+) -> rusqlite::Result<Option<Value>> {
     let wanted = fold(text.trim());
     let mut found = (store.files_left(bot)?.into_iter())
         .filter(|left| wanted.is_empty() || fold(&name(Path::new(&left.path))).contains(&wanted));
     let mut shown = Vec::new();
     for left in found.by_ref().take(limit) {
+        if !wanted_still() {
+            return Ok(None);
+        }
         let file = Changed {
             left: store.left_at(bot, &left.path)?,
             path: left.path.into(),
@@ -423,7 +428,7 @@ pub fn list_of_bot(
             None if entry.get("refused").is_none() => {
                 entry["opens"] = json!(false);
                 entry["refused"] = json!(
-                    "It was changed before Bate kept which turn did it, so it is not opened from here."
+                    "Bate has no record of the turn that changed it, so it is not opened from here."
                 );
             }
             None => {}
@@ -433,7 +438,9 @@ pub fn list_of_bot(
         }
         shown.push(entry);
     }
-    Ok(json!({"files": shown, "more": found.next().is_some()}))
+    Ok(Some(
+        json!({"files": shown, "more": found.next().is_some()}),
+    ))
 }
 
 /// What a press on a file asks for.

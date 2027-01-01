@@ -40,8 +40,9 @@ pub struct Page {
     asked: String,
     answered: String,
     replies: u64,
-    /// The conversation as it was when the list was asked for; none while the bot works.
-    seen: Option<u64>,
+    /// `State::settled` when the list was asked for, and the conversations the bot had.
+    settled: u64,
+    chats: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -89,22 +90,35 @@ fn ask(app: &mut App) {
     let text = app.forms.value(FIND, "").trim().to_owned();
     let fields = json!({"bot": bot, "text": text, "limit": app.files.limit});
     app.files.asked = text;
-    app.files.seen = (!app.working()).then_some(app.state.revision);
+    app.files.settled = app.state.settled;
+    app.files.chats = chats(app);
     app.watch(Resource::new(LIST, "bot_files", fields, &[]));
 }
 
-/// The list is asked again once the bot is done, or what it did was undone. Called as the window
-/// takes in what the service said.
+/// The conversations of the open bot.
+fn chats(app: &App) -> Vec<String> {
+    let bot = app.state.open.as_ref().map(|o| o.bot.as_str());
+    (app.state.conversations.iter())
+        .filter(|c| Some(c.bot.as_str()) == bot)
+        .map(|c| c.id.clone())
+        .collect()
+}
+
+/// The list is asked again when a turn of the bot ended, something was undone, or a conversation
+/// is gone: what it changed is then no longer on record. Called as the window takes in what the
+/// service said.
 pub fn sync(app: &mut App) {
     let replies = app.state.pages.replies(LIST);
     if app.files.replies != replies {
         app.files.replies = replies;
         app.files.answered = app.files.asked.clone();
     }
-    if app.working() {
-        app.files.seen = None;
-    } else if app.state.loaded && app.files.seen != Some(app.state.revision) {
+    let now = chats(app);
+    let gone = app.files.chats.iter().any(|id| !now.contains(id));
+    if gone || app.files.settled != app.state.settled {
         ask(app);
+    } else {
+        app.files.chats = now;
     }
 }
 
@@ -140,9 +154,9 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
     let answered = &app.files.answered;
     let none = listed.as_ref().is_some_and(|l| l.files.is_empty());
     let unlisted = if bot.agent.is_some() {
-        "Files made by shell commands, or by its agent on its own, are not listed."
+        "Files made by shell commands, by its agent on its own, or in a deleted chat are not listed."
     } else {
-        "Files made by shell commands are not listed."
+        "Files made by shell commands or in a deleted chat are not listed."
     };
     if none && answered.is_empty() && app.forms.value(FIND, "").is_empty() {
         let says = format!("No files yet. What {} makes or changes is here.", bot.name);

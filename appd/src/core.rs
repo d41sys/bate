@@ -9,7 +9,7 @@ use std::io::{self, BufRead, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -1409,6 +1409,15 @@ struct Client {
     watching: Option<(String, Option<String>)>,
     /// Files this window is sending, by upload id; they go with the window.
     uploads: HashMap<String, attach::Upload>,
+    listing: Arc<Listing>,
+}
+
+/// The listing of a bot's files for one window: one at a time, as each reads every file it lists.
+#[derive(Default)]
+struct Listing {
+    /// The number of the newest; an older one ends before its next file.
+    newest: AtomicU64,
+    runs: std::sync::Mutex<()>,
 }
 
 /// A prompt on its way to the engine: in the ledger as `sending`, not yet in
@@ -2690,6 +2699,7 @@ impl Core {
                         tool: false,
                         watching: None,
                         uploads: HashMap::new(),
+                        listing: Arc::default(),
                     },
                 );
             }
@@ -5865,12 +5875,19 @@ impl Core {
                 let limit = limit.clamp(1, 200) as usize;
                 let rights = self.file_rights(&bot)?;
                 let db = paths::db();
+                let listing = (self.clients.get(&client))
+                    .map(|c| c.listing.clone())
+                    .unwrap_or_default();
+                let number = listing.newest.fetch_add(1, Ordering::Relaxed) + 1;
                 self.reply_later(client, id, "bot_files", move || {
+                    let _one = listing.runs.lock().unwrap_or_else(|e| e.into_inner());
+                    let newest = || listing.newest.load(Ordering::Relaxed) == number;
                     Store::open_readonly(&db)
                         .and_then(|store| {
-                            turn_files::list_of_bot(&store, &bot, &text, limit, &rights)
+                            turn_files::list_of_bot(&store, &bot, &text, limit, &rights, &newest)
                         })
-                        .map_err(internal)
+                        .map_err(internal)?
+                        .ok_or(("replaced", "a newer list was asked for".to_owned()))
                 });
                 Ok(None)
             }
