@@ -25,7 +25,7 @@ const SKILLS: &str = "slash:skills";
 /// What the saved prompts are kept under while a chat is open.
 const PROMPTS: &str = "slash:prompts";
 /// The words of the commands: no saved prompt may have one of them for its name.
-pub const WORDS: [&str; 14] = [
+pub const WORDS: [&str; 15] = [
     "new",
     "temp",
     "compact",
@@ -40,6 +40,7 @@ pub const WORDS: [&str; 14] = [
     "meeting",
     "teach",
     "stop",
+    "skill",
 ];
 /// The most lines seen at once: the half of one says that there are more under it.
 const SEEN: f32 = 8.5;
