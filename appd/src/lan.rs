@@ -1026,6 +1026,7 @@ const ALLOWED_OVER_LAN: &[&str] = &[
     "retry_connector",
     "list_step_frames",
     "get_step_frame",
+    "get_picture",
     // Read-only routine delivery outbox metadata (omits message body, chat id, and secrets).
     "list_outbox",
 ];

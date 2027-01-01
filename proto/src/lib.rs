@@ -26,6 +26,7 @@ pub mod memory;
 pub mod net;
 pub mod paths;
 pub mod permissions;
+pub mod pictures;
 pub mod pipe;
 pub mod projects;
 pub mod qr;
@@ -151,6 +152,9 @@ pub enum Op {
         ephemeral: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         output_schema: Option<Value>,
+        /// Who can make a picture in this turn.
+        #[serde(default, skip_serializing_if = "pictures::Maker::is_nobody")]
+        pictures: pictures::Maker,
     },
     /// Add a message to the turn that is running.
     Steer { text: String },
@@ -381,6 +385,7 @@ pub const TRANSCRIPT_KINDS: &[&str] = &[
     "tool_start",
     "tool_end",
     "tool_pictures",
+    "picture",
     "agent_start",
     "agent_end",
     "undone",
@@ -454,6 +459,17 @@ pub enum Event {
         /// undoes every file the call changed.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         undo: Option<String>,
+    },
+    /// The call `call` made a picture, which is kept at `path` in the bot's folder
+    /// (`pictures::name_of`). It comes before the call's end.
+    Picture {
+        call: String,
+        path: String,
+        mime: String,
+        width: u32,
+        height: u32,
+        /// The size of the file.
+        bytes: u64,
     },
     /// A sub-agent began: one of the `agent` tool, or one worker of a `fan_out`. `stop_agent`
     /// ends it by its name.
@@ -715,6 +731,10 @@ pub enum Event {
         /// The request is for a question asked aside, not for the turn that may run beside it.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         side: bool,
+        /// The request is for a picture: the service answers with the model server and the
+        /// picture model named for it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        picture: bool,
     },
     /// A model call failed in a way that may pass; the engine asks again after `wait_ms`.
     /// This is retry `attempt` of at most `of`.
@@ -1094,6 +1114,7 @@ mod tests {
                 mode: TurnMode::Act,
                 ephemeral: false,
                 output_schema: None,
+                pictures: pictures::Maker::Nobody,
             }
         );
         // `TurnMode::Act` is omitted on serialization so wire frames stay backward-compatible.
@@ -1116,6 +1137,7 @@ mod tests {
                 mode: TurnMode::Plan,
                 ephemeral: false,
                 output_schema: None,
+                pictures: pictures::Maker::Nobody,
             }
         );
         assert_eq!(serde_json::to_value(&plan_op).unwrap(), plan_json);

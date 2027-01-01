@@ -20,6 +20,7 @@ mod mcp;
 mod memory;
 mod model;
 mod outline;
+mod pictures;
 mod processes;
 #[cfg(target_os = "macos")]
 mod recording;
@@ -452,12 +453,14 @@ impl Engine {
                 mode,
                 ephemeral,
                 output_schema,
+                pictures,
             } => match self.begin_turn(check, mode) {
                 Ok((mut turn, mut work)) => {
                     turn.check_back = check_back;
                     turn.routine = routine;
                     turn.ephemeral = ephemeral;
                     turn.output_schema = output_schema;
+                    turn.pictures = pictures;
                     // The response goes first: the service records the prompt before the turn's events.
                     self.respond(id, Ok(()));
                     let inputs = self.inputs.clone();
@@ -1001,6 +1004,7 @@ impl Engine {
             session_nonce: self.session_nonce.clone(),
             steps: self.steps,
             web_search: self.web_search,
+            pictures: proto::pictures::Maker::Nobody,
             vault: self.vault,
             check: false,
             mode: TurnMode::Act,

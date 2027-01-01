@@ -631,6 +631,8 @@ pub struct ProviderProfile {
     pub name: String,
     pub url: String,
     pub default_model: Option<String>,
+    /// The model that makes pictures on this server; none: it makes none.
+    pub picture_model: Option<String>,
     pub has_key: bool,
 }
 
@@ -724,6 +726,7 @@ CREATE TABLE IF NOT EXISTS step_limits(bot TEXT PRIMARY KEY REFERENCES bots(id) 
 CREATE TABLE IF NOT EXISTS checks(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, kind TEXT NOT NULL, with_what TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS paused(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, by_all INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS web_search(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, enabled INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS make_pictures(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, enabled INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS providers(id INTEGER PRIMARY KEY CHECK (id = 1), url TEXT NOT NULL, key TEXT, model TEXT);
 CREATE TABLE IF NOT EXISTS models_provider(id INTEGER PRIMARY KEY CHECK (id = 1), provider TEXT NOT NULL, unseen TEXT NOT NULL DEFAULT '[]');
 CREATE TABLE IF NOT EXISTS provider_profiles(id TEXT PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL, default_model TEXT, has_key INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
@@ -847,6 +850,7 @@ const BOT_TABLES: &[&str] = &[
     "routine_cards",
     "step_limits",
     "web_search",
+    "make_pictures",
     "checks",
     "paused",
     "channels",
@@ -1645,6 +1649,15 @@ fn migrate(conn: &Connection) -> Result<()> {
     // And one before a model server had a model chosen with it.
     if !has_column(&tx, "providers", "model")? {
         tx.execute("ALTER TABLE providers ADD COLUMN model TEXT", [])?;
+    }
+    // And one before a model server could make pictures.
+    for table in ["providers", "provider_profiles"] {
+        if !has_column(&tx, table, "picture_model")? {
+            tx.execute(
+                &format!("ALTER TABLE {table} ADD COLUMN picture_model TEXT"),
+                [],
+            )?;
+        }
     }
     if let Some(version) = rebuild {
         copy_old(&tx, "bots", "1")?;
@@ -3753,6 +3766,29 @@ impl Store {
             .map(drop)
     }
 
+    /// Whether `bot` may make pictures, where something can; on unless turned off.
+    pub fn make_pictures(&self, bot: &str) -> Result<bool> {
+        let row = self
+            .0
+            .query_row(
+                "SELECT enabled FROM make_pictures WHERE bot = ?1",
+                [bot],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(row.unwrap_or(true))
+    }
+
+    pub fn set_make_pictures(&self, bot: &str, enabled: bool) -> Result<()> {
+        self.0
+            .execute(
+                "INSERT INTO make_pictures(bot, enabled) VALUES (?1, ?2) \
+                 ON CONFLICT(bot) DO UPDATE SET enabled = ?2",
+                params![bot, enabled],
+            )
+            .map(drop)
+    }
+
     /// What checks the bot's answers; off unless chosen.
     pub fn check(&self, bot: &str) -> Result<CheckWith> {
         let row: Option<(String, String)> = self
@@ -4102,11 +4138,43 @@ impl Store {
             .map(drop)
     }
 
+    /// The model that makes pictures on the model server, if one was named.
+    pub fn provider_picture_model(&self) -> Result<Option<String>> {
+        let model = self
+            .0
+            .query_row(
+                "SELECT picture_model FROM providers WHERE id = 1",
+                [],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()?;
+        Ok(model.flatten())
+    }
+
+    pub fn set_provider_picture_model(&self, model: Option<&str>) -> Result<()> {
+        self.0
+            .execute(
+                "UPDATE providers SET picture_model = ?1 WHERE id = 1",
+                [model],
+            )
+            .map(drop)
+    }
+
+    /// As `set_provider_picture_model`, for the named provider profile `id`.
+    pub fn set_profile_picture_model(&self, id: &str, model: Option<&str>) -> Result<()> {
+        self.0
+            .execute(
+                "UPDATE provider_profiles SET picture_model = ?2 WHERE id = ?1",
+                params![id, model],
+            )
+            .map(drop)
+    }
+
     /// All configured named provider profiles, ordered by creation time then id.
     /// Never touches the Keychain or returns raw API keys.
     pub fn provider_profiles(&self) -> Result<Vec<ProviderProfile>> {
         let mut stmt = self.0.prepare_cached(
-            "SELECT id, name, url, default_model, has_key FROM provider_profiles ORDER BY created_at, id",
+            "SELECT id, name, url, default_model, has_key, picture_model FROM provider_profiles ORDER BY created_at, id",
         )?;
         stmt.query_map([], |r| {
             Ok(ProviderProfile {
@@ -4115,6 +4183,7 @@ impl Store {
                 url: r.get(2)?,
                 default_model: r.get(3)?,
                 has_key: r.get(4)?,
+                picture_model: r.get(5)?,
             })
         })?
         .collect()
@@ -4124,7 +4193,7 @@ impl Store {
     pub fn provider_profile(&self, id: &str) -> Result<Option<ProviderProfile>> {
         self.0
             .query_row(
-                "SELECT id, name, url, default_model, has_key FROM provider_profiles WHERE id = ?1",
+                "SELECT id, name, url, default_model, has_key, picture_model FROM provider_profiles WHERE id = ?1",
                 [id],
                 |r| {
                     Ok(ProviderProfile {
@@ -4133,6 +4202,7 @@ impl Store {
                         url: r.get(2)?,
                         default_model: r.get(3)?,
                         has_key: r.get(4)?,
+                        picture_model: r.get(5)?,
                     })
                 },
             )
@@ -10440,6 +10510,7 @@ mod tests {
                     name: "Local Server".into(),
                     url: "http://127.0.0.1:8080/v1".into(),
                     default_model: Some("local-m1".into()),
+                    picture_model: None,
                     has_key: false,
                 },
                 ProviderProfile {
@@ -10447,6 +10518,7 @@ mod tests {
                     name: "Cloud Gateway".into(),
                     url: "https://gateway.example.com/v1".into(),
                     default_model: None,
+                    picture_model: None,
                     has_key: false,
                 },
             ]

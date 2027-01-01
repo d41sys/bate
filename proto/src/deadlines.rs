@@ -50,6 +50,8 @@ macro_rules! deadlines {
 deadlines! {
     /// A model request: from its start to the first byte of the answer (connecting included).
     MODEL_FIRST_BYTE: "BATE_MODEL_CONNECT_MS", 30;
+    /// A whole request for a picture to a model server, which answers once the picture is made.
+    PICTURE: "BATE_PICTURE_MS", 300;
     /// A connector tool call without progress from the server.
     MCP_CALL: "BATE_MCP_CALL_MS", 30;
     /// Writing one message to a connector's or a plugin's pipe.

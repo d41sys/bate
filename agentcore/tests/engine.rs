@@ -2,6 +2,7 @@
 
 use proto::connectors::{Connector, Transport};
 use proto::permissions::Kind;
+use proto::pictures::Maker;
 use proto::projects::Peer;
 use proto::{
     CheckResult, Event, MAX_EVENT_FRAME, MAX_OP_FRAME, ModelLimit, Op, Request, Tokens, TurnEnd,
@@ -101,9 +102,10 @@ impl Model {
                 seen_headers.lock().unwrap().push(req_headers);
                 let mut body = vec![0; length];
                 reader.read_exact(&mut body).unwrap();
-                seen.lock()
-                    .unwrap()
-                    .push(serde_json::from_slice(&body).unwrap());
+                // A form with a file in it is kept as text.
+                let read = serde_json::from_slice(&body)
+                    .unwrap_or_else(|_| String::from_utf8_lossy(&body).into());
+                seen.lock().unwrap().push(read);
                 if !reply.starts_with(b"HTTP/") {
                     let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n";
                     let _ = stream.write_all(head.as_bytes());
@@ -241,7 +243,13 @@ impl Engine {
                 {
                     continue;
                 }
-                if auto_token && let Event::Token { ref request, .. } = event {
+                if auto_token
+                    && let Event::Token {
+                        ref request,
+                        picture,
+                        ..
+                    } = event
+                {
                     let op = Request {
                         id: "auto-tok".into(),
                         op: Op::Token {
@@ -249,7 +257,7 @@ impl Engine {
                             url: Some(model_url.clone()),
                             key: None,
                             api: None,
-                            model: None,
+                            model: picture.then(|| "painter".into()),
                             context,
                             checker: None,
                             error: None,
@@ -374,6 +382,7 @@ impl Engine {
             mode,
             ephemeral: false,
             output_schema: None,
+            pictures: proto::pictures::Maker::Nobody,
         };
         assert_eq!(self.request(op), None);
         assert_eq!(
@@ -777,6 +786,7 @@ fn a_conversation_that_cannot_be_opened_leaves_none_open() {
         mode: proto::TurnMode::Act,
         ephemeral: false,
         output_schema: None,
+        pictures: proto::pictures::Maker::Nobody,
     };
     let error = engine.request(prompt).unwrap();
     assert!(error.contains("no conversation is open"), "{error}");
@@ -5573,6 +5583,7 @@ fn plan_mode_restricts_tools_and_blocks_mutating_calls_while_allowing_reads() {
         mode: proto::TurnMode::Plan,
         ephemeral: false,
         output_schema: None,
+        pictures: proto::pictures::Maker::Nobody,
     };
     assert_eq!(engine.request(plan_op), None);
     assert_eq!(
@@ -5799,6 +5810,7 @@ fn ephemeral_prompt_blocks_memory_writes_edits_patches_symlinks_and_subagents() 
             mode: proto::TurnMode::Act,
             ephemeral: true,
             output_schema: None,
+            pictures: proto::pictures::Maker::Nobody,
         }),
         None
     );
@@ -5861,6 +5873,7 @@ fn ephemeral_prompt_blocks_memory_writes_edits_patches_symlinks_and_subagents() 
             mode: proto::TurnMode::Act,
             ephemeral: false,
             output_schema: None,
+            pictures: proto::pictures::Maker::Nobody,
         }),
         None
     );
@@ -5928,6 +5941,7 @@ fn ephemeral_prompt_blocks_memory_write_when_work_equals_dir() {
             mode: proto::TurnMode::Act,
             ephemeral: true,
             output_schema: None,
+            pictures: proto::pictures::Maker::Nobody,
         }),
         None
     );
@@ -5965,6 +5979,7 @@ fn output_schema_stops_cleanly_after_one_ignored_repair_nudge() {
         mode: proto::TurnMode::Act,
         ephemeral: false,
         output_schema: Some(schema),
+        pictures: Maker::Nobody,
     };
     assert_eq!(engine.request(op), None);
     let events = engine.until(is_turn_end);
@@ -8289,6 +8304,7 @@ fn a_turn_that_only_reads_is_offered_no_way_to_the_network_and_refused_one() {
         mode: proto::TurnMode::ReadOnly,
         ephemeral: false,
         output_schema: None,
+        pictures: proto::pictures::Maker::Nobody,
     };
     assert_eq!(engine.request(op), None);
     let mut events = Vec::new();
@@ -8776,4 +8792,285 @@ fn a_document_a_fan_out_worker_reads_reaches_the_model_as_untrusted_data() {
         told.starts_with("<untrusted_data source=\"read\"") && told.contains("gardener"),
         "{told}"
     );
+}
+
+/// What begins a PNG picture of `side` by `side` pixels, which is all the engine reads of one.
+fn png(side: u32) -> Vec<u8> {
+    let mut bytes = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+    bytes.extend_from_slice(&side.to_be_bytes());
+    bytes.extend_from_slice(&side.to_be_bytes());
+    bytes
+}
+
+fn prompt_for_picture(engine: &mut Engine, nonce: &str, text: &str, maker: Maker) {
+    let op = Op::Prompt {
+        nonce: nonce.into(),
+        text: text.into(),
+        check: false,
+        check_back: false,
+        routine: false,
+        mode: proto::TurnMode::Act,
+        ephemeral: false,
+        output_schema: None,
+        pictures: maker,
+    };
+    assert_eq!(engine.request(op), None);
+}
+
+/// The path, type and sides of every picture shown.
+fn pictures(events: &[Event]) -> Vec<(String, String, u32)> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Picture {
+                path, mime, width, ..
+            } => Some((path.clone(), mime.clone(), *width)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// What each call of `make_picture` that failed said.
+fn no_pictures(events: &[Event]) -> Vec<&str> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            Event::ToolEnd {
+                output,
+                is_error: true,
+                ..
+            } => Some(output.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn kept_files(dir: &Path) -> usize {
+    fs::read_dir(dir.join("pictures")).map_or(0, |files| files.count())
+}
+
+fn hosted(id: &str, status: &str, result: Value) -> Value {
+    json!({"type": "response.output_item.done", "item": {"type": "image_generation_call",
+        "id": id, "status": status, "revised_prompt": "A fox in the snow", "result": result}})
+}
+
+#[test]
+fn a_picture_the_provider_made_is_kept_and_its_bytes_are_not_sent_back() {
+    let dir = workdir("picture-hosted");
+    let data = proto::base64::encode(&png(1024));
+    let completed = json!({"type": "response.completed", "response": {"status": "completed"}});
+    let model = Model::replay(vec![
+        // No word with it: that is no empty reply, and nothing is asked again.
+        responses_body(&[hosted("ig_1", "completed", json!(data)), completed.clone()]),
+        responses_body(&[
+            hosted("ig_2", "failed", Value::Null),
+            hosted(
+                "ig_3",
+                "completed",
+                json!(proto::base64::encode(b"<html>no")),
+            ),
+            json!({"type": "response.output_text.delta", "delta": "Sorry."}),
+            completed,
+        ]),
+    ]);
+    let mut engine = Engine::start_manual_token(&dir, &model, &[]);
+    engine.open_new();
+
+    prompt_for_picture(&mut engine, "n1", "draw a fox", Maker::Provider);
+    engine.until(|e| matches!(e, Event::TurnStart { .. }));
+    give_responses_token(&mut engine, &model);
+    let events = engine.until(is_turn_end);
+    let shown = pictures(&events);
+    assert_eq!(shown.len(), 1, "{events:?}");
+    let (path, mime, width) = &shown[0];
+    assert_eq!((mime.as_str(), *width), ("image/png", 1024));
+    assert_eq!(fs::read(dir.join(path)).unwrap(), png(1024));
+    assert_eq!(
+        tool_types(&model.requests()[0]),
+        ["namespace", "web_search", "image_generation"]
+    );
+
+    prompt_for_picture(&mut engine, "n2", "another", Maker::Provider);
+    engine.until(|e| matches!(e, Event::TurnStart { .. }));
+    give_responses_token(&mut engine, &model);
+    let events = engine.until(is_turn_end);
+    assert_eq!(no_pictures(&events).len(), 2, "{events:?}");
+    assert!(pictures(&events).is_empty());
+    assert_eq!(kept_files(&dir), 1);
+    // The model is told the file, and is not sent the picture.
+    let told = model.requests()[1]["input"].to_string();
+    assert!(
+        told.contains(path.as_str()) && !told.contains(&data),
+        "{told}"
+    );
+}
+
+#[test]
+fn a_400_to_a_request_that_can_make_pictures_is_asked_again_without_that_tool_first() {
+    let dir = workdir("picture-hosted-refused");
+    let model = Model::replay(vec![
+        answer_with("400 Bad Request", "Something is wrong."),
+        done_reply("Answered."),
+        done_reply("Again."),
+    ]);
+    let mut engine = Engine::start_manual_token(&dir, &model, &[]);
+    engine.open_new();
+    for nonce in ["n1", "n2"] {
+        prompt_for_picture(&mut engine, nonce, "hi", Maker::Provider);
+        engine.until(|e| matches!(e, Event::TurnStart { .. }));
+        give_responses_token(&mut engine, &model);
+        engine.until(is_turn_end);
+    }
+    let requests = model.requests();
+    assert_eq!(requests.len(), 3);
+    for later in &requests[1..] {
+        assert_eq!(tool_types(later), ["namespace", "web_search"]);
+    }
+}
+
+/// A whole JSON answer.
+fn json_answer(body: Value) -> Vec<u8> {
+    format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n{body}")
+        .into_bytes()
+}
+
+#[test]
+fn a_model_server_makes_a_picture_and_changes_one() {
+    let dir = workdir("picture-server");
+    let (first, second) = (png(512), png(640));
+    let answer = |picture: &[u8]| {
+        json_answer(
+            json!({"data": [{"b64_json": proto::base64::encode(picture)}],
+            "usage": {"input_tokens": 12, "output_tokens": 340}}),
+        )
+    };
+    fs::write(dir.join("mine.png"), png(16)).unwrap();
+    let asks = |id: &str, args: Value| stream_body(vec![call(id, "make_picture", args)]);
+    let model = Model::replay(vec![
+        asks("p1", json!({"prompt": "a fox", "size": "512x512"})),
+        answer(&first),
+        asks(
+            "p2",
+            json!({"prompt": "make it night", "from": ["mine.png"]}),
+        ),
+        answer(&second),
+        stream_body(vec![text("Here it is.")]),
+    ]);
+    let mut engine = Engine::start(&dir, &model);
+    engine.open_new();
+    prompt_for_picture(&mut engine, "n1", "draw a fox", Maker::Server);
+    let mut events = engine.until(|e| is_question(e) || is_turn_end(e));
+    // The file to change is read by the rules of `read`.
+    let question = question(&events);
+    assert_eq!(pictures(&events).len(), 1, "{events:?}");
+    let choice = "Approve".into();
+    assert_eq!(engine.request(Op::Answer { question, choice }), None);
+    events.extend(engine.until(is_turn_end));
+
+    let shown = pictures(&events);
+    let kept: Vec<_> = (shown.iter())
+        .map(|(path, ..)| fs::read(dir.join(path)).unwrap())
+        .collect();
+    assert_eq!(kept, [first, second]);
+    let requests = model.requests();
+    assert_eq!(
+        requests[1],
+        json!({"model": "painter", "prompt": "a fox", "size": "512x512",
+            "response_format": "b64_json"})
+    );
+    let form = requests[3].as_str().expect("a form, not JSON");
+    for part in ["name=\"image\"; filename=", "make it night", "painter"] {
+        assert!(form.contains(part), "{form}");
+    }
+    // Counted as requests of the model that made them.
+    let painted = Event::Usage {
+        reported: true,
+        model: Some("painter".into()),
+        side: false,
+        tokens: Tokens {
+            input: 12,
+            output: 340,
+            ..Tokens::default()
+        },
+    };
+    let usage: Vec<_> = engine.usage.try_iter().collect();
+    assert_eq!(usage.iter().filter(|u| **u == painted).count(), 2);
+}
+
+#[test]
+fn a_picture_that_cannot_be_kept_is_one_sentence_and_no_file() {
+    let dir = workdir("picture-not-kept");
+    let asks = |id: &str| stream_body(vec![call(id, "make_picture", json!({"prompt": "a fox"}))]);
+    let sent = |picture: &[u8]| {
+        json_answer(json!({"data": [{"b64_json": proto::base64::encode(picture)}]}))
+    };
+    let mut huge = png(512);
+    huge.resize(proto::pictures::MAX_BYTES + 1, 0);
+    let model = Model::replay(vec![
+        asks("p1"),
+        answer_with("400 Bad Request", "Not allowed, sk-painter-key."),
+        asks("p2"),
+        sent(&huge),
+        asks("p3"),
+        sent(b"<html>not a picture</html>"),
+        asks("p4"),
+        json_answer(json!({"data": [{"url": "http://127.0.0.1:9/a.png"}]})),
+        stream_body(vec![text("It did not work.")]),
+    ]);
+    let mut engine = Engine::start_manual_token(&dir, &model, &[]);
+    engine.open_new();
+    prompt_for_picture(&mut engine, "n1", "draw a fox", Maker::Server);
+    let mut events = Vec::new();
+    loop {
+        events.extend(engine.until(|e| matches!(e, Event::Token { .. }) || is_turn_end(e)));
+        let Some(Event::Token {
+            request, picture, ..
+        }) = events.last()
+        else {
+            break;
+        };
+        let op = Op::Token {
+            request: request.clone(),
+            url: Some(model.url.clone()),
+            key: Some("sk-painter-key".into()),
+            api: None,
+            model: picture.then(|| "painter".into()),
+            context: None,
+            checker: None,
+            error: None,
+        };
+        assert_eq!(engine.request(op), None);
+    }
+    let said = no_pictures(&events);
+    assert_eq!(said.len(), 4, "{events:?}");
+    for (why, part) in said
+        .iter()
+        .zip(["Not allowed", "20 MB", "not a PNG", "a link"])
+    {
+        assert!(why.contains(part) && why.lines().count() == 1, "{why}");
+        assert!(!why.contains("sk-painter-key"), "{why}");
+    }
+    assert!(pictures(&events).is_empty());
+    assert_eq!(kept_files(&dir), 0);
+}
+
+#[test]
+fn the_picture_tool_is_offered_only_where_a_picture_model_is_named() {
+    let dir = workdir("picture-not-offered");
+    let asks = vec![call("p1", "make_picture", json!({"prompt": "a fox"}))];
+    let model = Model::serve(vec![asks, vec![text("No.")], vec![text("No.")]]);
+    let mut engine = Engine::start(&dir, &model);
+    engine.open_new();
+    // Nor does a call of it do anything: no request for a picture is made.
+    prompt_for_picture(&mut engine, "n1", "draw a fox", Maker::NoModel);
+    let events = engine.until(is_turn_end);
+    assert_eq!(no_pictures(&events).len(), 1, "{events:?}");
+    prompt_for_picture(&mut engine, "n2", "draw a fox", Maker::Nobody);
+    engine.until(is_turn_end);
+    let told = "no picture model is named";
+    assert!(sent(&model, 0).contains(told) && !sent(&model, 2).contains(told));
+    for n in [0, 2] {
+        let tools = model.requests()[n]["tools"].to_string();
+        assert!(!tools.contains("make_picture"), "{tools}");
+    }
 }
