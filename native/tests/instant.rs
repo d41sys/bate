@@ -579,9 +579,10 @@ fn words_too_long_to_be_saved_stay_in_the_box_when_another_conversation_is_curre
         json!({"conversation": "c-b2-new", "history": []}),
     );
     w.service.hold("open_bot");
-    let long = "word ".repeat(20_000);
+    // In lines: an answer that comes late lets the box be drawn, and a paragraph of this length
+    // takes minutes to lay out.
+    let long = "word word word word\n".repeat(5_000);
     let kept = long.clone();
-    // Taken in by hand, so that it is never drawn: only what the box holds is asked here.
     w.rt.update(|app, _| {
         app.open("b2");
         app.type_composer(&long);
