@@ -118,6 +118,7 @@ impl Core {
             routine: None,
             reply_to: chat.reply_to.clone(),
             own_words: true,
+            group: false,
             due: Some(Due {
                 id: row.id,
                 conversation: row.conversation.clone(),
@@ -208,6 +209,7 @@ impl Core {
             chat: &chat.chat,
             reply_to: chat.reply_to.as_deref(),
             text: &text,
+            file: None,
         };
         if let Err(e) = self.store.answer_later(id, &delivery, now_ms()) {
             return log!("bot {bot}: the answer of later turn {id} not stored: {e}");

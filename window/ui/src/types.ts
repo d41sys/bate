@@ -94,6 +94,8 @@ export type Routine = {
   watch?: Watch;
   deliverChannel?: string;
   deliverChat?: string;
+  /** It may send files to that chat without asking; only Bate's own window sets it. */
+  deliverFiles?: boolean;
   /** A run nobody started only reads (output only). */
   readOnly?: boolean;
   hookUrl?: string;

@@ -191,6 +191,7 @@ fn words(call: &Call) -> Option<Phrase> {
             phrase("Asked", "Asking", "ask", &format!("a helper{task}"))
         }
         "fan_out" => phrase("Asked", "Asking", "ask", "helpers"),
+        "send_file" => phrase("Sent", "Sending", "send", arg(call, "path")?),
         "message_bot" => phrase("Messaged", "Messaging", "message", arg(call, "bot")?),
         "memory_list" | "memory_read" => phrase("Read", "Reading", "read", "its memory"),
         "read_recording" => phrase(

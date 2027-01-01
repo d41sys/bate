@@ -444,6 +444,10 @@ pub struct Routine {
     /// Paired chat id on `deliver_channel` to post the routine's final reply to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deliver_chat: Option<String>,
+    /// Whether the routine may send files to that chat without asking. Only Bate's own window
+    /// sets it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub deliver_files: bool,
     /// Optional JSON Schema object that the routine's final structured output must match.
     /// Only Bate's own window sets it, as it does a precheck, watch, or channel delivery.
     #[serde(default, skip_serializing_if = "Option::is_none")]

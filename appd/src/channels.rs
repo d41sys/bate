@@ -25,6 +25,8 @@ use std::time::{Duration, Instant};
 use tungstenite::Message;
 use tungstenite::stream::MaybeTlsStream;
 
+pub mod files;
+
 pub const KINDS: [&str; 4] = ["telegram", "discord", "slack", "imessage"];
 
 const TELEGRAM: (&str, &str) = ("BATE_TELEGRAM_API", "https://api.telegram.org");
@@ -421,6 +423,13 @@ pub struct DeliveryError {
 }
 
 impl DeliveryError {
+    fn permanent(message: String) -> Self {
+        Self {
+            class: FailClass::Permanent,
+            message,
+        }
+    }
+
     fn transient(message: String) -> Self {
         Self {
             class: FailClass::Transient,

@@ -95,6 +95,8 @@ pub struct Dialog {
     connector: String,
     /// `""` or `"<channel>:<chat>"` for optional Routine → Channel delivery.
     deliver: String,
+    /// It may send files to that chat without asking.
+    deliver_files: bool,
     /// Why the last try was not sent: the person's own mistake, said before the service is asked.
     error: String,
     /// The save is on its way: the dialog closes when it went.
@@ -111,6 +113,11 @@ impl Dialog {
     /// A routine the service already has is edited; any other is new.
     fn editing(&self) -> bool {
         self.edit.as_ref().is_some_and(|e| e["id"].is_string())
+    }
+
+    /// Whether the chat its reply goes to takes files.
+    fn sends_files(&self) -> bool {
+        !self.deliver.is_empty() && !self.deliver.starts_with("imessage:")
     }
 }
 
@@ -574,6 +581,8 @@ pub struct Routine {
     pub output_schema: Option<Value>,
     pub deliver_channel: Option<String>,
     pub deliver_chat: Option<String>,
+    #[serde(default)]
+    pub deliver_files: bool,
     pub hook_url: Option<String>,
     pub next_run_ms: Option<i64>,
     pub last_run: Option<Run>,
@@ -840,6 +849,7 @@ fn open_dialog(app: &mut App, edit: Option<Value>) {
             (Some(ch), Some(chat)) => format!("{ch}:{chat}"),
             _ => String::new(),
         },
+        deliver_files: r.deliver_files,
         edit,
         error: String::new(),
         saving: false,
@@ -1051,6 +1061,9 @@ fn routine_of(app: &App, d: &Dialog) -> Result<Value, String> {
     } else {
         r.remove("deliverChannel");
         r.remove("deliverChat");
+    }
+    if d.deliver_files && d.sends_files() {
+        r.insert("deliverFiles".into(), json!(true));
     }
     if d.scheduled {
         let mut schedule = r
@@ -1499,7 +1512,11 @@ fn row_of(app: &App, k: &Tokens, cx: &Cx, bot: &Bot, r: &Routine) -> V {
     if let (Some(ch), Some(chat)) = (&r.deliver_channel, &r.deliver_chat) {
         lines.push(addons::small(
             k,
-            &format!("Sends reply to {} ({chat})", channel_label(ch)),
+            &format!(
+                "Sends reply {}to {} ({chat})",
+                if r.deliver_files { "and files " } else { "" },
+                channel_label(ch)
+            ),
         ));
     }
     if let Some(url) = &r.hook_url {
@@ -2614,11 +2631,29 @@ fn dialog(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &Dialog) -> [V; 2] {
                     &d.deliver,
                     |app, v| {
                         let v = v.to_owned();
-                        edit(app, |d| d.deliver = v)
+                        // What was allowed was allowed for the chat it said.
+                        edit(app, |d| {
+                            d.deliver_files &= d.deliver == v;
+                            d.deliver = v;
+                        })
                     },
                 ),
             ),
         );
+        if d.sends_files() {
+            flow.push(
+                SPACE_2,
+                SPACE_2,
+                check(
+                    k,
+                    "routines-files",
+                    "Send files there without asking",
+                    d.deliver_files,
+                    true,
+                    |app| edit(app, |d| d.deliver_files = !d.deliver_files),
+                ),
+            );
+        }
     }
     if d.scheduled {
         after_miss_field(&mut flow, app, cx, k, d);
