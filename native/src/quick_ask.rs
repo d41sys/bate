@@ -65,12 +65,29 @@ pub const REFINEMENTS: &[(&str, &str, &str)] = &[
     ),
 ];
 
+/// Requests ready to be made of the selected text: `(key suffix, label, question)`. A press only
+/// fills in the question, which the person can change before it goes.
+pub const REQUESTS: &[(&str, &str, &str)] = &[
+    (
+        "spelling",
+        "Fix spelling",
+        "Fix the spelling and grammar. Change nothing else.",
+    ),
+    ("shorter", "Shorter", "Make this shorter."),
+    ("translate", "Translate", "Translate this into English."),
+];
+
+/// What goes with a question about selected text, so that an answer can take its place as it is.
+pub const TEXT_ALONE: &str = "If this asks for a new version of the selected text, answer with that text alone, as plain text: no remarks, no quotation marks around it, no code fence.";
+
 /// What the service keeps for Quick Ask, as the main window reads it.
 pub(crate) const KEPT: &str = "shell:quick";
 /// What the panel opens with.
 const CONTEXT: &str = "quick:context";
 /// The screenshot the panel asks for.
 const SHOT: &str = "quick:shot";
+/// The answer going into the place of the selected text.
+const REPLACE: &str = "quick:replace";
 
 /// What the service keeps of Quick Ask (`get_quick_ask`).
 #[derive(Debug, Deserialize)]
@@ -550,6 +567,8 @@ pub fn is_writing(app: &App) -> bool {
 #[serde(default, rename_all = "camelCase")]
 pub struct Context {
     pub quote: Option<String>,
+    /// The number that `quick_replace` takes, while the quote can be replaced where it is.
+    pub field: Option<u64>,
     pub quote_error: Option<String>,
     pub windows: Option<Vec<Win>>,
     pub windows_error: Option<String>,
@@ -652,8 +671,8 @@ fn save_used(home: &std::path::Path, ids: &[String]) {
 // ---- The rules (`quick.ts`) ----
 
 /// What is sent: the question, then the quoted text as a block quote, then the files as the chat
-/// lists them (`Attached:` and a line for each path in the bot's folder). Empty when there is no
-/// question.
+/// lists them (`Attached:` and a line for each path in the bot's folder). A quote goes with what
+/// is asked of an answer that may take its place. Empty when there is no question.
 pub fn message(text: &str, quote: Option<&str>, paths: &[String]) -> String {
     if text.trim().is_empty() {
         return String::new();
@@ -663,7 +682,7 @@ pub fn message(text: &str, quote: Option<&str>, paths: &[String]) -> String {
         .filter(|q| !q.is_empty())
         .map(|q| {
             let lines: Vec<String> = q.split('\n').map(|line| format!("> {line}")).collect();
-            format!("Selected text:\n{}", lines.join("\n"))
+            format!("{TEXT_ALONE}\n\nSelected text:\n{}", lines.join("\n"))
         })
         .unwrap_or_default();
     let attached = if paths.is_empty() {
@@ -729,6 +748,31 @@ pub fn answer_of(items: &[Item]) -> Answer {
     }
 }
 
+/// The answer as it would stand in the place of `quote`: without the code fence round the whole of
+/// it, unless the quote is in one itself.
+pub fn plain<'a>(answer: &'a str, quote: &str) -> &'a str {
+    let answer = answer.trim();
+    if quote.trim_start().starts_with("```") {
+        return answer;
+    }
+    answer
+        .strip_prefix("```")
+        .and_then(|rest| rest.split_once('\n'))
+        .and_then(|(_, rest)| rest.strip_suffix("\n```"))
+        .filter(|inside| !inside.contains("```"))
+        .unwrap_or(answer)
+}
+
+/// What the panel shows, copies and puts in: the answer to a question about selected text as plain
+/// text, any other as the bot wrote it.
+fn shown_answer(app: &App) -> String {
+    let text = answer_of(&app.state.items).text;
+    match &panel_of(app).quote {
+        Some(quote) => plain(&text, quote).to_owned(),
+        None => text,
+    }
+}
+
 // ---- The main window follows what the service keeps ----
 
 /// The screen asks for what it follows (the shortcut the service keeps), once, when the window is
@@ -790,9 +834,14 @@ pub fn refused(app: &mut App, why: String) {
 
 /// What the window does after the lines that came: the main window follows the service, the panel
 /// goes on with its question.
-pub fn after_lines(app: &mut App) {
+pub fn after_lines(app: &mut App, act: &mut Act) {
     if app.panel.is_some() {
         go_on(app);
+        // The new text stands in the app in front: the panel makes way for it.
+        if app.state.pages.saves.saved(REPLACE) {
+            app.state.unwatch(REPLACE);
+            act.close();
+        }
     } else {
         follow(app);
         // The offer's Set counts once the service has saved the shortcut.
@@ -1105,13 +1154,38 @@ fn refine(app: &mut App, prompt: &str) {
     }
     let nonce = app.nonce();
     app.state.error = None;
+    app.state.unwatch(REPLACE);
     let panel = panel_mut(app);
     panel.error = None;
     panel.nonce = nonce.clone();
     panel.sent_text = prompt.to_owned();
     panel.pending_followup = true;
-    let lines = app.state.send(prompt, &nonce);
+    let text = match &panel.quote {
+        Some(_) => format!("{prompt}\n\n{TEXT_ALONE}"),
+        None => prompt.to_owned(),
+    };
+    let lines = app.state.send(&text, &nonce);
     app.send_all(lines);
+}
+
+/// The number of the field the answer may go into: the question was asked with its text.
+fn field_of(app: &App) -> Option<u64> {
+    panel_of(app).quote.as_ref()?;
+    context(app)?.field
+}
+
+/// "Replace": the answer goes where the selected text is.
+fn replace(app: &mut App) {
+    let Some(field) = field_of(app) else {
+        return;
+    };
+    let text = shown_answer(app);
+    app.run(
+        REPLACE,
+        "quick_replace",
+        json!({"field": field, "text": text}),
+        &[],
+    );
 }
 
 /// The prompt goes, to the conversation made for it.
@@ -1298,6 +1372,29 @@ fn asking(app: &App, cx: &Cx, k: &Tokens, panel: &Panel, root: V) -> V {
     )
     .radius(RADIUS_PILL)
     .on_press(|app: &mut App| send(app));
+    // Only while nothing is written that a request would take the place of.
+    let unwritten = app.text.trim().is_empty() || REQUESTS.iter().any(|(.., q)| *q == app.text);
+    let requests = (panel.quote.is_some() && unwritten).then(|| {
+        row()
+            .key("quick-requests")
+            .shrink(0.0)
+            .gap(SPACE_1)
+            .children(REQUESTS.iter().map(|&(suffix, label, question)| {
+                forms::action(
+                    k,
+                    format!("quick-request-{suffix}"),
+                    label,
+                    Kind::Fill,
+                    true,
+                    true,
+                )
+                .on_press_with(move |app: &mut App, act| {
+                    app.text = question.to_owned();
+                    locked(&panel_of(app).draft).text = question.to_owned();
+                    act.focus("quick-text");
+                })
+            }))
+    });
     let hint = words(
         "Enter sends, Esc closes",
         SIZE_SMALL,
@@ -1308,9 +1405,17 @@ fn asking(app: &App, cx: &Cx, k: &Tokens, panel: &Panel, root: V) -> V {
     .pad_xy(BOX_WORDS.0 + crate::settings::CARET_ROOM, 0.0);
     // The box takes the room the panel has left, with what is wrong over it.
     body.child(
-        message_box(k, any.then_some(pills), writing, vec![hint, send_button])
-            .grow(1.0)
-            .h(0.0),
+        message_box(
+            k,
+            any.then_some(pills),
+            writing,
+            std::iter::once(hint)
+                .chain(requests)
+                .chain([send_button])
+                .collect(),
+        )
+        .grow(1.0)
+        .h(0.0),
     )
 }
 
@@ -1368,12 +1473,25 @@ fn problem(app: &App, panel: &Panel) -> Option<String> {
     if app.bridge().refused() {
         return Some(crate::shell::OTHER_BUILD.to_owned());
     }
-    panel.error.clone().or_else(|| app.state.error.clone())
+    (panel.error.clone())
+        .or_else(|| app.state.error.clone())
+        .or_else(|| app.state.pages.saves.error(REPLACE).map(str::to_owned))
 }
 
 /// `.quick`, once asked: who answers, what was asked, the answer as it comes, and the question
 /// the bot raises.
 fn answering(app: &App, cx: &Cx, k: &Tokens, panel: &Panel, root: V) -> V {
+    let reply = answer_of(&app.state.items);
+    let queued = app.state.queue.iter().any(|q| q.nonce == panel.nonce);
+    // A turn that ended as it should leaves no line of its own: it is over when it has answered and
+    // does not run.
+    let over = !app.state.running && !panel.pending_followup && !reply.text.is_empty();
+    let working = !queued
+        && (panel.pending_followup
+            || (reply.ended.is_none() && app.state.questions.is_empty() && !over));
+    let over = over && !queued && app.state.questions.is_empty();
+    // Half an answer takes no text's place.
+    let whole = over && reply.ended.is_none() && panel.quote.is_some();
     let (bot_id, conversation) = panel.asked.clone().unwrap_or_default();
     let holder = app.state.bots.iter().find(|b| b.id == bot_id);
     let mut head = row().gap(SPACE_2).align(Align::Center).shrink(0.0);
@@ -1391,10 +1509,18 @@ fn answering(app: &App, cx: &Cx, k: &Tokens, panel: &Panel, root: V) -> V {
                 .line_height(LEADING)
                 .color(k.fg),
         )
-        .children((!answer_of(&app.state.items).text.is_empty()).then(|| {
+        .children((whole && field_of(app).is_some()).then(|| {
+            if app.state.pages.saves.busy(REPLACE) {
+                return controls::busy(k, "quick-replace", "Replace", true);
+            }
+            forms::action(k, "quick-replace", "Replace", Kind::Primary, true, true)
+                .label("Put the answer in place of the selected text")
+                .on_press(replace)
+        }))
+        .children((!reply.text.is_empty()).then(|| {
             forms::action(k, "quick-copy", "Copy", Kind::Fill, true, true)
                 .label("Copy the answer")
-                .on_press_with(|app: &mut App, act| act.copy(answer_of(&app.state.items).text))
+                .on_press_with(|app: &mut App, act| act.copy(shown_answer(app)))
         }))
         .child(
             forms::action(k, "quick-open", "Open in Bate", Kind::Fill, true, true).on_press_with(
@@ -1405,15 +1531,6 @@ fn answering(app: &App, cx: &Cx, k: &Tokens, panel: &Panel, root: V) -> V {
                 },
             ),
         );
-    let reply = answer_of(&app.state.items);
-    let queued = app.state.queue.iter().any(|q| q.nonce == panel.nonce);
-    // A turn that ended as it should leaves no line of its own: it is over when it has answered and
-    // does not run.
-    let over = !app.state.running && !panel.pending_followup && !reply.text.is_empty();
-    let working = !queued
-        && (panel.pending_followup
-            || (reply.ended.is_none() && app.state.questions.is_empty() && !over));
-    let show_refinements = over && !queued && app.state.questions.is_empty();
     let mut answer = col()
         .key("quick-answer")
         .grow(1.0)
@@ -1421,12 +1538,12 @@ fn answering(app: &App, cx: &Cx, k: &Tokens, panel: &Panel, root: V) -> V {
         .gap(SPACE_2)
         .scroll_y();
     if !reply.text.is_empty() {
-        answer = answer.child(
-            // On the panel itself, as the chat has it.
-            col()
-                .shrink(0.0)
-                .child(crate::view::reply(app, cx, 0, &reply.text)),
-        );
+        // On the panel itself, as the chat has it; what may be put in, letter for letter.
+        let said = match panel.quote {
+            Some(_) => words(shown_answer(app), SIZE_CHAT, LEADING_CHAT, k.fg).selectable(),
+            None => crate::view::reply(app, cx, 0, &reply.text),
+        };
+        answer = answer.child(col().shrink(0.0).child(said));
     }
     if queued {
         answer = answer.child(note(
@@ -1462,6 +1579,12 @@ fn answering(app: &App, cx: &Cx, k: &Tokens, panel: &Panel, root: V) -> V {
                 .shrink(0.0),
         )
         .child(answer);
+    if whole && field_of(app).is_none() {
+        body = body.child(note(
+            k,
+            "This text cannot be replaced where it is. Copy the answer instead.",
+        ));
+    }
     if let Some(q) = app.state.questions.first() {
         body = body.child(ask::card(
             cx,
@@ -1482,7 +1605,7 @@ fn answering(app: &App, cx: &Cx, k: &Tokens, panel: &Panel, root: V) -> V {
         .justify(Justify::SpaceBetween)
         .gap(SPACE_2)
         .child(words("Esc closes", SIZE_SMALL, LEADING_SMALL, k.fg_muted));
-    if show_refinements {
+    if over {
         let chips = row()
             .key(REFINEMENTS_ROW)
             .shrink(0.0)

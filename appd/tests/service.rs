@@ -3485,6 +3485,7 @@ fn another_device_pairs_with_a_code_and_then_works_as_a_window() {
         "set_shortcuts_folder",
         "quick_context",
         "quick_shot",
+        "quick_replace",
         "list_windows",
         "take_picture",
         // Secrets are typed in the window on this Mac: a device can neither read, set nor remove one.
@@ -11376,7 +11377,10 @@ impl FakeHelper {
                         json!({"type": "reply", "id": id, "output": "A picture of window 5.", "png": "aGVsbG8="})
                     }
                     ("selection", _) => {
-                        json!({"type": "reply", "id": id, "output": "two words\nand a line"})
+                        json!({"type": "reply", "id": id, "output": "two words\nand a line", "reading": 7})
+                    }
+                    ("put_in", _) if call["reading"] != 7 => {
+                        json!({"type": "reply", "id": id, "error": "The selected text is another one now: nothing was changed."})
                     }
                     ("windows", _) => {
                         json!({"type": "reply", "id": id, "output": "5\tTextEdit\tUntitled\n7\tFinder\t\n"})
@@ -18648,6 +18652,7 @@ fn a_quick_prompt_with_a_quote_and_a_picture_goes_through_the_helper_and_starts_
     let helper = FakeHelper::connect(&home, true, true, false);
     let context = w.wait_for(|f| f["type"] == "response" && f["id"] == id.as_str())["data"].clone();
     assert_eq!(context["quote"], "two words\nand a line");
+    assert_eq!(context["field"], 7);
     assert_eq!(
         context["windows"],
         json!([{"id": 5, "app": "TextEdit", "title": "Untitled"}, {"id": 7, "app": "Finder", "title": ""}])
@@ -18712,6 +18717,20 @@ fn a_quick_prompt_with_a_quote_and_a_picture_goes_through_the_helper_and_starts_
     let got = fs::read_to_string(home.join("bots").join(&bot).join("prompts.log")).unwrap();
     assert!(got.contains("Why is this?") && got.contains("> two words") && got.contains(&path));
 
+    // Replace: the answer goes to the field the quote came from, and a refusal says why.
+    w.ok("quick_replace", json!({"field": 7, "text": "Two words."}));
+    assert_eq!(
+        refused(&mut w, "quick_replace", json!({"field": 8, "text": "x"})),
+        "helper_failed"
+    );
+    for bad in [
+        json!({"field": 7, "text": " "}),
+        json!({"field": 7, "text": "x".repeat(10_001)}),
+        json!({"text": "x"}),
+    ] {
+        assert_eq!(refused(&mut w, "quick_replace", bad), "bad_request");
+    }
+
     // What the helper was asked, and nothing more: the picture is of window 5.
     let asked: Vec<Value> = helper
         .calls
@@ -18733,12 +18752,19 @@ fn a_quick_prompt_with_a_quote_and_a_picture_goes_through_the_helper_and_starts_
             json!({"action": "windows"}),
             json!({"action": "screen", "window": 5}),
             json!({"action": "screen", "window": 5}),
+            json!({"action": "put_in", "text": "Two words.", "reading": 7}),
+            json!({"action": "put_in", "text": "x", "reading": 8}),
         ]
     );
 
     // The same calls are not a bot's to make: they are refused here and never reach the helper.
     let log = home.join("bots").join(&bot).join("desktop.log");
-    for (nonce, what) in [("d1", "selection"), ("d2", "windows"), ("d3", "screen")] {
+    for (nonce, what) in [
+        ("d1", "selection"),
+        ("d2", "windows"),
+        ("d3", "screen"),
+        ("d4", "put_in"),
+    ] {
         w.ok(
             "prompt",
             json!({"bot": bot, "nonce": nonce, "text": format!("desktop {what}")}),
@@ -18752,12 +18778,17 @@ fn a_quick_prompt_with_a_quote_and_a_picture_goes_through_the_helper_and_starts_
     let refusals = fs::read_to_string(&log).unwrap();
     assert_eq!(
         refusals.matches("not a desktop action").count(),
-        3,
+        4,
         "{refusals}"
     );
-    assert_eq!(helper.calls.lock().unwrap().len(), 5);
+    assert_eq!(helper.calls.lock().unwrap().len(), 7);
 
-    // With the switch off again, no picture is taken.
+    // With the switches off again, no picture is taken and nothing is replaced.
+    w.ok("set_quick_ask", json!({"selection": false}));
+    assert_eq!(
+        refused(&mut w, "quick_replace", json!({"field": 7, "text": "x"})),
+        "bad_request"
+    );
     w.ok("set_quick_ask", json!({"screenshot": false}));
     assert_eq!(
         refused(&mut w, "quick_shot", json!({"bot": bot})),
@@ -20437,6 +20468,7 @@ const ANSWERS_LATER: &[&str] = &[
     "turn_file",
     "quick_context",
     "quick_shot",
+    "quick_replace",
     "list_windows",
     "take_picture",
     "claude_code",

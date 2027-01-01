@@ -78,13 +78,18 @@ fn main() -> ExitCode {
             Err(_) => return ExitCode::SUCCESS,
         };
         let looked = matches!(request.call, Call::Look { .. });
+        let selected = matches!(request.call, Call::Selection);
         let reply = match run(request.call, request.reading, &mut seen, &home) {
             Ok((output, png)) => Frame::Reply {
                 id: request.id,
                 output: Some(output),
                 png: png.map(|png| base64(&png)),
                 error: None,
-                reading: looked.then(|| seen.latest()),
+                reading: if selected {
+                    seen.latest_field()
+                } else {
+                    looked.then(|| seen.latest())
+                },
             },
             Err(error) => Frame::Reply {
                 id: request.id,
@@ -212,7 +217,19 @@ fn run(
                 ax::ask_accessibility();
                 return Err(NO_ACCESSIBILITY.into());
             }
-            return Ok((ax::selection(&ax::raw_windows(), &denylist)?, None));
+            seen.keep_field(None);
+            let (text, field) = ax::selection(&ax::raw_windows(), &denylist)?;
+            seen.keep_field(field);
+            return Ok((text, None));
+        }
+        Call::PutIn { text } => {
+            if !ax::trusted() {
+                ax::ask_accessibility();
+                return Err(NO_ACCESSIBILITY.into());
+            }
+            let field = seen.field(reading)?;
+            ax::put_in(field, &text, &ax::raw_windows(), &denylist)?;
+            return Ok(("Done.".into(), None));
         }
         Call::Screen { window } => {
             if !ax::can_capture() {
@@ -246,6 +263,7 @@ fn run(
         | Call::ActiveContext
         | Call::Windows
         | Call::Selection
+        | Call::PutIn { .. }
         | Call::Screen { .. } => {
             unreachable!("answered above")
         }

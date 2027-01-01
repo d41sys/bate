@@ -149,11 +149,12 @@ pub fn install(service: &Fixture, signed_in: bool) -> Machine {
     });
     service.answer(
         "quick_context",
-        json!({"quote": SELECTED, "quoteError": null,
+        json!({"quote": SELECTED, "field": 7, "quoteError": null,
             "windows": [{"id": 41, "app": "Notes", "title": "Jam"}, {"id": 42, "app": "Safari", "title": ""}],
             "windowsError": null}),
     );
     service.answer("quick_shot", json!({"path": SHOT}));
+    service.answer("quick_replace", json!({}));
     service.answer_with("new_conversation", |data, request| {
         let bot = request["bot"].as_str().unwrap_or_default().to_owned();
         data.transcripts.insert(bot.clone(), Vec::new());

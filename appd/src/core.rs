@@ -610,6 +610,20 @@ fn windows_of(lines: &str) -> Vec<Value> {
         .collect()
 }
 
+/// The `text` of a command that puts it into a field of another app.
+fn text_to_put_in(f: &Value) -> Result<String, Refusal> {
+    let text = f["text"].as_str().unwrap_or_default();
+    if text.trim().is_empty() {
+        return Err(bad("there is no text to put in"));
+    }
+    if text.chars().count() > proto::desktop::MAX_TEXT {
+        return Err(bad(
+            "a text of more than 10 000 characters cannot be put in: copy it instead",
+        ));
+    }
+    Ok(text.to_owned())
+}
+
 /// A part of Quick Ask's context that may not have been asked for (`None`) or may have failed:
 /// what it gave, and why it did not.
 fn split<T>(part: Option<Result<T, String>>) -> (Option<T>, Option<String>) {
@@ -6167,18 +6181,39 @@ impl Core {
                 let helper = self.desktop.clone();
                 self.reply_later(client, id, "quick_context", move || {
                     // A part that fails is told on its own: the panel opens all the same.
-                    let part = |on: bool, call| on.then(|| helper.text(call));
-                    let quote = part(quick.selection, proto::desktop::Call::Selection);
-                    let windows = part(quick.screenshot, proto::desktop::Call::Windows);
+                    let read = quick.selection.then(|| helper.selection());
+                    let windows = quick
+                        .screenshot
+                        .then(|| helper.text(proto::desktop::Call::Windows));
                     let windows = windows.map(|r| r.map(|lines| windows_of(&lines)));
-                    let (quote, quote_error) = split(quote.map(|r| r.map(|q| q.trim().to_owned())));
+                    let (read, quote_error) = split(read);
+                    let (quote, field) = read.unwrap_or_default();
+                    let quote = quote.trim();
                     let (windows, windows_error) = split(windows);
                     Ok(json!({
-                        "quote": quote.filter(|q| !q.is_empty()),
+                        "quote": (!quote.is_empty()).then_some(quote),
+                        "field": field.filter(|_| !quote.is_empty()),
                         "quoteError": quote_error,
                         "windows": windows,
                         "windowsError": windows_error,
                     }))
+                });
+                Ok(None)
+            }
+            "quick_replace" => {
+                if !self.store.quick_ask().map_err(internal)?.selection {
+                    return Err(bad("Use selected text is off in Settings"));
+                }
+                let field = f["field"]
+                    .as_u64()
+                    .ok_or_else(|| bad("`field` must be the number of `quick_context`"))?;
+                let text = text_to_put_in(f)?;
+                let helper = self.desktop.clone();
+                self.reply_later(client, id, "quick_replace", move || {
+                    helper
+                        .put_in(field, text)
+                        .map(|()| json!({}))
+                        .map_err(|e| ("helper_failed", e))
                 });
                 Ok(None)
             }

@@ -287,10 +287,10 @@ pub fn observe(app: &mut App, line: &str) {
 /// After the lines that came: what the machine side follows.
 pub fn after_lines(app: &mut App, act: &mut Act) {
     if app.panel.is_some() {
-        crate::quick_ask::after_lines(app);
+        crate::quick_ask::after_lines(app, act);
     } else if app.shell.active {
         notify::after_lines(app, act);
-        crate::quick_ask::after_lines(app);
+        crate::quick_ask::after_lines(app, act);
         first_run::after_lines(app);
         crate::claude_plan::after_lines(app);
     }

@@ -182,7 +182,7 @@ pub fn group(app: &App, cx: &Cx, k: &Tokens) -> V {
             (
                 "selection",
                 "Use selected text",
-                "The text selected in the front app goes with your question as a quote. macOS asks for Accessibility the first time.",
+                "The text selected in the front app goes with your question as a quote, and the answer can take its place when you press Replace. macOS asks for Accessibility the first time.",
                 quick.selection,
             ),
             (

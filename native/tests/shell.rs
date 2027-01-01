@@ -201,11 +201,53 @@ fn a_question_is_a_new_conversation_a_picture_and_one_prompt_with_the_quote_and_
     assert_eq!(
         text,
         format!(
-            "Which plums keep their shape?\n\nSelected text:\n{}\n\nAttached:\n- {SHOT}",
+            "Which plums keep their shape?\n\n{}\n\nSelected text:\n{}\n\nAttached:\n- {SHOT}",
+            quick_ask::TEXT_ALONE,
             quote.join("\n")
         )
     );
     assert!(sent[2]["nonce"].as_str().is_some_and(|n| !n.is_empty()));
+}
+
+#[test]
+fn replace_puts_in_what_the_panel_shows_and_a_refusal_keeps_the_answer_to_copy() {
+    let mut s = shell();
+    shell_made_up::reply_to_prompts(&s.w.service, "```\nBlue **plums** hold.\n```");
+    s.w.service
+        .refuse("quick_replace", "helper_failed", "Other text is selected");
+    let p = open_panel(&mut s);
+    panel_press(&p, "quick-shot-off");
+    panel_press(&p, "quick-request-shorter");
+    panel_press(&p, "quick-send");
+    settle(&mut p.runtime(), |a| {
+        quick_ask::is_asked(a) && quick_ask::ready(a)
+    });
+    p.runtime().finish_rows();
+    assert!(panel_shows(&p, "Blue **plums** hold."));
+    panel_press(&p, "quick-replace");
+    let sent = s.w.service.wait_request(|r| r["type"] == "quick_replace");
+    assert_eq!(sent["field"], 7);
+    assert_eq!(sent["text"], "Blue **plums** hold.");
+    settle(&mut p.runtime(), |a| a.state.idle());
+    p.runtime().finish_rows();
+    assert!(p.is_open());
+    assert!(panel_shows(&p, "Other text is selected"));
+    assert!(has_key(&mut p.runtime(), "quick-copy"));
+
+    // It went in: the panel makes way for the app it stands in.
+    let mut s = shell();
+    shell_made_up::reply_to_prompts(&s.w.service, "Blue plums hold.");
+    let p = open_panel(&mut s);
+    panel_press(&p, "quick-shot-off");
+    panel_press(&p, "quick-request-shorter");
+    panel_press(&p, "quick-send");
+    settle(&mut p.runtime(), |a| {
+        quick_ask::is_asked(a) && quick_ask::ready(a)
+    });
+    p.runtime().finish_rows();
+    panel_press(&p, "quick-replace");
+    let open = p.clone();
+    settle(&mut p.runtime(), move |a| a.state.idle() && !open.is_open());
 }
 
 #[test]

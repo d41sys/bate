@@ -789,6 +789,10 @@ pub enum Call {
     /// The text selected in the app in front. Not a `desktop` action: Quick Ask's own, which
     /// the service asks for when the person has switched it on. Needs Accessibility.
     Selection,
+    /// Puts `text` into the field of the request's `reading`: in place of the text that a
+    /// `selection` read there, if it is still what is selected in the same field of the app in
+    /// front. Not a `desktop` action. Needs Accessibility.
+    PutIn { text: String },
     /// The windows on screen, one line each: id, app and title, separated by tabs, for Quick Ask's
     /// picker. Not a
     /// `desktop` action.
@@ -808,7 +812,11 @@ impl Call {
             .map_err(|e| format!("not a desktop action: {e}"))?;
         match &mut call {
             // The `desktop` tool is asked about as `desktop`; reading messages is `apple_read`.
-            Call::Messages { .. } | Call::Selection | Call::Windows | Call::Screen { .. } => {
+            Call::Messages { .. }
+            | Call::Selection
+            | Call::PutIn { .. }
+            | Call::Windows
+            | Call::Screen { .. } => {
                 return Err("not a desktop action: it is not one a bot may ask for".into());
             }
             Call::Apps | Call::ActiveContext => {}
@@ -923,6 +931,7 @@ impl Call {
             Call::ActiveContext => "context",
             Call::Messages { .. } => "messages",
             Call::Selection => "selection",
+            Call::PutIn { .. } => "put_in",
             Call::Windows => "windows",
             Call::Screen { .. } => "screen",
             Call::Look { app, .. }
@@ -991,6 +1000,7 @@ impl Call {
             }
             Call::Messages { .. } => "read messages".to_owned(),
             Call::Selection => "read selected text".to_owned(),
+            Call::PutIn { .. } => "put in text".to_owned(),
             Call::Windows => "list windows".to_owned(),
             Call::Screen { .. } => "take a picture of the screen".to_owned(),
         }
@@ -1422,8 +1432,8 @@ pub const LOOK_AGAIN: &str = "Nothing was done: the element number is not from t
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Request {
     pub id: u64,
-    /// The reading that an action's element was shown from. Beside the call, not in it: a bot
-    /// gives the call, and only the service says what it was shown.
+    /// The reading that an action's element was shown from, or a `put_in`'s field. Beside the
+    /// call, not in it: a bot gives the call, and only the service says what it was shown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reading: Option<u64>,
     #[serde(flatten)]
@@ -1445,7 +1455,8 @@ pub enum Frame {
         full_disk_access: bool,
     },
     /// Outcome of the request `id`: `output` (text for the bot) and, for a screenshot, `png`
-    /// (base64); or `error`. A `look` also has the number of its `reading`.
+    /// (base64); or `error`. A `look` also has the number of its `reading`, and a `selection` one
+    /// while what it read can be replaced.
     Reply {
         id: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1490,6 +1501,7 @@ mod tests {
             json!({"action": "messages", "limit": 5}),
             // Nor Quick Ask's own: the selected text, the screen, the list of windows.
             json!({"action": "selection"}),
+            json!({"action": "put_in", "text": "hi"}),
             json!({"action": "windows"}),
             json!({"action": "screen"}),
         ] {

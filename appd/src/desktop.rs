@@ -294,6 +294,18 @@ impl Link {
         self.exchange(call, None).map(|answer| answer.text)
     }
 
+    /// The text selected in the app in front, and the number `put_in` takes while that text can
+    /// be replaced. Blocks: not for the core's thread.
+    pub fn selection(&self) -> Result<(String, Option<u64>), String> {
+        self.exchange(Call::Selection, None)
+            .map(|answer| (answer.text, answer.reading))
+    }
+
+    /// Puts `text` into the field the helper keeps under `field`. Blocks: not for the core's thread.
+    pub fn put_in(&self, field: u64, text: String) -> Result<(), String> {
+        self.exchange(Call::PutIn { text }, Some(field)).map(|_| ())
+    }
+
     /// A call of Quick Ask that gives a picture: it is saved in the bot's folder as a
     /// bot's screenshot is, and its path given. Blocks: not for the core's thread.
     pub fn picture(&self, bot: &str, call: Call, full_path: bool) -> Result<String, String> {
@@ -314,7 +326,10 @@ impl Link {
         check_call_allowed(&call, &denylist)?;
         let reply_kind = ReplyKind::of(&call);
         // Quick Ask's own calls start the helper so that each permission is asked for when it is first needed.
-        let ask_when_used = matches!(call, Call::Selection | Call::Windows | Call::Screen { .. });
+        let ask_when_used = matches!(
+            call,
+            Call::Selection | Call::PutIn { .. } | Call::Windows | Call::Screen { .. }
+        );
         self.start_helper(ask_when_used)?;
         let (waiter, answer) = mpsc::channel();
         let (id, connection, mut writer) = {
@@ -352,7 +367,10 @@ impl Link {
                 reading,
                 ..
             }) => {
+                let selected = matches!(reply_kind, ReplyKind::Selection).then(|| output.clone());
                 let text = sanitize_reply(reply_kind, output, &denylist)?;
+                // A secret was taken out of what is shown: to replace it all would lose the secret.
+                let reading = reading.filter(|_| selected.is_none_or(|whole| whole == text));
                 let png = match png {
                     None => None,
                     Some(png) => Some(
@@ -413,7 +431,7 @@ pub struct Answer {
     pub text: String,
     /// The PNG of a picture.
     pub png: Option<Vec<u8>>,
-    /// The number of the reading a `look` made.
+    /// The number of the reading a `look` made, or of the selected text that can be replaced.
     pub reading: Option<u64>,
 }
 
@@ -474,6 +492,7 @@ enum ReplyKind {
     Look,
     ActiveContext,
     Windows,
+    Selection,
     Other,
 }
 
@@ -483,6 +502,7 @@ impl ReplyKind {
             Call::Look { .. } => ReplyKind::Look,
             Call::ActiveContext => ReplyKind::ActiveContext,
             Call::Windows => ReplyKind::Windows,
+            Call::Selection => ReplyKind::Selection,
             _ => ReplyKind::Other,
         }
     }
@@ -516,6 +536,7 @@ fn check_call_allowed(call: &Call, denylist: &Denylist) -> Result<(), String> {
         | Call::ActiveContext
         | Call::Messages { .. }
         | Call::Selection
+        | Call::PutIn { .. }
         | Call::Windows
         | Call::Screen { .. } => Ok(()),
     }
@@ -559,7 +580,7 @@ fn sanitize_reply(kind: ReplyKind, output: String, denylist: &Denylist) -> Resul
             }
             Ok(kept)
         }
-        ReplyKind::Other => Ok(output),
+        ReplyKind::Selection | ReplyKind::Other => Ok(output),
     }
 }
 
