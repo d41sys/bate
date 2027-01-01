@@ -158,8 +158,8 @@ fn trim_incomplete_utf8(bytes: &mut Vec<u8>) {
     }
 }
 
-/// Ends the command's whole group, so what it left behind ends too and the pipe closes.
-/// Ends the child's group, and those `under` it, also one that left the group.
+/// Ends the command's whole group, so that what it left behind ends too and the pipe closes, and
+/// those `under` it, also one that left the group.
 fn end(child: &mut std::process::Child, under: &[i32]) {
     // SAFETY: a signal to the group of a child that is ours.
     unsafe { libc::killpg(child.id() as i32, libc::SIGKILL) };
