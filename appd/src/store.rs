@@ -5672,6 +5672,42 @@ impl Store {
         tx.commit()
     }
 
+    /// The conversation of `bot` whose last message with the attached file `name` is the newest. The
+    /// file was put there at `since_ms`: only what was said after that is read through.
+    pub fn conversation_with(
+        &self,
+        bot: &str,
+        name: &str,
+        since_ms: u64,
+    ) -> Result<Option<String>> {
+        let path = format!("attachments/{name}");
+        let indexed: Option<String> = self
+            .0
+            .prepare_cached(
+                "SELECT s.conversation FROM search_fts f \
+                 JOIN search_items s ON s.seq = f.rowid \
+                 JOIN conversations c ON c.id = s.conversation \
+                 WHERE search_fts MATCH ?1 AND s.kind = 'user' AND c.bot = ?2 AND c.ephemeral = 0 \
+                 ORDER BY s.seq DESC LIMIT 1",
+            )?
+            .query_row(params![format!("\"{path}\""), bot], |r| r.get(0))
+            .optional()?;
+        if indexed.is_some() {
+            return Ok(indexed);
+        }
+        // Not in the index: a message put into a turn that ran, and a temporary conversation.
+        self.0
+            .prepare_cached(
+                "SELECT t.conversation FROM conversations c JOIN transcript t ON t.conversation = c.id \
+                 WHERE c.bot = ?1 AND t.at >= ?2 AND instr(t.entry, ?3) > 0 \
+                   AND (SELECT at FROM transcript WHERE conversation = c.id ORDER BY seq DESC LIMIT 1) >= ?2 \
+                   AND json_extract(t.entry, '$.type') IN ('prompt', 'steered') \
+                 ORDER BY t.seq DESC LIMIT 1",
+            )?
+            .query_row(params![bot, since_ms as i64, path], |r| r.get(0))
+            .optional()
+    }
+
     /// Searches indexed memory notes across bots and projects using hybrid local retrieval:
     /// SQLite FTS5 BM25 lexical matching plus float32 vector cosine similarity fused with
     /// Reciprocal Rank Fusion (`k = 60`), preserving structured filters. A third list ranks recency,

@@ -135,6 +135,45 @@ fn a_message_taken_out_of_the_queue_gives_its_recording_back() {
 }
 
 #[test]
+fn a_recording_whose_conversation_goes_while_it_waits_is_offered_in_another() {
+    let (mut w, home) = with(&MadeUp::default());
+    w.service.say(
+        "b1",
+        serde_json::json!({"type": "turn_start", "nonce": "busy"}),
+    );
+    settle(&mut w.rt, |a| a.working());
+    recorded(&mut w);
+    press(&mut w, SEND);
+    settle(&mut w.rt, |a| a.state.idle() && a.state.queue.len() == 1);
+    let (first, other) = {
+        let state = &w.rt.state().state;
+        let first = state.open.as_ref().unwrap().conversation.clone().unwrap();
+        let mut all = state.conversations.iter();
+        let other = all.find(|c| c.id != first).unwrap().id.clone();
+        (first, other)
+    };
+    w.rt.update(|app, _| app.open_conversation("b1", &other));
+    settle(&mut w.rt, |a| a.state.loaded && a.state.idle());
+    rest(&mut w.rt);
+    assert!(!has_key(&mut w.rt, OFFER), "its message still waits");
+    w.rt.update(|app, _| {
+        let all = &app.state.conversations;
+        let gone = all.iter().find(|c| c.id == first).unwrap().clone();
+        native::conversation_delete::ask(app, &gone);
+    });
+    rest(&mut w.rt);
+    press(&mut w, "conversation-delete-go");
+    settle(&mut w.rt, |a| {
+        a.state.idle() && a.state.conversations.iter().all(|c| c.id != first)
+    });
+    rest(&mut w.rt);
+    assert_eq!(kept(&home).len(), 1);
+    press(&mut w, USE);
+    settle(&mut w.rt, attached);
+    assert_eq!(kept(&home).len(), 1);
+}
+
+#[test]
 fn a_recording_sent_in_another_conversation_is_not_offered_in_the_first() {
     let (mut w, home) = with(&MadeUp::default());
     recorded(&mut w);
@@ -513,6 +552,43 @@ fn the_button_under_the_notes_deletes_the_recording_at_the_second_press() {
     rest(&mut w.rt);
     assert!(!has_key(&mut w.rt, DELETE));
     assert!(has_key(&mut w.rt, COMPOSER));
+}
+
+#[test]
+fn settings_delete_the_recording_pressed_and_not_one_in_the_message_box() {
+    let (mut w, home) = with(&MadeUp::default());
+    recorded(&mut w);
+    let held = w.rt.state().state.files[0].name.clone();
+    let names = [
+        "meeting-2026-06-02-090000.aac",
+        "meeting-2026-10-27-140530.aac",
+    ];
+    w.service
+        .change(|d| d.recordings.extend(names.map(str::to_owned)));
+    go_page(&mut w, SETTINGS_PAGE);
+    let list = "bot:b1:recordings";
+    settle(&mut w.rt, |a| {
+        a.state.pages.get(list).is_some() && a.state.idle()
+    });
+    rest(&mut w.rt);
+    let delete = |name: &str| format!("bot:b1:recording-delete-{name}");
+    assert!(
+        !has_key(&mut w.rt, &delete(&held)),
+        "the message needs the copy"
+    );
+    press(&mut w, &delete(names[0]));
+    press(&mut w, &delete(names[1]));
+    assert!(
+        requests_of(&w.service, "delete_recording").is_empty(),
+        "each is asked twice"
+    );
+    press(&mut w, &delete(names[1]));
+    let gone = sent(&w, |r| r["type"] == "delete_recording");
+    assert_eq!(gone["name"], names[1]);
+    settle(&mut w.rt, |a| a.state.idle());
+    rest(&mut w.rt);
+    assert!(has_key(&mut w.rt, &delete(names[0])) && !has_key(&mut w.rt, &delete(names[1])));
+    assert_eq!(kept(&home).len(), 1);
 }
 
 #[test]

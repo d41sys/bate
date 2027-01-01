@@ -721,7 +721,7 @@ impl App {
         if let Some(words) = self.state.compose.take() {
             self.editing = None;
             self.type_composer(&words);
-            act.focus(COMPOSER);
+            self.focus_box(act);
         }
         if let Some((bot, conversation)) = self.state.forked.take() {
             self.switch(&bot, &conversation);
@@ -729,7 +729,7 @@ impl App {
         if self.panel.is_some() {
             self.state.forget_returned();
         } else if self.take_returned() {
-            act.focus(COMPOSER);
+            self.focus_box(act);
         }
         if std::mem::take(&mut self.to_end) {
             crate::talk::to_end(self, act);
@@ -1972,6 +1972,14 @@ impl App {
         {
             let words = crate::voice::append_transcript(&self.text, &transcript);
             self.type_composer(&words);
+            self.focus_box(act);
+        }
+    }
+
+    /// Words came into the message box by themselves. Behind a dialog it does not take the focus:
+    /// Enter meant for the dialog would send them.
+    fn focus_box(&self, act: &mut Act) {
+        if !crate::palette::covered(self) {
             act.focus(COMPOSER);
         }
     }

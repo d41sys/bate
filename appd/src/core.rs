@@ -6940,10 +6940,27 @@ impl Core {
             }
             "list_recordings" => {
                 let bot = self.bot_of(f)?;
+                let db_path = paths::db();
                 self.reply_later(client, id, "list_recordings", move || {
-                    attach::recordings(&bot)
-                        .map(|found| json!({"recordings": found}))
-                        .map_err(|e| ("internal", e.to_string()))
+                    let found =
+                        attach::recordings(&bot).map_err(|e| ("internal", e.to_string()))?;
+                    if found.is_empty() {
+                        return Ok(json!({"recordings": []}));
+                    }
+                    let store = Store::open_readonly(&db_path).map_err(internal)?;
+                    let queue = store.queue(&bot).map_err(internal)?;
+                    let mut all = Vec::new();
+                    for of in found {
+                        let meeting = proto::recording::meeting_of(&of.name).unwrap_or(&of.name);
+                        all.push(json!({
+                            "name": of.name,
+                            "bytes": of.bytes,
+                            "conversation": (store.conversation_with(&bot, &of.name, of.copied_ms))
+                                .map_err(internal)?,
+                            "waits": queue.iter().any(|q| attach::has_meeting(&q.text, meeting)),
+                        }));
+                    }
+                    Ok(json!({"recordings": all}))
                 });
                 Ok(None)
             }
@@ -6952,6 +6969,13 @@ impl Core {
                 let name = proto::recording::meeting_of(str_field(f, "name")?)
                     .ok_or_else(|| bad("`name` is not a meeting that Bate recorded"))?
                     .to_owned();
+                let queue = self.store.queue(&bot).map_err(internal)?;
+                if queue.iter().any(|q| attach::has_meeting(&q.text, &name)) {
+                    return Err((
+                        "busy",
+                        "a message that waits for the bot has this recording".into(),
+                    ));
+                }
                 self.reply_later(client, id, "delete_recording", move || {
                     match attach::delete_recording(&bot, &name) {
                         Ok(true) => Ok(json!({})),
