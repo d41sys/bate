@@ -106,8 +106,15 @@ impl Core {
         // An install or an edit of the routine never touches the entry but through the card.
         entry["routineId"] = Value::Null;
         self.record(bot, conversation, entry);
+        // A chat shows no such card.
+        let tell = match self.later_chat(bot) {
+            Some(_) => {
+                "They wrote from a chat, where the card is not shown: tell them in one short sentence that it is not on yet and to open Bate to confirm it."
+            }
+            None => "Tell them so in one short sentence.",
+        };
         Ok(format!(
-            "Shown to the user as a card: {}, {}. Nothing is created until they press Create; you will be told what they chose with their next message. Tell them so in one short sentence.",
+            "Shown to the user as a card: {}, {}. Nothing is created until they press Create; you will be told what they chose with their next message. {tell}",
             quoted(&card.proposal.name),
             card.when
         ))

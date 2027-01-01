@@ -5,7 +5,11 @@
 
 mod support;
 
-use native::window::settle;
+use native::app::{App, picture_now};
+use native::bridge::Bridge;
+use native::fixture::{Data, Fixture};
+use native::window::{rest, runtime, settle};
+use native::zone::Zone;
 use serde_json::{Value, json};
 use support::*;
 
@@ -252,4 +256,83 @@ fn a_weekly_routine_saved_without_days_shows_its_day_and_keeps_its_timing() {
     press(&mut w, "routines-go");
     let saved = sent(&w, |r| r["type"] == "set_routine");
     assert_eq!(saved["routine"]["schedule"]["daysOfWeek"], json!(["wed"]));
+}
+
+/// `recipes`, where Morning Brief ends in a card, as the shipped one does.
+fn card_jobs() -> Value {
+    let mut listed = recipes(&[]);
+    listed["recipes"][0]["needs"] = json!(["emit_brief_card"]);
+    listed
+}
+
+/// `get_channels` of a bot with these Telegram chats.
+fn telegram_chats(chats: &[(&str, &str)]) -> Value {
+    let chats: Vec<Value> = (chats.iter())
+        .map(|(chat, name)| json!({"chat": chat, "name": name}))
+        .collect();
+    json!({"channels": [{"kind": "telegram", "hasToken": true, "pairing": false,
+        "chats": chats, "error": null}]})
+}
+
+/// `b5` open with nothing said, drawn light or dark, its job with a card set up and `chats`
+/// paired with it.
+fn setting_up(chats: &[(&str, &str)], dark: bool) -> World {
+    let service = Fixture::start(Data::sample());
+    service.change(|d| {
+        d.transcripts.insert("b5".into(), Vec::new());
+    });
+    let bridge = Bridge::start(service.socket().to_path_buf());
+    let app = App::new(bridge, Zone::Fixed(0), Some(picture_now()), Some("b5"));
+    let mut rt = runtime(app, (900.0, 760.0), 1.0, dark);
+    settle(&mut rt, |a| {
+        a.state.loaded && a.state.pages.get(native::jobs::LISTED).is_some() && a.state.idle()
+    });
+    rest(&mut rt);
+    let mut w = World { rt, service };
+    w.service.answer("get_channels", telegram_chats(chats));
+    listed_now(&mut w, card_jobs());
+    press(&mut w, "jobs-morning-brief-set-up");
+    settle(&mut w.rt, |a| {
+        a.state.pages.get("recipe:channels:b5").is_some() && a.state.idle()
+    });
+    rest(&mut w.rt);
+    w.rt.finish_rows();
+    w
+}
+
+/// Where the install sends the card.
+fn installed_to(w: &mut World) -> (String, String) {
+    press(w, "jobs-morning-brief-install");
+    let sent = sent(w, |r| r["type"] == "install_recipe");
+    let field = |name: &str| sent[name].as_str().expect(name).to_owned();
+    (field("deliverChannel"), field("deliverChat"))
+}
+
+#[test]
+fn with_two_chats_none_is_chosen_for_the_person() {
+    let two = [("7", "Dat"), ("9", "Family")];
+    let mut w = setting_up(&two, false);
+    assert_eq!(installed_to(&mut w), (String::new(), String::new()));
+    let mut w = setting_up(&two, false);
+    press(&mut w, "jobs:chat");
+    press(&mut w, "jobs:chat:list:1");
+    assert_eq!(installed_to(&mut w), ("telegram".into(), "9".into()));
+}
+
+#[test]
+fn the_terms_opened_for_one_bot_are_not_shown_as_another_bots() {
+    let mut w = setting_up(&[("7", "Dat")], false);
+    // Today offers the job to another bot than the one it was set up in.
+    w.rt.update(|app, _| app.go(native::app::Screen::Today));
+    settle(&mut w.rt, |a| a.state.idle());
+    rest(&mut w.rt);
+    w.rt.finish_rows();
+    assert!(!has_key(&mut w.rt, "jobs-morning-brief-install"));
+    // Set up there, that bot's chats are read and the install can be pressed.
+    press(&mut w, "jobs-morning-brief-set-up");
+    settle(&mut w.rt, |a| a.state.idle());
+    rest(&mut w.rt);
+    press(&mut w, "jobs-morning-brief-install");
+    let sent = sent(&w, |r| r["type"] == "install_recipe");
+    assert_ne!(sent["bot"], "b5", "{sent}");
 }

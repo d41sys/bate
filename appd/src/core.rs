@@ -26,8 +26,8 @@ use proto::permissions::{
 use proto::projects::{Peer, Project, ProjectConnector, Room};
 use proto::risk::{BrowserContext, DesktopContext, RiskSummary};
 use proto::routines::{
-    After, AfterMiss, AfterOutcome, Backoff, Check, ENDED_PAUSED, ENDED_STOPPED, Frequency,
-    MissWhy, Routine, RoutineRun, RunOutcome, Watch,
+    After, AfterMiss, AfterOutcome, Backoff, CapWord, Check, ENDED_PAUSED, ENDED_STOPPED,
+    Frequency, MissWhy, REASON_ROUTINE_LIMIT, Routine, RoutineRun, RunOutcome, TokenCap, Watch,
 };
 use proto::{
     ConnectorHealthState, Engine, EngineInput, Event, MAX_STEP_LIMIT, ModelLimit, Op, PROTOCOL,
@@ -72,13 +72,17 @@ use crate::{
 };
 
 mod awake;
+mod brief_chat;
+mod chat_later;
 mod missed;
 use missed::often;
 mod notes;
 mod routine_cards;
+mod spend;
 mod study;
 mod told;
 
+use chat_later::{Due, at_in_full, parse_at, passed_on};
 use missed::LATE_MS;
 use notes::{Listed, VaultAsker, VaultFound, vault_forbids};
 
@@ -91,6 +95,9 @@ pub struct PreparedRecipeInstall {
     pub answer: String,
     /// The person said that the answer takes the place of another in a routine they changed.
     pub replace_answer: bool,
+    /// The app and the chat the person chose for the card, both empty for Bate alone. `None`:
+    /// not asked, and the routine keeps what it has.
+    pub deliver: Option<(String, String)>,
 }
 
 /// The models a plan lists, each with its context window when one is said.
@@ -788,6 +795,7 @@ fn prepare_recipe(
         resolved_plugins,
         answer: answer.to_owned(),
         replace_answer: false,
+        deliver: None,
     })
 }
 
@@ -1423,10 +1431,14 @@ enum Waiter {
     },
     /// A later turn the bot set itself, `id` in the store, sent now that the bot is free. It
     /// leaves the store once the engine admits it. `chain`: the later turns in a row it is.
+    /// `caller`: the chat it was set in, which hears its answer and for which it stays stored
+    /// until then; `unpaired` when that chat is not paired any more.
     Later {
         id: i64,
         chain: u32,
         prompt: Outgoing,
+        caller: Option<Caller>,
+        unpaired: bool,
     },
     /// The service's own `peers` or `reply`: a refusal changes nothing (the turn that waited
     /// for the reply may be over).
@@ -1754,14 +1766,13 @@ struct Running {
     plan_stopped: Option<Option<u64>>,
     /// Set when the bot explicitly exited a proactive run via `nothing_to_report`.
     silent: Option<String>,
+    /// The cards the running routine put up: its chat gets them in place of its closing words.
+    cards: Vec<BriefCard>,
     /// Secret-scrubbed structured output emitted via `final_output` during the running turn.
     structured_output: Option<Value>,
     /// Who checks, for each `token` request that waits for the ChatGPT sign-in; taken by the
     /// answer to it.
     checking: HashMap<String, Checking>,
-    /// What the running turn's model requests used, as the servers reported it; `None` until
-    /// one did.
-    used: Option<proto::Tokens>,
     /// Set while the running turn is in the bot's own chat: how many turns that began from the
     /// bot's own notes it follows in a row (0 when the person wrote it). `check_back` is
     /// offered while it is under `LATER_CHAIN`; a turn begun from a note is unattended work.
@@ -2008,6 +2019,11 @@ enum Caller {
         /// The routine a chat's message starts; `run` is empty until its prompt is sent.
         routine: Option<RunRef>,
         reply_to: Option<String>,
+        /// The person's own words in a chat of theirs that is paired: this turn may set a later
+        /// one.
+        own_words: bool,
+        /// The later turn this is, set in the chat before.
+        due: Option<Due>,
     },
 }
 
@@ -8468,6 +8484,17 @@ impl Core {
                         .as_bool()
                         .ok_or_else(|| bad("`replaceAnswer` must be true or false"))?,
                 };
+                let deliver = match (f.get("deliverChannel"), f.get("deliverChat")) {
+                    (None | Some(Value::Null), None | Some(Value::Null)) => None,
+                    (Some(Value::String(app)), Some(Value::String(chat))) => {
+                        Some((app.clone(), chat.clone()))
+                    }
+                    _ => {
+                        return Err(bad(
+                            "send both `deliverChannel` and `deliverChat`, or neither",
+                        ));
+                    }
+                };
                 let agent = self.store.agent(&bot).map_err(internal)?;
                 let level = self.store.level(&bot, Kind::AppleRead).map_err(internal)?;
                 let sock = paths::socket().to_string_lossy().into_owned();
@@ -8486,6 +8513,7 @@ impl Core {
                         bot,
                         result: result.map(|mut prepared| {
                             prepared.replace_answer = replace;
+                            prepared.deliver = deliver;
                             Box::new(prepared)
                         }),
                     });
@@ -9629,9 +9657,9 @@ impl Core {
                 limited: None,
                 plan_stopped: None,
                 silent: None,
+                cards: Vec::new(),
                 structured_output: None,
                 checking: HashMap::new(),
-                used: None,
                 later: None,
                 folder_opened: false,
                 folders_before: None,
@@ -11360,16 +11388,24 @@ impl Core {
     /// still waits, the runs since `since_ms`, and what each bot spent since `day_start_ms`.
     fn today(&mut self, since_ms: u64, day_start_ms: u64) -> Result<Value, Refusal> {
         let briefs = self.store.today_briefs(day_start_ms).map_err(internal)?;
-        let names: HashMap<(String, String), String> = (self.store.all_routines())
+        let routines: HashMap<(String, String), Routine> = (self.store.all_routines())
             .map_err(internal)?
             .into_iter()
-            .map(|(bot, r)| ((bot, r.id.unwrap_or_default()), r.name))
+            .map(|(bot, r)| ((bot, r.id.clone().unwrap_or_default()), r))
             .collect();
         let runs: Vec<Value> = (self.store.runs_since(since_ms).map_err(internal)?)
             .into_iter()
             .map(|(bot, routine, run)| {
-                let name = names.get(&(bot.clone(), routine.clone()));
-                json!({"bot": bot, "routine": routine, "name": name, "run": run})
+                let r = routines.get(&(bot.clone(), routine.clone()));
+                let name = r.map(|r| &r.name);
+                let mut row = json!({"bot": bot, "routine": routine, "name": name, "run": run});
+                // Only while it still holds is changing the limit what helps.
+                if run.reason.as_deref() == Some(REASON_ROUTINE_LIMIT)
+                    && r.is_some_and(|r| self.routine_limit_stop(&bot, r).is_some())
+                {
+                    row["atLimit"] = json!(true);
+                }
+                row
             })
             .collect();
         let spend: Vec<Value> = (self.store.spend_since(day_start_ms).map_err(internal)?)
@@ -11384,7 +11420,10 @@ impl Core {
         missed.sort_by_key(|(_, _, miss)| std::cmp::Reverse(miss.due_ms));
         let mut told = Vec::new();
         for (bot, routine, miss) in missed {
-            match names.get(&(bot.clone(), routine.clone())) {
+            match routines
+                .get(&(bot.clone(), routine.clone()))
+                .map(|r| &r.name)
+            {
                 Some(name) => {
                     told.push(json!({"bot": bot, "routine": routine, "name": name, "miss": miss}));
                 }
@@ -11600,7 +11639,7 @@ impl Core {
             }) = first
             else {
                 if let Some((kind, chat, text)) = self.coalescer.drain_busy(bot) {
-                    self.send_chat_prompt(bot, kind, &chat, text, None);
+                    self.send_chat_prompt(bot, kind, &chat, text, None, true);
                     return;
                 }
                 self.deliver_mail(bot);
@@ -11935,11 +11974,13 @@ impl Core {
             .map_err(|e| e.to_string())?
             .handover;
         let conversation = self.engines.get(from).map(|r| r.conversation.clone());
+        let for_run = self.routine_run_of(from);
         // In order: behind its user's prompts and the messages already waiting.
         let paused = self.is_paused(to);
         if paused || !self.free(to) || !queued.is_empty() || !waiting.is_empty() {
             self.room_in_inbox(to)?;
             let waits = NewMail {
+                for_run: for_run.as_ref(),
                 from,
                 to,
                 text,
@@ -11963,6 +12004,7 @@ impl Core {
             )));
         }
         let working = NewMail {
+            for_run: for_run.as_ref(),
             from,
             to,
             text,
@@ -13061,6 +13103,7 @@ impl Core {
                 &batch.chat,
                 batch.messages.join("\n"),
                 None,
+                true,
             );
         }
         match self.coalescer.next_flush_ms() {
@@ -13129,7 +13172,7 @@ impl Core {
                         row.id,
                         kind,
                         &token,
-                        &row.chat,
+                        (&row.chat, row.reply_to),
                         &row.text,
                         self.tx.clone(),
                     );
@@ -13537,10 +13580,11 @@ impl Core {
             self.coalescer
                 .push_idle(bot, kind, chat, text.to_owned(), now_ms())
         {
-            self.send_chat_prompt(bot, kind, chat, prompt_text, reply_to);
+            self.send_chat_prompt(bot, kind, chat, prompt_text, reply_to, true);
         }
     }
 
+    /// `written`: the person wrote or spoke all of it, with no file beside it.
     fn send_chat_prompt(
         &mut self,
         bot: &str,
@@ -13548,7 +13592,10 @@ impl Core {
         chat: &str,
         text: String,
         reply_to: Option<String>,
+        written: bool,
     ) {
+        // A group the owner writes in is not a chat of theirs: others read what comes there.
+        let own_words = written && !passed_on(&text) && self.paired(bot, kind, chat);
         let prompt = Outgoing {
             nonce: format!("chat-{}", sys::random_hex(6)),
             text,
@@ -13559,6 +13606,8 @@ impl Core {
             chat: chat.to_owned(),
             routine: None,
             reply_to: reply_to.clone(),
+            own_words,
+            due: None,
         };
         if let Err((_, e)) = self.send_prompt(bot, prompt, |p| Waiter::Peer { caller, prompt: p }) {
             self.say_in_thread(
@@ -13569,6 +13618,38 @@ impl Core {
                 reply_to.as_deref(),
             );
         }
+    }
+
+    /// `/stop all`: what Pause all does, and the words that say what it did. Starting the bots
+    /// again is not for a chat.
+    fn stop_all(&mut self) -> String {
+        const AT: &str = "Resume them in Bate's window or on a paired device.";
+        let done = self.set_all_paused(true);
+        self.broadcast(&json!({"type": "bots_changed"}));
+        let (done, bots) = match (done, self.store.bots()) {
+            (Ok(done), Ok(bots)) => (done, bots),
+            (Err((_, e)), _) => return format!("Could not pause the bots: {e}"),
+            (_, Err(e)) => return format!("Could not list the bots: {e}\n{AT}"),
+        };
+        let failed: Vec<&str> = (done["failed"].as_array().into_iter().flatten())
+            .filter_map(|f| f["bot"].as_str())
+            .collect();
+        let (mut paused, mut not) = (Vec::new(), Vec::new());
+        for bot in &bots {
+            let name = proto::reveal::mark_plain(&bot.name);
+            match failed.contains(&bot.id.as_str()) {
+                true => not.push(name),
+                false if self.is_paused(&bot.id) => paused.push(name),
+                false => {}
+            }
+        }
+        let mut said = String::new();
+        for (what, names) in [("Paused", paused), ("Could not pause", not)] {
+            if !names.is_empty() {
+                said.push_str(&format!("{what}: {}.\n", names.join(", ")));
+            }
+        }
+        said + AT
     }
 
     /// Handles a built-in slash command from a trusted, paired channel chat without blocking
@@ -13594,6 +13675,7 @@ impl Core {
                      /compact - Summarise the context of the conversation your messages go to\n\
                      /new - Start a new conversation\n\
                      /stop - Stop the running turn and clear queued messages\n\
+                     /stop all - Pause all bots\n\
                      /btw <question> - Ask a quick side question without adding to history\n\
                      /run <routine> - Run a chat-enabled routine",
                 );
@@ -13729,6 +13811,10 @@ impl Core {
                 );
                 self.shrunk.insert(bot.to_owned());
                 self.say(bot, kind, chat, "Stopped.");
+            }
+            ChannelCommand::StopAll => {
+                let reply = self.stop_all();
+                self.say(bot, kind, chat, &reply);
             }
             ChannelCommand::New => {
                 if paused {
@@ -13879,7 +13965,8 @@ impl Core {
         for reason in &skipped {
             parts.push(format!("[Attachment skipped: {reason}]"));
         }
-        self.send_chat_prompt(bot, kind, chat, parts.join("\n"), reply_to);
+        let written = saved.iter().all(|item| item.spoken) && skipped.is_empty();
+        self.send_chat_prompt(bot, kind, chat, parts.join("\n"), reply_to, written);
     }
 
     /// Handles an inline `Allow once` / `Deny` button tap from a paired channel chat.
@@ -14097,6 +14184,20 @@ impl Core {
             }
             Caller::Mail { seq } => {
                 self.answer_mail(seq, reply, None);
+            }
+            Caller::Chat {
+                kind,
+                chat,
+                reply_to,
+                due: Some(due),
+                ..
+            } => {
+                let chat = store::LaterChat {
+                    kind: kind.to_owned(),
+                    chat,
+                    reply_to,
+                };
+                self.answer_due(bot, chat, &due, reply);
             }
             Caller::Chat {
                 kind,
@@ -16423,7 +16524,11 @@ impl Core {
             })
             .and_then(|request| {
                 let in_room = card.map_or_else(|| self.in_room(bot, parent), |(_, room, _)| room);
+                let for_run = (card.and_then(|(mail, ..)| mail))
+                    .and_then(|seq| self.store.mail_run(seq).ok().flatten())
+                    .or_else(|| self.routine_run_of(running?));
                 let waits = NewMail {
+                    for_run: for_run.as_ref(),
                     from: bot,
                     to: &peer.id,
                     text,
@@ -18999,6 +19104,7 @@ impl Core {
             && let Some(why) = self
                 .token_stop(bot, self.unattended(bot))
                 .or_else(|| self.over_limit(self.working_mail(bot)?))
+                .or_else(|| self.refuse_for_routine_limit(bot))
         {
             // The engine ends its turn with this reason; the service marks that end `limit`.
             if let Some(r) = self.engines.get_mut(bot).filter(|r| r.busy) {
@@ -19512,7 +19618,9 @@ impl Core {
                 let mode = r.mode;
                 let stop = r.plan_stopped.take();
                 let stop = stop.filter(|_| *reason == proto::TurnEnd::Error);
-                (stop.map(|resets_at| PlanStop { resets_at, mode }), r.later)
+                // A turn for a chat tells the chat that it stopped, and does not go on by itself.
+                let own = r.later.filter(|_| r.call.is_none());
+                (stop.map(|resets_at| PlanStop { resets_at, mode }), own)
             }
             _ => (None, None),
         };
@@ -19687,7 +19795,6 @@ impl Core {
                     r.plan_stopped = None;
                     r.silent = None;
                     r.structured_output = None;
-                    r.used = None;
                     r.filmstrip_step = 0;
                 } else {
                     r.mode = TurnMode::Act;
@@ -19711,6 +19818,10 @@ impl Core {
                 let reads_only = r.reads_only;
                 r.reads_only &= r.busy;
                 let silent = if r.busy { None } else { r.silent.take() };
+                let cards = match r.busy {
+                    true => Vec::new(),
+                    false => std::mem::take(&mut r.cards),
+                };
                 let raw_structured = if r.busy {
                     None
                 } else {
@@ -19722,7 +19833,6 @@ impl Core {
                 } else {
                     std::mem::take(&mut r.routine_webhook)
                 };
-                let used = if r.busy { None } else { r.used.take() };
                 if !r.busy {
                     r.later = None;
                     r.answer_of = None;
@@ -19755,8 +19865,28 @@ impl Core {
                     Caller::Chat { kind, chat, .. } => Some((*kind, chat.clone())),
                     _ => None,
                 });
+                let brief = match (&routine, &ev) {
+                    (
+                        Some(run),
+                        Event::TurnEnd {
+                            reason: proto::TurnEnd::Done,
+                            ..
+                        },
+                    ) if blocked.is_none() => {
+                        self.brief_for_chat(bot, run, &cards, silent.is_some(), reads_only)
+                    }
+                    _ => None,
+                };
                 if let (Some(call), Event::TurnEnd { reason, error }) = (answered, &ev) {
-                    let reply = match (reason, call.reply.trim()) {
+                    // A `/run` from the chat the routine delivers to: one message, the card.
+                    let card_here = brief.as_deref().filter(|_| {
+                        let to = routine
+                            .as_ref()
+                            .and_then(|run| self.routine_delivery(bot, &run.routine));
+                        to == already_sent_to
+                    });
+                    let said = card_here.unwrap_or(call.reply.trim());
+                    let reply = match (reason, said) {
                         (proto::TurnEnd::Done, "") => Err("it ended without a reply".into()),
                         (proto::TurnEnd::Done, reply) => Ok(reply.to_owned()),
                         (proto::TurnEnd::Aborted, _) => Err("its user stopped it".into()),
@@ -19824,9 +19954,10 @@ impl Core {
                         let output = structured.clone().filter(|_| outcome == RunOutcome::Done);
                         self.end_run(bot, run, routine_webhook, |ended| {
                             ended.outcome = outcome;
-                            ended.reason = why.map(str::to_owned);
+                            ended.reason = why.map(str::to_owned).or_else(|| {
+                                (ended.reason.take()).filter(|_| outcome == RunOutcome::Limit)
+                            });
                             ended.error = error;
-                            ended.tokens = used;
                             ended.structured_output = output;
                         });
                     }
@@ -19835,6 +19966,17 @@ impl Core {
                             self.deliver_webhook_routine_finished(
                                 bot, id, "failed", &why, None, reads_only,
                             );
+                        }
+                    } else if let Some(brief) = brief {
+                        if silent.is_none() {
+                            let summary = ended.as_ref().map(|(s, ..)| s.as_str()).unwrap_or("");
+                            let scrubbed = self.scrub_outbound_for_bot(bot, summary);
+                            self.push_done(bot, scrubbed.as_str());
+                        }
+                        if let Some((kind, chat)) = self.routine_delivery(bot, id)
+                            && already_sent_to != Some((kind, chat.clone()))
+                        {
+                            self.queue_for_chat(bot, id, (kind, &chat), &brief, reads_only);
                         }
                     } else if routine_webhook {
                         if silent.is_none() {
@@ -19937,7 +20079,14 @@ impl Core {
                             request,
                         };
                         match self.store.put_brief(&card) {
-                            Ok(_) => self.brief_changed(&card),
+                            Ok(_) => {
+                                self.brief_changed(&card);
+                                if let Some(r) = self.engines.get_mut(bot)
+                                    && r.routine.is_some()
+                                {
+                                    r.cards.push(card);
+                                }
+                            }
                             Err(e) => self.unsaved(bot, &card.conversation, "brief card", e),
                         }
                     }
@@ -20351,7 +20500,14 @@ impl Core {
             resolved_plugins,
             answer,
             replace_answer,
+            deliver,
         } = prepared;
+        if deliver.is_some() && !recipe.ends_in_card() {
+            return Err(bad(format!(
+                "`{}` makes no card, so it has no chat to choose",
+                recipe.name
+            )));
+        }
         // Removed or switched off while the recipe was prepared off this thread.
         for c in &connectors {
             let installed =
@@ -20416,6 +20572,9 @@ impl Core {
             crate::recipes::replace_answer(&recipe, &mut routine, &answer);
         }
         routine.recipe_left = Some(note);
+        if let Some((app, chat)) = deliver {
+            (routine.deliver_channel, routine.deliver_chat) = (Some(app), Some(chat));
+        }
         let routine = serde_json::to_value(routine).expect("serializable");
         let ask = self.store.level(bot, Kind::AppleRead).map_err(internal)? != Level::Always;
         let at_ms = now_ms();
@@ -21132,6 +21291,7 @@ impl Core {
                         let reads_only = self.run_reads_only(bot, &routine.routine, &prompt.nonce);
                         if let Some(r) = self.engines.get_mut(bot) {
                             r.routine = Some(routine.clone());
+                            r.cards.clear();
                             r.reads_only = reads_only;
                             r.routine_webhook = webhook;
                             r.depth = depth;
@@ -21182,6 +21342,7 @@ impl Core {
                         self.drain_queue(bot);
                     }
                     None => {
+                        self.set_chain(bot, offered);
                         let routine = match &caller {
                             Caller::Chat { routine, .. } => routine.clone(),
                             Caller::Bot { .. }
@@ -21240,14 +21401,44 @@ impl Core {
                     Some(e) => self.hold_refused(bot, &prompt.nonce, &e),
                 }
             }
-            Waiter::Later { id, prompt, .. } => {
+            Waiter::Later {
+                id,
+                prompt,
+                caller,
+                unpaired,
+                ..
+            } => {
                 self.settle_prompt(bot, &prompt, error.is_none(), false);
                 match error {
                     None => {
-                        if let Err((_, e)) = self.drop_later(bot, id) {
+                        self.set_chain(bot, offered);
+                        if let Some(caller) = caller {
+                            let typing = match &caller {
+                                Caller::Chat { kind, chat, .. } => {
+                                    self.start_typing(bot, kind, chat)
+                                }
+                                _ => None,
+                            };
+                            if let Some(r) = self.engines.get_mut(bot) {
+                                if let Some(prev) = std::mem::replace(&mut r.typing, typing) {
+                                    prev.store(true, Ordering::SeqCst);
+                                }
+                                r.call = Some(Call {
+                                    caller,
+                                    reply: String::new(),
+                                });
+                            }
+                            self.broadcast(&json!({"type": "later_changed", "bot": bot, "conversation": conversation}));
+                        } else if let Err((_, e)) = self.drop_later(bot, id) {
                             log!("bot {bot}: later turn {id} not removed: {e}");
                         }
-                        self.set_chain(bot, offered);
+                        if unpaired {
+                            self.record(
+                                bot,
+                                &conversation,
+                                json!({"type": "notice", "text": chat_later::UNPAIRED}),
+                            );
+                        }
                     }
                     // It stays waiting: the next time the bot is free it is tried again.
                     Some(e) => log!("bot {bot}: engine refused a later turn: {e}"),
@@ -21796,6 +21987,16 @@ impl Core {
         }
         r.miss = None;
         r.sleeps_after_min = None;
+        r.cost = None;
+        // Missing keeps the limit the routine has.
+        if r.token_limit == Some(TokenCap::Tokens(0))
+            || matches!(r.token_limit, Some(TokenCap::Tokens(n)) if n > tokens::MAX_LIMIT)
+        {
+            return Err(invalid(format!(
+                "`tokenLimit` must be 1 to {}, \"default\" or \"none\"",
+                tokens::MAX_LIMIT
+            )));
+        }
         // Output-only flag; always computed from authoritative Keychain state below.
         r.has_webhook_secret = false;
         clean_routine(&mut r).map_err(invalid)?;
@@ -21846,6 +22047,22 @@ impl Core {
             (Some(_), Some(anchor)) => Some(anchor),
             (Some(s), None) => Some(schedule::anchor_today(s, now).map_err(invalid)?),
         };
+        // Only Bate's own window raises or removes a limit; the schedule as saved says what the
+        // default would be.
+        if keep_precheck && !self.device_limit_allowed(bot, old, &r) {
+            return Err((
+                "forbidden",
+                "only Bate's own window can raise or remove a routine's token limit".into(),
+            ));
+        }
+        // Nor does what else it changes raise the default under a routine.
+        if keep_precheck && let Some(kept) = old.and_then(|o| self.device_limit_kept(bot, o, &r)) {
+            r.token_limit = Some(kept);
+        }
+        r.token_limit = r
+            .token_limit
+            .or(old.and_then(|o| o.token_limit))
+            .filter(|&cap| cap != TokenCap::Word(CapWord::Default));
         r.last_run = old.and_then(|o| o.last_run.clone());
         r.next_run_ms = None;
         if let (true, Some(s), Some(anchor)) = (r.enabled, &r.schedule, &r.anchor) {
@@ -21924,6 +22141,7 @@ impl Core {
     /// The fields of a routine that are output only.
     fn decorate(&self, bot: &str, r: &mut Routine) {
         self.set_hook_url(r);
+        r.cost = self.routine_cost(bot, r);
         r.backoff = self.backoff_of(bot, r);
         let id = r.id.as_deref().unwrap_or_default();
         r.miss = self.store.miss(bot, id).unwrap_or_else(|e| {
@@ -22004,6 +22222,10 @@ impl Core {
         // The routine is unattended work, so the limit always holds it.
         if let Some(why) = self.token_stop(bot, true) {
             return Gate::Skip("limit", Some(why));
+        }
+        if let Some((limit, why)) = self.routine_limit_stop(bot, r) {
+            self.tell_of_routine_limit(bot, r.id.as_deref().unwrap_or_default(), limit);
+            return Gate::Skip(REASON_ROUTINE_LIMIT, Some(why));
         }
         if unattended
             && let Some(hours) = &r.active_hours
@@ -22484,6 +22706,8 @@ impl Core {
                 run: String::new(),
             }),
             reply_to: reply_to.clone(),
+            own_words: false,
+            due: None,
         };
         let reply = Notify::Chat {
             kind,
@@ -22860,10 +23084,6 @@ impl Core {
             let Some(r) = self.engines.get_mut(bot) else {
                 return;
             };
-            // A question asked aside is none of the turn's work that may run beside it.
-            if reported && !side {
-                *r.used.get_or_insert_default() += used;
-            }
             let conversation = (r.waiting.values())
                 .find_map(|w| match w {
                     Waiter::Aside { conversation, .. } if side => Some(conversation.clone()),
@@ -22898,6 +23118,11 @@ impl Core {
             true => billing.cost(answered, used),
             false => (matches!(billing, Billing::Free) && answered.is_some()).then_some(0),
         };
+        // A question asked aside is none of the turn's work that may run beside it.
+        if let Some(of) = self.routine_run_of(bot).filter(|_| !side) {
+            self.count_for_run(&of, reported.then_some(used), cost);
+            self.tell_if_routine_spent(&of);
+        }
         if used.input > 0 || used.cached > 0 || used.output > 0 || cost.is_none() {
             let model = (answered.map(str::to_owned))
                 .or(recorded_model)
@@ -22981,6 +23206,7 @@ impl Core {
         let (failures, last) = runs.map_or((0, 0), |runs| health(&runs));
         let held = at < last + hold_ms(failures)
             || self.token_stop(bot, true).is_some()
+            || self.routine_limit_stop(bot, r).is_some()
             || r.active_hours.as_ref().is_some_and(|hours| {
                 !schedule::now_in_active_hours(r.schedule.as_ref(), hours, at)
             })
@@ -23270,7 +23496,13 @@ impl Core {
         // A watch held back by the same rule time after time is one entry too.
         let held = matches!(
             reason,
-            "backoff" | "busy" | "rate" | "active_hours" | "cooldown" | "dedup"
+            "backoff"
+                | "busy"
+                | "rate"
+                | "active_hours"
+                | "cooldown"
+                | "dedup"
+                | REASON_ROUTINE_LIMIT
         ) || routine.watch.is_some()
             && matches!(reason, "paused" | "signed_out" | "limit")
             || due.is_some() && matches!(reason, "paused" | "limit");
@@ -23378,6 +23610,20 @@ impl Core {
                 json!({
                     "wouldRun": false,
                     "reason": "limit",
+                    "detail": why,
+                    "nextRunMs": r.next_run_ms,
+                }),
+            );
+            return Ok(());
+        }
+        if let Some((_, why)) = self.routine_limit_stop(bot, &r) {
+            self.reply_test_routine(
+                client,
+                &id,
+                bot,
+                json!({
+                    "wouldRun": false,
+                    "reason": REASON_ROUTINE_LIMIT,
                     "detail": why,
                     "nextRunMs": r.next_run_ms,
                 }),
@@ -23951,10 +24197,13 @@ impl Core {
         Ok(())
     }
 
-    /// The engine called `check_back`: answers it, with the later turn stored or why not.
+    /// The engine called `check_back` or `later_turns`: answers it, with the later turn stored,
+    /// with those that wait, or why not.
     fn on_check_back(&mut self, bot: &str, request: String, args: &serde_json::Map<String, Value>) {
         let later = match self.read_only_turn(bot).filter(|_| self.reads_only(bot)) {
             Some(why) => Err(why.into()),
+            None if args.contains_key("list") => self.show_later(bot, None),
+            None if args.contains_key("cancel") => self.show_later(bot, args.get("cancel")),
             None => self.set_later(bot, args),
         };
         let (output, error) = match later {
@@ -23994,13 +24243,7 @@ impl Core {
                 let minutes = (minutes.as_u64()).ok_or("`minutes` must be a whole number")?;
                 now.saturating_add(minutes.saturating_mul(60_000))
             }
-            (None, Some(at)) => {
-                let at = at.as_str().ok_or("`at` must be a string")?;
-                let at: jiff::Timestamp = at.parse().map_err(|e| {
-                    format!("`at` must be a date and time such as 2030-01-31T09:30:00+01:00: {e}")
-                })?;
-                u64::try_from(at.as_millisecond()).map_err(|_| "`at` is before 1970")?
-            }
+            (None, Some(at)) => parse_at(at.as_str().ok_or("`at` must be a string")?, now)?,
             _ => return Err("give `minutes` or `at`, and not both".into()),
         };
         if due < now + LATER_MIN_MS || due > now + LATER_MAX_MS {
@@ -24030,15 +24273,19 @@ impl Core {
                 "at most {LATER_PER_BOT} later turns can wait for a bot"
             ));
         }
+        let chat = self.later_chat(bot);
         (self.store)
-            .add_later(bot, &conversation, due, note, chain)
+            .add_later(bot, &conversation, due, note, chain, chat.as_ref())
             .map_err(|e| format!("the later turn was not stored: {e}"))?;
         self.later_due = self.later_due.min(due);
         self.broadcast(&json!({"type": "later_changed", "bot": bot, "conversation": conversation}));
-        let at = jiff::Timestamp::from_millisecond(due as i64)
-            .map_or_else(|_| due.to_string(), |t| t.to_string());
+        let heard = match chat {
+            Some(_) => " What you say last in it goes to this chat.",
+            None => "",
+        };
         Ok(format!(
-            "A later turn is set for {at}. It starts with your note."
+            "A later turn is set for {}. It starts with your note.{heard} Tell the user this time.",
+            at_in_full(due)
         ))
     }
 
@@ -24165,14 +24412,18 @@ impl Core {
 
     /// Sends `bot` its first later turn that is due, if the bot is free and may start one.
     fn start_later(&mut self, bot: &str) {
+        let rows = match self.store.due_later(now_ms(), Some(bot)) {
+            Ok(rows) => rows.into_iter().map(|(_, row)| row),
+            Err(e) => return log!("bot {bot}: later turns not read: {e}"),
+        };
+        // A chat is told of one cut off also while the bot may start nothing.
+        let rows: Vec<store::Later> = rows.filter(|row| !self.had_later(bot, row)).collect();
+        let Some(row) = rows.into_iter().next() else {
+            return;
+        };
         if self.is_paused(bot) || !self.free(bot) {
             return;
         }
-        let row = match self.store.due_later(now_ms(), Some(bot)) {
-            Ok(rows) => rows.into_iter().next().map(|(_, row)| row),
-            Err(e) => return log!("bot {bot}: later turns not read: {e}"),
-        };
-        let Some(row) = row else { return };
         // The checks every start has (a connector that needs a sign-in): the turn waits.
         if !matches!(
             self.gate(bot, &Routine::default(), false, true),
@@ -24193,6 +24444,8 @@ impl Core {
             Err(e) => return log!("bot {bot}: ledger not read: {e}"),
         }
         let (id, chain) = (row.id, row.chain);
+        let caller = self.later_caller(bot, &row);
+        let unpaired = row.chat.is_some() && caller.is_none();
         let prompt = Outgoing {
             nonce,
             text: match row.resume {
@@ -24205,7 +24458,13 @@ impl Core {
                 .unwrap_or_default(),
         };
         let sent = self.send_prompt_to(bot, Some(&row.conversation), prompt, |prompt| {
-            Waiter::Later { id, chain, prompt }
+            Waiter::Later {
+                id,
+                chain,
+                prompt,
+                caller,
+                unpaired,
+            }
         });
         if let Err((_, e)) = sent {
             log!("bot {bot}: later turn not sent: {e}");
@@ -24764,6 +25023,8 @@ fn run_of(outcome: RunOutcome, error: Option<String>) -> RoutineRun {
         detail: None,
         by: None,
         tokens: None,
+        cost_micros: None,
+        unpriced: false,
         structured_output: None,
         missed_count: None,
         first_missed_at_ms: None,
@@ -24786,7 +25047,7 @@ fn skip_text(reason: &str, detail: Option<&str>) -> String {
     let detail = detail.unwrap_or_default();
     match reason {
         "signed_out" => format!("the connector {detail} needs a sign-in"),
-        "limit" => detail.to_owned(),
+        "limit" | REASON_ROUTINE_LIMIT => detail.to_owned(),
         "active_hours" => {
             if detail.is_empty() {
                 "outside active hours".to_owned()
@@ -24910,8 +25171,8 @@ fn later_text(note: &str) -> String {
 }
 
 /// Whether a prompt starts a turn in the bot's own chat, and how many turns that began from
-/// a note it follows in a row: the person's prompt (even one that waited in the queue) is 0.
-/// Only these turns may call `check_back`.
+/// a note it follows in a row: the person's prompt (even one that waited in the queue, or came
+/// from a chat of theirs) is 0. Only these turns may call `check_back`.
 fn own_chat_chain(waiter: &Waiter) -> Option<u32> {
     match waiter {
         Waiter::Window {
@@ -24924,6 +25185,12 @@ fn own_chat_chain(waiter: &Waiter) -> Option<u32> {
             caller: None,
             ..
         } if !prompt.nonce.starts_with("answer-") => Some(0),
+        Waiter::Peer {
+            caller: Caller::Chat {
+                own_words: true, ..
+            },
+            ..
+        } => Some(0),
         Waiter::Later { chain, .. } => Some(*chain),
         _ => None,
     }
