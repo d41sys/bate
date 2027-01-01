@@ -444,7 +444,7 @@ fn hand(s: &mut Shell, what: Handed) {
 fn text_from_app(text: &str) -> Handed {
     Handed {
         text: text.to_owned(),
-        files: Vec::new(),
+        ..Handed::default()
     }
 }
 
@@ -514,16 +514,44 @@ fn text_from_another_app_is_quoted_whole_and_what_is_written_stays() {
 }
 
 #[test]
+fn a_text_that_is_too_long_says_it_was_cut_beside_the_question_and_in_it() {
+    let mut s = shell();
+    // The longest a character can be in the line to the service, and a mark for each line.
+    let most = "\u{1}\n".repeat(quick_ask::MOST_TEXT / 2);
+    hand(&mut s, text_from_app(&most));
+    let p = panel_of(&s);
+    settle_panel(&p);
+    assert!(panel_shows(&p, "Selected text: “"));
+    hand(&mut s, text_from_app("And pears?"));
+    p.runtime().run_proxied();
+    p.runtime().finish_rows();
+    assert!(panel_shows(
+        &p,
+        "Selected text (first 100,000 characters): “"
+    ));
+    panel_press(&p, "quick-shot-off");
+    panel_type(&p, "Is this so?");
+    panel_press(&p, "quick-send");
+    settle(&mut p.runtime(), |a| {
+        a.state.idle() && quick_ask::is_asked(a)
+    });
+    let sent = requests_of(&s.w.service, "prompt");
+    let text = sent[0]["text"].as_str().expect("the question");
+    assert!(text.contains("Selected text (only its first 100,000 characters):\n> \u{1}\n"));
+    assert_eq!(text.matches('\u{1}').count(), quick_ask::MOST_TEXT / 2);
+}
+
+#[test]
 fn files_from_another_app_go_to_the_chosen_bot_with_send_and_not_before() {
     let files = Files::new("send");
     let what = Handed {
-        text: String::new(),
         files: vec![
             files.file("plums.txt", 3),
             files.file("film.mov", native::attach::MAX + 1),
             files.0.clone(),
             files.file("pears.txt", 4),
         ],
+        ..Handed::default()
     };
     let mut s = shell();
     hand(&mut s, what.clone());

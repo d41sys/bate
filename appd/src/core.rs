@@ -6327,13 +6327,16 @@ impl Core {
                         .then(|| helper.text(proto::desktop::Call::Windows));
                     let windows = windows.map(|r| r.map(|lines| windows_of(&lines)));
                     let (read, quote_error) = split(read);
-                    let (quote, field) = read.unwrap_or_default();
+                    let (quote, field, cut) = read
+                        .map(|read| (read.text, read.reading, read.full))
+                        .unwrap_or_default();
                     // The spaces a first line begins with are part of it, as in code.
                     let quote = quote.trim_matches(['\n', '\r']);
                     let quote = if quote.trim().is_empty() { "" } else { quote };
                     let (windows, windows_error) = split(windows);
                     Ok(json!({
                         "quote": (!quote.is_empty()).then_some(quote),
+                        "quoteCut": cut && !quote.is_empty(),
                         "field": field.filter(|_| !quote.is_empty()),
                         "quoteError": quote_error,
                         "windows": windows,
@@ -16498,7 +16501,10 @@ impl Core {
                             let refused =
                                 matches!(&answer, Err(e) if e == proto::desktop::LOOK_AGAIN);
                             let result = answer
-                                .map(|desktop::Answer { text, png, reading }| {
+                                .map(|answer| {
+                                    let desktop::Answer {
+                                        text, png, reading, ..
+                                    } = answer;
                                     read = reading;
                                     let staged = film.zip(png.clone()).and_then(|(film, png)| {
                                         let png = filmstrip::fit(png)?;
@@ -18273,7 +18279,10 @@ impl Core {
             let mut read = None;
             let result = link
                 .call_with_picture(&bot, call, reading, full_path)
-                .map(|desktop::Answer { text, png, reading }| {
+                .map(|answer| {
+                    let desktop::Answer {
+                        text, png, reading, ..
+                    } = answer;
                     read = reading;
                     let staged = png.and_then(|png| {
                         let staged = filmstrip::fit(png)

@@ -81,7 +81,11 @@ fn read(board: &NSPasteboard) -> Handed {
         }
         text.trim_matches('\n').to_owned()
     });
-    Handed { text, files }
+    Handed {
+        text,
+        files,
+        ..Handed::default()
+    }
 }
 
 /// The application answers the service from now on, and the window's loop is given what comes.
@@ -135,7 +139,7 @@ mod tests {
             [Handed {
                 text: "    Late plums 🫐👩\u{200D}🌾\n  keep their shape.\nThey are firm.\n\nĐúng vậy. "
                     .into(),
-                files: Vec::new(),
+                ..Handed::default()
             }]
         );
 
@@ -155,8 +159,8 @@ mod tests {
         assert_eq!(
             called(&board),
             [Handed {
-                text: String::new(),
                 files: paths.iter().map(Into::into).collect(),
+                ..Handed::default()
             }]
         );
 

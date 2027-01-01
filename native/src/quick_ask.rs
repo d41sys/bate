@@ -85,6 +85,9 @@ pub const TEXT_ALONE: &str = "If this asks for a new version of the selected tex
 
 /// The most files the panel takes for one question.
 pub const MOST_FILES: usize = 20;
+/// The most characters of text another app hands over. As a block quote, with every character
+/// written as JSON, they stay under the 1 MiB a line to the service may be.
+pub const MOST_TEXT: usize = 100_000;
 /// How many rows of what goes with the question are seen at once: half a row shows there are more.
 const ROWS_SEEN: f32 = 2.5;
 
@@ -138,28 +141,31 @@ fn locked(draft: &KeptDraft) -> std::sync::MutexGuard<'_, Draft> {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Handed {
     pub text: String,
+    /// There was more text than [`MOST_TEXT`].
+    pub cut: bool,
     pub files: Vec<PathBuf>,
 }
 
 impl Handed {
     fn add(&mut self, more: Handed) {
-        self.text = joined(&self.text, &more.text);
+        let (text, cut) = joined(&self.text, &more.text);
+        self.text = text;
+        self.cut |= more.cut || cut;
         self.files.extend(more.files);
     }
 }
 
-/// One text after the other, as long as the selected text may be.
-fn joined(before: &str, after: &str) -> String {
+/// One text after the other, and whether that is more than goes with one question.
+fn joined(before: &str, after: &str) -> (String, bool) {
     let gap = if before.is_empty() || after.is_empty() {
         ""
     } else {
         "\n\n"
     };
-    [before, gap, after]
-        .iter()
-        .flat_map(|part| part.chars())
-        .take(proto::desktop::MAX_TEXT)
-        .collect()
+    let parts = [before, gap, after];
+    let mut chars = parts.iter().flat_map(|part| part.chars());
+    let text = chars.by_ref().take(MOST_TEXT).collect();
+    (text, chars.next().is_some())
 }
 
 // ---- The shortcut ----
@@ -680,6 +686,8 @@ pub fn is_writing(app: &App) -> bool {
 #[serde(default, rename_all = "camelCase")]
 pub struct Context {
     pub quote: Option<String>,
+    /// More may be selected than the quote has.
+    pub quote_cut: bool,
     /// The number that `quick_replace` takes, while the quote can be replaced where it is.
     pub field: Option<u64>,
     pub quote_error: Option<String>,
@@ -725,6 +733,8 @@ pub struct Panel {
     quote: Option<String>,
     /// The quote was handed over by another app, not read where it is selected.
     quote_handed: bool,
+    /// The quote is only the beginning of the text.
+    quote_cut: bool,
     /// What was handed over while the question was on its way.
     handed: Handed,
     /// Where each file of the list is on this Mac.
@@ -761,6 +771,7 @@ impl Panel {
             picked: None,
             quote: None,
             quote_handed: false,
+            quote_cut: false,
             handed: Handed::default(),
             files: Vec::new(),
             files_of: None,
@@ -803,8 +814,9 @@ fn save_used(home: &std::path::Path, ids: &[String]) {
 
 /// What is sent: the question, then the quoted text as a block quote, then the files as the chat
 /// lists them (`Attached:` and a line for each path in the bot's folder). A quote goes with what
-/// is asked of an answer that may take its place. Empty when there is no question.
-pub fn message(text: &str, quote: Option<&str>, paths: &[String]) -> String {
+/// is asked of an answer that may take its place; one that was `cut` says so. Empty when there is no
+/// question.
+pub fn message(text: &str, quote: Option<&str>, cut: bool, paths: &[String]) -> String {
     if text.trim().is_empty() {
         return String::new();
     }
@@ -812,7 +824,12 @@ pub fn message(text: &str, quote: Option<&str>, paths: &[String]) -> String {
         .filter(|q| !q.trim().is_empty())
         .map(|q| {
             let lines: Vec<String> = q.split('\n').map(|line| format!("> {line}")).collect();
-            format!("{TEXT_ALONE}\n\nSelected text:\n{}", lines.join("\n"))
+            let part = if cut {
+                format!(" (only its first {} characters)", length(q))
+            } else {
+                String::new()
+            };
+            format!("{TEXT_ALONE}\n\nSelected text{part}:\n{}", lines.join("\n"))
         })
         .unwrap_or_default();
     let attached = if paths.is_empty() {
@@ -826,6 +843,11 @@ pub fn message(text: &str, quote: Option<&str>, paths: &[String]) -> String {
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
         .join("\n\n")
+}
+
+/// How many characters `text` has, as it is written.
+fn length(text: &str) -> String {
+    crate::bot_settings_rows::thousands(text.chars().count() as u64)
 }
 
 /// The bots, those last asked through Quick Ask first (newest first), then the rest in their own
@@ -1153,7 +1175,7 @@ fn context(app: &App) -> Option<Context> {
 fn can_send(app: &App) -> bool {
     let panel = panel_of(app);
     bot_of(app).is_some()
-        && !message(&app.text, panel.quote.as_deref(), &[]).is_empty()
+        && !app.text.trim().is_empty()
         && panel.stage == Stage::Writing
 }
 
@@ -1220,7 +1242,10 @@ pub fn take_up(app: &mut App, what: Handed) {
     }
     if !what.text.is_empty() {
         let before = panel.quote.take().filter(|_| panel.quote_handed);
-        panel.quote = Some(joined(before.as_deref().unwrap_or_default(), &what.text));
+        let was_cut = before.is_some() && panel.quote_cut;
+        let (quote, cut) = joined(before.as_deref().unwrap_or_default(), &what.text);
+        panel.quote = Some(quote);
+        panel.quote_cut = was_cut || what.cut || cut;
         panel.quote_handed = true;
     }
     let mut paths = what.files;
@@ -1300,6 +1325,7 @@ fn step(app: &mut App) {
             if panel.stage == Stage::Writing {
                 if !panel.quote_handed {
                     panel.quote = found.quote.clone().filter(|q| !q.is_empty());
+                    panel.quote_cut = found.quote_cut;
                 }
                 panel.shot = found.windows.is_some().then(String::new);
             }
@@ -1470,7 +1496,7 @@ fn ask(app: &mut App) {
     let field = found.field.filter(|_| found.quote == panel.quote);
     paths.extend(panel.paths.iter().cloned());
     panel.about = panel.quote.clone().map(|quote| (quote, field));
-    let text = message(&typed, panel.quote.as_deref(), &paths);
+    let text = message(&typed, panel.quote.as_deref(), panel.quote_cut, &paths);
     panel.nonce = nonce.clone();
     panel.sent_text = typed;
     panel.stage = Stage::Sending;
@@ -1583,7 +1609,7 @@ fn asking(app: &App, cx: &Cx, k: &Tokens, panel: &Panel, root: V) -> V {
         pills = pills.child(pill(
             k,
             "quick-quote",
-            words(quoted(quote), SIZE_SMALL, LEADING_SMALL, k.fg),
+            words(quoted(quote, panel.quote_cut), SIZE_SMALL, LEADING_SMALL, k.fg),
             "Do not send the selected text",
             |app: &mut App| panel_mut(app).quote = None,
         ));
@@ -1706,14 +1732,23 @@ fn asking(app: &App, cx: &Cx, k: &Tokens, panel: &Panel, root: V) -> V {
     )
 }
 
-/// `Selected text: “first line, cut at 60 characters…”`.
-pub fn quoted(quote: &str) -> String {
+/// `Selected text: “first line, cut at 60 characters…”`, and of a text that was `cut` how much of
+/// it goes.
+pub fn quoted(quote: &str, cut: bool) -> String {
+    let part = if cut {
+        format!(" (first {} characters)", length(quote))
+    } else {
+        String::new()
+    };
     let quote = quote.trim();
     let first = quote.split('\n').next().unwrap_or_default();
     let head: String = first.chars().take(60).collect();
-    let cut = quote.chars().count() > 60 || quote.contains('\n');
+    let more = quote.chars().count() > 60 || quote.contains('\n');
     let head = reveal::mark_unseen(&head).unwrap_or(head);
-    format!("Selected text: “{head}{}”", if cut { "…" } else { "" })
+    format!(
+        "Selected text{part}: “{head}{}”",
+        if more { "…" } else { "" }
+    )
 }
 
 /// `.attached li`: what goes with the question, and a button that takes it off.
