@@ -23,6 +23,7 @@ use crate::settings_shortcuts as shortcuts;
 use crate::settings_updates as updates;
 use crate::settings_vault as vault;
 use crate::settings_voice as voice;
+use crate::text_size;
 use crate::times::{self, Calendar};
 use crate::tokens::*;
 use crate::zone::Zone;
@@ -77,6 +78,7 @@ pub(crate) const REPLACE_KEY: &str = "settings:claude:replace";
 const LOOK: &str = "settings:run:look";
 const GLASS: &str = "settings:run:glass";
 const SETS: &str = "settings:run:colours";
+const TEXT: &str = "settings:run:text-size";
 const SIGN: &str = "settings:run:chatgpt";
 const NOTIFY_LEVEL: &str = "settings:run:notify-level";
 const NOTIFY_QUIET: &str = "settings:run:notify-quiet";
@@ -355,6 +357,8 @@ pub struct Page {
     set_store: Option<PathBuf>,
     /// Where how much is glass is kept, beside `store`.
     glass_store: Option<PathBuf>,
+    /// Where the size of a conversation's words is kept, beside `store`.
+    text_store: Option<PathBuf>,
     /// Where `look` is kept for the next time; none for a window that is not a person's.
     store: Option<PathBuf>,
     /// The Shortcut button waits for the next chord.
@@ -383,6 +387,7 @@ impl Default for Page {
             store: None,
             set_store: None,
             glass_store: None,
+            text_store: None,
             recording: false,
             recording_talk: None,
             pairing: 0,
@@ -420,6 +425,11 @@ impl Page {
         if let Ok(name) = std::fs::read_to_string(&glass) {
             glass::choose(name.trim());
         }
+        let text = file.with_file_name("text-size");
+        if let Ok(size) = std::fs::read_to_string(&text) {
+            text_size::choose(size.trim());
+        }
+        self.text_store = Some(text);
         self.glass_store = Some(glass);
         self.set_store = Some(set);
         self.store = Some(file);
@@ -802,6 +812,7 @@ fn appearance(app: &App, k: &Tokens) -> V {
         vec![
             with_error(app, k, row, LOOK),
             see_through(app, k),
+            chat_text(app, k),
             sets(app, k),
         ],
     )
@@ -835,6 +846,33 @@ fn see_through(app: &App, k: &Tokens) -> V {
         controls_of(app, k, GLASS, vec![choose]),
     );
     with_error(app, k, row, GLASS)
+}
+
+/// How large the words of a conversation are.
+fn chat_text(app: &App, k: &Tokens) -> V {
+    let names: [String; text_size::STEPS.len()] = std::array::from_fn(text_size::name);
+    let choose = controls::segments(
+        k,
+        weft_kit::Segmented::new(
+            "settings-text",
+            "Text in a chat",
+            names.each_ref().map(String::as_str),
+        )
+        .selected(Some(text_size::chosen()))
+        .on_select(text_size::set),
+    );
+    let row = forms::setting(
+        k,
+        "Text in a chat",
+        Some("Messages, replies and the message box. ⌘+ and ⌘− change it from anywhere."),
+        controls_of(app, k, TEXT, vec![choose]),
+    );
+    with_error(app, k, row, TEXT)
+}
+
+pub(crate) fn keep_text_size(app: &mut App, name: &str) {
+    let kept = keep(app.settings.text_store.as_deref(), name);
+    say_kept(app, TEXT, kept);
 }
 
 /// How wide a set of colours stands: five on the page's card.
