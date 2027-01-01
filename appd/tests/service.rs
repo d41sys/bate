@@ -37651,6 +37651,41 @@ fn a_new_bot_opens_a_page_with_no_question() {
     assert!(home.join("chrome.ran").exists(), "{ended}");
 }
 
+/// The person writes on before they answer the card: that goes first, and the task the folder was
+/// for still goes on by itself.
+#[test]
+#[cfg(target_os = "macos")]
+fn a_message_sent_before_the_folder_is_allowed_does_not_end_the_task() {
+    let (home, outside) = (home("own-folder-queue"), home("own-folder-queue-outside"));
+    let outside = outside.canonicalize().unwrap();
+    let said = |words: &str| json!({"choices": [{"index": 0, "delta": {"content": words}}]});
+    let (_service, mut w, bot, _requests) = own_engine(
+        &home,
+        vec![
+            tool_call_chunk("c1", "ask_for_folder", json!({"path": outside})),
+            said("You are welcome."),
+            said("Here is what you spent."),
+        ],
+    );
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "n1", "text": "What did I spend?"}),
+    );
+    let card = w.wait_for(|f| f["entry"]["type"] == "question")["entry"].clone();
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "n2", "text": "Thanks!"}),
+    );
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": card["question"], "choice": "Approve"}),
+    );
+    for words in ["You are welcome.", "Here is what you spent."] {
+        let text = w.wait_for(|f| f["entry"]["type"] == "text");
+        assert_eq!(text["entry"]["delta"], words, "{text}");
+    }
+}
+
 /// Nobody is there when a routine runs: what one run tells the next asks nothing.
 #[test]
 fn a_run_keeps_a_note_that_the_next_run_starts_with() {

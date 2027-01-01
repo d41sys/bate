@@ -171,13 +171,17 @@ fn a_card_names_a_folder_and_what_is_clicked_in_the_persons_words() {
 
         let mut w = asked(
             dark,
-            json!({"type": "question", "question": "q-c", "title": "Browser: click this",
+            json!({"type": "question", "question": "q-c", "title": "Browser: click element 12",
                 "options": ["Approve", "Conversation", "Always", "Deny"], "kind": "browser_act",
                 "target": "browser_act:click",
                 "detail": "link \"Releases\"\nhttps://example.com/"}),
         );
         picture(&mut w, &format!("ask-click-{look}"));
-        for words in ["link \"Releases\"", "Always allow clicks on any page"] {
+        for words in [
+            "Click this on the page",
+            "link \"Releases\"",
+            "Always allow clicks on any page",
+        ] {
             assert!(shows(&mut w.rt, words), "no `{words}`");
         }
         assert!(!shows(&mut w.rt, "browser_act"));

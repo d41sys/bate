@@ -142,6 +142,9 @@ pub enum Op {
         check: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         check_back: bool,
+        /// The turn is a run of a routine.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        routine: bool,
         #[serde(default, skip_serializing_if = "TurnMode::is_act")]
         mode: TurnMode,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1111,6 +1114,7 @@ mod tests {
                 text: "hello".into(),
                 check: false,
                 check_back: false,
+                routine: false,
                 mode: TurnMode::Act,
                 ephemeral: false,
                 output_schema: None,
@@ -1132,6 +1136,7 @@ mod tests {
                 text: "inspect".into(),
                 check: false,
                 check_back: false,
+                routine: false,
                 mode: TurnMode::Plan,
                 ephemeral: false,
                 output_schema: None,

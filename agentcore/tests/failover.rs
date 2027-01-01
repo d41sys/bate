@@ -344,6 +344,7 @@ impl Harness {
             text: text.into(),
             check: false,
             check_back: false,
+            routine: false,
             mode: proto::TurnMode::Act,
             ephemeral: false,
             output_schema: None,

@@ -146,6 +146,8 @@ pub struct Turn {
     pub context: Option<usize>,
     /// Whether the turn is offered `check_back`, which the service decides.
     pub check_back: bool,
+    /// Whether the turn is a run of a routine, which may leave a note for the next one.
+    pub routine: bool,
     /// Whether this conversation is off the record (blocks writing/editing memory notes).
     pub ephemeral: bool,
     /// Optional JSON Schema object for the routine's final structured output (`final_output` tool).
@@ -937,10 +939,6 @@ fn tool_list(
         list.push(function(tooldefs::propose_routine()));
         list.push(function(tooldefs::emit_brief_card()));
         list.push(function(tooldefs::nothing_to_report()));
-        // A turn the person started themselves is no routine's run.
-        if !check_back {
-            list.push(function(tooldefs::note_for_next_run()));
-        }
         if let Some(schema) = output_schema {
             list.push(json!({"type": "function", "function": {"name": FINAL_OUTPUT,
                 "description": "Submit your final structured output matching the routine's required JSON Schema. Pass the validated value in `output`.",
@@ -1900,6 +1898,10 @@ impl Run<'_> {
             // Auto-compaction triggers at 70% of output-aware input room (via Fast slot if set).
             if session.tokens() > input_room.saturating_mul(7) / 10 {
                 // A summary that fails must not end the turn, or every later prompt would fail the same way.
+                let system = match &token {
+                    Ok((_, _, _, model, _)) => naming_model(&system, model),
+                    Err(_) => system.clone(),
+                };
                 if let Err(e) = self.compact(session, &system, &tools, false) {
                     eprintln!("the context was not compacted: {e}");
                 } else {
@@ -3014,6 +3016,11 @@ impl Run<'_> {
                 output_schema,
             )
         };
+        if self.routine
+            && let Value::Array(list) = &mut tools
+        {
+            list.push(function(tooldefs::note_for_next_run()));
+        }
         if self.may_ask_for_folder()
             && let Value::Array(list) = &mut tools
         {
@@ -3563,7 +3570,7 @@ impl Run<'_> {
             }
             return self.nothing_to_report(args);
         }
-        if tool == NOTE_FOR_NEXT_RUN && !self.check_back {
+        if tool == NOTE_FOR_NEXT_RUN && self.routine {
             let note = tooldefs::run_note(args)?;
             self.out.send(&Event::RunNote { note });
             return Ok(tooldefs::RUN_NOTE_KEPT.into());
@@ -3778,10 +3785,8 @@ impl Run<'_> {
                 let page = ctx.as_ref()?;
                 Some(format!("{}\n{}", page.element_desc(n)?, page.url))
             });
-        let element = match &what {
-            Some(_) => "this".to_owned(),
-            None => format!("element {}", arg("element")),
-        };
+        // The service makes the same title itself and binds the person's yes to it: the number stays.
+        let element = format!("element {}", arg("element"));
         // What the card says is all of what the page will be given: nothing is cut.
         let title = match action_name.as_str() {
             "open" => format!("Browser: open {}", arg("url")),
@@ -3848,7 +3853,7 @@ impl Run<'_> {
             "open_tab" => format!("Browser: open tab {}", arg("url")),
             "switch_tab" => format!("Browser: switch to tab {}", arg("tab")),
             "close_tab" => format!("Browser: close tab {}", arg("tab")),
-            "hover" => format!("Browser: hover over {element}"),
+            "hover" => format!("Browser: hover {element}"),
             "page_watch_hash" => format!("Browser: watch hash {}", arg("url")),
             "page_tools" => "Browser: list page tools".to_owned(),
             "call_page_tool" => {

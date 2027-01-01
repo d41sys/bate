@@ -1796,8 +1796,11 @@ enum Stop {
 struct FindWalker<'a> {
     pattern: Option<&'a str>,
     control: &'a Control,
-    /// The working folder, canonical: a linked file outside it is not listed.
+    /// The working folder, or the folder outside it that was named, canonical: a linked file
+    /// outside it is not listed.
     home: PathBuf,
+    /// The working folder, whose rules `ignore` holds.
+    work: PathBuf,
     ignore: WorkspaceIgnore,
     results: Vec<String>,
     /// Entries looked at so far, matched or not.
@@ -1853,7 +1856,7 @@ impl FindWalker<'_> {
             if ft.is_dir() {
                 if depth < FIND_MAX_DEPTH
                     && !SKIP_DIRS.contains(&name.as_str())
-                    && !self.ignore.is_dir_ignored(&path, &self.home)
+                    && !self.ignore.is_dir_ignored(&path, &self.work)
                 {
                     self.walk(&path, &rel, depth + 1)?;
                 }
@@ -1862,14 +1865,14 @@ impl FindWalker<'_> {
             // Never recurse into directory symlinks (`ft.is_dir()` is false for symlinks), and
             // list a linked file only when it is in the working folder and passes safety guards.
             let is_file = if ft.is_file() {
-                self.ignore.check_path(&path, &self.home, false).is_ok()
+                self.ignore.check_path(&path, &self.work, false).is_ok()
             } else if ft.is_symlink() {
-                self.ignore.check_path(&path, &self.home, false).is_ok()
+                self.ignore.check_path(&path, &self.work, false).is_ok()
                     && fs::canonicalize(&path).is_ok_and(|real| {
                         real.starts_with(&self.home)
                             && real.is_file()
                             && check_credential_path(&real).is_ok()
-                            && self.ignore.check_path(&real, &self.home, false).is_ok()
+                            && self.ignore.check_path(&real, &self.work, false).is_ok()
                     })
             } else {
                 false
@@ -1904,8 +1907,10 @@ fn find_files(
 ) -> Result<String, String> {
     let home = fs::canonicalize(dir).map_err(at(dir))?;
     let root = fs::canonicalize(dir.join(rel_root)).map_err(at(&dir.join(rel_root)))?;
-    // A full path is a folder somebody named; what leads out of the working folder from inside
-    // it (`..`, a link) is not.
+    let ignore = WorkspaceIgnore::load(&home);
+    let work = home.clone();
+    // A full path is a folder somebody named; a relative one does not lead out of the working
+    // folder (`..`, a link).
     let home = if Path::new(rel_root).is_absolute() && !root.starts_with(&home) {
         root.clone()
     } else {
@@ -1921,14 +1926,14 @@ fn find_files(
     }
     // Like `search`: a walk rooted in, or above, a credential folder would list it.
     check_credential_search_root(&root)?;
-    let ignore = WorkspaceIgnore::load(&home);
-    if ignore.is_dir_ignored(&dir.join(rel_root), dir) || ignore.is_dir_ignored(&root, &home) {
+    if ignore.is_dir_ignored(&dir.join(rel_root), dir) || ignore.is_dir_ignored(&root, &work) {
         return Ok("no files found".into());
     }
     let mut walker = FindWalker {
         pattern,
         control,
         home,
+        work,
         ignore,
         results: Vec::new(),
         visited: 0,
@@ -2443,6 +2448,9 @@ fn resolve_patch_path(dir: &Path, raw: &str) -> Result<PathBuf, String> {
         return Err(format!(
             "patch path must be a file, not a directory: {trimmed}"
         ));
+    }
+    if trimmed.starts_with("~/") {
+        return Err(format!("write the path in full in a patch: {trimmed}"));
     }
     let p = Path::new(trimmed);
     let mut clean = PathBuf::new();
@@ -4299,6 +4307,22 @@ mod tests {
             call("find_files", json!({}), &d).unwrap(),
             "inside.txt\ninternal.txt"
         );
+
+        // The rules of the working folder hold below a folder above it, too.
+        let above = dir("find-above").canonicalize().unwrap();
+        let own = above.join("own");
+        fs::create_dir_all(own.join("private")).unwrap();
+        fs::write(own.join("private/a.txt"), "").unwrap();
+        fs::write(own.join("b.txt"), "").unwrap();
+        fs::write(own.join(".bateignore"), "private/\n").unwrap();
+        let seen = call(
+            "find_files",
+            json!({"path": above, "pattern": "*.txt"}),
+            &own,
+        )
+        .unwrap();
+        assert_eq!(seen, "own/b.txt");
+        fs::remove_dir_all(&above).unwrap();
 
         let nested = format!("{}/{}", "é".repeat(100), "é".repeat(100));
         fs::create_dir_all(d.join(&nested)).unwrap();

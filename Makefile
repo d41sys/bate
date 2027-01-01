@@ -23,4 +23,4 @@ test:
 evals:
 	cargo build --locked -p agentcore
 	python3 -m unittest discover -s evals
-	python3 evals/run.py --mock --out "$$(mktemp -d)"
+	python3 evals/run.py --mock --engine target/debug/agentcore --out "$$(mktemp -d)"

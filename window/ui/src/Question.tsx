@@ -19,6 +19,13 @@ const COVERS: Record<string, string> = {
 const PAGE_ACTION = /^browser_act:(?:submit:true:)?([^:]+)$/;
 const DOING: Record<string, string> = { click: "clicks", click_at: "clicks", type: "typing", press: "key presses" };
 
+/** The title as the person reads it: a number of the page's list says nothing, and `detail` says what it is. */
+const titleWords = (q: Question) =>
+  !q.detail ? q.title
+  : /^Browser: click element \d+$/.test(q.title) ? "Click this on the page"
+  : /^Browser: hover element \d+$/.test(q.title) ? "Point at this on the page"
+  : q.title;
+
 /** A permission's target as the person knows it: a site by its host, a folder by its path. */
 export const named = (target: string) =>
   target
@@ -41,8 +48,8 @@ export function QuestionCard({ q, keys, pending = false, answer }: { q: Question
     // The keys are tips; what Always covers is the tip of its button.
     : `Bate stops asking for ${covers}. The bot still asks again for anything else. Remove it in Settings.`;
   return (
-    <div className="question" role="group" aria-label={q.title} aria-busy={pending || undefined}>
-      <p><Revealed text={q.title} /></p>
+    <div className="question" role="group" aria-label={titleWords(q)} aria-busy={pending || undefined}>
+      <p><Revealed text={titleWords(q)} /></p>
       {q.target && !PAGE_ACTION.test(q.target) && <pre><Revealed text={named(q.target)} /></pre>}
       {q.detail && <pre><Revealed text={q.detail} /></pre>}
       {hasHidden(q.title, q.target, q.detail, q.folder, ...(q.askedBy ?? [])) && <p className="warning">Some characters here cannot be seen or change the order of the text. They are marked, like <mark className="hidden-char">U+200B</mark>. Check what you allow.</p>}

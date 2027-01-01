@@ -1679,7 +1679,7 @@ struct AtWork {
 }
 
 /// The notepad key of what a run keeps for the next one with `note_for_next_run`.
-const RUN_NOTE: &str = "note";
+const RUN_NOTE: &str = "next-run";
 
 /// One run of a routine whose prompt was sent: what its end is recorded on.
 #[derive(Clone)]
@@ -1766,6 +1766,9 @@ struct Running {
     /// The person opened a folder for the bot in this turn: an engine takes its folders when it
     /// starts, so the turn goes on in a new one.
     folder_opened: bool,
+    /// The bot's folders and `folder_opened` from before the answer that the engine has yet to
+    /// take: put back when it does not.
+    folders_before: Option<(Vec<limit::ExtraFolder>, bool)>,
     /// How many starts after another bot's turn led to the running turn.
     depth: u32,
     /// What the bot said since its last tool call: at the turn's end, its last words.
@@ -2059,6 +2062,21 @@ fn step_args(args: &serde_json::Map<String, Value>) -> Value {
 
 /// Whether the prompt that `waiter` carries is one the person wrote (at a window, or in a room
 /// or a chat of a channel), not a routine's, the service's or another bot's.
+/// Whether the turn is a run of a routine.
+fn runs_routine(waiter: &Waiter) -> bool {
+    matches!(
+        waiter,
+        Waiter::Routine { .. }
+            | Waiter::Peer {
+                caller: Caller::Chat {
+                    routine: Some(_),
+                    ..
+                },
+                ..
+            }
+    )
+}
+
 fn person_started(waiter: &Waiter) -> bool {
     match waiter {
         Waiter::Window { .. } => true,
@@ -4186,10 +4204,12 @@ impl Core {
                     if folder != Path::new(path) {
                         return Err(("conflict", "that folder is another one now".into()));
                     }
+                    let before = self.store.extra_folders(&bot).map_err(internal)?;
                     self.store
                         .set_extra_folders(&bot, &folders)
                         .map_err(internal)?;
                     if let Some(r) = self.engines.get_mut(&bot) {
+                        r.folders_before = Some((before, r.folder_opened));
                         r.folder_opened = true;
                     }
                     self.broadcast(&json!({"type": "bots_changed"}));
@@ -4219,6 +4239,7 @@ impl Core {
                     if let Some(r) = self.engines.get_mut(&bot) {
                         r.answering_questions.remove(question);
                     }
+                    self.folder_not_opened(&bot);
                     return Err(e);
                 }
                 if let Some((kind, target)) = approved {
@@ -8993,6 +9014,7 @@ impl Core {
             check_back: !is_ephemeral
                 && own_chat_chain(&waiter).is_some_and(|chain| chain < LATER_CHAIN)
                 && mode == TurnMode::Act,
+            routine: runs_routine(&waiter),
             mode,
             ephemeral: is_ephemeral,
             output_schema,
@@ -9606,6 +9628,7 @@ impl Core {
                 used: None,
                 later: None,
                 folder_opened: false,
+                folders_before: None,
                 depth: 0,
                 said: String::new(),
                 telling: Vec::new(),
@@ -20203,16 +20226,6 @@ impl Core {
         if matches!(ev, Event::TurnEnd { .. }) && self.project_restarts.contains(bot) {
             self.on_engine_gone(bot);
         }
-        if let (Some((said, depth, structured)), Event::TurnEnd { reason, error }) = (ended, &ev) {
-            self.after_turn(
-                bot,
-                *reason,
-                error.as_deref(),
-                &said,
-                structured.as_ref(),
-                depth,
-            );
-        }
         if let Event::TurnEnd { reason, .. } = &ev {
             if let Some(r) = self.engines.get_mut(bot) {
                 let steered = std::mem::take(&mut r.steered);
@@ -20221,6 +20234,11 @@ impl Core {
             if let Some(chain) = own {
                 self.settle_resume(bot, &conversation, *reason, stop, chain);
                 self.settle_folder(bot, &conversation, *reason, chain);
+            }
+            // After the folder: that stops the engine, and a routine may start in it here.
+            if let (Some((said, depth, structured)), Event::TurnEnd { error, .. }) = (ended, &ev) {
+                let (error, structured) = (error.as_deref(), structured.as_ref());
+                self.after_turn(bot, *reason, error, &said, structured, depth);
             }
             if matches!(reason, proto::TurnEnd::Aborted)
                 && !cancel
@@ -20731,6 +20749,9 @@ impl Core {
                 // Tier-3 hard-stops and high-risk actions ALWAYS ask, overriding Level::Always and any grants.
                 _ if hard_stop || high_risk => None,
                 Level::Always => Some(APPROVE),
+                Level::Ask if kind == Kind::Run && proto::permissions::tells_time(target) => {
+                    Some(APPROVE)
+                }
                 Level::ReadOnly
                     if kind == Kind::Connector && self.store.is_confirmed_read(bot, target)? =>
                 {
@@ -20956,6 +20977,7 @@ impl Core {
                     // A question is closed only once the engine took the answer.
                     (Settles::Question(q, grant, _, risk_approval), None) => {
                         if let Some(r) = self.engines.get_mut(bot) {
+                            r.folders_before = None;
                             r.answering_questions.remove(q);
                         }
                         match self.take_question(bot, &conversation, q) {
@@ -20996,6 +21018,7 @@ impl Core {
                         if let Some((kind, target)) = approved {
                             self.revoke_approval(bot, *kind, target);
                         }
+                        self.folder_not_opened(bot);
                     }
                     // A fork goes on in a new conversation and leaves this one as it was.
                     // In place, the engine's conversation no longer has these entries, so history must not show them.
@@ -23780,7 +23803,11 @@ impl Core {
         stop: Option<PlanStop>,
         chain: u32,
     ) {
-        if matches!(reason, proto::TurnEnd::Done | proto::TurnEnd::Aborted) {
+        // What the person wrote meanwhile goes first, and the turn their folder was for after it.
+        let folder = reason == proto::TurnEnd::Done
+            && (self.store.later(bot, Some(conversation)))
+                .is_ok_and(|rows| rows.iter().any(|row| row.note == FOLDER_NOTE));
+        if matches!(reason, proto::TurnEnd::Done | proto::TurnEnd::Aborted) && !folder {
             match self.store.drop_resume(conversation) {
                 Ok(true) => self.broadcast(
                     &json!({"type": "later_changed", "bot": bot, "conversation": conversation}),
@@ -23802,6 +23829,22 @@ impl Core {
         if let Err((_, e)) = self.resume_at(bot, conversation, due, RESUME_NOTE, mode, chain + 1) {
             log!("bot {bot}: the stopped turn does not go on by itself: {e}");
         }
+    }
+
+    /// The engine did not take the answer that opened a folder: the turn was over, so nobody
+    /// uses the folder and the bot does not keep it.
+    fn folder_not_opened(&mut self, bot: &str) {
+        let Some(r) = self.engines.get_mut(bot) else {
+            return;
+        };
+        let Some((folders, opened)) = r.folders_before.take() else {
+            return;
+        };
+        r.folder_opened = opened;
+        if let Err(e) = self.store.set_extra_folders(bot, &folders) {
+            log!("bot {bot}: a folder nobody uses is still open to it: {e}");
+        }
+        self.broadcast(&json!({"type": "bots_changed"}));
     }
 
     /// The turn in which the person opened a folder ended: it goes on at once, in an engine that

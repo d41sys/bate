@@ -31,6 +31,24 @@ fn page_action(target: &str) -> Option<&str> {
     (!action.contains(':')).then_some(action)
 }
 
+/// The question's title as the person reads it: a number of the page's list says nothing to them,
+/// and `detail` says what it stands for. Only a title that is that number and no more.
+fn title_words(q: &Question) -> &str {
+    let only_number = |what: &str| {
+        (q.title.strip_prefix(what))
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    };
+    if q.detail.is_none() {
+        &q.title
+    } else if only_number("Browser: click element ") {
+        "Click this on the page"
+    } else if only_number("Browser: hover element ") {
+        "Point at this on the page"
+    } else {
+        &q.title
+    }
+}
+
 /// A permission's target as the person knows it: a site by its host, a folder by its path.
 pub(crate) fn named(target: &str) -> Cow<'_, str> {
     if let Some(action) = page_action(target) {
@@ -335,7 +353,7 @@ pub fn card(
     let mut c = col()
         .key(format!("question-{}", q.question))
         .role(Role::Group)
-        .label(&q.title)
+        .label(title_words(q))
         .shrink(0.0)
         .gap(PART_GAP);
     if framed {
@@ -349,7 +367,7 @@ pub fn card(
             left: SPACE_2,
         });
     }
-    let title: Vec<Span> = revealed(&q.title, k)
+    let title: Vec<Span> = revealed(title_words(q), k)
         .into_iter()
         .map(|s| s.weight(WEIGHT_STRONG))
         .collect();

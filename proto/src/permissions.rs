@@ -652,6 +652,18 @@ fn is_plain_subcommand_token(tok: &str) -> bool {
         && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }
 
+/// A command that only says what time it is: nothing to ask the person about.
+pub fn tells_time(command: &str) -> bool {
+    let mut words = command.split(' ');
+    words.next() == Some("date")
+        && words.all(|word| {
+            word == "-u"
+                || word.strip_prefix('+').is_some_and(|format| {
+                    (format.bytes()).all(|b| b.is_ascii_alphanumeric() || b"%:-_/.".contains(&b))
+                })
+        })
+}
+
 /// Whether `prefix` is safe to save and match as a [`GrantScope::Prefix`] rule.
 ///
 /// Reuses [`split_safe_argv`] to fail closed on shell metacharacters, then rejects empty or
@@ -1327,6 +1339,24 @@ mod tests {
         }
         for other in ["/Users/mai", "folder:/Users/mai", "site:folder:read:/x"] {
             assert_eq!(asked_folder(other), None);
+        }
+    }
+
+    #[test]
+    fn only_a_bare_date_tells_the_time() {
+        for yes in ["date", "date -u", "date +%Y-%m-%dT%H:%M:%S%z"] {
+            assert!(tells_time(yes), "{yes}");
+        }
+        for no in [
+            "dated",
+            "date 0101",
+            "date +%s; id",
+            "date +$(id)",
+            "date -f x",
+            "date\nid",
+            "date > x",
+        ] {
+            assert!(!tells_time(no), "{no}");
         }
     }
 }
