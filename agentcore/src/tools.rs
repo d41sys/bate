@@ -461,14 +461,6 @@ pub fn run(
     }
 }
 
-/// The person's home folder. A confined engine's own `HOME` is the bot's folder.
-pub fn person_home() -> Option<PathBuf> {
-    [proto::paths::PERSON_HOME, "HOME"]
-        .into_iter()
-        .find_map(|name| std::env::var_os(name).filter(|home| !home.is_empty()))
-        .map(PathBuf::from)
-}
-
 /// Writes out the `~` of a built-in tool's `path`: what the model and the person call
 /// `~/Documents` is in the person's home, wherever the engine's own `HOME` is.
 pub fn expand_home(tool: &str, args: &mut Map<String, Value>, home: Option<&Path>) {

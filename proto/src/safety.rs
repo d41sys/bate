@@ -1360,18 +1360,31 @@ pub fn env_home() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// The person's home folder. A confined engine's own `HOME` is the bot's folder.
+pub fn person_home() -> Option<PathBuf> {
+    std::env::var_os(crate::paths::PERSON_HOME)
+        .filter(|h| !h.is_empty())
+        .map(PathBuf::from)
+        .or_else(env_home)
+}
+
 /// Refuses file-tool access to sensitive credential folders and system credential files,
 /// resolving symlinks, `..` traversal, `~/` prefixes, and non-existent write targets.
 pub fn check_credential_path(path: &Path) -> Result<(), String> {
-    let home = env_home();
-    check_credential_path_with_home(path, home.as_deref())
+    let (own, person) = (env_home(), person_home());
+    check_credential_path_with_home(path, person.as_deref())?;
+    if own != person {
+        check_credential_path_with_home(path, own.as_deref())?;
+    }
+    Ok(())
 }
 
 /// Refuses a recursive search rooted in, or above, a credential folder: searching `$HOME` or
-/// `/etc` would read the folders inside it.
+/// `/etc` would read the folders inside it. That home is the person's: a confined engine's own
+/// `HOME` is the folder the bot works in, and searching it is what the bot is for.
 pub fn check_credential_search_root(path: &Path) -> Result<(), String> {
-    let home = env_home();
-    credential_guard(path, home.as_deref(), true)
+    check_credential_path(path)?;
+    credential_guard(path, person_home().as_deref(), true)
 }
 
 /// Testable inner helper for [`check_credential_path`] that takes `home` explicitly so tests

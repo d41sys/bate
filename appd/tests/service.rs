@@ -37657,6 +37657,38 @@ fn a_new_bot_opens_a_page_with_no_question() {
     assert!(home.join("chrome.ran").exists(), "{ended}");
 }
 
+/// A bot's own folder is its `HOME`, which is not the home whose `~/.ssh` is kept from it.
+#[test]
+#[cfg(target_os = "macos")]
+fn a_bot_lists_and_searches_its_own_folder() {
+    let home = home("own-folder-list");
+    let (_service, mut w, bot, _requests) = own_engine(
+        &home,
+        vec![
+            tool_call_chunk(
+                "c1",
+                "write",
+                json!({"path": "menu.txt", "content": "fish soup"}),
+            ),
+            tool_call_chunk("c2", "find_files", json!({})),
+            tool_call_chunk("c3", "search", json!({"pattern": "soup"})),
+            json!({"choices": [{"index": 0, "delta": {"content": "Done."}}]}),
+        ],
+    );
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "n1", "text": "What is in your folder?"}),
+    );
+    w.wait_for(|f| f["entry"]["type"] == "tool_end");
+    for tool in ["find_files", "search"] {
+        let end = w.wait_for(|f| f["entry"]["type"] == "tool_end");
+        assert!(
+            end["entry"]["output"].to_string().contains("menu.txt"),
+            "{tool}: {end}"
+        );
+    }
+}
+
 /// The person writes on before they answer the card: that goes first, and the task the folder was
 /// for still goes on by itself.
 #[test]

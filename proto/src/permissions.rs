@@ -654,14 +654,21 @@ fn is_plain_subcommand_token(tok: &str) -> bool {
 
 /// A command that only says what time it is: nothing to ask the person about.
 pub fn tells_time(command: &str) -> bool {
-    let mut words = command.split(' ');
-    words.next() == Some("date")
-        && words.all(|word| {
-            word == "-u"
-                || word.strip_prefix('+').is_some_and(|format| {
-                    (format.bytes()).all(|b| b.is_ascii_alphanumeric() || b"%:-_/.".contains(&b))
-                })
+    let Some(rest) = command.strip_prefix("date") else {
+        return false;
+    };
+    let rest = rest.strip_prefix(" -u").unwrap_or(rest);
+    let Some(format) = rest.strip_prefix(' ') else {
+        return rest.is_empty();
+    };
+    let quoted = ['\'', '"']
+        .iter()
+        .find_map(|&q| format.strip_prefix(q)?.strip_suffix(q));
+    (quoted.unwrap_or(format).strip_prefix('+')).is_some_and(|format| {
+        (format.bytes()).all(|b| {
+            b.is_ascii_alphanumeric() || b"%:-_/.,".contains(&b) || (b == b' ' && quoted.is_some())
         })
+    })
 }
 
 /// Whether `prefix` is safe to save and match as a [`GrantScope::Prefix`] rule.
@@ -1344,7 +1351,13 @@ mod tests {
 
     #[test]
     fn only_a_bare_date_tells_the_time() {
-        for yes in ["date", "date -u", "date +%Y-%m-%dT%H:%M:%S%z"] {
+        for yes in [
+            "date",
+            "date -u",
+            "date +%Y-%m-%dT%H:%M:%S%z",
+            "date '+%H:%M %Z %z'",
+            "date -u \"+%A, %F\"",
+        ] {
             assert!(tells_time(yes), "{yes}");
         }
         for no in [
@@ -1355,6 +1368,10 @@ mod tests {
             "date -f x",
             "date\nid",
             "date > x",
+            "date '+%F' 'x'",
+            "date +%F 0101",
+            "date \"+$(id)\"",
+            "date '+%F'; id",
         ] {
             assert!(!tells_time(no), "{no}");
         }

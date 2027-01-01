@@ -2438,7 +2438,11 @@ impl Run<'_> {
     fn begin(&self, call: &Call) -> (String, Result<Map<String, Value>, String>) {
         let args = match serde_json::from_str::<Value>(&call.arguments) {
             Ok(Value::Object(mut args)) => {
-                tools::expand_home(&call.name, &mut args, tools::person_home().as_deref());
+                tools::expand_home(
+                    &call.name,
+                    &mut args,
+                    proto::safety::person_home().as_deref(),
+                );
                 Ok(args)
             }
             _ => Err(format!(
@@ -4196,7 +4200,7 @@ impl Run<'_> {
     /// why where it cannot be given.
     fn ask_for_folder(&self, args: &Map<String, Value>) -> Result<String, String> {
         let raw = args.get("path").and_then(Value::as_str).unwrap_or("");
-        let path = match (raw.strip_prefix("~/"), tools::person_home()) {
+        let path = match (raw.strip_prefix("~/"), proto::safety::person_home()) {
             (Some(rest), Some(home)) => home.join(rest),
             _ => PathBuf::from(raw),
         };

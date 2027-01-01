@@ -4017,7 +4017,7 @@ fn an_apple_app_tool_shows_the_exact_recipient_and_text_and_runs_only_what_was_a
         unreachable!()
     };
     assert_eq!(kind, &Some(Kind::AppleChange));
-    assert_eq!(title, "messages: send");
+    assert_eq!(title, "Messages: send");
     let target = target.as_deref().unwrap();
     assert!(target.contains("to: +49 151 0000"), "{target}");
     assert!(target.contains(&format!("text: {said}")), "{target}");
