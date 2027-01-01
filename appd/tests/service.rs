@@ -37397,6 +37397,71 @@ fn a_run_nobody_started_sends_nothing_to_the_web_with_bates_engine() {
 }
 
 #[test]
+fn a_bot_on_a_model_server_searches_the_web_and_its_sources_are_kept_unless_its_hosts_are_limited()
+{
+    build_engine();
+    let home = home("own-web-search");
+    let page = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}/", page.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let html = r#"<a class="result__a" href="https://plums.example/keep">Plums</a>"#;
+        for stream in page.incoming() {
+            let mut stream = stream.unwrap();
+            let _ = stream.read(&mut [0; 4096]);
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{html}",
+                html.len()
+            );
+        }
+    });
+    let said = |text: &str| json!({"choices": [{"index": 0, "delta": {"content": text}}]});
+    let (url, requests) = scripted_model(vec![
+        tool_call_chunk("c1", "web_search", json!({"query": "plums"})),
+        said("See https://plums.example/keep."),
+        said("Hello."),
+    ]);
+    let start = || {
+        Service::start_with(&home, |c| {
+            c.env_remove("APPD_ENGINE")
+                .env_remove("BATE_MODEL_API_KEY")
+                .env("BATE_MODEL_BASE_URL", &url)
+                .env("BATE_WEB_FETCH_ALLOW_LOCAL", "1")
+                .env("BATE_WEB_SEARCH_URL", &address);
+        })
+    };
+    let service = start();
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok("set_model", json!({"bot": bot, "model": "m1"}));
+    let turn = |w: &mut Window, nonce: &str| {
+        w.ok("prompt", json!({"bot": bot, "nonce": nonce, "text": "hi"}));
+        w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+    };
+    turn(&mut w, "n1");
+    assert!(questions(&mut w, &bot).is_empty());
+    let offers = |request: Value| request["tools"].to_string().contains("\"web_search\"");
+    assert!(offers(requests.recv().unwrap()));
+    requests.recv().unwrap();
+
+    drop(w);
+    drop(service);
+    let _service = start();
+    let mut w = Window::connect(&home);
+    let kept = transcript_of(&mut w, &bot);
+    let sources: Vec<&Value> = kept.iter().filter(|e| e["type"] == "sources").collect();
+    assert_eq!(
+        sources,
+        [&json!({"type": "sources", "sources": [
+            {"title": "Plums", "url": "https://plums.example/keep"}]})]
+    );
+
+    w.ok("set_network", json!({"bot": bot, "hosts": ["example.com"]}));
+    turn(&mut w, "n2");
+    assert!(!offers(requests.recv().unwrap()));
+}
+
+#[test]
 fn a_card_proposes_no_new_mail_after_a_message_was_read_cut_off() {
     build_engine();
     let home = home("recipe-cut-card");

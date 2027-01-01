@@ -76,6 +76,8 @@ pub struct Control {
     pub reading: Mutex<Option<u64>>,
     /// Files read or modified by `read`, `write`, `edit`, or `apply_patch` during the current call.
     pub touched: Mutex<Vec<PathBuf>>,
+    /// The page that `web_fetch` opened, for the turn to take as a source of its reply.
+    pub page: Mutex<Option<proto::sources::Source>>,
 }
 
 /// An image read from disk and base64-encoded for vision-capable models.
@@ -1460,9 +1462,17 @@ fn resolve_redirect(current_url: &str, location: &str) -> Option<String> {
     }
 }
 
-/// Fetch an HTTP(S) URL with SSRF checks across redirects, HTML-to-text extraction, and spill-file
-/// support when content exceeds `max_bytes`.
-fn web_fetch(url: &str, max_bytes: usize, control: &Control) -> Result<String, String> {
+/// What an address answered, which may be a refusal (`status`).
+pub struct Got {
+    /// The address after the redirects.
+    url: String,
+    pub status: u16,
+    content_type: String,
+    pub body: Vec<u8>,
+}
+
+/// Gets at most `cap` bytes of an HTTP(S) URL with SSRF checks across redirects.
+pub fn get(url: &str, cap: usize, control: &Control) -> Result<Got, String> {
     let config = ureq::Agent::config_builder()
         .http_status_as_error(false)
         .max_redirects(0)
@@ -1517,11 +1527,11 @@ fn web_fetch(url: &str, max_bytes: usize, control: &Control) -> Result<String, S
     let mut raw = Vec::new();
     let mut reader = resp.body_mut().as_reader();
     let mut buf = [0u8; 8192];
-    while raw.len() < SPILL_CAP {
+    while raw.len() < cap {
         if control.aborted() {
             return Err("aborted".into());
         }
-        let room = (SPILL_CAP - raw.len()).min(buf.len());
+        let room = (cap - raw.len()).min(buf.len());
         let n = reader
             .read(&mut buf[..room])
             .map_err(|e| format!("error reading response from {current}: {e}"))?;
@@ -1530,11 +1540,30 @@ fn web_fetch(url: &str, max_bytes: usize, control: &Control) -> Result<String, S
         }
         raw.extend_from_slice(&buf[..n]);
     }
+    Ok(Got {
+        url: current,
+        status,
+        content_type,
+        body: raw,
+    })
+}
+
+/// Fetch an HTTP(S) URL with HTML-to-text extraction and spill-file support when content exceeds
+/// `max_bytes`.
+fn web_fetch(url: &str, max_bytes: usize, control: &Control) -> Result<String, String> {
+    let Got {
+        url: current,
+        status,
+        content_type,
+        body: raw,
+    } = get(url, SPILL_CAP, control)?;
     let text = String::from_utf8_lossy(&raw);
+    let mut title = String::new();
     let body = if content_type.contains("text/html")
         || text.trim_start().starts_with("<!DOCTYPE")
         || text.trim_start().starts_with("<html")
     {
+        title = crate::web_search::title(&text);
         html_to_text(&text)
     } else {
         text.into_owned()
@@ -1543,6 +1572,7 @@ fn web_fetch(url: &str, max_bytes: usize, control: &Control) -> Result<String, S
         let end = body.floor_char_boundary(2048);
         return Err(format!("HTTP {status} from {current}:\n{}", &body[..end]));
     }
+    *lock(&control.page) = proto::sources::Source::new(&title, &current);
     if body.len() <= max_bytes {
         return Ok(body);
     }

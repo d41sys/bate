@@ -29,6 +29,7 @@ mod session;
 mod skills;
 mod tools;
 mod turn;
+mod web_search;
 
 use proto::deadlines;
 use proto::{Event, MAX_EVENT_FRAME, MAX_OP_FRAME, Op, Request, TurnMode};
@@ -1001,6 +1002,7 @@ impl Engine {
             session_nonce: self.session_nonce.clone(),
             steps: self.steps,
             web_search: self.web_search,
+            seen: Mutex::default(),
             vault: self.vault,
             check: false,
             mode: TurnMode::Act,

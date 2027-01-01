@@ -9,6 +9,7 @@ use crate::model::{
 };
 use crate::session::Session;
 use crate::tools::{self, Control, lock};
+use crate::web_search::{self, WEB_SEARCH};
 use crate::{Out, Work};
 use proto::connectors::Connector;
 use proto::deadlines;
@@ -177,8 +178,10 @@ pub struct Turn {
     pub session_nonce: String,
     /// Tool rounds a turn may take.
     pub steps: u32,
-    /// Offer the provider's web search tool, where the provider has one.
+    /// Offer the web search: the provider's where it has one, else ours.
     pub web_search: bool,
+    /// What this turn and its sub-agents got from the web.
+    pub seen: Mutex<web_search::Seen>,
     /// Offer the `vault` tool, the person's notes.
     pub vault: bool,
     /// The answer of this turn is checked before the turn ends (the person started it, and the
@@ -628,10 +631,10 @@ const FAN_OUT_DEFAULT_STEPS: u32 = 6;
 const FAN_OUT_MAX_STEPS: u32 = 10;
 /// Maximum bytes returned by a single `fan_out` worker.
 const FAN_OUT_OUTPUT_CAP: usize = 8 * 1024;
-const FAN_OUT_SYSTEM: &str = "\n\nYou are a disposable read-only research worker. Only use read-only tools (`read`, `search`, `find_files`, `web_fetch`) to gather facts for your single assigned item, then return a concise factual summary.";
+const FAN_OUT_SYSTEM: &str = "\n\nYou are a disposable read-only research worker. Only use read-only tools (`read`, `search`, `find_files`, `web_fetch`, and `web_search` where you have it) to gather facts for your single assigned item, then return a concise factual summary.";
 /// The tools of a `fan_out` worker. They read, and each call is over without a trace of itself,
 /// so calls of them in one reply also run side by side.
-const FAN_OUT_TOOLS: [&str; 4] = ["read", "search", "find_files", "web_fetch"];
+const FAN_OUT_TOOLS: [&str; 5] = ["read", "search", "find_files", "web_fetch", WEB_SEARCH];
 const FAN_OUT_BLOCKED: &str = "Blocked: a `fan_out` worker only reads.";
 /// Returned to the model when a disallowed tool is called during a read-only Plan-mode turn.
 const PLAN_MODE_BLOCKED: &str = "Blocked: this turn is in Plan mode (read-only). Ask the user before switching to Act mode to make changes.";
@@ -664,7 +667,10 @@ fn retain_reading(tools: &mut Value) {
 
 /// Whether `tool` is permitted during a read-only Plan-mode turn.
 fn is_plan_mode_tool(tool: &str) -> bool {
-    matches!(tool, "read" | "search" | "find_files" | "web_fetch" | PLAN)
+    matches!(
+        tool,
+        "read" | "search" | "find_files" | "web_fetch" | WEB_SEARCH | PLAN
+    )
 }
 
 /// The JSON definition of the built-in `plan` checklist tool.
@@ -1156,6 +1162,7 @@ fn wrap_untrusted(source: &str, nonce: &str, body: &str) -> String {
 /// Whether `tool` returns external/untrusted content that must be wrapped before reaching the model.
 fn is_untrusted_tool(mcp: &Servers, tool: &str) -> bool {
     tool == "web_fetch"
+        || tool == WEB_SEARCH
         || tool == BROWSER
         || tool == BROWSER_VAULT_FILL
         || tool == DESKTOP
@@ -1511,6 +1518,7 @@ fn event(d: Delta) -> Event {
         Delta::Text(t) => Event::Text { delta: t.into() },
         Delta::Thinking(t) => Event::Thinking { delta: t.into() },
         Delta::Search { .. } => unreachable!("shown as a tool call by `Turn::stream`"),
+        Delta::Cited(_) => unreachable!("kept by `Turn::stream`"),
         Delta::Limit(_) => unreachable!("sent with its model's name by `Turn::stream`"),
         Delta::Retry {
             attempt,
@@ -1822,6 +1830,16 @@ impl Run<'_> {
         };
         if reason == TurnEnd::Error && self.plan_stopped.load(Ordering::Relaxed) {
             self.out.send(&Event::PlanStopped { resets_at: None });
+        }
+        // The turn's last message is the reply, unless it ended before there was one.
+        let reply = (session.messages.last())
+            .filter(|m| m["role"] == "assistant")
+            .and_then(|m| m["content"].as_str());
+        if let Some(reply) = reply.filter(|r| !r.trim().is_empty()) {
+            let sources = std::mem::take(&mut *lock(&self.seen)).sources(reply);
+            if !sources.is_empty() {
+                self.out.send(&Event::Sources { sources });
+            }
         }
         Event::TurnEnd { reason, error }
     }
@@ -2869,7 +2887,7 @@ impl Run<'_> {
                         args.insert("query".into(), query.into());
                         self.out.send(&Event::ToolStart {
                             call: id.into(),
-                            tool: "web_search".into(),
+                            tool: WEB_SEARCH.into(),
                             args,
                         });
                         self.out.send(&Event::ToolEnd {
@@ -2879,6 +2897,7 @@ impl Run<'_> {
                             undo: None,
                         });
                     }
+                    Delta::Cited(source) => lock(&self.seen).used(source),
                     d => on(d),
                 });
             let refused = answer.as_ref().is_err_and(Fail::plan_limit);
@@ -3018,6 +3037,21 @@ impl Run<'_> {
     }
 
     fn tools(&self, mcp: &Servers) -> Value {
+        let mut tools = self.tools_of_mode(mcp);
+        if self.searches()
+            && let Value::Array(list) = &mut tools
+        {
+            list.push(web_search::definition());
+        }
+        tools
+    }
+
+    /// Whether this turn may search the web. A query can carry what a run that only reads has read.
+    fn searches(&self) -> bool {
+        self.web_search && self.mode != TurnMode::ReadOnly
+    }
+
+    fn tools_of_mode(&self, mcp: &Servers) -> Value {
         if self.mode.is_plan() {
             return plan_mode_tool_list();
         }
@@ -3289,7 +3323,7 @@ impl Run<'_> {
             messages,
             last,
             tools,
-            web_search: self.web_search && self.mode != TurnMode::ReadOnly,
+            web_search: self.searches(),
             cache_key: None,
             prompt_cache: true,
         }
@@ -3668,7 +3702,11 @@ impl Run<'_> {
             return self.request_secret(args);
         }
         if tool == BROWSER {
-            return self.browse(args);
+            let done = self.browse(args)?;
+            if let Some(url) = args.get("url").and_then(Value::as_str) {
+                lock(&self.seen).browsed(url);
+            }
+            return Ok(done);
         }
         if tool == BROWSER_VAULT_FILL {
             let mut forwarded = args.clone();
@@ -3789,6 +3827,12 @@ impl Run<'_> {
 
     /// Whether a call of one of `FAN_OUT_TOOLS` may run.
     fn may_read(&self, tool: &str, args: &Map<String, Value>) -> Result<(), String> {
+        // As for the provider's own search, the person's switch is the permission.
+        if tool == WEB_SEARCH {
+            let off =
+                "Not searched: this bot's web search is off, or it may reach only some hosts.";
+            return self.searches().then_some(()).ok_or(off.into());
+        }
         if let Some(schema) = tools::schema(tool) {
             validate_args(tool, schema, args)?;
         }
@@ -3800,11 +3844,19 @@ impl Run<'_> {
 
     /// Runs a call of one of `FAN_OUT_TOOLS` that `may_read` let through.
     fn look(&self, tool: &str, args: &Map<String, Value>) -> Result<String, String> {
+        if tool == WEB_SEARCH {
+            let hits = web_search::search(args, &self.control)?;
+            lock(&self.seen).found(&hits);
+            return Ok(web_search::told(&hits));
+        }
         let found = tools::run(tool, args, &self.work, &self.dir, &self.control, None)?;
         if tool == "read"
             && let Some(raw) = args.get("path").and_then(Value::as_str)
         {
             lock(&self.control.touched).push(self.work.join(raw));
+        }
+        if let Some(page) = lock(&self.control.page).take() {
+            lock(&self.seen).used(page);
         }
         Ok(found)
     }
