@@ -438,6 +438,7 @@ main:has(> .chat) > header { max-width: none; }
 .items > div { width: 100cqw; }
 .item { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-1); padding: var(--space-2) var(--gutter); user-select: text; -webkit-user-select: text; }
 .item > * { max-width: 100%; margin-block: 0; }
+.item > .made { height: auto; border-radius: var(--radius-l); background: var(--bg-soft); }
 /* A message of the person's starts a turn: more room above it. It is a bubble at the end edge, at most three quarters of the column, in a smaller size than what the bot says. */
 .item.user { align-items: flex-end; padding-top: var(--space-5); }
 .bubble { padding: var(--space-2) var(--space-4); border-radius: var(--radius-bubble); background: var(--bg-soft); min-width: 0; max-width: 75%; overflow-wrap: anywhere; font-size: var(--size-chat); line-height: var(--leading-chat); }
@@ -475,7 +476,7 @@ main:has(> .chat) > header { max-width: none; }
 .item:not(.user) .bubble { max-width: 100%; padding: 0; border-radius: 0; background: none; }
 .item.user .bubble { --fill: var(--bg-hover); background: var(--bubble-user); color: var(--on-bubble-user); white-space: pre-wrap; font-size: var(--size-bubble); line-height: var(--leading-bubble); }
 .item.user .bubble.past { opacity: .5; }
-.item.run, .item.plan, .item.working, .item.forked, .item.steered, .item.checked, .item.ended, .item.retrying { color: var(--fg-muted); font-size: var(--size-ui); }
+.item.run, .item.plan, .item.working, .item.forked, .item.steered, .item.checked, .item.sources, .item.ended, .item.retrying { color: var(--fg-muted); font-size: var(--size-ui); }
 /* How a turn ended, when not as it should: one line, with what mends it beside the words. A failure is a card with a faint edge and wash of the error's colour; its words are the page's, only its mark has the colour. */
 .item.ended p, .item.retrying p { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); }
 .item.ended .error { padding: var(--space-2) var(--space-3); border-radius: var(--radius-l); color: var(--fg); background: color-mix(in oklab, var(--danger) 5%, transparent); box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--danger) 30%, transparent); }
@@ -504,6 +505,14 @@ main:has(> .chat) > header { max-width: none; }
 .run:has(.undo) { align-self: stretch; }
 .run li > details { flex: 1 1 calc(var(--popover-w) / 3); min-width: 0; }
 .run .undo { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-left: auto; }
+/* A page a reply rests on: its site, then its title, on one line that is the link. */
+.item.sources .run { max-width: 100%; }
+.sources li { padding: 0; }
+.sources li a { display: flex; flex: 1; gap: var(--space-3); min-width: 0; padding: var(--space-1) var(--space-2); border-radius: var(--radius-m); color: inherit; text-decoration: none; }
+.sources li a:hover { background: var(--bg-hover); }
+.sources li a > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sources li span { flex: none; width: 11rem; max-width: 40%; }
+.sources li b { font-weight: inherit; color: var(--fg); }
 /* The mark under the last message while the bot works, and its small cousin on its row in the sidebar. */
 .dots { display: inline-flex; gap: var(--space-1); margin-right: var(--space-1); }
 .dots i { width: 5px; height: 5px; border-radius: 50%; background: currentColor; animation: beat var(--beat) var(--ease) infinite; }
@@ -579,6 +588,7 @@ ul.plan { list-style: none; padding: 0; margin: var(--space-1) 0; display: grid;
 .popover { position: absolute; bottom: calc(100% + var(--space-2)); right: 0; z-index: 2; width: var(--popover-w); max-width: calc(100vw - 2 * var(--space-2)); display: grid; gap: var(--space-2); padding: var(--space-2); background: var(--bg-raised); border-radius: var(--radius-l); box-shadow: var(--shadow-2); font-size: var(--size-ui); font-weight: 400; white-space: normal; }
 .popover ul { list-style: none; margin: 0; padding: 0; max-height: 40vh; overflow: auto; }
 .popover p { margin: 0; }
+.popover .whose { padding-inline: var(--space-3); }
 .popover label { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); padding-inline: var(--space-3); }
 .popover .row { justify-content: space-between; }
 .popover .row .label { flex: 1; }

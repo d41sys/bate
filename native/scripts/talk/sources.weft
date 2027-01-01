@@ -1,0 +1,22 @@
+# A reply that used the web, with its sources shut and open. Light and dark, wide and narrow.
+# Run it with `--scale 1`.
+size 1180 760
+press talk-c-b1-pears
+wait
+settle
+snapshot native-sources-shut-light
+press sources-8/summary
+settle
+snapshot native-sources-open-light
+dark on
+settle
+snapshot native-sources-open-dark
+size 560 760
+settle
+snapshot native-sources-open-narrow-dark
+dark off
+settle
+snapshot native-sources-open-narrow-light
+press sources-8/summary
+settle
+snapshot native-sources-shut-narrow-light

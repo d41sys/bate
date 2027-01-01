@@ -17,10 +17,13 @@ use proto::permissions::{Grant, GrantScope, Kind, Level};
 use proto::projects::{Project, Room};
 use proto::routines::RoutineCard;
 use proto::routines::{ENDED_RESTART, Miss, Routine, RoutineRun};
+use proto::sources::Searcher;
 use proto::vault::ProposalStatus;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+pub mod imported;
 
 pub type Result<T, E = rusqlite::Error> = std::result::Result<T, E>;
 
@@ -336,12 +339,19 @@ pub struct Conversation {
     pub ephemeral: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<u64>,
+    /// The model and thinking effort chosen for it alone; without, the bot's are used.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 
 /// What begins the permission target of a site an installed agent opens.
 pub const SITE: &str = "site:";
 
-const CONVERSATION: &str = "SELECT id, bot, created_at, touched_at, title, name, pinned, archived, ephemeral, expires_at FROM conversations";
+const CONVERSATION: &str = "SELECT id, bot, created_at, touched_at, title, name, pinned, archived, ephemeral, expires_at, \
+     (SELECT model FROM conversation_models WHERE conversation = conversations.id), \
+     (SELECT effort FROM conversation_models WHERE conversation = conversations.id) FROM conversations";
 
 fn conversation_row(r: &rusqlite::Row) -> Result<Conversation> {
     Ok(Conversation {
@@ -355,6 +365,8 @@ fn conversation_row(r: &rusqlite::Row) -> Result<Conversation> {
         archived: r.get(7)?,
         ephemeral: r.get(8)?,
         expires_at: r.get(9)?,
+        model: r.get(10)?,
+        effort: r.get(11)?,
     })
 }
 
@@ -667,6 +679,8 @@ pub struct ProviderProfile {
     pub name: String,
     pub url: String,
     pub default_model: Option<String>,
+    /// The model that makes pictures on this server; none: it makes none.
+    pub picture_model: Option<String>,
     pub has_key: bool,
 }
 
@@ -761,7 +775,8 @@ CREATE TABLE IF NOT EXISTS notification_prefs(id INTEGER PRIMARY KEY CHECK (id =
 CREATE TABLE IF NOT EXISTS step_limits(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, steps INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS checks(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, kind TEXT NOT NULL, with_what TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS paused(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, by_all INTEGER NOT NULL DEFAULT 0);
-CREATE TABLE IF NOT EXISTS web_search(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, enabled INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS web_search(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, enabled INTEGER NOT NULL, own INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS make_pictures(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, enabled INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS providers(id INTEGER PRIMARY KEY CHECK (id = 1), url TEXT NOT NULL, key TEXT, model TEXT);
 CREATE TABLE IF NOT EXISTS models_provider(id INTEGER PRIMARY KEY CHECK (id = 1), provider TEXT NOT NULL, unseen TEXT NOT NULL DEFAULT '[]');
 CREATE TABLE IF NOT EXISTS provider_profiles(id TEXT PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL, default_model TEXT, has_key INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
@@ -781,6 +796,8 @@ CREATE INDEX IF NOT EXISTS mail_to ON mail(to_bot, state, seq);
 CREATE INDEX IF NOT EXISTS mail_from ON mail(from_bot);
 CREATE TABLE IF NOT EXISTS file_copies(n INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, bot TEXT REFERENCES bots(id) ON DELETE CASCADE, project TEXT REFERENCES projects(id) ON DELETE CASCADE, conversation TEXT NOT NULL, path TEXT NOT NULL, earlier BLOB, after_sum TEXT, who TEXT NOT NULL, at INTEGER NOT NULL, undone_at INTEGER, told INTEGER NOT NULL DEFAULT 0, change TEXT, copies INTEGER NOT NULL DEFAULT 1, turn_id TEXT, state TEXT NOT NULL DEFAULT 'done');
 CREATE INDEX IF NOT EXISTS file_copies_path ON file_copies(path);
+CREATE TABLE IF NOT EXISTS imported(conversation TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE, source TEXT NOT NULL, source_id TEXT NOT NULL, messages INTEGER NOT NULL, told TEXT NOT NULL DEFAULT '');
+CREATE INDEX IF NOT EXISTS imported_from ON imported(source, source_id);
 CREATE TABLE IF NOT EXISTS seen(conversation TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE, seq INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS search_items(seq INTEGER PRIMARY KEY, conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, at INTEGER NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS search_items_conversation ON search_items(conversation, seq);
@@ -805,6 +822,7 @@ CREATE INDEX IF NOT EXISTS delivery_outbox_due ON delivery_outbox(dead_lettered,
 CREATE INDEX IF NOT EXISTS delivery_outbox_bot ON delivery_outbox(bot, dead_lettered, id);
 CREATE TABLE IF NOT EXISTS memory_provenance(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, name TEXT NOT NULL, sha256 TEXT NOT NULL, origin TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY(bot, name));
 CREATE TABLE IF NOT EXISTS conversation_drafts(conversation TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, text TEXT NOT NULL, updated_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS conversation_models(conversation TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE, model TEXT NOT NULL, effort TEXT);
 CREATE TABLE IF NOT EXISTS vaults(id TEXT PRIMARY KEY, path TEXT NOT NULL, ino INTEGER NOT NULL, active INTEGER NOT NULL DEFAULT 0, UNIQUE(path, ino));
 CREATE TABLE IF NOT EXISTS vault_bots(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS note_proposals(id TEXT PRIMARY KEY, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, conversation TEXT NOT NULL, vault TEXT NOT NULL REFERENCES vaults(id), path TEXT NOT NULL, base BLOB, content BLOB NOT NULL, folder INTEGER, made TEXT NOT NULL, status TEXT NOT NULL, reason TEXT NOT NULL, unreadable INTEGER NOT NULL, revision INTEGER NOT NULL, at INTEGER NOT NULL, changed_at INTEGER NOT NULL);
@@ -886,6 +904,7 @@ const BOT_TABLES: &[&str] = &[
     "routine_cards",
     "step_limits",
     "web_search",
+    "make_pictures",
     "checks",
     "paused",
     "channels",
@@ -1432,7 +1451,7 @@ fn stopped_while_sending(conn: &Connection, bot: Option<&str>) -> Result<()> {
 
 /// The turn a conversation was in when the service stopped has no one left to end it: it is
 /// closed here, at the time of the last thing it did. Only the newest turn: what follows an
-/// older one in the chat says that it is over.
+/// older one in the chat says that it is over. A prompt that came in with an import started no turn.
 fn interrupted_turns(store: &Store) -> Result<()> {
     let newest = |kinds: &str| {
         format!(
@@ -1446,9 +1465,12 @@ fn interrupted_turns(store: &Store) -> Result<()> {
              (SELECT at FROM transcript WHERE conversation = c.id ORDER BY seq DESC LIMIT 1), \
              (SELECT json_extract(entry, '$.mode') FROM transcript WHERE seq = {}) \
              FROM conversations c JOIN transcript t ON t.seq = {} \
-             WHERE json_extract(t.entry, '$.type') != 'turn_end'",
+             WHERE json_extract(t.entry, '$.type') != 'turn_end' \
+             AND NOT (json_extract(t.entry, '$.type') = 'prompt' \
+             AND ifnull(json_extract(t.entry, '$.nonce'), '') GLOB '{}*')",
             newest("'prompt'"),
             newest("'prompt', 'turn_start', 'turn_end'"),
+            imported::NONCE,
         ))?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
         .collect::<Result<_>>()?;
@@ -1870,6 +1892,22 @@ fn migrate(conn: &Connection) -> Result<()> {
     // And one before a model server had a model chosen with it.
     if !has_column(&tx, "providers", "model")? {
         tx.execute("ALTER TABLE providers ADD COLUMN model TEXT", [])?;
+    }
+    // And one before Bate searched by itself: an earlier "on" was for the provider's search.
+    if !has_column(&tx, "web_search", "own")? {
+        tx.execute(
+            "ALTER TABLE web_search ADD COLUMN own INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    // And one before a model server could make pictures.
+    for table in ["providers", "provider_profiles"] {
+        if !has_column(&tx, table, "picture_model")? {
+            tx.execute(
+                &format!("ALTER TABLE {table} ADD COLUMN picture_model TEXT"),
+                [],
+            )?;
+        }
     }
     if let Some(version) = rebuild {
         copy_old(&tx, "bots", "1")?;
@@ -3139,10 +3177,11 @@ impl Store {
     /// be stored before a file changes), waiting for the writer on `Core::run` instead of
     /// failing. It migrates and resets nothing: only `Store::open` does that.
     pub fn open_writer(path: &Path) -> Result<Store> {
-        let conn = Connection::open_with_flags(
+        let mut conn = Connection::open_with_flags(
             path,
             rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
+        conn.set_transaction_behavior(TransactionBehavior::Immediate);
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.pragma_update(None, "synchronous", "FULL")?;
         conn.pragma_update(None, "secure_delete", true)?;
@@ -3280,6 +3319,45 @@ impl Store {
                 "INSERT INTO models(bot, model, effort) VALUES (?1, ?2, ?3) \
                  ON CONFLICT(bot) DO UPDATE SET model = ?2, effort = ?3",
                 params![bot, model, effort],
+            )
+            .map(drop)
+    }
+
+    /// The model and thinking effort chosen for `conversation` alone; `None`: the bot's.
+    pub fn conversation_model(
+        &self,
+        conversation: &str,
+    ) -> Result<Option<(String, Option<String>)>> {
+        self.0
+            .query_row(
+                "SELECT model, effort FROM conversation_models WHERE conversation = ?1",
+                [conversation],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+    }
+
+    /// An empty `model`: back to the bot's.
+    pub fn set_conversation_model(
+        &self,
+        conversation: &str,
+        model: &str,
+        effort: Option<&str>,
+    ) -> Result<()> {
+        if model.is_empty() {
+            return self
+                .0
+                .execute(
+                    "DELETE FROM conversation_models WHERE conversation = ?1",
+                    [conversation],
+                )
+                .map(drop);
+        }
+        self.0
+            .execute(
+                "INSERT OR REPLACE INTO conversation_models(conversation, model, effort) \
+                 VALUES (?1, ?2, ?3)",
+                params![conversation, model, effort],
             )
             .map(drop)
     }
@@ -3963,12 +4041,44 @@ impl Store {
             .map(drop)
     }
 
-    /// Whether the provider's web search tool is offered to `bot`; on unless turned off.
-    pub fn web_search(&self, bot: &str) -> Result<bool> {
+    /// The switch of `bot` for the web search of `searcher`: the provider's is on unless turned
+    /// off, Bate's own is off until the person turned it on.
+    pub fn web_search(&self, bot: &str, searcher: Searcher) -> Result<bool> {
+        let row: Option<(bool, bool)> = self
+            .0
+            .query_row(
+                "SELECT enabled, own FROM web_search WHERE bot = ?1",
+                [bot],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let (provider, own) = row.unwrap_or((true, false));
+        Ok(match searcher {
+            Searcher::Bate => own,
+            Searcher::Provider | Searcher::Nobody => provider,
+        })
+    }
+
+    pub fn set_web_search(&self, bot: &str, searcher: Searcher, on: bool) -> Result<()> {
+        let sql = match searcher {
+            Searcher::Bate => {
+                "INSERT INTO web_search(bot, enabled, own) VALUES (?1, 1, ?2) \
+                 ON CONFLICT(bot) DO UPDATE SET own = ?2"
+            }
+            Searcher::Provider | Searcher::Nobody => {
+                "INSERT INTO web_search(bot, enabled) VALUES (?1, ?2) \
+                 ON CONFLICT(bot) DO UPDATE SET enabled = ?2"
+            }
+        };
+        self.0.execute(sql, params![bot, on]).map(drop)
+    }
+
+    /// Whether `bot` may make pictures, where something can; on unless turned off.
+    pub fn make_pictures(&self, bot: &str) -> Result<bool> {
         let row = self
             .0
             .query_row(
-                "SELECT enabled FROM web_search WHERE bot = ?1",
+                "SELECT enabled FROM make_pictures WHERE bot = ?1",
                 [bot],
                 |r| r.get(0),
             )
@@ -3976,10 +4086,10 @@ impl Store {
         Ok(row.unwrap_or(true))
     }
 
-    pub fn set_web_search(&self, bot: &str, enabled: bool) -> Result<()> {
+    pub fn set_make_pictures(&self, bot: &str, enabled: bool) -> Result<()> {
         self.0
             .execute(
-                "INSERT INTO web_search(bot, enabled) VALUES (?1, ?2) \
+                "INSERT INTO make_pictures(bot, enabled) VALUES (?1, ?2) \
                  ON CONFLICT(bot) DO UPDATE SET enabled = ?2",
                 params![bot, enabled],
             )
@@ -4335,11 +4445,43 @@ impl Store {
             .map(drop)
     }
 
+    /// The model that makes pictures on the model server, if one was named.
+    pub fn provider_picture_model(&self) -> Result<Option<String>> {
+        let model = self
+            .0
+            .query_row(
+                "SELECT picture_model FROM providers WHERE id = 1",
+                [],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()?;
+        Ok(model.flatten())
+    }
+
+    pub fn set_provider_picture_model(&self, model: Option<&str>) -> Result<()> {
+        self.0
+            .execute(
+                "UPDATE providers SET picture_model = ?1 WHERE id = 1",
+                [model],
+            )
+            .map(drop)
+    }
+
+    /// As `set_provider_picture_model`, for the named provider profile `id`.
+    pub fn set_profile_picture_model(&self, id: &str, model: Option<&str>) -> Result<()> {
+        self.0
+            .execute(
+                "UPDATE provider_profiles SET picture_model = ?2 WHERE id = ?1",
+                params![id, model],
+            )
+            .map(drop)
+    }
+
     /// All configured named provider profiles, ordered by creation time then id.
     /// Never touches the Keychain or returns raw API keys.
     pub fn provider_profiles(&self) -> Result<Vec<ProviderProfile>> {
         let mut stmt = self.0.prepare_cached(
-            "SELECT id, name, url, default_model, has_key FROM provider_profiles ORDER BY created_at, id",
+            "SELECT id, name, url, default_model, has_key, picture_model FROM provider_profiles ORDER BY created_at, id",
         )?;
         stmt.query_map([], |r| {
             Ok(ProviderProfile {
@@ -4348,6 +4490,7 @@ impl Store {
                 url: r.get(2)?,
                 default_model: r.get(3)?,
                 has_key: r.get(4)?,
+                picture_model: r.get(5)?,
             })
         })?
         .collect()
@@ -4357,7 +4500,7 @@ impl Store {
     pub fn provider_profile(&self, id: &str) -> Result<Option<ProviderProfile>> {
         self.0
             .query_row(
-                "SELECT id, name, url, default_model, has_key FROM provider_profiles WHERE id = ?1",
+                "SELECT id, name, url, default_model, has_key, picture_model FROM provider_profiles WHERE id = ?1",
                 [id],
                 |r| {
                     Ok(ProviderProfile {
@@ -4366,6 +4509,7 @@ impl Store {
                         url: r.get(2)?,
                         default_model: r.get(3)?,
                         has_key: r.get(4)?,
+                        picture_model: r.get(5)?,
                     })
                 },
             )
@@ -4868,6 +5012,8 @@ impl Store {
     }
 
     pub fn clear_session(&self, conversation: &str) -> Result<()> {
+        // What was said before it was imported went with the session.
+        self.set_imported_told(conversation, "")?;
         self.replace_session(conversation, None)
     }
 
@@ -4907,10 +5053,14 @@ impl Store {
     }
 
     /// The bot's current conversation: the one a prompt that names none goes to. Prefers
-    /// non-ephemeral conversations over off-the-record ones, and non-archived over archived.
+    /// non-ephemeral conversations over off-the-record ones, and non-archived over archived; an
+    /// imported one that nobody has written in comes last of those.
     pub fn current_conversation(&self, bot: &str) -> Result<String> {
         self.0.query_row(
-            "SELECT id FROM conversations WHERE bot = ?1 ORDER BY ephemeral, archived, touched_at DESC, rowid DESC LIMIT 1",
+            &format!(
+                "SELECT id FROM conversations WHERE bot = ?1 {}",
+                imported::CURRENT_FIRST
+            ),
             [bot],
             |r| r.get(0),
         )
@@ -4920,9 +5070,11 @@ impl Store {
     pub fn current_conversation_apart(&self, bot: &str) -> Result<Option<String>> {
         self.0
             .query_row(
-                "SELECT id FROM conversations WHERE bot = ?1 AND id NOT IN \
-                 (SELECT conversation FROM study_handoffs) \
-                 ORDER BY ephemeral, archived, touched_at DESC, rowid DESC LIMIT 1",
+                &format!(
+                    "SELECT id FROM conversations WHERE bot = ?1 AND id NOT IN \
+                     (SELECT conversation FROM study_handoffs) {}",
+                    imported::CURRENT_FIRST
+                ),
                 [bot],
                 |r| r.get(0),
             )
@@ -4962,6 +5114,44 @@ impl Store {
                 params![id, name, pinned, archived],
             )
             .map(drop)
+    }
+
+    /// The conversations in which a question is open or a prompt waits.
+    pub fn waiting_conversations(&self) -> Result<HashSet<String>> {
+        let mut stmt = self.0.prepare_cached(
+            "SELECT conversation FROM questions UNION SELECT conversation FROM queue",
+        )?;
+        stmt.query_map([], |r| r.get(0))?.collect()
+    }
+
+    /// Archives those of `ids` that are the bot's, or brings them back; the ones it changed. What
+    /// is pinned, has an open question or a waiting prompt, or is `working`, is not archived.
+    pub fn archive_conversations(
+        &self,
+        bot: &str,
+        ids: &[&str],
+        archived: bool,
+        working: Option<&str>,
+    ) -> Result<Vec<String>> {
+        let tx = self.0.unchecked_transaction()?;
+        let mut changed = Vec::new();
+        {
+            let mut stmt = tx.prepare_cached(
+                "UPDATE conversations SET archived = ?3 \
+                 WHERE id = ?1 AND bot = ?2 AND archived != ?3 AND (NOT ?3 OR (pinned = 0 \
+                 AND id NOT IN (SELECT conversation FROM questions) \
+                 AND id NOT IN (SELECT conversation FROM queue)))",
+            )?;
+            for &id in ids {
+                if !(archived && working == Some(id))
+                    && stmt.execute(params![id, bot, archived])? == 1
+                {
+                    changed.push(id.to_owned());
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(changed)
     }
 
     /// A prompt went into the conversation: it is the one last used, and no longer archived.
@@ -5007,6 +5197,12 @@ impl Store {
         tx.execute(
             "INSERT INTO study_handoffs SELECT ?1, bot, source, card, source_name, card_at, \
              topic, path, at FROM study_handoffs WHERE conversation = ?2",
+            params![id, from],
+        )?;
+        imported::forked(&tx, from, &id)?;
+        tx.execute(
+            "INSERT INTO conversation_models SELECT ?1, model, effort FROM conversation_models \
+             WHERE conversation = ?2",
             params![id, from],
         )?;
         give_title(&tx, &id)?;
@@ -5361,11 +5557,12 @@ impl Store {
                 snippet: shown,
             })
         };
-        if parsed.can_use_fts() {
+        // Only the numbers are sorted: the words are read for the hits that are shown. By time and
+        // not by `seq`, which an imported conversation of years ago has the newest of.
+        let found: Vec<i64> = if parsed.can_use_fts() {
             let query = parsed.fts_match_query();
             let mut stmt = self.0.prepare_cached(
-                "SELECT s.seq, s.conversation, c.bot, s.at, s.kind, s.text, \
-                 (SELECT json_extract(t.entry, '$.nonce') FROM transcript t WHERE t.seq = s.seq) \
+                "SELECT s.seq \
                  FROM search_fts f \
                  JOIN search_items s ON s.seq = f.rowid \
                  JOIN conversations c ON c.id = s.conversation \
@@ -5375,29 +5572,16 @@ impl Store {
                    AND (?3 IS NULL OR s.conversation = ?3) \
                    AND (?4 IS NULL OR s.at >= ?4) \
                    AND (?5 IS NULL OR s.at < ?5) \
-                 ORDER BY s.seq DESC",
+                 ORDER BY s.at DESC, s.seq DESC",
             )?;
-            let mut rows = stmt.query(params![query, bot, conversation, after_sql, before_sql])?;
-            while let Some(row) = rows.next()? {
-                if let Some(hit) = make_hit(
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                    row.get(5)?,
-                    row.get(6)?,
-                ) {
-                    hits.push(hit);
-                    if hits.len() >= limit {
-                        break;
-                    }
-                }
-            }
+            stmt.query_map(
+                params![query, bot, conversation, after_sql, before_sql],
+                |r| r.get(0),
+            )?
+            .collect::<Result<_>>()?
         } else {
             let mut stmt = self.0.prepare_cached(
-                "SELECT s.seq, s.conversation, c.bot, s.at, s.kind, s.text, \
-                 (SELECT json_extract(t.entry, '$.nonce') FROM transcript t WHERE t.seq = s.seq) \
+                "SELECT s.seq \
                  FROM search_items s \
                  JOIN conversations c ON c.id = s.conversation \
                  WHERE c.ephemeral = 0 \
@@ -5405,11 +5589,21 @@ impl Store {
                    AND (?2 IS NULL OR s.conversation = ?2) \
                    AND (?3 IS NULL OR s.at >= ?3) \
                    AND (?4 IS NULL OR s.at < ?4) \
-                 ORDER BY s.seq DESC",
+                 ORDER BY s.at DESC, s.seq DESC",
             )?;
-            let mut rows = stmt.query(params![bot, conversation, after_sql, before_sql])?;
-            while let Some(row) = rows.next()? {
-                if let Some(hit) = make_hit(
+            stmt.query_map(params![bot, conversation, after_sql, before_sql], |r| {
+                r.get(0)
+            })?
+            .collect::<Result<_>>()?
+        };
+        let mut read = self.0.prepare_cached(
+            "SELECT s.seq, s.conversation, c.bot, s.at, s.kind, s.text, \
+             (SELECT json_extract(t.entry, '$.nonce') FROM transcript t WHERE t.seq = s.seq) \
+             FROM search_items s JOIN conversations c ON c.id = s.conversation WHERE s.seq = ?1",
+        )?;
+        for seq in found {
+            let hit = read.query_row([seq], |row| {
+                Ok(make_hit(
                     row.get(0)?,
                     row.get(1)?,
                     row.get(2)?,
@@ -5417,12 +5611,11 @@ impl Store {
                     row.get(4)?,
                     row.get(5)?,
                     row.get(6)?,
-                ) {
-                    hits.push(hit);
-                    if hits.len() >= limit {
-                        break;
-                    }
-                }
+                ))
+            })?;
+            hits.extend(hit);
+            if hits.len() >= limit {
+                break;
             }
         }
         Ok(hits)
@@ -10928,6 +11121,7 @@ mod tests {
                     name: "Local Server".into(),
                     url: "http://127.0.0.1:8080/v1".into(),
                     default_model: Some("local-m1".into()),
+                    picture_model: None,
                     has_key: false,
                 },
                 ProviderProfile {
@@ -10935,6 +11129,7 @@ mod tests {
                     name: "Cloud Gateway".into(),
                     url: "https://gateway.example.com/v1".into(),
                     default_model: None,
+                    picture_model: None,
                     has_key: false,
                 },
             ]

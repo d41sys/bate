@@ -10,7 +10,7 @@ use crate::bridge::Bridge;
 use crate::chat::{self, Interrupted, Item, Shown};
 use crate::conversations::Conversation;
 use crate::forms::Forms;
-use crate::models::{self, EFFORTS};
+use crate::models;
 use crate::nav;
 use crate::resource::Resource;
 use crate::state::{Bot, Change, Connection, ExportOptions, State};
@@ -1625,45 +1625,15 @@ impl App {
             .bots
             .iter()
             .filter_map(|b| b.model.clone())
+            .chain(
+                self.state
+                    .conversations
+                    .iter()
+                    .filter_map(|c| c.model.clone()),
+            )
             .collect();
-        let model = self
-            .bot()
-            .and_then(|b| b.model.as_deref())
-            .unwrap_or_default();
+        let model = self.shown_model().model;
         models::choices(&self.state.models, &seen, model, &self.model_query)
-    }
-
-    /// The open bot uses `model` from its next model call (empty: the app's default).
-    pub fn pick_model(&mut self, model: &str) {
-        let mut effort = self
-            .bot()
-            .and_then(|b| b.effort.clone())
-            .unwrap_or_default();
-        if let Some(offered) = self.bot().and_then(crate::state::Bot::offered)
-            && !offered.efforts.iter().any(|e| e.value == effort)
-        {
-            effort.clear();
-        }
-        let requests = self.state.set_model(model, &effort);
-        self.send_all(requests);
-        self.close_popover();
-    }
-
-    /// The thinking effort of the model the open bot has (`""`: the default one).
-    pub fn pick_effort(&mut self, effort: &str) {
-        let Some(bot) = self.bot() else {
-            return;
-        };
-        let model = bot.chosen_model().to_owned();
-        let known = match bot.offered() {
-            Some(offered) => offered.efforts.iter().any(|e| e.value == effort),
-            None => effort.is_empty() || EFFORTS.contains(&effort),
-        };
-        if model.is_empty() || !known {
-            return;
-        }
-        let requests = self.state.set_model(&model, effort);
-        self.send_all(requests);
     }
 
     /// Enter in the model list's search box takes the typed name, else the first row.
@@ -1755,6 +1725,7 @@ impl App {
             crate::connectors::PROGRAM_PANEL => crate::connectors::chose_program(self, &paths[0]),
             crate::newbot::IMPORT_PANEL => crate::newbot::chosen(self, &paths[0]),
             crate::settings_vault::PANEL => crate::settings_vault::chosen(self, &paths[0]),
+            crate::settings_import::PANEL => crate::settings_import::chosen(self, &paths[0]),
             crate::bot_settings::EXTRA_FOLDER_PANEL => {
                 crate::bot_settings::chosen_extra_folder(self, &paths[0])
             }

@@ -2,6 +2,7 @@
 
 use crate::call_words::{self, State};
 use crate::times::Calendar;
+use proto::sources::Source;
 use serde::Deserialize;
 use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
 use std::borrow::Cow;
@@ -244,6 +245,13 @@ pub enum Entry {
         call: String,
         frames: Vec<String>,
     },
+    /// A picture the call made.
+    Picture {
+        call: String,
+        path: String,
+        width: u32,
+        height: u32,
+    },
     #[serde(rename_all = "camelCase")]
     ToolEnd {
         call: String,
@@ -315,6 +323,10 @@ pub enum Entry {
     RewindLesson {
         lesson: String,
     },
+    /// The pages the turn's reply rests on.
+    Sources {
+        sources: Vec<Source>,
+    },
     /// How full the model is: `used` tokens of the `size` it holds.
     Context {
         used: u64,
@@ -360,8 +372,19 @@ pub struct Call {
     pub refused: bool,
     /// The filmstrip's frames of its result's pictures.
     pub pictures: Vec<String>,
+    /// The pictures it made.
+    pub made: Vec<Made>,
     pub undo: Option<String>,
     pub undone: bool,
+}
+
+/// A picture a call made.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Made {
+    /// Its file, `pictures/<name>`.
+    pub path: String,
+    pub width: u32,
+    pub height: u32,
 }
 
 /// The newest call of a bot or of a helper at work, as the service lists it: long values cut.
@@ -429,6 +452,10 @@ pub enum Item {
         id: i64,
         lesson: String,
     },
+    Sources {
+        id: i64,
+        sources: Vec<Source>,
+    },
     BriefCard {
         id: i64,
         brief_id: String,
@@ -461,6 +488,7 @@ impl Item {
             | Item::BriefCard { id, .. }
             | Item::RoutineCard { id, .. }
             | Item::RewindLesson { id, .. }
+            | Item::Sources { id, .. }
             | Item::Forked { id } => *id,
         }
     }
@@ -480,6 +508,7 @@ impl Item {
             Item::BriefCard { .. } => "brief_card",
             Item::RoutineCard { .. } => "routine_card",
             Item::RewindLesson { .. } => "rewind_lesson",
+            Item::Sources { .. } => "sources",
             Item::Forked { .. } => "forked",
         }
     }
@@ -728,6 +757,24 @@ fn put(items: &mut Vec<Item>, row: &Row) -> bool {
                 c.pictures.extend(frames.iter().cloned());
             }
         }
+        Entry::Picture {
+            call,
+            path,
+            width,
+            height,
+        } => {
+            let of = items.iter_mut().rev().find_map(|item| match item {
+                Item::Tool(c) if c.call == *call => Some(c),
+                _ => None,
+            });
+            if let Some(c) = of {
+                c.made.push(Made {
+                    path: path.clone(),
+                    width: *width,
+                    height: *height,
+                });
+            }
+        }
         Entry::ToolStart { call, tool, args } => {
             let Some((tool, args)) = call_words::own_name(tool, args) else {
                 return true;
@@ -798,6 +845,10 @@ fn put(items: &mut Vec<Item>, row: &Row) -> bool {
         Entry::RewindLesson { lesson } => items.push(Item::RewindLesson {
             id,
             lesson: lesson.clone(),
+        }),
+        Entry::Sources { sources } => items.push(Item::Sources {
+            id,
+            sources: sources.clone(),
         }),
         // These changed what came before (`late`), or make nothing in the conversation.
         Entry::TurnStart { .. }
@@ -1220,8 +1271,9 @@ fn words(kind: &str) -> (&'static str, &'static str, &'static str, &'static str)
         "search" => ("made", "making", "search", "searches"),
         "fetch" => ("opened", "opening", "page", "pages"),
         "browser" => ("made", "making", "browser action", "browser actions"),
-        // The provider's own search, shown as a call of ours (PROTOCOL.md, Web search).
+        // The engine's, or the provider's own shown as a call of ours (PROTOCOL.md, Web search).
         "web_search" => ("made", "making", "web search", "web searches"),
+        "make_picture" => ("made", "making", "picture", "pictures"),
         _ => ("used", "using", "tool", "tools"),
     }
 }
@@ -1243,6 +1295,7 @@ fn say(tool: &str) -> Key<'_> {
         "fetch" | "web_fetch" => "fetch",
         "browser" => "browser",
         "web_search" => "web_search",
+        "make_picture" => "make_picture",
         _ => "other",
     })
 }

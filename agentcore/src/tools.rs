@@ -76,6 +76,8 @@ pub struct Control {
     pub reading: Mutex<Option<u64>>,
     /// Files read or modified by `read`, `write`, `edit`, or `apply_patch` during the current call.
     pub touched: Mutex<Vec<PathBuf>>,
+    /// The page that `web_fetch` opened, for the turn to take as a source of its reply.
+    pub page: Mutex<Option<proto::sources::Source>>,
 }
 
 /// An image read from disk and base64-encoded for vision-capable models.
@@ -1266,8 +1268,8 @@ fn detect_image_mime(head: &[u8]) -> Option<&'static str> {
     }
 }
 
-/// Parse `(width, height)` from PNG/GIF/JPEG headers when available.
-fn image_dimensions(mime: &str, bytes: &[u8]) -> Option<(u32, u32)> {
+/// Parse `(width, height)` from PNG/GIF/JPEG/WebP headers when available.
+pub(crate) fn image_dimensions(mime: &str, bytes: &[u8]) -> Option<(u32, u32)> {
     match mime {
         "image/png" if bytes.len() >= 24 => {
             let w = u32::from_be_bytes(bytes[16..20].try_into().ok()?);
@@ -1278,6 +1280,23 @@ fn image_dimensions(mime: &str, bytes: &[u8]) -> Option<(u32, u32)> {
             let w = u16::from_le_bytes(bytes[6..8].try_into().ok()?) as u32;
             let h = u16::from_le_bytes(bytes[8..10].try_into().ok()?) as u32;
             Some((w, h))
+        }
+        "image/webp" if bytes.len() >= 30 => {
+            let two = |at: usize| u32::from(u16::from_le_bytes([bytes[at], bytes[at + 1]]));
+            match &bytes[12..16] {
+                // Each side less one, in 24 bits.
+                b"VP8X" => {
+                    let three = |at: usize| two(at) | u32::from(bytes[at + 2]) << 16;
+                    Some((three(24) + 1, three(27) + 1))
+                }
+                // Each side less one, in 14 bits, after the signature.
+                b"VP8L" => {
+                    let bits = two(21) | two(23) << 16;
+                    Some(((bits & 0x3fff) + 1, (bits >> 14 & 0x3fff) + 1))
+                }
+                b"VP8 " => Some((two(26) & 0x3fff, two(28) & 0x3fff)),
+                _ => None,
+            }
         }
         "image/jpeg" => {
             let mut i = 2usize;
@@ -1473,9 +1492,17 @@ pub fn page_text(args: &Map<String, Value>, control: &Control) -> Result<String,
     Ok(text)
 }
 
-/// Fetch an HTTP(S) URL with SSRF checks across redirects, HTML-to-text extraction, and spill-file
-/// support when content exceeds `max_bytes`.
-fn web_fetch(url: &str, max_bytes: usize, control: &Control) -> Result<String, String> {
+/// What an address answered, which may be a refusal (`status`).
+pub struct Got {
+    /// The address after the redirects.
+    url: String,
+    pub status: u16,
+    content_type: String,
+    pub body: Vec<u8>,
+}
+
+/// What asks an address of the web: it reaches public addresses only.
+fn web_agent() -> ureq::Agent {
     let config = ureq::Agent::config_builder()
         .http_status_as_error(false)
         .max_redirects(0)
@@ -1485,7 +1512,7 @@ fn web_fetch(url: &str, max_bytes: usize, control: &Control) -> Result<String, S
         .timeout_global(Some(Duration::from_secs(30)))
         .build();
     let allow_local = std::env::var("BATE_WEB_FETCH_ALLOW_LOCAL").as_deref() == Ok("1");
-    let agent = if allow_local {
+    if allow_local {
         ureq::Agent::new_with_config(config)
     } else {
         let resolver: PublicOnlyResolver = PublicOnlyResolver::default();
@@ -1494,7 +1521,28 @@ fn web_fetch(url: &str, max_bytes: usize, control: &Control) -> Result<String, S
             ureq::unversioned::transport::DefaultConnector::default(),
             resolver,
         )
-    };
+    }
+}
+
+/// Posts `body` to an HTTP(S) URL under the rules of `get`; a redirect is not followed.
+pub fn post_json(url: &str, body: &Value, cap: usize, control: &Control) -> Result<Got, String> {
+    check_fetch_url(url)?;
+    let resp = web_agent()
+        .post(url)
+        .config()
+        .timeout_global(Some(Duration::from_secs(15)))
+        .build()
+        .header("User-Agent", "bate-agentcore/0.1")
+        .header("Content-Type", "application/json")
+        .header("Accept", "application/json, text/event-stream")
+        .send(body.to_string())
+        .map_err(|e| format!("no answer from {url}: {e}"))?;
+    read_answer(resp, url.to_owned(), cap, control)
+}
+
+/// Gets at most `cap` bytes of an HTTP(S) URL with SSRF checks across redirects.
+fn get(url: &str, cap: usize, control: &Control) -> Result<Got, String> {
+    let agent = web_agent();
     let mut current = url.to_owned();
     let mut response = None;
     for _ in 0..6 {
@@ -1527,7 +1575,16 @@ fn web_fetch(url: &str, max_bytes: usize, control: &Control) -> Result<String, S
         response = Some(resp);
         break;
     }
-    let mut resp = response.ok_or_else(|| "too many redirects".to_owned())?;
+    let resp = response.ok_or_else(|| "too many redirects".to_owned())?;
+    read_answer(resp, current, cap, control)
+}
+
+fn read_answer(
+    mut resp: ureq::http::Response<ureq::Body>,
+    current: String,
+    cap: usize,
+    control: &Control,
+) -> Result<Got, String> {
     let status = resp.status().as_u16();
     let content_type = resp
         .headers()
@@ -1538,11 +1595,11 @@ fn web_fetch(url: &str, max_bytes: usize, control: &Control) -> Result<String, S
     let mut raw = Vec::new();
     let mut reader = resp.body_mut().as_reader();
     let mut buf = [0u8; 8192];
-    while raw.len() < SPILL_CAP {
+    while raw.len() < cap {
         if control.aborted() {
             return Err("aborted".into());
         }
-        let room = (SPILL_CAP - raw.len()).min(buf.len());
+        let room = (cap - raw.len()).min(buf.len());
         let n = reader
             .read(&mut buf[..room])
             .map_err(|e| format!("error reading response from {current}: {e}"))?;
@@ -1551,11 +1608,30 @@ fn web_fetch(url: &str, max_bytes: usize, control: &Control) -> Result<String, S
         }
         raw.extend_from_slice(&buf[..n]);
     }
+    Ok(Got {
+        url: current,
+        status,
+        content_type,
+        body: raw,
+    })
+}
+
+/// Fetch an HTTP(S) URL with HTML-to-text extraction and spill-file support when content exceeds
+/// `max_bytes`.
+fn web_fetch(url: &str, max_bytes: usize, control: &Control) -> Result<String, String> {
+    let Got {
+        url: current,
+        status,
+        content_type,
+        body: raw,
+    } = get(url, SPILL_CAP, control)?;
     let text = String::from_utf8_lossy(&raw);
+    let mut title = String::new();
     let body = if content_type.contains("text/html")
         || text.trim_start().starts_with("<!DOCTYPE")
         || text.trim_start().starts_with("<html")
     {
+        title = crate::web_search::title(&text);
         html_to_text(&text)
     } else {
         text.into_owned()
@@ -1564,6 +1640,7 @@ fn web_fetch(url: &str, max_bytes: usize, control: &Control) -> Result<String, S
         let end = body.floor_char_boundary(2048);
         return Err(format!("HTTP {status} from {current}:\n{}", &body[..end]));
     }
+    *lock(&control.page) = proto::sources::Source::new(&title, &current);
     if body.len() <= max_bytes {
         return Ok(body);
     }

@@ -1,0 +1,36 @@
+# The model chip's list for a conversation on the bot's model, then on its own, wide and narrow.
+# Light, then dark. Run it with `--scale 1`.
+size 1180 760
+settle
+press model-chip
+wait
+settle
+snapshot native-chat-model-bots-light
+press model-model-two
+wait
+settle
+snapshot native-chat-model-own-closed-light
+press model-chip
+wait
+settle
+snapshot native-chat-model-own-light
+dark on
+settle
+snapshot native-chat-model-own-dark
+size 560 760
+settle
+snapshot native-chat-model-own-narrow-dark
+dark off
+settle
+snapshot native-chat-model-own-narrow-light
+press model-to-bot
+wait
+settle
+snapshot native-chat-model-closed-narrow-light
+press model-chip
+wait
+settle
+snapshot native-chat-model-bots-narrow-light
+dark on
+settle
+snapshot native-chat-model-bots-narrow-dark

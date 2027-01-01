@@ -819,11 +819,16 @@ fn live_action_status_strip_shows_active_tool_step_and_controls_only_while_runni
     native::window::rest(&mut w.rt);
     assert!(!has_key(&mut w.rt, native::live_strip::STRIP));
 
-    // Step 1 finishes, Step 2 (browser) is actively running: strip renders above composer.
+    let calls = |a: &App, call: &str| {
+        (a.state.items.iter()).any(|i| matches!(i, native::chat::Item::Tool(c) if c.call == call))
+    };
     w.service.say(
         "b1",
         json!({"type": "tool_start", "call": "c1", "tool": "read", "args": {"path": "notes.md"}}),
     );
+    settle(&mut w.rt, |a| calls(a, "c1"));
+    // Step 1 finishes, and Step 2 (browser) begins before the name of the first has stood for its
+    // time. Taken in by hand: `settle` may move the clock that the name goes by.
     w.service.say(
         "b1",
         json!({"type": "tool_end", "call": "c1", "output": "ok", "isError": false}),
@@ -832,12 +837,15 @@ fn live_action_status_strip_shows_active_tool_step_and_controls_only_while_runni
         "b1",
         json!({"type": "tool_start", "call": "c2", "tool": "browser", "args": {"url": "https://example.com/status"}}),
     );
-    settle(&mut w.rt, |a| {
-        a.state
-            .items
-            .iter()
-            .any(|i| matches!(i, native::chat::Item::Tool(c) if c.call == "c2"))
-    });
+    let began = std::time::Instant::now();
+    while !calls(w.rt.state(), "c2") {
+        assert!(began.elapsed().as_secs() < 30, "the second call came");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        w.rt.run_proxied();
+    }
+    assert!(shows(&mut w.rt, "Reading · notes.md"));
+    assert!(!shows(&mut w.rt, "Browser · example.com"));
+    w.rt.advance(native::steady::HOLD);
     native::window::rest(&mut w.rt);
 
     assert!(has_key(&mut w.rt, native::live_strip::STRIP));

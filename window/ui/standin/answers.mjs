@@ -14,7 +14,7 @@ export const answers = (now) => {
   const project = { id: "p1", name: "Firmware review" };
   const bot = (id, fields) => ({
     id, name: botOf[id], createdAt: ago(60 * 24 * 30), running: true, busy: false, waiting: false, paused: false, wholeDisk: false, network: null,
-    instructions: "", stepLimit: 100, webSearch: false, check: "off", checkModel: "", checkBot: "", avatar: "", color: "", ...fields,
+    instructions: "", stepLimit: 100, searcher: "provider", webSearch: false, makePictures: true, check: "off", checkModel: "", checkBot: "", avatar: "", color: "", ...fields,
   });
   const bots = [
     bot("b1", {
@@ -22,8 +22,8 @@ export const answers = (now) => {
       instructions: "You read firmware images and say what they talk to. Show the evidence for each claim.", network: ["updates.example.net", "*.docs.example.net"], webSearch: true,
       check: "bot", checkBot: "b2",
     }),
-    bot("b2", { busy: true, avatar: "sprout", color: "#2f9e77", model: "gpt-6.2-sol", effort: "low", instructions: "You take a task from Analyst and finish it in your own folder.", project }),
-    bot("b3", { agent: ["scout-agent", "--acp"], instructions: "Looks things up and keeps short notes." }),
+    bot("b2", { busy: true, searcher: "bate", avatar: "sprout", color: "#2f9e77", model: "gpt-6.2-sol", effort: "low", instructions: "You take a task from Analyst and finish it in your own folder.", project }),
+    bot("b3", { agent: ["scout-agent", "--acp"], searcher: "nobody", instructions: "Looks things up and keeps short notes." }),
   ];
   const projects = [
     {
@@ -73,6 +73,11 @@ export const answers = (now) => {
     row({ type: "tool_start", call: "s1", tool: "fetch", args: { url: "https://docs.example.net/updates/signing" } }),
     row({ type: "tool_end", call: "s1", output: "Updates are signed with an offline key. The device checks the signature before it unpacks.", isError: false }),
     row({ type: "text", delta: "The vendor says every update is signed with an offline key and checked before it is unpacked. The page is `docs.example.net/updates/signing`." }),
+    row({ type: "sources", sources: [
+      { title: "Signed updates", url: "https://docs.example.net/updates/signing" },
+      { title: "How a small device checks an update before it unpacks it, and what it does when the check fails", url: "https://forum.embedded-devices.example/t/1184" },
+      { title: "", url: "https://www.notes.example/2026/offline-key" },
+    ] }),
     row({ type: "turn_end", reason: "done" }),
   ];
   // A second conversation of Analyst's that holds one of everything a chat can show.
@@ -124,6 +129,15 @@ export const answers = (now) => {
     row({ type: "retry", attempt: 1, of: 3, waitMs: 2000, error: "the server answered 503" }),
     row({ type: "turn_end", reason: "error", error: "The model did not answer." }),
   ];
+  const fox = [
+    row({ type: "prompt", nonce: "m-p", text: "Draw a fox in the snow." }),
+    row({ type: "turn_start", nonce: "m-p" }),
+    row({ type: "tool_start", call: "m-5", tool: "make_picture", args: { prompt: "A fox in the snow" } }),
+    row({ type: "picture", call: "m-5", path: "pictures/picture-2027-01-01-0000000a.png", mime: "image/png", width: 960, height: 600, bytes: 300 }),
+    row({ type: "tool_end", call: "m-5", output: "Made pictures/picture-2027-01-01-0000000a.png.", isError: false }),
+    row({ type: "text", delta: "A fox in the snow, in flat colours." }),
+    row({ type: "turn_end", reason: "done" }),
+  ];
   // By conversation; one that is not here has nothing said in it yet.
   const interrupted = [
     row({ type: "prompt", nonce: "i1", text: "Give each boot stage a name in the notes." }, 90),
@@ -132,7 +146,7 @@ export const answers = (now) => {
     row({ type: "turn_end", reason: "error", error: "Bate stopped before the bot was done.", interrupted: { mode: "act" } }),
     row({ type: "notice", text: "The bot stopped while it was changing files.\n/Users/demo/firmware-review/notes/boot.md: not changed" }),
   ];
-  const history = { c1: analyst, d1: daisy, s1: scout, c2: parts, c4: interrupted };
+  const history = { c1: analyst, d1: daisy, s1: scout, c2: parts, c4: fox, c5: interrupted };
   const question = {
     question: "q1", title: "Run a command", kind: "run", target: "strace -f -e trace=openat,write ./updater --once", options: ["Approve", "Always", "Deny"], folder: "/Users/demo/firmware-review",
   };
@@ -144,7 +158,8 @@ export const answers = (now) => {
     b1: [
       conversation("c1", "b1", { title: "Where does the update check go?", pinned: true, busy: true, touchedAt: ago(4) }),
       conversation("c2", "b1", { title: "Reading the boot log", touchedAt: ago(60 * 26) }),
-      conversation("c4", "b1", { title: "Names of the boot stages", touchedAt: ago(60 * 27) }),
+      conversation("c4", "b1", { title: "A fox for the cover", touchedAt: ago(60 * 27) }),
+      conversation("c5", "b1", { title: "Names of the boot stages", touchedAt: ago(60 * 28) }),
       conversation("c3", "b1", { title: "Old notes on the bootloader", archived: true, touchedAt: ago(60 * 24 * 9) }),
     ],
     b2: [conversation("d1", "b2", { title: "Functions that touch the manifest", busy: true, touchedAt: ago(1) })],
@@ -430,6 +445,7 @@ export const answers = (now) => {
     import_bot: { bot: bot("b1", {}) },
     // The app's settings
     export_report: { path: "/Users/demo/Library/Application Support/Bate/exports/report.zip" },
+    get_picture: { mime: "image/png", data: "iVBORw0KGgoAAAANSUhEUgAAAGAAAAA8AgMAAADkulcnAAAADFBMVEXN4fX6+vzgcDAoPFAU6vhGAAAA4UlEQVR42u2SvQ3CMBBGHyZIKFNYVIgpGIEmFQ09S3gUSgQUGSFjIDECDVWahJgCE/9LVFRcZX/P353uzvCPH4YCBSBCII0UAhEdPjFnngYCCUARGdSqTTqyNVikgTS1E45JDMrTESjWLgcoDzAIJrrd+Y7D+6rDVMLpJb6m+pA+MCNZqbZMOUqFo18tkOESDRB7V28BmL5T3ZYWbG2Ngt7qQ2aIwzU3XWX6qAL9WXmOIrfazSg8PDCzLxsPdA1dDYzbGJPfz2aXfTx27ZVw+6gB3SRAV6Mv9hdVX3/RP8iBF+4qKKSo5YVaAAAAAElFTkSuQmCC" },
     get_keychain: { refused: false },
     ask_keychain: {},
     get_helper: { installed: true, path: "/Applications/Bate Helper.app", connected: true, accessibility: true, screenRecording: false, fullDiskAccess: null },

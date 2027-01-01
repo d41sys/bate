@@ -11,6 +11,7 @@ mod browser;
 mod catalog;
 mod changes;
 mod channels;
+mod chat_export;
 mod chatgpt;
 mod claude_code;
 mod cli;
