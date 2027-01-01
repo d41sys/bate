@@ -2145,6 +2145,75 @@ fn secrets_given_to_the_service_are_kept_in_the_keychain_and_never_in_app_db() {
 }
 
 #[test]
+fn saved_prompts_are_kept_for_every_window_under_a_name_that_nothing_else_has() {
+    let home = home("saved-prompts");
+    let mut service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let source = home.join("picked/pdf-forms");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(
+        source.join("SKILL.md"),
+        "---\nname: pdf-forms\ndescription: Fill in PDF forms.\n---\nHow to.\n",
+    )
+    .unwrap();
+    w.ok("install_skill", json!({"bot": bot, "path": &source}));
+    let refused = |w: &mut Window, command: &str, fields: Value| {
+        let id = w.send(command, fields);
+        w.wait_for(|f| f["type"] == "response" && f["id"] == id.as_str())["code"].clone()
+    };
+
+    let text = "Viết lại cho khách:\n$(date) {cursor} `ls`";
+    let mut other = Window::connect(&home);
+    let kept = w.ok(
+        "set_saved_prompt",
+        json!({"name": " For  Customers", "text": format!("\n{text}\n")}),
+    );
+    assert_eq!(
+        kept["prompt"],
+        json!({"name": "for-customers", "text": text})
+    );
+    other.wait_for(|f| f["type"] == "saved_prompts_changed");
+
+    for (name, text, code) in [
+        ("for customers", "x", "taken"),
+        ("PDF forms", "x", "taken"),
+        ("a/b", "x", "bad_request"),
+        (" ", "x", "bad_request"),
+        ("empty", " \n", "bad_request"),
+    ] {
+        let fields = json!({"name": name, "text": text});
+        assert_eq!(refused(&mut w, "set_saved_prompt", fields), code, "{name}");
+    }
+    let gone = json!({"name": "new-name", "text": "x", "was": "never"});
+    assert_eq!(refused(&mut w, "set_saved_prompt", gone), "no_such_prompt");
+
+    // Its own name is no hindrance to a change, and a new one leaves nothing of the old.
+    w.ok(
+        "set_saved_prompt",
+        json!({"name": "for-customers", "text": "one", "was": "for-customers"}),
+    );
+    w.ok(
+        "set_saved_prompt",
+        json!({"name": "letters", "text": text, "was": "for-customers"}),
+    );
+    service.kill();
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    assert_eq!(
+        w.ok("list_saved_prompts", json!({}))["prompts"],
+        json!([{"name": "letters", "text": text}])
+    );
+    w.ok("delete_saved_prompt", json!({"name": "letters"}));
+    let again = json!({"name": "letters"});
+    assert_eq!(
+        refused(&mut w, "delete_saved_prompt", again),
+        "no_such_prompt"
+    );
+    assert_eq!(w.ok("list_saved_prompts", json!({}))["prompts"], json!([]));
+}
+
+#[test]
 fn a_skill_switched_off_is_left_out_by_the_engine_survives_a_restart_and_is_forgotten_when_removed()
 {
     let home = home("skills-off");
@@ -3482,6 +3551,9 @@ fn another_device_pairs_with_a_code_and_then_works_as_a_window() {
         // What the person wrote about themselves is read and changed in the window on this Mac.
         "get_about_you",
         "set_about_you",
+        "list_saved_prompts",
+        "set_saved_prompt",
+        "delete_saved_prompt",
         // Work that starts by itself later is set in the window on this Mac.
         "continue_later",
         // The Shortcuts folder limit is set in the window on this Mac, never from the network.

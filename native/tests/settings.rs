@@ -14,8 +14,9 @@ use std::sync::{Arc, Mutex};
 use support::*;
 use weft::SchemeChoice;
 
-const KEYS: [&str; 11] = [
+const KEYS: [&str; 12] = [
     native::settings_about::ABOUT,
+    native::settings_prompts::PROMPTS,
     native::settings_general::AWAKE,
     settings::CHATGPT,
     settings::KEYCHAIN,
@@ -371,3 +372,67 @@ fn a_release_that_is_ready_is_installed_when_the_person_says() {
 // ---- Bug report ----
 
 // ---- Pictures ----
+
+/// What the field `key` holds is chosen whole, so that what is typed next takes its place.
+fn again(w: &mut World, key: &str) {
+    assert!(w.rt.focus(key));
+    w.rt.key_down(&weft::KeyEvent::new("a").cmd());
+}
+
+#[test]
+fn a_saved_prompt_is_written_changed_and_deleted_and_no_command_gives_up_its_name() {
+    use native::settings_prompts::{NAME, NEW, SAVE, TEXT};
+    let kept = Arc::new(Mutex::new(json!({"prompts": []})));
+    let mut w = world();
+    keeps(&w, "list_saved_prompts", &kept);
+    open(&mut w);
+    press(&mut w, NEW);
+    rest(&mut w.rt);
+    type_into(&mut w, NAME, "Plan");
+    type_into(&mut w, TEXT, "Hello {cursor}");
+    press(&mut w, SAVE);
+    idle(&mut w);
+    assert!(shows(&mut w.rt, "/plan is a command of the chat already."));
+    assert!(requests_of(&w.service, "set_saved_prompt").is_empty());
+
+    // What the service refuses shows in the form too, which keeps what was typed.
+    w.service.refuse(
+        "set_saved_prompt",
+        "taken",
+        "Maple has a skill with this name.",
+    );
+    again(&mut w, NAME);
+    type_into(&mut w, NAME, "My Letter");
+    press(&mut w, SAVE);
+    idle(&mut w);
+    assert!(shows(&mut w.rt, "Maple has a skill with this name."));
+    *kept.lock().unwrap() = json!({"prompts": [{"name": "my-letter", "text": "Hello {cursor}"}]});
+    w.service.answer("set_saved_prompt", json!({}));
+    press(&mut w, SAVE);
+    idle(&mut w);
+    rest(&mut w.rt);
+    assert!(!has_key(&mut w.rt, SAVE), "the form is shut");
+    let asked = requests_of(&w.service, "set_saved_prompt");
+    assert_eq!(asked.last().unwrap()["name"], "my-letter");
+    assert_eq!(asked.last().unwrap()["text"], "Hello {cursor}");
+
+    press(&mut w, "settings-prompt-edit-my-letter");
+    rest(&mut w.rt);
+    assert_eq!(node(&mut w, TEXT)["value"], "Hello {cursor}");
+    again(&mut w, NAME);
+    type_into(&mut w, NAME, "letter");
+    press(&mut w, SAVE);
+    sent(&w, |r| {
+        r["type"] == "set_saved_prompt" && r["name"] == "letter" && r["was"] == "my-letter"
+    });
+    idle(&mut w);
+    rest(&mut w.rt);
+
+    press(&mut w, "settings-prompt-delete-my-letter");
+    rest(&mut w.rt);
+    assert!(requests_of(&w.service, "delete_saved_prompt").is_empty());
+    press(&mut w, "settings-prompt-gone-my-letter");
+    sent(&w, |r| {
+        r["type"] == "delete_saved_prompt" && r["name"] == "my-letter"
+    });
+}

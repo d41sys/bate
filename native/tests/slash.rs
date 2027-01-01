@@ -6,8 +6,9 @@
 mod support;
 
 use native::app::COMPOSER;
-use native::slash::LIST;
+use native::slash::{LIST, prompt_key};
 use native::window::{rest, settle};
+use serde_json::json;
 use support::*;
 use weft::KeyEvent;
 
@@ -55,4 +56,24 @@ fn a_draft_that_begins_with_a_slash_calls_up_nothing() {
     rest(&mut w.rt);
     assert_eq!(held(&mut w), "/", "the draft is back");
     assert!(!has_key(&mut w.rt, LIST));
+}
+
+#[test]
+fn a_saved_prompt_goes_into_the_box_with_the_caret_at_its_mark_and_is_not_sent() {
+    let mut w = opened("b1");
+    w.service.answer(
+        "list_saved_prompts",
+        json!({"prompts": [{"name": "customer", "text": "Gửi khách $(date):\n{cursor}\nThanks"}]}),
+    );
+    typed(&mut w, "/cust");
+    assert!(has_key(&mut w.rt, &prompt_key("customer")));
+    assert!(shows(&mut w.rt, "Saved prompts"));
+    key(&mut w, "Enter");
+    assert_eq!(held(&mut w), "Gửi khách $(date):\n\nThanks");
+    assert!(!has_key(&mut w.rt, LIST));
+    assert!(requests_of(&w.service, "prompt").is_empty());
+    // What is typed next lands where the mark was.
+    assert!(w.rt.type_text("Lan"));
+    rest(&mut w.rt);
+    assert_eq!(held(&mut w), "Gửi khách $(date):\nLan\nThanks");
 }

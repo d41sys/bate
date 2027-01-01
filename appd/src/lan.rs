@@ -1675,6 +1675,9 @@ mod tests {
         "continue_later",
         "get_about_you",
         "set_about_you",
+        "list_saved_prompts",
+        "set_saved_prompt",
+        "delete_saved_prompt",
         "get_quick_ask",
         "set_quick_ask",
         // The Shortcuts folder limit is set in the window on this Mac, never from the network.

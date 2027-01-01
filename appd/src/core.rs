@@ -24,6 +24,7 @@ use proto::permissions::{
     folder_target,
 };
 use proto::projects::{Peer, Project, ProjectConnector, Room};
+use proto::prompts::SavedPrompt;
 use proto::risk::{BrowserContext, DesktopContext, RiskSummary};
 use proto::routines::{
     After, AfterMiss, AfterOutcome, Backoff, CapWord, Check, ENDED_PAUSED, ENDED_STOPPED,
@@ -901,6 +902,10 @@ fn updates_off() -> Refusal {
         "updates_off",
         "this build has no update key, so it does not update itself".into(),
     )
+}
+
+fn no_such_prompt(name: &str) -> Refusal {
+    ("no_such_prompt", format!("no saved prompt `{name}`"))
 }
 
 fn switched_off(plugin: &str) -> Refusal {
@@ -6205,6 +6210,23 @@ impl Core {
                 }
                 self.broadcast(&json!({"type": "about_you_changed"}));
                 Ok(Some(json!({"text": text})))
+            }
+            "list_saved_prompts" => {
+                let prompts = self.store.saved_prompts().map_err(internal)?;
+                Ok(Some(json!({"prompts": prompts})))
+            }
+            "set_saved_prompt" => {
+                let prompt = self.saved_prompt(f)?;
+                self.broadcast(&json!({"type": "saved_prompts_changed"}));
+                Ok(Some(json!({"prompt": prompt})))
+            }
+            "delete_saved_prompt" => {
+                let name = str_field(f, "name")?;
+                if !self.store.delete_prompt(name).map_err(internal)? {
+                    return Err(no_such_prompt(name));
+                }
+                self.broadcast(&json!({"type": "saved_prompts_changed"}));
+                Ok(Some(json!({})))
             }
             "get_quick_ask" => Ok(Some(json!(self.store.quick_ask().map_err(internal)?))),
             "set_quick_ask" => {
@@ -15078,6 +15100,53 @@ impl Core {
             Err((_, why)) => Err(("dispatch_failed", why)),
         });
         self.reply(client, id, "act_brief", reply);
+    }
+
+    /// Keeps the prompt that `f` (`set_saved_prompt`) gives. Its name has to be free among the
+    /// prompts and the skills, which are called up in the same list.
+    fn saved_prompt(&self, f: &Value) -> Result<SavedPrompt, Refusal> {
+        let name = proto::prompts::name(str_field(f, "name")?).map_err(bad)?;
+        let text = str_field(f, "text")?.trim();
+        if text.is_empty() {
+            return Err(bad("Write the prompt."));
+        }
+        if text.chars().count() > proto::prompts::TEXT {
+            return Err(bad(format!(
+                "A prompt has at most {} characters.",
+                proto::prompts::TEXT
+            )));
+        }
+        let was = f.get("was").and_then(Value::as_str);
+        let kept = self.store.saved_prompts().map_err(internal)?;
+        if let Some(was) = was
+            && !kept.iter().any(|p| p.name == was)
+        {
+            return Err(no_such_prompt(was));
+        }
+        if was != Some(name.as_str()) {
+            if kept.iter().any(|p| p.name == name) {
+                return Err(("taken", format!("There is a saved prompt /{name} already.")));
+            }
+            for bot in self.store.bots().map_err(internal)? {
+                let skills = skills::list(&bot.id).unwrap_or_default();
+                if skills.iter().any(|s| s.name == name) {
+                    let why = format!("{} has a skill with this name.", bot.name);
+                    return Err(("taken", why));
+                }
+            }
+        }
+        if was.is_none() && kept.len() >= proto::prompts::MOST {
+            return Err(bad(format!(
+                "At most {} prompts are kept: delete one first.",
+                proto::prompts::MOST
+            )));
+        }
+        let prompt = SavedPrompt {
+            name,
+            text: text.to_owned(),
+        };
+        self.store.save_prompt(&prompt, was).map_err(internal)?;
+        Ok(prompt)
     }
 
     /// Takes a card an engine proposed: the service names it and owns everything an action
