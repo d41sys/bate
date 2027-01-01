@@ -9209,8 +9209,8 @@ impl Core {
                 let _ = self.store.forget_ledger(bot, &nonce);
                 return Err((
                     "not_supported",
-                    "this job reads your Apple apps while nobody is there, and Bate cannot hold an \
-                     installed agent to reading, so the run is not started. Give the job to a bot \
+                    "this job may only read while nobody is there, and Bate cannot hold an \
+                     installed agent to that, so the run is not started. Give the job to a bot \
                      on Bate's own engine, or press Run to run it yourself."
                         .into(),
                 ));
@@ -21057,9 +21057,11 @@ impl Core {
         run_carried(waiter).is_some_and(|(id, nonce)| self.run_reads_only(bot, id, nonce))
     }
 
-    /// Whether the routine of that run came with leave to read Apple apps.
+    /// Whether the routine of that run is from a recipe that reads Apple apps.
     fn waiter_reads_apps(&self, bot: &str, waiter: &Waiter) -> bool {
-        run_carried(waiter).is_some_and(|(id, _)| !self.routine_reads(bot, id).is_empty())
+        run_carried(waiter)
+            .and_then(|(id, _)| self.routine_of(bot, id))
+            .is_some_and(|r| r.reads_apps || !r.reads.is_empty())
     }
 
     /// The Apple apps the recipe of the running read-only run reads.
@@ -21067,18 +21069,17 @@ impl Core {
         let id = (self.engines.get(bot))
             .filter(|r| r.reads_only)
             .and_then(|r| r.routine.as_ref().map(|r| r.routine.clone()));
-        id.map(|id| self.routine_reads(bot, &id))
+        id.and_then(|id| self.routine_of(bot, &id))
+            .map(|r| r.reads)
             .unwrap_or_default()
     }
 
-    /// The Apple apps the recipe of routine `id` reads.
-    fn routine_reads(&self, bot: &str, id: &str) -> Vec<String> {
+    fn routine_of(&self, bot: &str, id: &str) -> Option<Routine> {
         self.store
             .routines_without_tokens(bot)
-            .ok()
-            .and_then(|all| all.into_iter().find(|r| r.id.as_deref() == Some(id)))
-            .map(|r| r.reads)
-            .unwrap_or_default()
+            .ok()?
+            .into_iter()
+            .find(|r| r.id.as_deref() == Some(id))
     }
 
     /// A read-only run was refused a read of the Apple app `target` names: if its recipe reads
@@ -22343,16 +22344,19 @@ impl Core {
         }
         // Only installing a recipe says what a routine came from, what it reads and that it
         // only reads.
-        (r.recipe, r.reads, r.read_only, r.recipe_left) = match installing {
+        (r.recipe, r.reads, r.reads_apps, r.read_only, r.recipe_left) = match installing {
             Some(recipe) => (
                 Some(recipe.id.clone()),
                 recipe.reads.clone(),
+                // `reads` holds what the person picked, which can be none.
+                recipe.pick || !recipe.reads.is_empty(),
                 recipe.read_only,
                 r.recipe_left.take(),
             ),
             None => (
                 old.and_then(|o| o.recipe.clone()),
                 old.map(|o| o.reads.clone()).unwrap_or_default(),
+                old.is_some_and(|o| o.reads_apps),
                 old.is_some_and(|o| o.read_only),
                 old.and_then(|o| o.recipe_left.clone()),
             ),

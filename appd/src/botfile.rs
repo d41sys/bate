@@ -162,6 +162,8 @@ struct FileRoutine {
     read_only: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     reads: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    reads_apps: bool,
     /// Absent: what a new routine of its kind does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     after_miss: Option<AfterMiss>,
@@ -316,6 +318,7 @@ pub fn export_snapshot(
                 dedupe_history: r.dedupe_history,
                 read_only: r.read_only,
                 reads: r.reads,
+                reads_apps: r.reads_apps,
             })
             .collect(),
         notes: if notes { notes_of(&bot)? } else { Vec::new() },
@@ -1120,6 +1123,7 @@ fn check(file: BotFile, now: u64) -> Result<Checked, String> {
             dedupe_history: r.dedupe_history,
             read_only: r.read_only,
             reads: r.reads,
+            reads_apps: r.reads_apps,
             recipe: None,
             recipe_left: None,
             backoff: None,
@@ -1895,6 +1899,7 @@ pub fn build_manifest(bot_json: &[u8]) -> Result<BotManifest, String> {
             dedupe_history: routine.dedupe_history,
             read_only: routine.read_only,
             reads: routine.reads.clone(),
+            reads_apps: routine.reads_apps,
             after_miss: routine.after_miss,
         };
         let hash = sha256_hex(&serde_json::to_vec(&canonical).map_err(err)?);
@@ -2174,6 +2179,7 @@ mod tests {
                     dedupe_history: None,
                     read_only: false,
                     reads: Vec::new(),
+                    reads_apps: false,
                     after_miss: None,
                 },
                 FileRoutine {
@@ -2187,6 +2193,7 @@ mod tests {
                     dedupe_history: None,
                     read_only: false,
                     reads: Vec::new(),
+                    reads_apps: false,
                     after_miss: None,
                 },
             ],

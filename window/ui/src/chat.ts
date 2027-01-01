@@ -3,7 +3,8 @@ import { midnight } from "./times.ts";
 
 export type Entry =
   | { type: "session"; session: string }
-  | { type: "prompt"; nonce: string; text: string }
+  // `mode` is left out for `act`.
+  | { type: "prompt"; nonce: string; text: string; mode?: Mode }
   | { type: "turn_start"; nonce: string }
   | { type: "text" | "thinking"; delta: string }
   | { type: "tool_start"; call: string; tool: string; args: unknown }
@@ -36,7 +37,8 @@ export type Entry =
   // What a routine's run says to the service and to the routines that wait on it.
   | { type: "silent" | "structured_output" };
 
-export type Interrupted = { mode: "act" | "plan" | "read_only" };
+export type Mode = "act" | "plan" | "read_only";
+export type Interrupted = { mode: Mode };
 
 /** Whether Continue is offered: a run that only read, since nobody started it, is not gone on with by a turn that may act. */
 export const goesOn = (interrupted?: Interrupted) => !interrupted || interrupted.mode === "act" || interrupted.mode === "plan";
@@ -54,7 +56,8 @@ export type Row = { seq: number; at?: number; entry: Entry };
 export type Item = { id: number } & (
   // `past`: left behind by a fork. The bot no longer has it, so it is for reading only.
   // `at`: when it was sent; `began`: when the turn that answers it began; `took`: how long that turn took, once it ended.
-  | { kind: "user"; text: string; nonce: string; past?: boolean; at?: number; began?: number; took?: number }
+  // `onlyReads`: a run nobody started, that only reads: it is not sent again, or gone on with, as a turn that may act.
+  | { kind: "user"; text: string; nonce: string; onlyReads?: true; past?: boolean; at?: number; began?: number; took?: number }
   | { kind: "reply"; text: string }
   | { kind: "thinking"; text: string }
   // `undo`: the id of the copy a write or edit kept, which Undo names; `undone`: the person used it.
@@ -133,7 +136,7 @@ function put(items: Item[], { seq: id, at, entry }: Row) {
   const last = items[items.length - 1];
   switch (entry.type) {
     case "prompt":
-      items.push({ id, kind: "user", text: entry.text, nonce: entry.nonce, ...(at !== undefined && { at }) });
+      items.push({ id, kind: "user", text: entry.text, nonce: entry.nonce, ...(entry.mode === "read_only" && { onlyReads: true }), ...(at !== undefined && { at }) });
       break;
     case "turn_start":
       if (at !== undefined) mark(items, (said) => said.nonce === entry.nonce, () => ({ began: at }));
@@ -461,12 +464,20 @@ export function queuedWords({ nonce, text }: { nonce: string; text: string }): s
   return by ? unnamed(by.answer) : text;
 }
 
-/** The newest message of the person's that the bot still has, to send again; none when another bot caused the newest prompt. */
-export function lastOwn(items: Item[]): Extract<Item, { kind: "user" }> | undefined {
+function newestSaid(items: Item[]): Said | undefined {
   for (let i = items.length - 1; i >= 0; i--) {
     const item = items[i];
-    if (item.kind === "user") return item.past || caused(item.nonce) ? undefined : item;
+    if (item.kind === "user") return item;
   }
+}
+
+/** Whether the newest turn is a run that only reads: no turn that may act goes on with it. */
+export const lastOnlyRead = (items: Item[]) => newestSaid(items)?.onlyReads === true;
+
+/** The newest message of the person's that the bot still has, to send again; none when another bot caused the newest prompt, or it is a run that only reads. */
+export function lastOwn(items: Item[]): Said | undefined {
+  const said = newestSaid(items);
+  return !said || said.past || said.onlyReads || caused(said.nonce) ? undefined : said;
 }
 
 /** A message between two bots, as `list_mail` gives it. */

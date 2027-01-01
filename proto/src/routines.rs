@@ -569,6 +569,10 @@ pub struct Routine {
     /// kept as `read_only` is.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reads: Vec<String>,
+    /// Its recipe is one that reads Apple apps, also when the person picked none of them: no
+    /// installed agent runs it while nobody is there. Set and kept as `read_only` is.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub reads_apps: bool,
     /// The id of the recipe that installed the routine: installing it again updates this one.
     /// `set_routine` keeps it.
     #[serde(default, skip_serializing_if = "Option::is_none")]

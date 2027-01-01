@@ -37821,30 +37821,42 @@ fn a_job_that_reads_apple_apps_does_not_run_alone_after_its_bot_moves_to_an_inst
     let home = home("recipe-moved");
     let _service = brief_service(&home);
     let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    let routine =
-        install_markdown(&mut w, &bot, &reading_recipe("say hello", &[]))["routine"].clone();
-    let id = routine["id"].as_str().unwrap();
-    let url = hook_of(&mut w, &bot, &routine);
-    // With the whole disk, so that nothing else keeps the agent from starting.
-    w.ok(
-        "set_agent",
-        json!({"bot": bot, "command": ["some-agent"], "wholeDisk": true}),
-    );
-    assert_eq!(post(&url), 503);
-    let run = runs_of(&mut w, &bot, id)[0].clone();
-    assert_eq!(run["outcome"], "failed", "{run}");
-    let why = run["error"].as_str().unwrap();
-    assert!(why.contains("reads your Apple apps"), "{run}");
+    let recipe = reading_recipe("say hello", &[]);
+    // In the second job the person picked none of the apps.
+    let picking = recipe.replace("readOnly: true", "readOnly: true\npick: true");
+    for (recipe, grant) in [
+        (&recipe, json!(["mail", "calendar"])),
+        (&picking, json!([])),
+    ] {
+        let bot = w.create_bot();
+        let routine = w.ok(
+            "install_recipe",
+            json!({"bot": bot, "markdown": recipe, "grant": grant}),
+        )["routine"]
+            .clone();
+        let id = routine["id"].as_str().unwrap();
+        // Saving it in the editor does not change what it is.
+        let url = hook_of(&mut w, &bot, &routine);
+        // With the whole disk, so that nothing else keeps the agent from starting.
+        w.ok(
+            "set_agent",
+            json!({"bot": bot, "command": ["some-agent"], "wholeDisk": true}),
+        );
+        assert_eq!(post(&url), 503, "{grant}");
+        let run = runs_of(&mut w, &bot, id)[0].clone();
+        assert_eq!(run["outcome"], "failed", "{run}");
+        let why = run["error"].as_str().unwrap();
+        assert!(why.contains("may only read while nobody is there"), "{run}");
 
-    // On Bate's own engine it runs again.
-    w.ok("set_agent", json!({"bot": bot, "command": null}));
-    assert_eq!(post(&url), 202);
-    eventually("the run to end", || {
-        runs_of(&mut w, &bot, id)
-            .iter()
-            .any(|run| run["outcome"] == "done")
-    });
+        // On Bate's own engine it runs again.
+        w.ok("set_agent", json!({"bot": bot, "command": null}));
+        assert_eq!(post(&url), 202, "{grant}");
+        eventually("the run to end", || {
+            runs_of(&mut w, &bot, id)
+                .iter()
+                .any(|run| run["outcome"] == "done")
+        });
+    }
 }
 
 #[test]
