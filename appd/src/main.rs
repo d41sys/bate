@@ -62,6 +62,7 @@ mod turn_files;
 mod undo;
 mod update;
 mod vault;
+mod week;
 mod workplaces;
 
 use std::fs;

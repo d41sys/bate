@@ -86,6 +86,8 @@ pub enum Screen {
     ProjectSettings,
     /// The day at a glance: the first screen when bots exist.
     Today,
+    /// When every routine runs in the next days.
+    Week,
 }
 
 impl Screen {
@@ -95,6 +97,7 @@ impl Screen {
         match self {
             Screen::Chat => None,
             Screen::Today => Some("today:"),
+            Screen::Week => Some("week:"),
             Screen::Settings => Some("settings:"),
             Screen::BotSettings => Some("bot:"),
             Screen::Addons => Some("addons:"),
@@ -1057,6 +1060,7 @@ impl App {
                 Vec::new()
             }
             Screen::Today => crate::today::enter(self),
+            Screen::Week => crate::week::enter(self),
         };
         self.send_all(requests);
         crate::pane::sync(self);
