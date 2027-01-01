@@ -58,6 +58,8 @@ pub struct Item {
 /// and that every other waits for (an install).
 pub struct Step {
     pub who: String,
+    /// What it is about, when one id has several: said with its error.
+    pub what: Option<String>,
     pub command: &'static str,
     pub fields: Value,
     /// The resources to read again when it went.
@@ -109,14 +111,15 @@ pub struct Open {
 #[derive(Debug)]
 struct Job {
     queue: VecDeque<StepAsk>,
-    /// The key of the request that is out, and the id it is for.
-    current: Option<(String, String)>,
+    /// The key of the request that is out, the id it is for and what it is about.
+    current: Option<(String, String, Option<String>)>,
     failed: Vec<(String, String)>,
 }
 
 #[derive(Debug)]
 struct StepAsk {
     who: String,
+    what: Option<String>,
     command: &'static str,
     fields: Value,
     then: Vec<String>,
@@ -241,6 +244,7 @@ pub fn go(app: &mut App) {
                 .into_iter()
                 .map(|s| StepAsk {
                     who: s.who,
+                    what: s.what,
                     command: s.command,
                     fields: s.fields,
                     then: s.then,
@@ -271,10 +275,10 @@ pub fn advance(app: &mut App) {
         let Some(mut job) = open.job.take() else {
             return;
         };
-        if let Some((key, who)) = job.current.take() {
+        if let Some((key, who, what)) = job.current.take() {
             let pages = &app.state.pages;
             if pages.saves.busy(&key) {
-                job.current = Some((key, who));
+                job.current = Some((key, who, what));
                 open.job = Some(job);
                 return;
             }
@@ -284,6 +288,10 @@ pub fn advance(app: &mut App) {
                 .or_else(|| lost.then(|| "the connection to the service was lost".to_owned()))
             {
                 Some(why) => {
+                    let why = match what {
+                        Some(what) => format!("{what}: {why}"),
+                        None => why,
+                    };
                     job.failed.push((who.clone(), why));
                     // What must go first failed: nothing else is tried.
                     if who.is_empty() {
@@ -305,7 +313,7 @@ pub fn advance(app: &mut App) {
         app.addons.serial += 1;
         let key = format!("addons:sheet:run:{}", app.addons.serial);
         let then: Vec<&str> = step.then.iter().map(String::as_str).collect();
-        job.current = Some((key.clone(), step.who));
+        job.current = Some((key.clone(), step.who, step.what));
         open.job = Some(job);
         app.run(&key, step.command, step.fields, &then);
     }
@@ -334,11 +342,12 @@ fn finish(app: &mut App, failed: Vec<(String, String)>) {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    let again: Vec<String> = failed
-        .into_iter()
-        .map(|(id, _)| id)
-        .filter(|id| !id.is_empty())
-        .collect();
+    let mut again: Vec<String> = Vec::new();
+    for (id, _) in failed {
+        if !id.is_empty() && !again.contains(&id) {
+            again.push(id);
+        }
+    }
     if let Some(open) = &mut app.addons.sheet {
         open.error = error;
         if who.is_some() && !again.is_empty() {

@@ -110,7 +110,7 @@ impl LastWords {
 
 /// The line of `said` that gives the reason: the last one, but for a Node program, which puts its
 /// stack and its version after the error. A program may print the key it was given, so the values
-/// of `env` are taken out, before the cut could leave half of one.
+/// of `env` and what looks like a key are taken out, before the cut could leave half of one.
 fn why_it_ended(said: &str, env: &BTreeMap<String, String>) -> Option<String> {
     let lines = || said.lines().map(str::trim).filter(|l| !l.is_empty()).rev();
     let of_node = lines()
@@ -123,7 +123,8 @@ fn why_it_ended(said: &str, env: &BTreeMap<String, String>) -> Option<String> {
         .filter(|(_, value)| value.len() >= 6)
         .map(|(name, value)| (name.as_str(), value.as_str()))
         .collect();
-    let mut line = proto::secrets::scrub(line, &given);
+    let line = proto::secrets::scrub(line, &given);
+    let mut line = proto::safety::redact_tool_secrets(&line).0;
     line.truncate(line.floor_char_boundary(300));
     Some(line)
 }
@@ -3345,6 +3346,13 @@ done
         assert_eq!(
             why("starting\nport 3000 refused sk-live-123456\n\n").unwrap(),
             "port 3000 refused [secret API_KEY]"
+        );
+        // One that came as an argument is not in `env`.
+        let other = format!("sk-ant-api03-{}", "a1B2".repeat(12));
+        assert!(
+            !why(&format!("invalid key {other}"))
+                .unwrap()
+                .contains("a1B2")
         );
         let long = format!("{} sk-live-123456", "x".repeat(292));
         assert!(!why(&long).unwrap().contains("sk-"));

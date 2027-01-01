@@ -421,6 +421,11 @@ fn a_saved_prompt_is_written_changed_and_deleted_and_no_command_gives_up_its_nam
     assert_eq!(node(&mut w, TEXT)["value"], "Hello {cursor}");
     again(&mut w, NAME);
     type_into(&mut w, NAME, "letter");
+    // The service goes on saying things while the person writes: the form stays.
+    w.service.send(json!({"type": "saved_prompts_changed"}));
+    idle(&mut w);
+    rest(&mut w.rt);
+    assert_eq!(node(&mut w, NAME)["value"], "letter");
     press(&mut w, SAVE);
     sent(&w, |r| {
         r["type"] == "set_saved_prompt" && r["name"] == "letter" && r["was"] == "my-letter"

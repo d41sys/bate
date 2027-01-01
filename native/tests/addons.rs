@@ -341,10 +341,22 @@ fn connectors_of_claude_are_ticked_and_go_to_the_bots_that_have_none_of_the_name
     // Opened again it starts with nothing ticked.
     press(&mut w, "connectors-claude");
     quiet(&mut w);
-    press(&mut w, "sheet-who-b1");
+    press(&mut w, "sheet-who-b2");
     let _ = w.rt.press_key("sheet-go");
     quiet(&mut w);
     assert_eq!(count(&mut w, "add_claude_connector"), 1);
+
+    // Two that fail for one bot are said by name, and tried once more each.
+    w.service
+        .refuse("add_claude_connector", "internal", "the disk is full");
+    press(&mut w, "sheet-claude-blender");
+    press(&mut w, "sheet-claude-shop-orders");
+    confirm(&mut w);
+    assert!(shows(&mut w.rt, "blender: the disk is full"));
+    assert!(shows(&mut w.rt, "shop-orders: the disk is full"));
+    assert_eq!(count(&mut w, "add_claude_connector"), 3);
+    confirm(&mut w);
+    assert_eq!(count(&mut w, "add_claude_connector"), 5);
 }
 
 // ---- Bundles & Recipes ------------------------------------------------------------------

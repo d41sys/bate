@@ -718,6 +718,7 @@ fn put(c: &Connector) -> sheet::Steps {
         ids.iter()
             .map(|bot| Step {
                 who: bot.clone(),
+                what: None,
                 command: "set_connector",
                 fields: json!({"bot": bot, "connector": sent}),
                 then: vec![addons::list_key("connectors", bot)],
@@ -781,13 +782,8 @@ fn from_claude(app: &App, k: &Tokens) -> Content {
     let mut fields: Vec<(f32, f32, V)> = Vec::new();
     let problems = said.and_then(|v| v["problems"].as_array());
     for problem in problems.into_iter().flatten() {
-        let (from, why) = (&problem["from"], &problem["why"]);
-        let (from, why) = (
-            from.as_str().unwrap_or_default(),
-            why.as_str().unwrap_or_default(),
-        );
-        let line = format!("The settings of {from} could not be read: {why}.");
-        fields.push((SPACE_2, SPACE_2, addons::error_line(k, &line)));
+        let line = problem["why"].as_str().unwrap_or_default();
+        fields.push((SPACE_2, SPACE_2, addons::error_line(k, line)));
     }
     if !found.is_empty() {
         // The sides are for the ring of a focused row, which the scrolling body would cut.
@@ -853,7 +849,7 @@ fn from_claude(app: &App, k: &Tokens) -> Content {
             Vec::new()
         } else {
             vec![
-                "A command runs on this Mac, in the bot's folder, while the bot works. What the bot sends a tool on the web goes to its address.".to_owned(),
+                "A command runs on this Mac, in the bot's folder, while the bot works. What the Keychain keeps goes to it, and can change what it does. What the bot sends a tool on the web goes to its address.".to_owned(),
                 "Every tool asks you first, until you answer Always for that tool.".to_owned(),
             ]
         },
@@ -882,8 +878,9 @@ fn from_claude(app: &App, k: &Tokens) -> Content {
                 .filter(|(bot, (_, name))| {
                     !taken.iter().any(|(has, of)| has == *bot && of == name)
                 })
-                .map(|(bot, (id, _))| Step {
+                .map(|(bot, (id, name))| Step {
                     who: bot.clone(),
+                    what: Some(name.clone()),
                     command: "add_claude_connector",
                     fields: json!({"bot": bot, "connector": id}),
                     then: vec![addons::list_key("connectors", bot)],
@@ -996,6 +993,7 @@ pub fn sheet(app: &App, ui: &Cx, k: &Tokens, ask: &Ask) -> Option<Content> {
                     ids.iter()
                         .map(|bot| Step {
                             who: bot.clone(),
+                            what: None,
                             command: "delete_connector",
                             fields: json!({"bot": bot, "name": name}),
                             then: vec![addons::list_key("connectors", bot)],
