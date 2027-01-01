@@ -351,6 +351,7 @@ pub struct Queued {
 /// A later turn a bot set itself with `check_back`: one more turn in `conversation` that starts
 /// with `note`, from `due_ms` on. `chain` counts the later turns in a row it follows from. With
 /// `resume` Bate set it: it goes on, in that mode, with a turn that a plan's limit stopped.
+/// `chat` is the chat it was set in and answers to; none for one set in a window.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Later {
@@ -362,9 +363,37 @@ pub struct Later {
     pub chain: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resume: Option<String>,
+    #[serde(skip)]
+    pub chat: Option<LaterChat>,
+}
+
+/// A chat on a bot's channel, and the message or thread there that is answered.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LaterChat {
+    pub kind: String,
+    pub chat: String,
+    pub reply_to: Option<String>,
+}
+
+/// A text for a chat, which the outbox sends. `routine_id` is empty for a later turn's answer.
+pub struct NewDelivery<'a> {
+    pub bot: &'a str,
+    pub routine_id: &'a str,
+    pub kind: &'a str,
+    pub chat: &'a str,
+    pub reply_to: Option<&'a str>,
+    pub text: &'a str,
 }
 
 fn later_row(r: &rusqlite::Row) -> Result<Later> {
+    let chat = match (r.get(6)?, r.get(7)?) {
+        (Some(kind), Some(chat)) => Some(LaterChat {
+            kind,
+            chat,
+            reply_to: r.get(8)?,
+        }),
+        _ => None,
+    };
     Ok(Later {
         id: r.get(0)?,
         conversation: r.get(1)?,
@@ -372,6 +401,7 @@ fn later_row(r: &rusqlite::Row) -> Result<Later> {
         note: r.get(3)?,
         chain: r.get(4)?,
         resume: r.get(5)?,
+        chat,
     })
 }
 
@@ -620,11 +650,12 @@ CREATE INDEX IF NOT EXISTS bots_project ON bots(project);
 CREATE TABLE IF NOT EXISTS conversations(id TEXT PRIMARY KEY, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, created_at INTEGER NOT NULL, touched_at INTEGER NOT NULL, session TEXT, title TEXT NOT NULL DEFAULT '', name TEXT NOT NULL DEFAULT '', pinned INTEGER NOT NULL DEFAULT 0, archived INTEGER NOT NULL DEFAULT 0, ephemeral INTEGER NOT NULL DEFAULT 0, expires_at INTEGER);
 CREATE INDEX IF NOT EXISTS conversations_bot ON conversations(bot, touched_at);
 CREATE TABLE IF NOT EXISTS earlier_sessions(conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, session TEXT NOT NULL, PRIMARY KEY(conversation, session));
+CREATE TABLE IF NOT EXISTS deleting(conversation TEXT PRIMARY KEY, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, sessions TEXT NOT NULL, frames TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS transcript(seq INTEGER PRIMARY KEY AUTOINCREMENT, conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, at INTEGER NOT NULL, entry TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS transcript_conversation ON transcript(conversation, seq);
 CREATE TABLE IF NOT EXISTS ledger(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, nonce TEXT NOT NULL, state TEXT NOT NULL, at INTEGER NOT NULL, text_hash TEXT, PRIMARY KEY(bot, nonce));
 CREATE TABLE IF NOT EXISTS queue(seq INTEGER PRIMARY KEY, conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, nonce TEXT NOT NULL, text TEXT NOT NULL, mode TEXT NOT NULL DEFAULT 'act', own INTEGER NOT NULL DEFAULT 0, UNIQUE(conversation, nonce));
-CREATE TABLE IF NOT EXISTS later(id INTEGER PRIMARY KEY AUTOINCREMENT, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, due_ms INTEGER NOT NULL, note TEXT NOT NULL, chain INTEGER NOT NULL, resume TEXT);
+CREATE TABLE IF NOT EXISTS later(id INTEGER PRIMARY KEY AUTOINCREMENT, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, due_ms INTEGER NOT NULL, note TEXT NOT NULL, chain INTEGER NOT NULL, resume TEXT, chat_kind TEXT, chat TEXT, reply_to TEXT);
 CREATE INDEX IF NOT EXISTS later_due ON later(due_ms);
 CREATE TABLE IF NOT EXISTS questions(conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, question TEXT NOT NULL, entry TEXT NOT NULL, PRIMARY KEY(conversation, question));
 CREATE TABLE IF NOT EXISTS access(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, whole_disk INTEGER NOT NULL);
@@ -711,7 +742,7 @@ CREATE INDEX IF NOT EXISTS memory_vectors_bot ON memory_vectors(bot);
 CREATE INDEX IF NOT EXISTS memory_vectors_project ON memory_vectors(project);
 CREATE TABLE IF NOT EXISTS step_frames(id TEXT PRIMARY KEY, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, conversation TEXT, routine_id TEXT, step_index INTEGER NOT NULL, label TEXT NOT NULL, mime TEXT NOT NULL, bytes INTEGER NOT NULL, sha256 TEXT NOT NULL, filename TEXT NOT NULL, at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS step_frames_bot_at ON step_frames(bot, at DESC, id DESC);
-CREATE TABLE IF NOT EXISTS delivery_outbox(id INTEGER PRIMARY KEY AUTOINCREMENT, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, routine_id TEXT NOT NULL, kind TEXT NOT NULL, chat TEXT NOT NULL, text TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, next_retry_ms INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '', dead_lettered INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS delivery_outbox(id INTEGER PRIMARY KEY AUTOINCREMENT, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, routine_id TEXT NOT NULL, kind TEXT NOT NULL, chat TEXT NOT NULL, text TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, next_retry_ms INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '', dead_lettered INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, reply_to TEXT);
 CREATE INDEX IF NOT EXISTS delivery_outbox_due ON delivery_outbox(dead_lettered, next_retry_ms, id);
 CREATE INDEX IF NOT EXISTS delivery_outbox_bot ON delivery_outbox(bot, dead_lettered, id);
 CREATE TABLE IF NOT EXISTS memory_provenance(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, name TEXT NOT NULL, sha256 TEXT NOT NULL, origin TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY(bot, name));
@@ -769,6 +800,7 @@ fn index_triggers(conn: &Connection) -> Result<()> {
 /// `conversations`. A test compares it with the schema: a new table with a `bot` column that is
 /// not here fails it.
 const BOT_TABLES: &[&str] = &[
+    "deleting",
     "ledger",
     "access",
     "bot_extra_folders",
@@ -1129,12 +1161,23 @@ fn forget(tx: &Connection, bot: &str, conversation: &str, notes: &[String]) -> R
             params![card, bot, kind],
         )?;
     }
-    Ok(Gone {
+    let gone = Gone {
         bot: bot.to_owned(),
         conversation: conversation.to_owned(),
         sessions,
         frames,
-    })
+    };
+    // Until `deleted`, so that what a stop of the service cuts off is done at the next start.
+    tx.execute(
+        "INSERT OR REPLACE INTO deleting(conversation, bot, sessions, frames) VALUES (?1, ?2, ?3, ?4)",
+        params![
+            conversation,
+            bot,
+            json!(gone.sessions).to_string(),
+            json!(gone.frames).to_string()
+        ],
+    )?;
+    Ok(gone)
 }
 
 /// The cards that `conversation` made or shows, of the kind `kind` kept in `table`.
@@ -1570,6 +1613,15 @@ fn migrate(conn: &Connection) -> Result<()> {
     // A later turn that goes on after a plan's limit has the mode of the turn it goes on with.
     if !has_column(&tx, "later", "resume")? {
         tx.execute("ALTER TABLE later ADD COLUMN resume TEXT", [])?;
+    }
+    // One set in a chat answers there; a row from before answers in the window.
+    for column in ["chat_kind", "chat", "reply_to"] {
+        if !has_column(&tx, "later", column)? {
+            tx.execute(&format!("ALTER TABLE later ADD COLUMN {column} TEXT"), [])?;
+        }
+    }
+    if !has_column(&tx, "delivery_outbox", "reply_to")? {
+        tx.execute("ALTER TABLE delivery_outbox ADD COLUMN reply_to TEXT", [])?;
     }
     // Copies of one call that changed several files point at its first (`change`), and the
     // first says how many there are (`copies`; 1 for each copy kept before).
@@ -2870,7 +2922,16 @@ impl Store {
     /// Opens (or creates) the database. Engines do not outlive the service, so
     /// a prompt still `sending` becomes uncertain and open questions are dropped.
     pub fn open(path: &Path) -> Result<Store> {
-        let conn = Connection::open(path)?;
+        let mut conn = Connection::open(path)?;
+        // `open_writer` writes too. Its steps are short, so its end is looked for often: SQLite's
+        // own waits grow to 100 ms and would miss the pauses. 5 s in all, as SQLite is asked for
+        // elsewhere. And a write that reads first takes its turn before it reads: after another's
+        // write it would be refused, without a wait.
+        conn.busy_handler(Some(|tries| {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            tries < 2500
+        }))?;
+        conn.set_transaction_behavior(TransactionBehavior::Immediate);
         {
             use std::os::unix::fs::PermissionsExt;
             let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
@@ -4831,25 +4892,24 @@ impl Store {
 
     /// Deletes expired off-the-record conversations (`ephemeral != 0`, `expires_at <= now`) that
     /// are not in `skip`, and never a bot's last one. `notes` is as in `delete_conversation`.
+    /// Also says whether one stays until something begun in it is over.
     pub fn sweep_expired_conversations(
         &self,
         now: u64,
         skip: &[&str],
         notes: &dyn Fn(&str) -> Vec<String>,
-    ) -> Result<Vec<Gone>> {
+    ) -> Result<(Vec<Gone>, bool)> {
         let tx = self.0.unchecked_transaction()?;
         let candidates: Vec<(String, String)> = {
             let mut stmt = tx.prepare(
                 "SELECT bot, id FROM conversations \
                  WHERE ephemeral != 0 AND expires_at IS NOT NULL AND expires_at <= ?1 \
-                 AND id NOT IN (SELECT conversation FROM note_proposals \
-                 WHERE status IN ('applying', 'undoing')) \
                  ORDER BY expires_at ASC, rowid ASC",
             )?;
             stmt.query_map([now], |r| Ok((r.get(0)?, r.get(1)?)))?
                 .collect::<Result<_>>()?
         };
-        let mut deleted = Vec::new();
+        let (mut deleted, mut held) = (Vec::new(), false);
         for (bot, id) in candidates {
             if skip.contains(&id.as_str()) {
                 continue;
@@ -4862,10 +4922,14 @@ impl Store {
             if remaining <= 1 {
                 continue;
             }
+            if self.holds_open(&id)?.is_some() {
+                held = true;
+                continue;
+            }
             deleted.push(forget(&tx, &bot, &id, &notes(&bot))?);
         }
         tx.commit()?;
-        Ok(deleted)
+        Ok((deleted, held))
     }
 
     /// Why `conversation` cannot be deleted now: something begun in it is not over.
@@ -4885,12 +4949,19 @@ impl Store {
         )? {
             return Ok(Some("a note change from it is being written"));
         }
+        if one(
+            "SELECT EXISTS(SELECT 1 FROM brief_cards WHERE instr(card, '\"executing\"') > 0 \
+                AND (conversation = ?1 OR id IN (SELECT json_extract(entry, '$.id') FROM transcript \
+                WHERE conversation = ?1 AND json_extract(entry, '$.type') = 'brief_card')))",
+        )? {
+            return Ok(Some("an action of a card in it is being done"));
+        }
         Ok(None)
     }
 
     /// Forgets what was said in `conversation` of `bot`. Kept: what it used, the log of
-    /// approvals, and the earlier versions of the notes in the folders `notes`. The caller
-    /// removes the files it returns, and then calls `clear_deleted_words`.
+    /// approvals, and the earlier versions of the notes in the folders `notes`. It is in
+    /// `deleting` until its files and the words in the search index are gone too.
     pub fn delete_conversation(
         &self,
         bot: &str,
@@ -4903,24 +4974,71 @@ impl Store {
         Ok(gone)
     }
 
+    /// The deleted conversations that still have files, or words in the search index.
+    pub fn deleting(&self) -> Result<Vec<Gone>> {
+        let mut stmt =
+            (self.0).prepare("SELECT bot, conversation, sessions, frames FROM deleting")?;
+        stmt.query_map([], |r| {
+            Ok(Gone {
+                bot: r.get(0)?,
+                conversation: r.get(1)?,
+                sessions: serde_json::from_str(&r.get::<_, String>(2)?).unwrap_or_default(),
+                frames: serde_json::from_str(&r.get::<_, String>(3)?).unwrap_or_default(),
+            })
+        })?
+        .collect()
+    }
+
+    /// Nothing is left of `conversation`.
+    pub fn deleted(&self, conversation: &str) -> Result<()> {
+        (self.0)
+            .execute(
+                "DELETE FROM deleting WHERE conversation = ?1",
+                [conversation],
+            )
+            .map(drop)
+    }
+
     /// Takes the words of deleted rows out of the files too. The search index only marks a row
     /// as deleted until its parts are merged, and the write-ahead log holds pages as they were.
-    /// In small steps, so that the writer on `Core::run` never waits long for its turn.
-    pub fn clear_deleted_words(&self) -> Result<()> {
-        // Negative: begins a merge of all of the index; then it is gone on with.
+    /// In small steps with a pause between, in which the writer on `Core::run` gets its turn.
+    pub fn clear_deleted_words(&self) -> std::result::Result<(), String> {
+        let pause = std::time::Duration::from_millis(5);
+        let said = |e: rusqlite::Error| e.to_string();
+        // Negative: begins a merge of all of the index; then it is gone on with. One that was
+        // under way is only finished by it, with the words in what it wrote, so it is begun
+        // again until there is nothing to merge.
         let mut pages = -64;
         loop {
             let before = self.0.total_changes();
-            self.0.execute(
-                "INSERT INTO search_fts(search_fts, rank) VALUES('merge', ?1)",
-                [pages],
-            )?;
-            if self.0.total_changes() - before < 2 {
-                break;
-            }
-            pages = 64;
+            (self.0)
+                .execute(
+                    "INSERT INTO search_fts(search_fts, rank) VALUES('merge', ?1)",
+                    [pages],
+                )
+                .map_err(said)?;
+            pages = match (self.0.total_changes() - before < 2, pages < 0) {
+                (true, true) => break,
+                (true, false) => -64,
+                (false, _) => 64,
+            };
+            std::thread::sleep(pause);
         }
-        (self.0).query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+        // It waits for who reads the log, and nobody writes meanwhile: so for a moment only, and
+        // then again.
+        (self.0)
+            .busy_timeout(std::time::Duration::from_millis(50))
+            .map_err(said)?;
+        for _ in 0..100 {
+            let busy: bool = (self.0)
+                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))
+                .map_err(said)?;
+            if !busy {
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(150));
+        }
+        Err("the database is being read".to_owned())
     }
 
     /// Earliest future `expires_at` strictly after `now` among off-the-record conversations.
@@ -5816,10 +5934,20 @@ impl Store {
         due_ms: u64,
         note: &str,
         chain: u32,
+        chat: Option<&LaterChat>,
     ) -> Result<i64> {
         self.0.execute(
-            "INSERT INTO later(bot, conversation, due_ms, note, chain) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![bot, conversation, due_ms, note, chain],
+            "INSERT INTO later(bot, conversation, due_ms, note, chain, chat_kind, chat, reply_to) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                bot,
+                conversation,
+                due_ms,
+                note,
+                chain,
+                chat.map(|c| &c.kind),
+                chat.map(|c| &c.chat),
+                chat.and_then(|c| c.reply_to.as_ref())
+            ],
         )?;
         Ok(self.0.last_insert_rowid())
     }
@@ -5859,10 +5987,13 @@ impl Store {
     }
 
     /// The bot's waiting later turns, soonest first; those of one conversation if it is given.
+    /// One the engine was given waits no more: it is kept only until its chat is answered.
     pub fn later(&self, bot: &str, conversation: Option<&str>) -> Result<Vec<Later>> {
         let mut stmt = self.0.prepare_cached(
-            "SELECT id, conversation, due_ms, note, chain, resume FROM later \
-             WHERE bot = ?1 AND (?2 IS NULL OR conversation = ?2) ORDER BY due_ms, id",
+            "SELECT id, conversation, due_ms, note, chain, resume, chat_kind, chat, reply_to FROM later \
+             WHERE bot = ?1 AND (?2 IS NULL OR conversation = ?2) \
+             AND NOT EXISTS (SELECT 1 FROM ledger WHERE ledger.bot = later.bot AND nonce = 'later-' || later.id) \
+             ORDER BY due_ms, id",
         )?;
         stmt.query_map(params![bot, conversation], later_row)?
             .collect()
@@ -5871,10 +6002,10 @@ impl Store {
     /// Every bot's later turns that are due at `now`, with their bot, soonest first.
     pub fn due_later(&self, now: u64, bot: Option<&str>) -> Result<Vec<(String, Later)>> {
         let mut stmt = self.0.prepare_cached(
-            "SELECT id, conversation, due_ms, note, chain, resume, bot FROM later \
+            "SELECT id, conversation, due_ms, note, chain, resume, chat_kind, chat, reply_to, bot FROM later \
              WHERE due_ms <= ?1 AND (?2 IS NULL OR bot = ?2) ORDER BY due_ms, id",
         )?;
-        stmt.query_map(params![now, bot], |r| Ok((r.get(6)?, later_row(r)?)))?
+        stmt.query_map(params![now, bot], |r| Ok((r.get(9)?, later_row(r)?)))?
             .collect()
     }
 
@@ -8607,39 +8738,35 @@ impl Store {
         now_ms: u64,
     ) -> Result<i64> {
         let tx = self.0.unchecked_transaction()?;
-        tx.execute(
-            "INSERT INTO delivery_outbox(bot, routine_id, kind, chat, text, attempts, next_retry_ms, last_error, dead_lettered, created_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, '', 0, ?6)",
-            params![bot, routine_id, kind, chat, text, now_ms],
-        )?;
-        let id = tx.last_insert_rowid();
-        let count: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM delivery_outbox WHERE bot = ?1",
-            [bot],
-            |r| r.get(0),
-        )?;
-        let excess = (count as usize).saturating_sub(MAX_OUTBOX_PER_BOT);
-        if excess > 0 {
-            tx.execute(
-                "DELETE FROM delivery_outbox \
-                 WHERE id IN ( \
-                     SELECT id FROM delivery_outbox \
-                     WHERE bot = ?1 AND id != ?2 \
-                     ORDER BY dead_lettered DESC, id ASC \
-                     LIMIT ?3 \
-                 )",
-                params![bot, id, excess as i64],
-            )?;
-        }
+        let delivery = NewDelivery {
+            bot,
+            routine_id,
+            kind,
+            chat,
+            reply_to: None,
+            text,
+        };
+        let id = put_delivery(&tx, &delivery, now_ms)?;
         tx.commit()?;
         Ok(id)
+    }
+
+    /// The later turn `id`, set in a chat, is over: it goes, and its answer goes out.
+    pub fn answer_later(&self, id: i64, delivery: &NewDelivery, now_ms: u64) -> Result<()> {
+        let tx = self.0.unchecked_transaction()?;
+        tx.execute(
+            "DELETE FROM later WHERE bot = ?1 AND id = ?2",
+            params![delivery.bot, id],
+        )?;
+        put_delivery(&tx, delivery, now_ms)?;
+        tx.commit()
     }
 
     /// Reads one `delivery_outbox` row by id.
     pub fn outbox_row(&self, id: i64) -> Result<Option<OutboxRow>> {
         self.0
             .query_row(
-                "SELECT id, bot, routine_id, kind, chat, text, attempts, next_retry_ms, last_error, dead_lettered, created_at \
+                "SELECT id, bot, routine_id, kind, chat, text, attempts, next_retry_ms, last_error, dead_lettered, created_at, reply_to \
                  FROM delivery_outbox WHERE id = ?1",
                 [id],
                 outbox_row_from,
@@ -8653,7 +8780,7 @@ impl Store {
             return Ok(Vec::new());
         }
         let mut stmt = self.0.prepare_cached(
-            "SELECT id, bot, routine_id, kind, chat, text, attempts, next_retry_ms, last_error, dead_lettered, created_at \
+            "SELECT id, bot, routine_id, kind, chat, text, attempts, next_retry_ms, last_error, dead_lettered, created_at, reply_to \
              FROM delivery_outbox \
              WHERE dead_lettered = 0 AND next_retry_ms <= ?1 \
              ORDER BY next_retry_ms ASC, id ASC \
@@ -8761,7 +8888,7 @@ impl Store {
         match (bot, dead_only) {
             (Some(bot), true) => {
                 let mut stmt = self.0.prepare_cached(
-                    "SELECT id, bot, routine_id, kind, chat, text, attempts, next_retry_ms, last_error, dead_lettered, created_at \
+                    "SELECT id, bot, routine_id, kind, chat, text, attempts, next_retry_ms, last_error, dead_lettered, created_at, reply_to \
                      FROM delivery_outbox WHERE bot = ?1 AND dead_lettered = 1 ORDER BY id ASC",
                 )?;
                 let rows = stmt.query_map([bot], outbox_row_from)?;
@@ -8769,7 +8896,7 @@ impl Store {
             }
             (Some(bot), false) => {
                 let mut stmt = self.0.prepare_cached(
-                    "SELECT id, bot, routine_id, kind, chat, text, attempts, next_retry_ms, last_error, dead_lettered, created_at \
+                    "SELECT id, bot, routine_id, kind, chat, text, attempts, next_retry_ms, last_error, dead_lettered, created_at, reply_to \
                      FROM delivery_outbox WHERE bot = ?1 ORDER BY id ASC",
                 )?;
                 let rows = stmt.query_map([bot], outbox_row_from)?;
@@ -8777,7 +8904,7 @@ impl Store {
             }
             (None, true) => {
                 let mut stmt = self.0.prepare_cached(
-                    "SELECT id, bot, routine_id, kind, chat, text, attempts, next_retry_ms, last_error, dead_lettered, created_at \
+                    "SELECT id, bot, routine_id, kind, chat, text, attempts, next_retry_ms, last_error, dead_lettered, created_at, reply_to \
                      FROM delivery_outbox WHERE dead_lettered = 1 ORDER BY id ASC",
                 )?;
                 let rows = stmt.query_map([], outbox_row_from)?;
@@ -8785,7 +8912,7 @@ impl Store {
             }
             (None, false) => {
                 let mut stmt = self.0.prepare_cached(
-                    "SELECT id, bot, routine_id, kind, chat, text, attempts, next_retry_ms, last_error, dead_lettered, created_at \
+                    "SELECT id, bot, routine_id, kind, chat, text, attempts, next_retry_ms, last_error, dead_lettered, created_at, reply_to \
                      FROM delivery_outbox ORDER BY id ASC",
                 )?;
                 let rows = stmt.query_map([], outbox_row_from)?;
@@ -8921,6 +9048,37 @@ pub struct OutboxRow {
     pub last_error: String,
     pub dead_lettered: bool,
     pub created_at: u64,
+    pub reply_to: Option<String>,
+}
+
+/// Puts a delivery in the outbox, which holds at most `MAX_OUTBOX_PER_BOT` of a bot: its oldest
+/// dead-lettered ones make room first.
+fn put_delivery(tx: &rusqlite::Transaction, d: &NewDelivery, now_ms: u64) -> Result<i64> {
+    tx.execute(
+        "INSERT INTO delivery_outbox(bot, routine_id, kind, chat, text, attempts, next_retry_ms, last_error, dead_lettered, created_at, reply_to) \
+         VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, '', 0, ?6, ?7)",
+        params![d.bot, d.routine_id, d.kind, d.chat, d.text, now_ms, d.reply_to],
+    )?;
+    let id = tx.last_insert_rowid();
+    let count: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM delivery_outbox WHERE bot = ?1",
+        [d.bot],
+        |r| r.get(0),
+    )?;
+    let excess = (count as usize).saturating_sub(MAX_OUTBOX_PER_BOT);
+    if excess > 0 {
+        tx.execute(
+            "DELETE FROM delivery_outbox \
+             WHERE id IN ( \
+                 SELECT id FROM delivery_outbox \
+                 WHERE bot = ?1 AND id != ?2 \
+                 ORDER BY dead_lettered DESC, id ASC \
+                 LIMIT ?3 \
+             )",
+            params![d.bot, id, excess as i64],
+        )?;
+    }
+    Ok(id)
 }
 
 fn outbox_row_from(r: &rusqlite::Row<'_>) -> Result<OutboxRow> {
@@ -8936,6 +9094,7 @@ fn outbox_row_from(r: &rusqlite::Row<'_>) -> Result<OutboxRow> {
         last_error: r.get(8)?,
         dead_lettered: r.get::<_, i64>(9)? != 0,
         created_at: r.get(10)?,
+        reply_to: r.get(11)?,
     })
 }
 
@@ -9334,11 +9493,19 @@ mod tests {
         let store = Store::open(&path).unwrap();
         store.create_bot("a", "a", 1).unwrap();
         let c = store.current_conversation("a").unwrap();
-        store.add_later("a", &c, 5, "note", 1).unwrap();
-        store
-            .0
-            .execute("ALTER TABLE later DROP COLUMN resume", [])
-            .unwrap();
+        store.add_later("a", &c, 5, "note", 1, None).unwrap();
+        for (table, column) in [
+            ("later", "resume"),
+            ("later", "chat_kind"),
+            ("later", "chat"),
+            ("later", "reply_to"),
+            ("delivery_outbox", "reply_to"),
+        ] {
+            store
+                .0
+                .execute(&format!("ALTER TABLE {table} DROP COLUMN {column}"), [])
+                .unwrap();
+        }
         drop(store);
         let store = Store::open(&path).unwrap();
         // One that goes on after a limit is one for a conversation, beside the bot's own.
@@ -9349,6 +9516,7 @@ mod tests {
             .map(|l| (l.due_ms, l.chain, l.resume.as_deref()))
             .collect();
         assert_eq!(rows, [(5, 1, None), (6, 2, Some("act"))]);
+        assert!(store.later("a", None).unwrap()[0].chat.is_none());
         assert!(store.drop_resume(&c).unwrap());
         assert!(!store.drop_resume(&c).unwrap());
         assert_eq!(store.later("a", None).unwrap().len(), 1);
@@ -9375,7 +9543,7 @@ mod tests {
                 .enqueue(&c, "n", "text", proto::TurnMode::Act, false, true)
                 .unwrap();
             store.set_draft(id, &c, "draft", 1).unwrap();
-            store.add_later(id, &c, 5, "note", 1).unwrap();
+            store.add_later(id, &c, 5, "note", 1, None).unwrap();
             conversation.insert(id, c);
             store
                 .set_ledger(id, "n", Ledger::Sent, Some(&prompt_text_hash("text")), 1)
@@ -10482,7 +10650,7 @@ mod tests {
         store.put_brief(&card("two", &passing)).unwrap();
         store
             .sweep_expired_conversations(u64::MAX / 4, &[], &|_| Vec::new())
-            .unwrap();
+            .unwrap().0;
         assert!(store.brief("a", "two").unwrap().is_none());
         assert!(store.brief("a", "one").unwrap().is_some());
         std::fs::remove_dir_all(dir).unwrap();
@@ -10676,14 +10844,14 @@ mod tests {
         // Sweeping at `eph2_exp` with `eph2` skipped deletes nothing.
         let skipped = store
             .sweep_expired_conversations(eph2_exp, &[eph2.id.as_str()], &|_| Vec::new())
-            .unwrap();
+            .unwrap().0;
         assert!(skipped.is_empty());
         assert!(store.conversation(&eph2.id).unwrap().is_some());
 
         // Sweeping at `eph2_exp` without skipping deletes `eph2` (and returns its session), leaving `forked` (expires later).
         let swept = store
             .sweep_expired_conversations(eph2_exp, &[], &|_| Vec::new())
-            .unwrap();
+            .unwrap().0;
         assert_eq!(
             swept,
             vec![Gone {
@@ -10699,7 +10867,7 @@ mod tests {
         // Sweeping at `forked_exp` deletes `forked` too, keeping `normal` and promoted `eph1`.
         let swept2 = store
             .sweep_expired_conversations(forked_exp, &[], &|_| Vec::new())
-            .unwrap();
+            .unwrap().0;
         assert_eq!(
             swept2,
             vec![Gone {
@@ -10724,13 +10892,13 @@ mod tests {
             .unwrap();
         let b_swept = store
             .sweep_expired_conversations(100 + DEFAULT_EPHEMERAL_TTL_MS, &[], &|_| Vec::new())
-            .unwrap();
+            .unwrap().0;
         assert_eq!(b_swept.len(), 1);
         assert_eq!(store.conversations("b").unwrap().len(), 1);
         // Sweeping again never deletes bot `b`'s last remaining conversation.
         let b_swept_again = store
             .sweep_expired_conversations(100 + DEFAULT_EPHEMERAL_TTL_MS, &[], &|_| Vec::new())
-            .unwrap();
+            .unwrap().0;
         assert!(b_swept_again.is_empty());
         assert_eq!(store.conversations("b").unwrap().len(), 1);
         let _ = b_eph;

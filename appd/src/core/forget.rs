@@ -3,7 +3,6 @@
 //! keeps of its words go here, off the core thread.
 
 use super::*;
-use crate::store::Gone;
 
 impl Core {
     /// `delete_conversation`: refused while the bot works in it. Answered once the files are
@@ -29,9 +28,10 @@ impl Core {
         if let Some(why) = self.store.holds_open(conversation).map_err(internal)? {
             return Err(("busy", why.into()));
         }
-        // The bot always has a conversation. And what comes from a chat app goes into the one
-        // last used: not into another of the person's, when it is this one that goes.
-        let last = self.store.conversations(bot).map_err(internal)?.len() == 1;
+        // The bot always has a conversation that is kept. And what comes from a chat app goes into
+        // the one last used: not into another of the person's, when it is this one that goes.
+        let all = self.store.conversations(bot).map_err(internal)?;
+        let last = (all.iter()).all(|c| c.id == conversation || c.ephemeral);
         let mut from_chats = false;
         for kind in channels::KINDS {
             from_chats |= !self.store.chats(bot, kind).map_err(internal)?.is_empty();
@@ -45,8 +45,7 @@ impl Core {
                 .new_conversation_ephemeral(bot, now_ms(), false)
                 .map_err(internal)?;
         }
-        let gone = self
-            .store
+        self.store
             .delete_conversation(bot, conversation, &self.note_folders(bot))
             .map_err(internal)?;
         self.forgotten(bot, conversation);
@@ -57,18 +56,18 @@ impl Core {
         self.broadcast(&json!({"type": "conversations_changed", "bot": bot}));
         let current = self.current_conversation(bot)?;
         self.reply_later(client, id, "delete_conversation", move || {
-            remove_words(&[gone]).map_err(|e| ("not_all_deleted", e))?;
+            remove_words().map_err(|e| ("not_all_deleted", e))?;
             Ok(json!({"current": current}))
         });
         Ok(())
     }
 
-    /// The folders of the notes `bot` may change. Their earlier versions are the notes' history,
-    /// not a conversation's.
+    /// The folders of notes `bot` may have changed: its own and every project's, for it may have
+    /// been in another. Their earlier versions are the notes' history, not a conversation's.
     pub(super) fn note_folders(&self, bot: &str) -> Vec<String> {
-        let project = self.store.project_of(bot).ok().flatten();
+        let projects = self.store.projects().unwrap_or_default();
         std::iter::once(memory::Place::bot(bot))
-            .chain(project.map(|p| memory::Place::project(&p.folder)))
+            .chain((projects.iter()).map(|p| memory::Place::project(&p.folder)))
             .map(|place| place.path(""))
             .collect()
     }
@@ -88,13 +87,31 @@ impl Core {
     }
 }
 
-/// Removes the files of deleted conversations, then what the search index and the write-ahead
-/// log still hold of their words. Slow: never on `Core::run`. What could not be removed is said.
-pub(super) fn remove_words(gone: &[Gone]) -> Result<(), String> {
+/// Removes the files of the deleted conversations that still have some, then what the search index
+/// and the write-ahead log hold of their words. Slow: never on `Core::run`. What could not be
+/// removed is said, and tried again at the next delete or start.
+pub(super) fn remove_words() -> Result<(), String> {
     let mut left = Vec::new();
-    for one in gone {
+    if let Err(e) = remove_all(&mut left) {
+        left.push(format!("the search index was not cleared: {e}"));
+    }
+    match left.is_empty() {
+        true => Ok(()),
+        false => {
+            let left = left.join("; ");
+            log!("a deleted conversation left something behind: {left}");
+            Err(left)
+        }
+    }
+}
+
+fn remove_all(left: &mut Vec<String>) -> Result<(), String> {
+    let store = Store::open_writer(&paths::home().join("app.db")).map_err(|e| e.to_string())?;
+    let mut done = Vec::new();
+    for one in store.deleting().map_err(|e| e.to_string())? {
+        let before = left.len();
         let bot_dir = paths::bot_dir(&one.bot);
-        crate::filmstrip::remove_files(&bot_dir, &one.frames);
+        left.extend(crate::filmstrip::remove_files(&bot_dir, &one.frames));
         for session in &one.sessions {
             let safe = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'_';
             if session.is_empty() || session.len() > 64 || !session.bytes().all(safe) {
@@ -112,20 +129,15 @@ pub(super) fn remove_words(gone: &[Gone]) -> Result<(), String> {
             let folder = bot_dir.join(".omp-sessions").join(session);
             left.extend(still_there(&folder, fs::remove_dir_all(&folder)));
         }
-    }
-    if let Err(e) = Store::open_writer(&paths::home().join("app.db"))
-        .and_then(|store| store.clear_deleted_words())
-    {
-        left.push(format!("the search index was not cleared: {e}"));
-    }
-    match left.is_empty() {
-        true => Ok(()),
-        false => {
-            let left = left.join("; ");
-            log!("a deleted conversation left something behind: {left}");
-            Err(left)
+        if left.len() == before {
+            done.push(one.conversation);
         }
     }
+    store.clear_deleted_words()?;
+    for conversation in done {
+        store.deleted(&conversation).map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 fn still_there(path: &Path, removed: std::io::Result<()>) -> Option<String> {

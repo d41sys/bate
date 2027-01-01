@@ -74,27 +74,40 @@ pub fn dialog(app: &App, cx: &Cx, k: &Tokens) -> Vec<El<App>> {
     if bot.is_some_and(|b| b.agent.is_some()) {
         stays.push_str(" The agent it runs on may keep a record of its own.");
     }
-    let mut body = col()
-        .gap(SPACE_3)
-        .child(words(
+    let failure = saves.failure(&asked.key());
+    // It is deleted, and a file of it could not be: there is nothing more to ask.
+    let left = failure.filter(|f| f.code == "not_all_deleted");
+    let body = match left {
+        Some(left) => col().child(words(
             format!(
-                "“{}” is deleted with all its messages. This cannot be undone.",
-                asked.label
+                "Something of it is still on this Mac: {}. Bate tries again the next time it starts.",
+                left.message
             ),
             SIZE_UI,
             LEADING,
             k.fg,
-        ))
-        .child(words(stays, SIZE_UI, LEADING, k.fg_muted));
-    if let Some(why) = saves.error(&asked.key()) {
-        body = body.child(forms::error(k, why));
-    }
-    let free = !saves.busy(&asked.key());
+        )),
+        None => col()
+            .gap(SPACE_3)
+            .child(words(
+                format!(
+                    "“{}” is deleted with all its messages. This cannot be undone.",
+                    asked.label
+                ),
+                SIZE_UI,
+                LEADING,
+                k.fg,
+            ))
+            .child(words(stays, SIZE_UI, LEADING, k.fg_muted))
+            .children(failure.map(|why| forms::error(k, &why.message))),
+    };
     let cancel = "conversation-delete-cancel";
+    let free = !saves.busy(&asked.key());
+    let word = if left.is_some() { "Close" } else { "Cancel" };
     let actions = row()
         .gap(SPACE_2)
-        .child(forms::action(k, cancel, "Cancel", forms::Kind::Fill, false, true).on_press(close))
-        .child(
+        .child(forms::action(k, cancel, word, forms::Kind::Fill, false, true).on_press(close))
+        .children(left.is_none().then(|| {
             action(
                 k,
                 "conversation-delete-go".to_owned(),
@@ -103,11 +116,15 @@ pub fn dialog(app: &App, cx: &Cx, k: &Tokens) -> Vec<El<App>> {
                 false,
                 free,
             )
-            .on_press(go),
-        );
+            .on_press(go)
+        }));
+    let title = match left {
+        Some(_) => "The conversation is deleted",
+        None => "Delete this conversation?",
+    };
     let ask = crate::dialog::Ask {
         key: "conversation-delete".to_owned(),
-        title: "Delete this conversation?".to_owned(),
+        title: title.to_owned(),
         body,
         actions,
         // A stray Enter does not delete.

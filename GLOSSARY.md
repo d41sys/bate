@@ -108,7 +108,7 @@ A routine to install: its prompt, what starts it, the bundles it needs and which
 _Avoid_: template, workflow
 
 **Later turn**:
-A turn a bot sets for itself with `check_back`, in the conversation it is in, to run once at a time it names, from one minute to 90 days away. It starts with the bot's own note, under the bot's usual permissions.
+A turn a bot sets for itself with `check_back`, in the conversation it is in, to run once at a time it names, from one minute to 90 days away. It starts with the bot's own note, under the bot's usual permissions. One set from a paired chat answers in that chat.
 _Avoid_: reminder, timer, scheduled message
 
 **Continuation**:
