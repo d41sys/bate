@@ -18,7 +18,7 @@ use crate::view::view;
 use crate::zone::Zone;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, LazyLock, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use weft::script::{self, Options};
 use weft::{Act, Args, Cx, El, FontSystem, KeyEvent, Runtime, Scheme, Shortcuts, Window};
 use weft_platform::Scene;
@@ -233,6 +233,15 @@ pub fn runtime(app: App, size: (f32, f32), scale: f32, dark: bool) -> Runtime<Ap
 /// Takes in what the service sends until `done` says the window has what it wanted, waiting for
 /// the service as long as it takes, up to `SETTLE_LIMIT` of silence.
 pub fn wait_until(rt: &mut Runtime<App>, done: impl Fn(&App) -> bool) -> Result<(), String> {
+    wait_within(rt, SETTLE_LIMIT, done)
+}
+
+/// `wait_until`, with at most `limit` of silence by the clock on the wall.
+pub fn wait_within(
+    rt: &mut Runtime<App>,
+    limit: Duration,
+    done: impl Fn(&App) -> bool,
+) -> Result<(), String> {
     // The wake of a window is the proxy's: this one is a gate that the waiting thread sleeps on.
     let gate = Arc::new((Mutex::new(false), Condvar::new()));
     let opened = gate.clone();
@@ -243,27 +252,37 @@ pub fn wait_until(rt: &mut Runtime<App>, done: impl Fn(&App) -> bool) -> Result<
             opened.1.notify_all();
         }),
     );
+    let mut heard = Instant::now();
     loop {
         rt.run_proxied();
         if done(rt.state()) {
             return Ok(());
         }
         // What the window itself waits for (typing that pauses, the next look at the devices) comes
-        // by its clock, which only its host moves.
+        // by its clock, which only its host moves. It is no word of the service.
         let due = rt.timer_delay().map(Duration::from_secs_f32);
+        let left = limit.saturating_sub(heard.elapsed());
         let (lock, wake) = &*gate;
         let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-        let (mut woken, over) = wake
-            .wait_timeout_while(guard, due.unwrap_or(SETTLE_LIMIT), |woken| !*woken)
+        let (mut woken, _) = wake
+            .wait_timeout_while(guard, due.map_or(left, |due| due.min(left)), |woken| {
+                !*woken
+            })
             .unwrap_or_else(|e| e.into_inner());
-        let slept = over.timed_out().then_some(due);
-        if slept == Some(None) {
-            return Err("the service did not say what the window waited for".to_owned());
-        }
-        *woken = false;
+        let said = std::mem::take(&mut *woken);
         drop(woken);
-        if let Some(Some(due)) = slept {
-            rt.advance(due.as_secs_f32().max(0.001));
+        if said {
+            heard = Instant::now();
+            continue;
+        }
+        match due {
+            Some(due) if due < left => rt.advance(due.as_secs_f32().max(0.001)),
+            _ => {
+                return Err(format!(
+                    "the service did not say what the window waited for; no answer yet to {:?}",
+                    rt.state().state.unanswered()
+                ));
+            }
         }
     }
 }

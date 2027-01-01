@@ -21,6 +21,7 @@ jobs:
   rules:
     if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       packs: ${{ steps.pick.outputs.packs }}
     steps:
@@ -54,6 +55,7 @@ jobs:
         pack: ${{ fromJSON(needs.rules.outputs.packs) }}
     # The rest holds code and tests that are there on macOS only.
     runs-on: ${{ contains(fromJSON('["page", "engine-linux"]'), matrix.pack) && 'ubuntu-latest' || 'macos-latest' }}
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -72,6 +74,7 @@ jobs:
     needs: [rules, pack]
     if: ${{ always() && !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - run: test "$RULES" = success && { test "$PACKS" = success || test "$PACKS" = skipped; }
         env:
@@ -86,6 +89,7 @@ jobs:
     if: ${{ !cancelled() && needs.check.result == 'success' && startsWith(github.ref, 'refs/tags/v') }}
     needs: check
     runs-on: macos-latest
+    timeout-minutes: 30
     permissions:
       contents: write
     steps:
@@ -106,6 +110,7 @@ jobs:
     if: ${{ !cancelled() && needs.check.result == 'success' && startsWith(github.ref, 'refs/tags/wp-') }}
     needs: check
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
     steps:
