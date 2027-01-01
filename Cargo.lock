@@ -3920,7 +3920,7 @@ checksum = "a28ac98ddc8b9274cb41bb4d9d4d5c425b6020c50c46f25559911905610b4a88"
 [[package]]
 name = "weft"
 version = "0.1.0"
-source = "git+https://github.com/d41sys/weft?rev=bb71d5ce5aa2267a5accd9785683a3d9c51830a3#bb71d5ce5aa2267a5accd9785683a3d9c51830a3"
+source = "git+https://github.com/d41sys/weft?rev=46d1a60dd97b77a5ac117fd3b84043c003b5d7af#46d1a60dd97b77a5ac117fd3b84043c003b5d7af"
 dependencies = [
  "weft-core",
 ]
@@ -3928,7 +3928,7 @@ dependencies = [
 [[package]]
 name = "weft-anim"
 version = "0.1.0"
-source = "git+https://github.com/d41sys/weft?rev=bb71d5ce5aa2267a5accd9785683a3d9c51830a3#bb71d5ce5aa2267a5accd9785683a3d9c51830a3"
+source = "git+https://github.com/d41sys/weft?rev=46d1a60dd97b77a5ac117fd3b84043c003b5d7af#46d1a60dd97b77a5ac117fd3b84043c003b5d7af"
 dependencies = [
  "weft-base",
 ]
@@ -3936,12 +3936,12 @@ dependencies = [
 [[package]]
 name = "weft-base"
 version = "0.1.0"
-source = "git+https://github.com/d41sys/weft?rev=bb71d5ce5aa2267a5accd9785683a3d9c51830a3#bb71d5ce5aa2267a5accd9785683a3d9c51830a3"
+source = "git+https://github.com/d41sys/weft?rev=46d1a60dd97b77a5ac117fd3b84043c003b5d7af#46d1a60dd97b77a5ac117fd3b84043c003b5d7af"
 
 [[package]]
 name = "weft-catalog"
 version = "0.1.0"
-source = "git+https://github.com/d41sys/weft?rev=bb71d5ce5aa2267a5accd9785683a3d9c51830a3#bb71d5ce5aa2267a5accd9785683a3d9c51830a3"
+source = "git+https://github.com/d41sys/weft?rev=46d1a60dd97b77a5ac117fd3b84043c003b5d7af#46d1a60dd97b77a5ac117fd3b84043c003b5d7af"
 dependencies = [
  "serde_json",
 ]
@@ -3949,7 +3949,7 @@ dependencies = [
 [[package]]
 name = "weft-core"
 version = "0.1.0"
-source = "git+https://github.com/d41sys/weft?rev=bb71d5ce5aa2267a5accd9785683a3d9c51830a3#bb71d5ce5aa2267a5accd9785683a3d9c51830a3"
+source = "git+https://github.com/d41sys/weft?rev=46d1a60dd97b77a5ac117fd3b84043c003b5d7af#46d1a60dd97b77a5ac117fd3b84043c003b5d7af"
 dependencies = [
  "accesskit",
  "foldhash 0.2.0",
@@ -3977,7 +3977,7 @@ dependencies = [
 [[package]]
 name = "weft-edit"
 version = "0.1.0"
-source = "git+https://github.com/d41sys/weft?rev=bb71d5ce5aa2267a5accd9785683a3d9c51830a3#bb71d5ce5aa2267a5accd9785683a3d9c51830a3"
+source = "git+https://github.com/d41sys/weft?rev=46d1a60dd97b77a5ac117fd3b84043c003b5d7af#46d1a60dd97b77a5ac117fd3b84043c003b5d7af"
 dependencies = [
  "unicode-segmentation",
  "zeroize",
@@ -3986,7 +3986,7 @@ dependencies = [
 [[package]]
 name = "weft-gfx"
 version = "0.1.0"
-source = "git+https://github.com/d41sys/weft?rev=bb71d5ce5aa2267a5accd9785683a3d9c51830a3#bb71d5ce5aa2267a5accd9785683a3d9c51830a3"
+source = "git+https://github.com/d41sys/weft?rev=46d1a60dd97b77a5ac117fd3b84043c003b5d7af#46d1a60dd97b77a5ac117fd3b84043c003b5d7af"
 dependencies = [
  "bytemuck",
  "foldhash 0.2.0",
@@ -4000,7 +4000,7 @@ dependencies = [
 [[package]]
 name = "weft-kit"
 version = "0.1.0"
-source = "git+https://github.com/d41sys/weft?rev=bb71d5ce5aa2267a5accd9785683a3d9c51830a3#bb71d5ce5aa2267a5accd9785683a3d9c51830a3"
+source = "git+https://github.com/d41sys/weft?rev=46d1a60dd97b77a5ac117fd3b84043c003b5d7af#46d1a60dd97b77a5ac117fd3b84043c003b5d7af"
 dependencies = [
  "web-time",
  "weft-core",
@@ -4010,7 +4010,7 @@ dependencies = [
 [[package]]
 name = "weft-md"
 version = "0.1.0"
-source = "git+https://github.com/d41sys/weft?rev=bb71d5ce5aa2267a5accd9785683a3d9c51830a3#bb71d5ce5aa2267a5accd9785683a3d9c51830a3"
+source = "git+https://github.com/d41sys/weft?rev=46d1a60dd97b77a5ac117fd3b84043c003b5d7af#46d1a60dd97b77a5ac117fd3b84043c003b5d7af"
 dependencies = [
  "pulldown-cmark",
  "weft-core",
@@ -4019,7 +4019,7 @@ dependencies = [
 [[package]]
 name = "weft-platform"
 version = "0.1.0"
-source = "git+https://github.com/d41sys/weft?rev=bb71d5ce5aa2267a5accd9785683a3d9c51830a3#bb71d5ce5aa2267a5accd9785683a3d9c51830a3"
+source = "git+https://github.com/d41sys/weft?rev=46d1a60dd97b77a5ac117fd3b84043c003b5d7af#46d1a60dd97b77a5ac117fd3b84043c003b5d7af"
 dependencies = [
  "accesskit",
  "accesskit_winit",
@@ -4064,7 +4064,7 @@ dependencies = [
 [[package]]
 name = "weft-text"
 version = "0.1.0"
-source = "git+https://github.com/d41sys/weft?rev=bb71d5ce5aa2267a5accd9785683a3d9c51830a3#bb71d5ce5aa2267a5accd9785683a3d9c51830a3"
+source = "git+https://github.com/d41sys/weft?rev=46d1a60dd97b77a5ac117fd3b84043c003b5d7af#46d1a60dd97b77a5ac117fd3b84043c003b5d7af"
 dependencies = [
  "foldhash 0.2.0",
  "fontdb",
