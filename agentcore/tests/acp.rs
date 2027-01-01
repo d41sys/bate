@@ -438,6 +438,7 @@ impl Bridge {
                 mode,
                 ephemeral: false,
                 output_schema: None,
+                pictures: proto::pictures::Maker::Nobody,
             }),
             None
         );
@@ -746,6 +747,7 @@ fn abort_cancels_the_agents_turn_and_what_it_asked() {
         mode: proto::TurnMode::Act,
         ephemeral: false,
         output_schema: None,
+        pictures: proto::pictures::Maker::Nobody,
     };
     assert!(bridge.request(busy).is_some());
     assert_eq!(bridge.request(Op::Abort), None);
@@ -898,6 +900,7 @@ fn a_prompt_that_comes_before_the_agent_has_opened_the_conversation_is_refused()
             mode: proto::TurnMode::Act,
             ephemeral: false,
             output_schema: None,
+            pictures: proto::pictures::Maker::Nobody,
         },
     );
     // The agent still holds the first conversation: the prompt is not run in it.
@@ -959,6 +962,7 @@ fn a_conversation_the_agent_cannot_reopen_leaves_no_conversation_open() {
             mode: proto::TurnMode::Act,
             ephemeral: false,
             output_schema: None,
+            pictures: proto::pictures::Maker::Nobody,
         })
         .unwrap();
     assert!(error.contains("no conversation is open"), "{error}");
@@ -2288,6 +2292,7 @@ fn in_a_turn_that_only_reads_the_agents_search_is_not_passed_on_as_a_read() {
             mode,
             ephemeral: false,
             output_schema: None,
+            pictures: proto::pictures::Maker::Nobody,
         };
         assert_eq!(bridge.request(op), None);
         assert_eq!(bridge.next(), Event::TurnStart { nonce: "n".into() });

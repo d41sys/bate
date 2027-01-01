@@ -323,6 +323,8 @@ struct Asked {
     projects: bool,
     /// A made-up world for the machine side: a model can be reached, a shortcut, notifications.
     shell: bool,
+    /// Three bots were asked for pictures.
+    pictures: bool,
     /// A dictation that has already heard some words, to look at.
     voice: bool,
     /// The same, with no way to reach a model: a chat says so.
@@ -340,6 +342,7 @@ fn ask(args: impl IntoIterator<Item = String>) -> Result<Asked, String> {
         fixture: false,
         today: false,
         secret: false,
+        pictures: false,
         queue_paused: false,
         bot_settings: false,
         bot_pages: false,
@@ -358,6 +361,7 @@ fn ask(args: impl IntoIterator<Item = String>) -> Result<Asked, String> {
             "--fixture" => asked.fixture = true,
             "--today" => asked.today = true,
             "--secret" => asked.secret = true,
+            "--pictures" => asked.pictures = true,
             "--queue-paused" => asked.queue_paused = true,
             "--bot-settings" => asked.bot_settings = true,
             "--bot-pages" => asked.bot_pages = true,
@@ -415,6 +419,7 @@ fn default_snapshots(script: &Path) -> PathBuf {
 /// - `--bot-settings`: the made-up service answers what a bot's Settings reads and changes.
 /// - `--voice`: a dictation has heard some words by the time the microphone is open.
 /// - `--changes`: in the made-up world Maple wrote files that can be undone.
+/// - `--pictures`: Wren and Sedge made pictures, and Moss could not.
 /// - `--today`: the made-up service has a Brief, runs and spend for Today, and no bot is asked for,
 ///   so the window is on its first screen.
 /// - `--projects`: a project's room, bots, settings and surfaces are answered, and change;
@@ -450,6 +455,9 @@ pub fn main(args: impl IntoIterator<Item = String>) -> Result<(), String> {
         let service = Fixture::start(data(asked));
         if asked.today {
             service.answer("list_today", crate::fixture::filled_today());
+        }
+        if asked.pictures {
+            crate::made_pictures_made_up::install(&service);
         }
         if asked.bot_settings {
             crate::bot_settings_made_up::install(&service);

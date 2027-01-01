@@ -79,6 +79,7 @@ mod forget;
 mod missed;
 use missed::often;
 mod notes;
+mod pictures;
 mod routine_cards;
 mod spend;
 mod study;
@@ -6904,6 +6905,13 @@ impl Core {
                             .ok_or_else(|| bad("`webSearch` must be true or false"))?,
                     ),
                 };
+                let make_pictures = match f.get("makePictures").filter(|v| !v.is_null()) {
+                    None => None,
+                    Some(v) => Some(
+                        v.as_bool()
+                            .ok_or_else(|| bad("`makePictures` must be true or false"))?,
+                    ),
+                };
                 let fallback_model = match f.get("fallbackModel") {
                     None => None,
                     Some(Value::Null) => Some(""),
@@ -7083,6 +7091,10 @@ impl Core {
                         let on = self.web_search_on(&bot).map_err(internal)?;
                         self.send_op(&bot, Op::WebSearch { on }, Waiter::Quiet)?;
                     }
+                }
+                // Its engine is told who makes pictures with each prompt.
+                if let Some(on) = make_pictures {
+                    self.store.set_make_pictures(&bot, on).map_err(internal)?;
                 }
                 if let Some(with) = check {
                     self.store.set_check(&bot, &with).map_err(internal)?;
@@ -7380,8 +7392,10 @@ impl Core {
             "get_provider" => {
                 let (url, key, from_env) = self.provider().map_err(internal)?;
                 let model = self.store.provider_model().map_err(internal)?;
+                let picture_model = self.store.provider_picture_model().map_err(internal)?;
                 Ok(Some(json!({
                     "url": url, "hasKey": key.is_some(), "fromEnv": from_env, "model": model,
+                    "pictureModel": picture_model,
                 })))
             }
             "set_provider" => {
@@ -7422,12 +7436,19 @@ impl Core {
                         Some(Value::String(_)) | None => old_key.flatten().filter(|_| same_host),
                         Some(_) => return Err(bad("`key` must be a string or null")),
                     };
+                    let picture_model = pictures::model_field(f)?;
                     self.store
                         .set_provider(url, key.as_deref())
                         .map_err(internal)?;
                     self.store
                         .set_provider_model(model.as_deref())
                         .map_err(internal)?;
+                    // Kept on the same host, like the model.
+                    if let Some(model) = picture_model.or((!same_host).then_some(None)) {
+                        self.store
+                            .set_provider_picture_model(model.as_deref())
+                            .map_err(internal)?;
+                    }
                 }
                 self.server_models = None;
                 self.follow_provider(url.is_empty());
@@ -7505,6 +7526,7 @@ impl Core {
                     Some(Value::String(s)) => Some(s.trim().to_owned()),
                     Some(_) => return Err(bad("`apiKey` must be a string or null")),
                 };
+                let picture_model = pictures::model_field(f)?;
                 self.store
                     .set_provider_profile(
                         id,
@@ -7515,6 +7537,11 @@ impl Core {
                         now_ms(),
                     )
                     .map_err(internal)?;
+                if let Some(model) = picture_model {
+                    self.store
+                        .set_profile_picture_model(id, model.as_deref())
+                        .map_err(internal)?;
+                }
                 let provider = self
                     .store
                     .provider_profile(id)
@@ -8639,6 +8666,10 @@ impl Core {
                 });
                 Ok(None)
             }
+            "get_picture" => {
+                self.get_picture(client, id, f)?;
+                Ok(None)
+            }
             "list_outbox" => {
                 let bot = match f.get("bot") {
                     None | Some(Value::Null) => None,
@@ -8929,6 +8960,7 @@ impl Core {
                 .unwrap_or(STEP_LIMIT)
         );
         row["webSearch"] = json!(self.store.web_search(bot).unwrap_or(true));
+        row["makePictures"] = json!(self.store.make_pictures(bot).unwrap_or(true));
         let with = self.store.check(bot).unwrap_or(CheckWith::Off);
         (row["check"], row["checkModel"], row["checkBot"]) = match &with {
             CheckWith::Off => (json!("off"), json!(""), json!("")),
@@ -9119,6 +9151,7 @@ impl Core {
             mode,
             ephemeral: is_ephemeral,
             output_schema,
+            pictures: self.maker(bot, mode).map_err(internal)?,
         };
         let sent = self
             .focus(bot, &conversation)
@@ -19243,8 +19276,17 @@ impl Core {
         }
         if let Event::Token {
             request,
+            picture: true,
+            ..
+        } = &ev
+        {
+            return self.give_picture_token(bot, request);
+        }
+        if let Event::Token {
+            request,
             check,
             side,
+            ..
         } = &ev
         {
             if let Some(r) = self.engines.get_mut(bot).filter(|_| !side) {
@@ -20296,6 +20338,10 @@ impl Core {
             }
             Event::StructuredOutput { value } => {
                 r.structured_output = Some(value.clone());
+            }
+            Event::Picture { path, .. } if proto::pictures::name_of(path).is_none() => {
+                log!("bot {bot}: a picture outside its pictures folder was not taken");
+                return;
             }
             Event::Steered { text } => {
                 if let Some(i) = r.steered.iter().position(|(t, _)| t == text) {

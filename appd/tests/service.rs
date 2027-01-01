@@ -20568,6 +20568,7 @@ const ANSWERS_LATER: &[&str] = &[
     "preview_workplace",
     "forget_memory",
     "get_step_frame",
+    "get_picture",
     "list_plugins",
     "list_recipes",
     "install_recipe",
@@ -46889,4 +46890,171 @@ fn an_event_routine_has_no_default_limit_before_a_day_with_runs_and_a_month_is_a
         routine_row(&mut w, &bot, &hooked)["cost"]["limit"],
         3_000_000
     );
+}
+
+/// A model server that gives `replies` in order, one a request, and keeps the requests' first lines.
+fn picture_server(
+    replies: Vec<(&'static str, String)>,
+) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let asked = seen.clone();
+    std::thread::spawn(move || {
+        for (stream, (kind, reply)) in listener.incoming().zip(replies) {
+            let mut stream = stream.unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let (mut first, mut length) = (String::new(), 0);
+            reader.read_line(&mut first).unwrap();
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = v.trim().parse().unwrap();
+                }
+            }
+            reader.read_exact(&mut vec![0; length]).unwrap();
+            asked.lock().unwrap().push(first.trim().to_owned());
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\ncontent-type: {kind}\r\nconnection: close\r\n\r\n{reply}"
+            )
+            .unwrap();
+        }
+    });
+    (url, seen)
+}
+
+#[test]
+fn a_picture_a_bot_made_is_a_file_of_its_own_and_is_shown_after_a_restart() {
+    build_engine();
+    let mut picture = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+    picture.extend_from_slice(&[0, 0, 2, 0, 0, 0, 1, 0]);
+    let data = proto::base64::encode(&picture);
+    let says = |delta: Value| {
+        let chunk = json!({"choices": [{"index": 0, "delta": delta}]});
+        (
+            "text/event-stream",
+            format!("data: {chunk}\n\ndata: [DONE]\n\n"),
+        )
+    };
+    let (url, asked) = picture_server(vec![
+        says(
+            json!({"tool_calls": [{"index": 0, "id": "p1", "type": "function", "function":
+            {"name": "make_picture", "arguments": "{\"prompt\":\"a fox in the snow\"}"}}]}),
+        ),
+        (
+            "application/json",
+            json!({"data": [{"b64_json": data}],
+                "usage": {"input_tokens": 12, "output_tokens": 340}})
+            .to_string(),
+        ),
+        says(json!({"content": "Here it is."})),
+    ]);
+    let home = home("picture");
+    let start = || {
+        Service::start_with(&home, |c| {
+            c.env_remove("APPD_ENGINE");
+        })
+    };
+    let mut service = start();
+    let mut w = Window::connect(&home);
+    w.ok(
+        "set_provider",
+        json!({"url": url, "key": "sk-painter-key", "model": "m1", "pictureModel": "painter"}),
+    );
+    let bot = w.create_bot();
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "n1", "text": "Draw a fox in the snow"}),
+    );
+    let end = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+    assert_eq!(end["entry"]["reason"], "done", "{end}");
+    let requests = asked.lock().unwrap().clone();
+    assert_eq!(requests[1], "POST /v1/images/generations HTTP/1.1");
+    // The tokens of the picture are in the bot's own count, which its limits are held to.
+    let usage = w.ok("get_usage", json!({"bot": bot}));
+    assert_eq!(usage["today"]["output"], 340, "{usage}");
+
+    drop(w);
+    service.kill();
+    let _service = start();
+    let mut w = Window::connect(&home);
+    let history = w.ok("open_bot", json!({"bot": bot}))["history"].clone();
+    assert!(!history.to_string().contains(&data), "the bytes are a file");
+    let made = (history.as_array().unwrap().iter())
+        .find(|row| row["entry"]["type"] == "picture")
+        .unwrap_or_else(|| panic!("{history}"))["entry"]
+        .clone();
+    let path = made["path"].as_str().unwrap();
+    let folder = home.join("bots").join(&bot);
+    assert_eq!(fs::read(folder.join(path)).unwrap(), picture);
+    let shown = w.ok("get_picture", json!({"bot": bot, "path": path}));
+    assert_eq!(shown, json!({"mime": "image/png", "data": data}));
+
+    // Nothing but a picture of this folder is given.
+    fs::write(home.join("secret.png"), &picture).unwrap();
+    std::os::unix::fs::symlink(home.join("secret.png"), folder.join("pictures/link.png")).unwrap();
+    fs::write(folder.join("pictures/notes.png"), "no picture").unwrap();
+    for (path, code) in [
+        ("pictures/../../../secret.png", "bad_request"),
+        ("secret.png", "bad_request"),
+        ("pictures/link.png", "no_such_picture"),
+        ("pictures/notes.png", "no_such_picture"),
+        ("pictures/none.png", "no_such_picture"),
+    ] {
+        let reply = w.err("get_picture", json!({"bot": bot, "path": path}));
+        assert_eq!(reply["code"], code, "{path}: {reply}");
+    }
+    let log = fs::read_to_string(home.join("logs/appd.log")).unwrap();
+    assert!(!log.contains("sk-painter-key") && !history.to_string().contains("sk-painter-key"));
+}
+
+#[test]
+fn who_makes_a_bots_pictures_follows_its_server_its_switch_and_its_network_limit() {
+    let openai = ChatGpt::start();
+    let home = home("picture-maker");
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("BATE_CHATGPT_AUTH", &openai.base)
+            .env("BATE_CHATGPT_API", format!("{}/v1", openai.base));
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok("set_model", json!({"bot": bot, "model": "gpt-test"}));
+    let mut n = 0;
+    let mut maker = |w: &mut Window| -> Value {
+        n += 1;
+        let nonce = format!("n{n}");
+        w.ok("prompt", json!({"bot": bot, "nonce": nonce, "text": "hi"}));
+        w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+        let log = prompts_log(&home, &bot);
+        let last: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+        assert_eq!(last["nonce"], nonce.as_str());
+        last["pictures"].clone()
+    };
+    let url = "http://127.0.0.1:9/v1";
+    w.ok("set_provider", json!({"url": url}));
+    assert_eq!(maker(&mut w), "no_model");
+    w.ok(
+        "set_provider",
+        json!({"url": url, "pictureModel": "painter"}),
+    );
+    assert_eq!(maker(&mut w), "server");
+    // A change that does not name the picture model keeps it.
+    w.ok("set_provider", json!({"url": url, "model": "m1"}));
+    assert_eq!(w.ok("get_provider", json!({}))["pictureModel"], "painter");
+    w.ok("set_bot", json!({"bot": bot, "makePictures": false}));
+    assert_eq!(maker(&mut w), Value::Null);
+    w.ok("set_bot", json!({"bot": bot, "makePictures": true}));
+
+    sign_in_chatgpt(&mut w, &openai);
+    assert_eq!(maker(&mut w), "provider");
+    // What the provider makes, it makes outside the limit.
+    w.ok("set_network", json!({"bot": bot, "hosts": ["example.com"]}));
+    wait_for_stop(&mut w);
+    assert_eq!(maker(&mut w), Value::Null);
 }

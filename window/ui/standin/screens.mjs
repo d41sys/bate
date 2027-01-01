@@ -51,6 +51,7 @@ export const screens = [
     answers: (usual) => ({ list_bots: { bots: usual.list_bots.bots.map((b) => (b.id === "b1" ? { ...b, busy: false, waiting: false } : b)) } }),
   },
   { name: "chat-sources", title: "Conversation (the sources of a reply, opened)", steps: [...bot("Scout"), ".item.sources summary"], parts: [".item.sources .run[open] a"] },
+  { name: "chat-picture", title: "Conversation (a picture the bot made)", steps: [...bot("Analyst"), chip[0], [`${chip[1]} li .row`, "A fox for the cover"]], parts: ["img.made"] },
   { name: "chat-empty", title: "Conversation (nothing said yet)", steps: [...bot("Scout"), chip[0], [`${chip[1]} li .row`, "Release notes"]], parts: [".items .empty"] },
   { name: "mail", title: "Messages with other bots", steps: [...bot("Analyst"), "details.mail summary"], parts: ["details.mail .check"] },
   { name: "conversations", title: "Conversations of a bot", steps: [...bot("Analyst"), chip[0]], parts: [chip[1]] },

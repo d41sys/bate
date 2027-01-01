@@ -230,6 +230,13 @@ pub enum Entry {
         call: String,
         frames: Vec<String>,
     },
+    /// A picture the call made.
+    Picture {
+        call: String,
+        path: String,
+        width: u32,
+        height: u32,
+    },
     #[serde(rename_all = "camelCase")]
     ToolEnd {
         call: String,
@@ -349,8 +356,19 @@ pub struct Call {
     pub refused: bool,
     /// The filmstrip's frames of its result's pictures.
     pub pictures: Vec<String>,
+    /// The pictures it made.
+    pub made: Vec<Made>,
     pub undo: Option<String>,
     pub undone: bool,
+}
+
+/// A picture a call made.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Made {
+    /// Its file, `pictures/<name>`.
+    pub path: String,
+    pub width: u32,
+    pub height: u32,
 }
 
 /// The newest call of a bot or of a helper at work, as the service lists it: long values cut.
@@ -719,6 +737,24 @@ fn put(items: &mut Vec<Item>, row: &Row) -> bool {
             });
             if let Some(c) = of {
                 c.pictures.extend(frames.iter().cloned());
+            }
+        }
+        Entry::Picture {
+            call,
+            path,
+            width,
+            height,
+        } => {
+            let of = items.iter_mut().rev().find_map(|item| match item {
+                Item::Tool(c) if c.call == *call => Some(c),
+                _ => None,
+            });
+            if let Some(c) = of {
+                c.made.push(Made {
+                    path: path.clone(),
+                    width: *width,
+                    height: *height,
+                });
             }
         }
         Entry::ToolStart { call, tool, args } => {
@@ -1217,6 +1253,7 @@ fn words(kind: &str) -> (&'static str, &'static str, &'static str, &'static str)
         "browser" => ("made", "making", "browser action", "browser actions"),
         // The engine's, or the provider's own shown as a call of ours (PROTOCOL.md, Web search).
         "web_search" => ("made", "making", "web search", "web searches"),
+        "make_picture" => ("made", "making", "picture", "pictures"),
         _ => ("used", "using", "tool", "tools"),
     }
 }
@@ -1238,6 +1275,7 @@ fn say(tool: &str) -> Key<'_> {
         "fetch" | "web_fetch" => "fetch",
         "browser" => "browser",
         "web_search" => "web_search",
+        "make_picture" => "make_picture",
         _ => "other",
     })
 }

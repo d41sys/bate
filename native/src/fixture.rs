@@ -450,7 +450,7 @@ fn sample_change(path: &str) -> Value {
 }
 
 /// `entries` as rows from `at` on: each 4 s after the one before.
-fn numbered(entries: Vec<Value>, at: i64) -> Vec<Value> {
+pub(crate) fn numbered(entries: Vec<Value>, at: i64) -> Vec<Value> {
     entries
         .into_iter()
         .enumerate()

@@ -202,7 +202,7 @@ const CHART: [u8; 75] = [
 
 /// Maple's chart, as it wrote it and as `page_view` drew it.
 pub const PEARS: &[u8] = include_bytes!("made_up_pages/pears.svg");
-const PEARS_DRAWN: &[u8] = include_bytes!("made_up_pages/pears.png");
+pub const PEARS_DRAWN: &[u8] = include_bytes!("made_up_pages/pears.png");
 /// Maple's page.
 pub const PAGE: &[u8] = include_bytes!("made_up_pages/pears.html");
 

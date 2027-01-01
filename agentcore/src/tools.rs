@@ -1268,8 +1268,8 @@ fn detect_image_mime(head: &[u8]) -> Option<&'static str> {
     }
 }
 
-/// Parse `(width, height)` from PNG/GIF/JPEG headers when available.
-fn image_dimensions(mime: &str, bytes: &[u8]) -> Option<(u32, u32)> {
+/// Parse `(width, height)` from PNG/GIF/JPEG/WebP headers when available.
+pub(crate) fn image_dimensions(mime: &str, bytes: &[u8]) -> Option<(u32, u32)> {
     match mime {
         "image/png" if bytes.len() >= 24 => {
             let w = u32::from_be_bytes(bytes[16..20].try_into().ok()?);
@@ -1280,6 +1280,23 @@ fn image_dimensions(mime: &str, bytes: &[u8]) -> Option<(u32, u32)> {
             let w = u16::from_le_bytes(bytes[6..8].try_into().ok()?) as u32;
             let h = u16::from_le_bytes(bytes[8..10].try_into().ok()?) as u32;
             Some((w, h))
+        }
+        "image/webp" if bytes.len() >= 30 => {
+            let two = |at: usize| u32::from(u16::from_le_bytes([bytes[at], bytes[at + 1]]));
+            match &bytes[12..16] {
+                // Each side less one, in 24 bits.
+                b"VP8X" => {
+                    let three = |at: usize| two(at) | u32::from(bytes[at + 2]) << 16;
+                    Some((three(24) + 1, three(27) + 1))
+                }
+                // Each side less one, in 14 bits, after the signature.
+                b"VP8L" => {
+                    let bits = two(21) | two(23) << 16;
+                    Some(((bits & 0x3fff) + 1, (bits >> 14 & 0x3fff) + 1))
+                }
+                b"VP8 " => Some((two(26) & 0x3fff, two(28) & 0x3fff)),
+                _ => None,
+            }
         }
         "image/jpeg" => {
             let mut i = 2usize;

@@ -823,9 +823,15 @@ fn input<'a>(messages: impl Iterator<Item = &'a Value>, target_model: &str) -> V
     items
 }
 
-/// The body of a Responses request for `ask`; `search` adds the web search tool that the provider
-/// runs itself, in the place of ours.
-fn responses_body(ask: &Ask, search: bool) -> Value {
+/// The tool by which the provider makes a picture itself.
+const IMAGE_GENERATION: &str = "image_generation";
+
+/// The longest line of a stream that is read: a picture comes in one, and again in the last.
+const MAX_LINE: u64 = 64 << 20;
+
+/// The body of a Responses request for `ask`; `search` and `pictures` add the tools that
+/// the provider runs itself, the search in the place of ours.
+fn responses_body(ask: &Ask, search: bool, pictures: bool) -> Value {
     let mut body = json!({
         "model": ask.model,
         "instructions": ask.system,
@@ -856,6 +862,9 @@ fn responses_body(ask: &Ask, search: bool) -> Value {
     if search {
         tools.push(json!({"type": WEB_SEARCH}));
     }
+    if pictures {
+        tools.push(json!({"type": IMAGE_GENERATION}));
+    }
     if !tools.is_empty() {
         body["tools"] = json!(tools);
     }
@@ -879,6 +888,8 @@ pub struct Refused(std::sync::Mutex<HashMap<(String, String), Refusals>>);
 struct Refusals {
     /// Its web search tool: no later request offers the tool again.
     search: bool,
+    /// Its tool that makes pictures, likewise.
+    pictures: bool,
     /// `stream_options` on a chat server, which took the request without it.
     usage: bool,
     /// `reasoning_effort` / `reasoning`, taken without.
@@ -931,6 +942,13 @@ pub enum Delta<'a> {
     },
     /// The reply cites a page that the provider's search read.
     Cited(Source),
+    /// The provider made a picture itself (`id` names the call) from `prompt`: `data` is its
+    /// base64, `None` when it made none.
+    Picture {
+        id: &'a str,
+        prompt: &'a str,
+        data: Option<&'a str>,
+    },
     /// The call failed in a way that may pass; it is asked again after `wait`.
     Retry {
         attempt: u32,
@@ -957,6 +975,8 @@ pub struct Reply {
     pub truncated: bool,
     /// What the server said the request used; `None` when it said nothing.
     pub usage: Option<Tokens>,
+    /// What became of each picture the provider made, for the model: it is not sent them again.
+    pub pictures: Vec<String>,
 }
 
 #[derive(Default)]
@@ -1003,6 +1023,8 @@ pub struct Ask<'a> {
     /// Offer the provider's web search tool; only a Responses call does, and where it is refused
     /// our own goes in its place.
     pub web_search: bool,
+    /// Offer the provider's tool that makes pictures; likewise.
+    pub pictures: bool,
     /// The conversation's id, so a Responses provider sends its calls to the same prompt cache.
     pub cache_key: Option<&'a str>,
     /// Attach Anthropic ephemeral `cache_control` breakpoints; disabled on one-shot auxiliary calls.
@@ -1074,6 +1096,9 @@ impl Provider {
         let mut tried_search = None;
         let refused = self.refused.of(base_url, ask.model);
         let mut search = ask.web_search && api == Api::Responses && !refused.search;
+        // The same for the tool that makes pictures, which is left out first.
+        let mut tried_pictures = None;
+        let mut pictures = ask.pictures && api == Api::Responses && !refused.pictures;
         // The same for a chat server and the option that asks it for `usage`.
         let mut tried_usage = None;
         let mut usage = api == Api::Chat && !refused.usage;
@@ -1122,7 +1147,7 @@ impl Provider {
                     base_url,
                     key,
                     api,
-                    (search && !no_tools, usage),
+                    (search && !no_tools, pictures && !no_tools, usage),
                     &effective_ask,
                     abort,
                     |d| {
@@ -1144,6 +1169,13 @@ impl Provider {
             {
                 self.refused.mark(base_url, ask.model, |r| r.search = true);
                 eprintln!("web search is left out: {first}");
+            }
+            if let Some(first) = tried_pictures.take()
+                && !matches!(&once, Err(fail) if bad_request(&fail.why))
+            {
+                self.refused
+                    .mark(base_url, ask.model, |r| r.pictures = true);
+                eprintln!("making pictures is left out: {first}");
             }
             if let Some(first) = tried_usage.take()
                 && !matches!(&once, Err(fail) if bad_request(&fail.why))
@@ -1181,6 +1213,12 @@ impl Provider {
                 Err(fail) if usage && bad_request(&fail.why) => {
                     tried_usage = Some(fail.why);
                     usage = false;
+                    continue;
+                }
+                // Any 400 may be the tool that makes pictures, as for the search below.
+                Err(fail) if pictures && bad_request(&fail.why) => {
+                    tried_pictures = Some(fail.why);
+                    pictures = false;
                     continue;
                 }
                 // The backend's wording is not known, so any 400 may be the tool: ask again without it.
@@ -1247,7 +1285,7 @@ impl Provider {
         base_url: &str,
         key: Option<&str>,
         api: Api,
-        (search, usage): (bool, bool),
+        (search, pictures, usage): (bool, bool, bool),
         ask: &Ask,
         abort: &AtomicBool,
         on: impl FnMut(Delta),
@@ -1276,8 +1314,8 @@ impl Provider {
                 )
             }
             Api::Responses => {
-                let body =
-                    serde_json::to_vec(&responses_body(ask, search)).map_err(|e| e.to_string())?;
+                let body = serde_json::to_vec(&responses_body(ask, search, pictures))
+                    .map_err(|e| e.to_string())?;
                 let url = format!("{base}/responses");
                 let lines = self.lines(url, key, api, body, responses_done, abort);
                 responses(&lines, abort, self.idle, on).map_err(|mut fail| {
@@ -1414,9 +1452,15 @@ impl Provider {
                 }
                 loop {
                     let mut line = String::new();
-                    let n = reader
+                    let n = (&mut reader)
+                        .take(MAX_LINE)
                         .read_line(&mut line)
                         .map_err(|e| transient(format!("the model stream broke: {e}")))?;
+                    if n as u64 == MAX_LINE && !line.ends_with('\n') {
+                        return Err(Fail::from(
+                            "the model server sent more at once than is read".to_owned(),
+                        ));
+                    }
                     let done = n == 0 || done(&line);
                     // The end of the reply (a server may keep the body open after it), or nobody
                     // listens any more. Returning closes the connection.
@@ -1613,7 +1657,7 @@ fn cited(annotation: &Value) -> Option<Source> {
 
 /// What the `usage` object of a reply says was used, under the names `input` and `output` for
 /// the counts; `None` when it names neither (no `usage`, or `null`).
-fn tokens(usage: &Value, input: &str, output: &str) -> Option<Tokens> {
+pub(crate) fn tokens(usage: &Value, input: &str, output: &str) -> Option<Tokens> {
     let (i, o) = (usage[input].as_u64(), usage[output].as_u64());
     if i.is_none() && o.is_none() {
         return None;
@@ -1641,6 +1685,7 @@ fn responses(
 ) -> Result<Reply, Fail> {
     let mut reply = Reply::default();
     let mut searches = 0;
+    let mut made = 0;
     let mut first = true;
     loop {
         let line = match next(lines, abort, idle, first)? {
@@ -1715,6 +1760,17 @@ fn responses(
                 {
                     on(Delta::Cited(source));
                 }
+            }
+            "response.output_item.done" if item["type"] == "image_generation_call" => {
+                made += 1;
+                let numbered = format!("{IMAGE_GENERATION}_{made}");
+                on(Delta::Picture {
+                    id: (item["id"].as_str())
+                        .filter(|i| !i.is_empty())
+                        .unwrap_or(&numbered),
+                    prompt: item["revised_prompt"].as_str().unwrap_or(""),
+                    data: item["result"].as_str().filter(|r| !r.is_empty()),
+                });
             }
             "response.completed" => {
                 reply.usage = tokens(&event["response"]["usage"], "input_tokens", "output_tokens");
@@ -2248,10 +2304,11 @@ mod tests {
             last: None,
             tools: &tools,
             web_search: false,
+            pictures: false,
             cache_key: Some("sess-1"),
             prompt_cache: true,
         };
-        let body = responses_body(&ask, false);
+        let body = responses_body(&ask, false, false);
         assert_eq!(body["truncation"], "disabled");
         assert_eq!(body["store"], false);
         assert_eq!(body["stream"], true);
@@ -2300,6 +2357,7 @@ mod tests {
             last: None,
             tools: &tools,
             web_search: false,
+            pictures: false,
             cache_key: None,
             prompt_cache: true,
         };
@@ -2371,6 +2429,7 @@ mod tests {
             last: None,
             tools: &tools,
             web_search: false,
+            pictures: false,
             cache_key: None,
             prompt_cache: true,
         });
@@ -2410,6 +2469,7 @@ mod tests {
                 last: None,
                 tools: &tools,
                 web_search: false,
+                pictures: false,
                 cache_key: None,
                 prompt_cache: true,
             });
@@ -2456,9 +2516,11 @@ mod tests {
                 last: None,
                 tools: &tools,
                 web_search: false,
+                pictures: false,
                 cache_key: None,
                 prompt_cache: true,
             },
+            false,
             false,
         );
         let same_input = same["input"].as_array().unwrap();
@@ -2475,9 +2537,11 @@ mod tests {
                 last: None,
                 tools: &tools,
                 web_search: false,
+                pictures: false,
                 cache_key: None,
                 prompt_cache: true,
             },
+            false,
             false,
         );
         let other_input = other["input"].as_array().unwrap();
@@ -2624,6 +2688,7 @@ mod tests {
                 last: None,
                 tools: &tools,
                 web_search: false,
+                pictures: false,
                 cache_key: None,
                 prompt_cache,
             })

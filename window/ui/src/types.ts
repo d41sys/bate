@@ -25,6 +25,8 @@ export type Bot = {
   providerId?: string;
   /** Whether the bot may search the web: at its provider on the ChatGPT plan, else through Bate. */
   webSearch: boolean;
+  /** Whether the bot may make pictures: at ChatGPT, or with the model server's picture model. */
+  makePictures: boolean;
   /** What checks the bot's answers to you before the turn ends: `off`; `own`, its own model; `model`, the one in `checkModel`; `bot`, the bot `checkBot` of its project (`check`). */
   check: "off" | "own" | "model" | "bot";
   checkModel: string;
@@ -42,6 +44,8 @@ export type Bot = {
   agentModels?: { models: Choice[]; model?: string; efforts: Choice[]; effort?: string };
   /** Backup model used when the primary model fails due to rate limits, quota, or server errors. */
   fallbackModel?: string;
+  /** The saved model server the bot is bound to, if any. */
+  providerId?: string;
   /** The project the bot is in, if any. */
   project?: { id: string; name: string };
 };

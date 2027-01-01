@@ -145,7 +145,7 @@ fn the_model_server_is_saved_as_typed_and_the_key_is_not_kept() {
     idle(&mut w);
     assert_eq!(
         fields_of(&only(&w, "set_provider")),
-        json!({"url": "http://127.0.0.1:1234/v1", "key": "sk-test"}),
+        json!({"url": "http://127.0.0.1:1234/v1", "key": "sk-test", "pictureModel": ""}),
         "both are trimmed"
     );
     settle(&mut w.rt, |a| {

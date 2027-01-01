@@ -5,6 +5,7 @@ import { add, aim, build, canApproveChord, caused, changedFiles, checkText, dayS
 import { Avatar } from "./Avatar.tsx";
 import { CarriedPrompt, useCarried } from "./Mail.tsx";
 import { KeychainNotice } from "./Keychain.tsx";
+import { MadePicture } from "./MadePicture.tsx";
 import { CopyButton, Markdown, web } from "./Markdown.ts";
 import { QuestionCard } from "./Question.tsx";
 import { answerCommand } from "./secret.ts";
@@ -871,6 +872,8 @@ function Row({ item, busy, working, since, firstOfDay, chosen, setFold, fixed, r
           The model did not answer ({item.error}). Trying again in {Math.max(1, Math.round(item.waitMs / 1000))} s (retry {item.attempt} of {item.of}).
         </p>
       );
+    case "picture":
+      return <MadePicture bot={bot} path={item.path} width={item.width} height={item.height} />;
     case "notice":
       return <p>{item.text}</p>;
     case "fallback":

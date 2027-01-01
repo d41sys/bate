@@ -80,6 +80,10 @@ pub mod later;
 #[cfg(feature = "gui")]
 pub mod lists;
 #[cfg(feature = "gui")]
+pub mod made_pictures;
+#[cfg(feature = "gui")]
+pub mod made_pictures_made_up;
+#[cfg(feature = "gui")]
 pub mod menus;
 #[cfg(feature = "gui")]
 pub mod pages;

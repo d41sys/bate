@@ -314,6 +314,7 @@ impl Harness {
             mode: proto::TurnMode::Act,
             ephemeral: false,
             output_schema: None,
+            pictures: proto::pictures::Maker::Nobody,
         });
         let mut seen = Vec::new();
         loop {
@@ -704,6 +705,7 @@ fn eval_abort_mid_batch_resume() {
         mode: proto::TurnMode::Act,
         ephemeral: false,
         output_schema: None,
+        pictures: proto::pictures::Maker::Nobody,
     });
     // Wait for first question, then abort instead of answering.
     loop {
@@ -753,6 +755,7 @@ fn eval_late_steer_intercept() {
         mode: proto::TurnMode::Act,
         ephemeral: false,
         output_schema: None,
+        pictures: proto::pictures::Maker::Nobody,
     });
     let mut steered = false;
     loop {

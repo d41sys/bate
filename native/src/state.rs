@@ -105,6 +105,7 @@ pub struct Bot {
     pub about: String,
     pub step_limit: u32,
     pub web_search: bool,
+    pub make_pictures: bool,
     /// `off`, `own`, `model` or `bot`.
     pub check: String,
     pub check_model: String,

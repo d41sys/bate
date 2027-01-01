@@ -377,6 +377,7 @@ impl Engine {
             mode: proto::TurnMode::Act,
             ephemeral: false,
             output_schema: None,
+            pictures: proto::pictures::Maker::Nobody,
         };
         assert_eq!(self.request(op), None);
         assert_eq!(
