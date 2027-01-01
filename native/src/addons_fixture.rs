@@ -261,10 +261,11 @@ pub fn answer(
             {"id": "c2", "name": "docs", "from": ["Claude Code"],
                 "address": "https://docs.example.net/mcp", "keys": [], "oauth": true},
             {"id": "c3", "name": "shop-orders", "from": ["Claude Code, for ~/work/shop"],
-                "address": "npx -y orders-mcp --api-key •••", "keys": ["ORDERS_REGION", "ORDERS_TOKEN"], "oauth": false,
-                "note": "What may be a key is left out here. It is part of the command or the address, which Bate does not keep in the Keychain."},
+                "address": "npx -y orders-mcp --folder \"/Users/me/My orders\"", "keys": ["ORDERS_REGION", "ORDERS_TOKEN"], "oauth": false},
             {"id": "c4", "name": "tickets", "from": ["Claude Code"], "address": "", "keys": [], "oauth": false,
                 "off": "Its server speaks SSE, an older way that Bate does not. Look for its newer address."},
+            {"id": "c5", "name": "ledger", "from": ["the Claude app"], "address": "", "keys": [], "oauth": false,
+                "off": "A key may stand in its command or address, which Bate does not keep in the Keychain. Move the key to its environment or a header in Claude's settings, or add it with New connector."},
         ]}),
         "add_claude_connector" => {
             let name = match text(request, "connector") {

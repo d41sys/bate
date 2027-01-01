@@ -1116,7 +1116,7 @@ fn claudes_connectors_are_listed_without_a_value_and_added_for_the_bots_that_are
             "history": ["medlar-77"],
             "mcpServers": {
                 "My Files": {"type": "stdio", "command": "npx", "args": ["-y", "files-mcp"], "env": {"FILES_KEY": "quince-41"}},
-                "web": {"type": "http", "url": "https://web.example/mcp?k=medlar-77", "headers": {"X-Key": "medlar-77"}},
+                "web": {"type": "http", "url": "https://web.example/mcp", "headers": {"X-Key": "medlar-77"}},
             },
             "projects": {person.join("shop").to_str().unwrap(): {"mcpServers": {"web": {"command": "web-mcp", "args": [db]}}}},
         })
@@ -1196,7 +1196,11 @@ fn claudes_connectors_are_listed_without_a_value_and_added_for_the_bots_that_are
     // A file that cannot be read is said, in no word of its own.
     fs::write(&of_code, "{\"mcpServers\": medlar-77").unwrap();
     let listed = w.ok("list_claude_connectors", json!({}));
-    assert_eq!(listed["problems"][0]["from"], "Claude Code");
+    let why = listed["problems"][0]["why"].as_str().unwrap();
+    assert!(
+        why.starts_with("The settings of Claude Code could not"),
+        "{why}"
+    );
     assert_eq!(listed["connectors"].as_array().unwrap().len(), 1);
     assert!(!listed.to_string().contains("medlar-77"), "{listed}");
     let after = (
