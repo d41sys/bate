@@ -11573,6 +11573,12 @@ impl Core {
     /// What a bot is told of work it handed over that was cancelled.
     fn cancel_notice(&self, mail: &store::Mail) -> String {
         let name = self.name_of(&mail.to);
+        if mail.text.is_empty() {
+            return format!(
+                "[Bate] Work you handed to {name} has ended, and nothing more will come of it. \
+                 What it was went with a conversation that the user deleted.\n"
+            );
+        }
         let mut asked = mail.text.clone();
         cut(&mut asked, 300);
         // It had answered: only what was still open under it was ended.
