@@ -65,7 +65,7 @@ use crate::tokens;
 use crate::turn_files;
 use crate::{
     adapters, apple, backup, botfile, browser, catalog, changes, claude_code, desktop, egress,
-    filmstrip, from_claude, oauth, project_server, skill_draft, surfaces, workplaces,
+    filmstrip, find_files, from_claude, oauth, project_server, skill_draft, surfaces, workplaces,
 };
 use crate::{
     limit, listen, login_path, memory, paths, precheck, roles, schedule, skills, store, undo,
@@ -7037,6 +7037,35 @@ impl Core {
                 Ok(None)
             }
             "get_restored" => Ok(Some(backup::told(&paths::home()))),
+            "find_files" => {
+                let bot = self.bot_of(f)?;
+                let query = str_field(f, "query")?.to_owned();
+                if query.len() > 256 {
+                    return Err(bad("`query` may be at most 256 bytes"));
+                }
+                let mut roots = Vec::new();
+                if let Some(project) = self.project_of(&bot).map_err(internal)? {
+                    roots.push(PathBuf::from(project.folder));
+                }
+                let extra = self.store.extra_folders(&bot).map_err(internal)?;
+                roots.extend(extra.into_iter().map(|folder| folder.path));
+                let named = |path: PathBuf| find_files::Root {
+                    label: path.file_name().map_or_else(
+                        || path.to_string_lossy().into_owned(),
+                        |name| name.to_string_lossy().into_owned(),
+                    ),
+                    path,
+                };
+                let mut roots: Vec<_> = roots.into_iter().map(named).collect();
+                roots.push(find_files::Root {
+                    path: paths::bot_dir(&bot),
+                    label: "Its own folder".into(),
+                });
+                self.reply_later(client, id, "find_files", move || {
+                    Ok(json!({"files": find_files::find(&roots, &query)}))
+                });
+                Ok(None)
+            }
             "preview_bot_file" => {
                 let path = PathBuf::from(str_field(f, "path")?);
                 let now = now_ms();

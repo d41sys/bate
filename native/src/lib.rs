@@ -35,6 +35,8 @@ pub mod app;
 #[cfg(feature = "gui")]
 pub mod ask;
 #[cfg(feature = "gui")]
+pub mod at_files;
+#[cfg(feature = "gui")]
 pub mod bot_lists;
 #[cfg(feature = "gui")]
 pub mod bot_settings;
