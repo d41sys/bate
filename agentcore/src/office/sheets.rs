@@ -29,7 +29,7 @@ const KNOWN: &str = "ABS ACCRINT ACCRINTM ACOS ACOSH ADDRESS AND AREAS ASIN ASIN
     ERROR.TYPE EVEN EXACT EXP EXPONDIST FACT FACTDOUBLE FALSE FDIST FIND FINV FISHER \
     FISHERINV FIXED FLOOR FORECAST FTEST FV FVSCHEDULE GAMMADIST GAMMAINV GAMMALN GCD \
     GEOMEAN GESTEP HARMEAN HEX2BIN HEX2DEC HEX2OCT HLOOKUP HOUR HYPGEOMDIST IF IFERROR INDEX \
-    INDIRECT INT INTERCEPT INTRATE IPMT IRR ISBLANK ISERR ISERROR ISEVEN ISLOGICAL ISNA \
+    INT INTERCEPT INTRATE IPMT IRR ISBLANK ISERR ISERROR ISEVEN ISLOGICAL ISNA \
     ISNONTEXT ISNUMBER ISODD ISPMT ISREF ISTEXT KURT LARGE LCM LEFT LEN LN LOG LOG10 LOGINV \
     LOGNORMDIST LOOKUP LOWER MATCH MAX MAXA MDETERM MDURATION MEDIAN MID MIN MINA MINUTE \
     MIRR MOD MODE MONTH MROUND MULTINOMIAL N NA NEGBINOMDIST NETWORKDAYS NETWORKDAYS.INTL NOMINAL NORMDIST \
@@ -493,6 +493,10 @@ fn formula_of(formula: &str, sheets: &[String]) -> Result<String, String> {
     if formula.len() > MAX_FORMULA {
         return Err("the formula is too long".into());
     }
+    // The file leaves such a letter out, and what was read as two words would be one in it.
+    if formula.chars().any(|c| !super::allowed(c)) {
+        return Err("a letter in the formula cannot be in a file".into());
+    }
     let mut out = String::new();
     let mut open: Vec<char> = Vec::new();
     let mut chars = formula.char_indices().peekable();
@@ -563,6 +567,13 @@ fn formula_of(formula: &str, sheets: &[String]) -> Result<String, String> {
                 }
             }
             '(' => {
+                let begins = matches!(
+                    last,
+                    ' ' | '+' | '-' | '*' | '/' | '^' | '&' | '=' | '<' | '>' | '(' | ','
+                );
+                if word.is_empty() && !begins {
+                    return Err(format!("`(` has no place after `{last}`"));
+                }
                 out.push_str(&function(&word)?);
                 word.clear();
                 out.push(c);
@@ -683,9 +694,9 @@ fn works_on_ranges(formula: &str) -> bool {
 
 /// Whether the function takes a range as the value after `given` others.
 fn takes_ranges(name: &str, given: usize) -> bool {
-    const ALL: &str = "AGGREGATE AND AVERAGE AVERAGEA COLUMN COLUMNS CONCAT CORREL COUNT COUNTA \
+    const ALL: &str = "AGGREGATE AND AVERAGE AVERAGEA COLUMNS CONCAT CORREL COUNT COUNTA \
         COUNTBLANK DEVSQ FORECAST FORECAST.LINEAR GEOMEAN HARMEAN INTERCEPT IRR MAX MAXA MEDIAN \
-        MIN MINA MIRR MODE MODE.SNGL NETWORKDAYS NETWORKDAYS.INTL NPV OFFSET OR PRODUCT ROW ROWS \
+        MIN MINA MIRR MODE MODE.SNGL NETWORKDAYS NETWORKDAYS.INTL NPV OFFSET OR PRODUCT ROWS \
         SLOPE STDEV STDEV.P STDEV.S STDEVP SUBTOTAL SUM SUMPRODUCT SUMSQ TEXTJOIN VAR VAR.P VAR.S \
         VARP WORKDAY WORKDAY.INTL XIRR XNPV";
     match name {

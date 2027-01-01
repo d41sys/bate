@@ -88,9 +88,13 @@ pub fn make(path: &Path, args: &Map<String, Value>) -> Result<Made, String> {
     }
 }
 
-/// `text` inside an element or an attribute. XML has no way to hold most control characters.
+/// XML has no way to hold most control characters.
+fn allowed(c: char) -> bool {
+    matches!(c, '\t' | '\n' | ' '..='\u{d7ff}' | '\u{e000}'..='\u{fffd}' | '\u{10000}'..)
+}
+
+/// `text` inside an element or an attribute, without what a file cannot hold.
 fn escaped(text: &str) -> Cow<'_, str> {
-    let allowed = |c: char| matches!(c, '\t' | '\n' | ' '..='\u{d7ff}' | '\u{e000}'..='\u{fffd}' | '\u{10000}'..);
     if text.chars().all(allowed) {
         return quick_xml::escape::escape(text);
     }
@@ -350,6 +354,11 @@ mod tests {
             ("=WEBSERVICE(\"https://x.example\")", "WEBSERVICE"),
             ("=WEBSERVICE  (\"https://x.example\")", "WEBSERVICE"),
             ("=WEBSERVICE\n\u{a0} (\"https://x.example\")", "WEBSERVICE"),
+            ("=_xlfn.WEBSERVICE\u{1}(\"https://x.example\")", "cannot be"),
+            ("=WEBSERVICE\u{fffe}(\"https://x.example\")", "cannot be"),
+            ("=\"a\u{1}\"&A1", "cannot be"),
+            ("=A1:(A2)", "no place after"),
+            ("=INDIRECT(\"A1\")", "INDIRECT"),
             ("=SUM(Jan:Dec!B2)", "one by one"),
             ("=cmd|' /C calc'!A0", "`|`"),
             ("=FILTER(A1:A2,B1:B2>1)", "FILTER"),
