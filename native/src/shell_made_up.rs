@@ -149,11 +149,12 @@ pub fn install(service: &Fixture, signed_in: bool) -> Machine {
     });
     service.answer(
         "quick_context",
-        json!({"quote": SELECTED, "quoteError": null,
+        json!({"quote": SELECTED, "field": 7, "quoteError": null,
             "windows": [{"id": 41, "app": "Notes", "title": "Jam"}, {"id": 42, "app": "Safari", "title": ""}],
             "windowsError": null}),
     );
     service.answer("quick_shot", json!({"path": SHOT}));
+    service.answer("quick_replace", json!({}));
     service.answer_with("new_conversation", |data, request| {
         let bot = request["bot"].as_str().unwrap_or_default().to_owned();
         data.transcripts.insert(bot.clone(), Vec::new());
@@ -168,6 +169,9 @@ pub fn install(service: &Fixture, signed_in: bool) -> Machine {
 /// What the bot answers to a question asked through Quick Ask in a picture.
 pub const REPLY: &str = "Use the **late blue plums**: they hold their shape in the pan.";
 
+/// The notes of a made-up meeting.
+pub const NOTES: &str = "**Summary.** The garden opens in spring.\n\n- Decided (4:10): the gate opens at nine.\n- Anna calls the builder by Monday (7:32).";
+
 /// Has the bot answer every prompt with `reply` (Markdown), in one turn that ends as it should.
 pub fn reply_to_prompts(service: &Fixture, reply: &'static str) {
     service.answer_with("prompt", move |data, request| {
@@ -175,7 +179,7 @@ pub fn reply_to_prompts(service: &Fixture, reply: &'static str) {
         let rows = data.transcripts.entry(bot.clone()).or_default();
         let mut frames = Vec::new();
         let entries = [
-            json!({"type": "prompt", "nonce": request["nonce"], "text": request["text"]}),
+            json!({"type": "prompt", "nonce": request["nonce"], "text": request["text"], "own": true}),
             json!({"type": "turn_start", "nonce": request["nonce"]}),
             json!({"type": "text", "delta": reply}),
             json!({"type": "turn_end", "reason": "done"}),

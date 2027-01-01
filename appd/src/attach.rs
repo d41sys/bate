@@ -2,7 +2,7 @@
 //! chat written out as Markdown.
 
 use crate::{memory, paths};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::io::{self, Write};
 
 /// Most bytes of one attached file.
@@ -74,6 +74,37 @@ pub fn save(bot: &str, name: &str, bytes: &[u8], full: bool) -> io::Result<Strin
         }
     }
     Err(io::Error::other(format!("too many files named {name}")))
+}
+
+/// The meetings Bate recorded that are in the bot's folder: their names and sizes.
+pub fn recordings(bot: &str) -> io::Result<Vec<Value>> {
+    let Some(dir) = memory::folder(bot, DIR)? else {
+        return Ok(Vec::new());
+    };
+    let mut found = Vec::new();
+    for name in dir.names()? {
+        if proto::recording::is_meeting(&name)
+            && let Some(file) = dir.regular(&name)?
+        {
+            found.push(json!({"name": name, "bytes": file.metadata()?.len()}));
+        }
+    }
+    Ok(found)
+}
+
+/// Deletes the recorded meeting `meeting` ([`proto::recording::meeting_of`]) from the bot's folder,
+/// every copy of it; false if there is none. No other attachment has such a name.
+pub fn delete_recording(bot: &str, meeting: &str) -> io::Result<bool> {
+    let Some(dir) = memory::folder(bot, DIR)? else {
+        return Ok(false);
+    };
+    let mut deleted = false;
+    for name in dir.names()? {
+        if proto::recording::meeting_of(&name) == Some(meeting) {
+            deleted |= dir.remove(&name)?;
+        }
+    }
+    Ok(deleted)
 }
 
 /// Every line of `text` quoted, so nothing in it reads as a heading of the export.

@@ -140,8 +140,12 @@ One question about a conversation, answered by the bot's model from what the con
 _Avoid_: side chat, side question, btw (in the window)
 
 **Quick Ask**:
-A small floating window that a global shortcut, or the menu bar item, opens over any app, to ask one bot one question; the answer shows there, and it can go on in the bot's own window.
+A small floating window that a global shortcut, or the menu bar item, opens over any app, to ask one bot one question; the answer shows there, can take the place of the text selected in that app, and can go on in the bot's own window.
 _Avoid_: popup, launcher
+
+**Dictate into any app**:
+Speaking, while a key is held, into the field at the cursor of whichever app is in front; the words are recognized on this Mac and go nowhere else. While Bate is in front it is **Hold to talk**, which writes in the message box. Not a prompt: no bot and no model hears it.
+_Avoid_: system dictation, voice typing
 
 **Secret**:
 A value, such as a password, that a person types into Bate for one site and a bot's browser may type there for it. The model is never shown it.

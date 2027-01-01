@@ -150,6 +150,45 @@ pub fn has_hidden<'a>(texts: impl IntoIterator<Item = &'a str>) -> bool {
         .any(|t| t.chars().any(|c| kind_of(c).is_some()))
 }
 
+/// `text` with what hides in it marked as [`mark_plain`] does, or none if nothing does. For text a
+/// person reads and keeps, not one they allow: spaces of other widths stay as they are, and so do
+/// the joiners and selectors that other scripts and emoji are written with.
+pub fn mark_unseen(text: &str) -> Option<String> {
+    let mut out = String::with_capacity(text.len());
+    let mut marked = false;
+    // The character before, and whether it was a tag that belongs to a flag.
+    let (mut before, mut in_flag) = (None::<char>, false);
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        let other = |c: char| !c.is_ascii() && !c.is_whitespace();
+        let selector = |c: char| matches!(c, '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}');
+        let tag = kind_of(c) == Some(KIND_TAG);
+        in_flag = tag && (in_flag || before == Some('\u{1F3F4}'));
+        let belongs = match c {
+            '\u{200C}' | '\u{200D}' => {
+                before.is_some_and(|b| other(b) && (selector(b) || kind_of(b).is_none()))
+                    && chars
+                        .peek()
+                        .is_some_and(|&n| other(n) && kind_of(n).is_none())
+            }
+            _ if selector(c) => before.is_some_and(|b| kind_of(b).is_none()),
+            _ => in_flag,
+        };
+        let hides = matches!(
+            kind_of(c),
+            Some(KIND_CONTROL | KIND_ZERO_WIDTH | KIND_BIDI | KIND_TAG | KIND_UNASSIGNED)
+        );
+        if hides && !belongs {
+            marked = true;
+            out.push_str(&format!("[U+{:04X}]", c as u32));
+        } else {
+            out.push(c);
+        }
+        before = Some(c);
+    }
+    marked.then_some(out)
+}
+
 /// Plain-text representation where every hidden or reordering character is replaced with `[U+XXXX]`.
 /// Used in channel messages (Telegram, Discord) where styled spans cannot be rendered.
 pub fn mark_plain(text: &str) -> String {
@@ -279,6 +318,27 @@ pub fn detect_approval_warnings_all<'a>(texts: impl IntoIterator<Item = &'a str>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_hides_in_an_answer_is_marked_and_ordinary_writing_is_not() {
+        for plain in [
+            "Il dit\u{A0}: «\u{202F}oui\u{202F}»",
+            "日本\u{3000}語",
+            "👩\u{200D}💻 ❤\u{FE0F}\u{200D}🔥 1\u{FE0F}\u{20E3}",
+            "می\u{200C}خواهم",
+            "🏴\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}",
+        ] {
+            assert_eq!(mark_unseen(plain), None, "{plain}");
+        }
+        assert_eq!(
+            mark_unseen("pay\u{200B} \u{202E}x a\u{200D}b\u{7}\u{E0041}").as_deref(),
+            Some("pay[U+200B] [U+202E]x a[U+200D]b[U+0007][U+E0041]")
+        );
+        assert_eq!(
+            mark_unseen("a\u{FE0F}\u{FE01}").as_deref(),
+            Some("a\u{FE0F}[U+FE01]")
+        );
+    }
 
     #[test]
     fn a_character_nobody_can_see_is_shown_as_its_code_point_with_its_kind() {

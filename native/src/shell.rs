@@ -121,6 +121,10 @@ pub struct Shell {
     pub quick: Hold,
     /// The key that listens while it is held.
     pub talk: crate::settings_voice::Key,
+    /// Dictation into any app.
+    pub anywhere: crate::dictate::Anywhere,
+    /// What the other windows were last told of the two keys.
+    pub keys_told: [crate::settings_voice::Shown; 2],
     pub dictation: Box<dyn Dictation>,
     pub first_run: first_run::Page,
     pub claude: crate::claude_key::Page,
@@ -147,6 +151,8 @@ impl Default for Shell {
             notices: notify::Page::default(),
             quick: Hold::default(),
             talk: crate::settings_voice::Key::default(),
+            anywhere: crate::dictate::Anywhere::default(),
+            keys_told: Default::default(),
             dictation: Box::new(NoDictation),
             first_run: first_run::Page::default(),
             claude: crate::claude_key::Page::default(),
@@ -198,6 +204,13 @@ pub fn start(app: &mut App) {
                 }
             });
         }));
+    let away = proxy.clone();
+    app.shell.notifier.watch_away(std::sync::Arc::new(move || {
+        away.send(|app: &mut App, _| {
+            app.shell.anywhere.away();
+            app.tell_windows(|app, _| app.stop_talking());
+        });
+    }));
     app.shell.talk.front = app.shell.notifier.frontmost();
     crate::settings_voice::sync(app);
     app.shell.notifier.listen(std::sync::Arc::new(move |click| {
@@ -269,8 +282,13 @@ pub fn install_system(app: &mut App, home: std::path::PathBuf) {
             .quick
             .set_keys(Box::new(crate::quick_ask::SystemKeys));
     }
+    let recorder = (std::env::current_exe().ok())
+        .and_then(|exe| crate::meeting::Helper::beside(&exe))
+        .map(|helper| std::sync::Arc::new(helper) as _);
+    crate::meeting::install(app, recorder, &home);
     app.shell.quick.keep_in(home.clone());
     app.shell.talk.keep_in(home.clone());
+    app.shell.anywhere.key.keep_in(home.clone());
     app.shell.first_run.keep_in(home.clone());
     crate::bot_lists::keep_in(app, home);
 }
@@ -287,10 +305,11 @@ pub fn observe(app: &mut App, line: &str) {
 /// After the lines that came: what the machine side follows.
 pub fn after_lines(app: &mut App, act: &mut Act) {
     if app.panel.is_some() {
-        crate::quick_ask::after_lines(app);
+        crate::quick_ask::after_lines(app, act);
     } else if app.shell.active {
         notify::after_lines(app, act);
-        crate::quick_ask::after_lines(app);
+        crate::quick_ask::after_lines(app, act);
+        crate::dictate::follow(app, act);
         first_run::after_lines(app);
         crate::claude_plan::after_lines(app);
     }

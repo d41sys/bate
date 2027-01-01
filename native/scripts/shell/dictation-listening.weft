@@ -1,0 +1,8 @@
+# The sign of dictation into any app: Bate listens, and these words were heard so far.
+# Light, then dark. Run it with `--sign listening --scale 1`.
+size 360 42
+settle
+snapshot native-dictation-listening-light
+dark on
+settle
+snapshot native-dictation-listening-dark
