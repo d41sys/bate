@@ -60,7 +60,7 @@ pub fn opened(bot: &str) -> World {
 }
 
 /// Every text the window shows, in order.
-pub fn texts(rt: &mut Runtime<App>) -> Vec<String> {
+pub fn texts<T: 'static>(rt: &mut Runtime<T>) -> Vec<String> {
     fn walk(node: &Value, out: &mut Vec<String>) {
         if let Some(t) = node["text"].as_str() {
             out.push(t.to_owned());
@@ -182,7 +182,7 @@ pub fn node_of(rt: &mut Runtime<App>, key: &str) -> Option<Value> {
 }
 
 /// Whether an element with `key` is drawn.
-pub fn has_key(rt: &mut Runtime<App>, key: &str) -> bool {
+pub fn has_key<T: 'static>(rt: &mut Runtime<T>, key: &str) -> bool {
     find(&rt.tree(), &|n| n["key"] == key).is_some()
 }
 

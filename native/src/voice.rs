@@ -20,7 +20,8 @@ pub const MAX_TRANSCRIPT_BYTES: usize = 8 * 1024;
 pub const MAX_STDERR_BYTES: usize = 2 * 1024;
 /// Maximum UTF-8 bytes accepted for local read-aloud TTS input.
 pub const MAX_TTS_BYTES: usize = 16 * 1024;
-/// Maximum wall-clock duration a single click-to-dictate capture may stay open before timing out.
+/// Maximum wall-clock duration a single click-to-dictate capture may stay open: then it ends as if the
+/// person had ended it.
 pub const CAPTURE_TIMEOUT: Duration = Duration::from_secs(120);
 /// Maximum time waited after stopping capture for final on-device transcription output.
 pub const FINALIZE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -74,6 +75,12 @@ pub trait VoiceSession: Send {
 pub trait VoiceBackend: Send + Sync {
     /// Starts capturing voice strictly off the calling thread and delivers results via `on_event`.
     fn start(&self, on_event: VoiceCallback) -> Result<Box<dyn VoiceSession>, String>;
+
+    /// The language it hears, in words, if it can hear one on this Mac. Opens no microphone;
+    /// blocks: not for the UI thread.
+    fn language(&self) -> Option<String> {
+        None
+    }
 }
 
 /// Terminates an entire Unix process group spawned with `CommandExt::process_group(0)`.
@@ -493,7 +500,7 @@ impl Drop for SubprocessSession {
 
 /// What a helper program may see of the environment: where the person's files and temporary
 /// files are (the toolchain needs both) and the system's own programs. Nothing else.
-fn safe_env(cmd: &mut Command) -> &mut Command {
+pub(crate) fn safe_env(cmd: &mut Command) -> &mut Command {
     cmd.env_clear().env("PATH", "/usr/bin:/bin");
     for key in ["HOME", "TMPDIR"] {
         if let Some(value) = std::env::var_os(key) {
@@ -706,7 +713,7 @@ fn run_subprocess_worker(
             }
         }
         let (lock, cv) = &*control;
-        let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
         if guard.cancelled {
             cancelled = true;
             drop(guard);
@@ -719,11 +726,15 @@ fn run_subprocess_worker(
             finalize_deadline = Some(Instant::now() + finalize_timeout);
         }
         let now = Instant::now();
-        let capture_deadline = started + capture_timeout;
-        let active_deadline = match finalize_deadline {
-            Some(fin) => fin.min(capture_deadline),
-            None => capture_deadline,
-        };
+        let active_deadline = finalize_deadline.unwrap_or(started + capture_timeout);
+        if now >= active_deadline && finalize_deadline.is_none() {
+            // Long enough: it writes down all it heard, as when the person ends it.
+            guard.stop_requested = true;
+            drop(guard.stdin.take());
+            drop(guard);
+            emit(VoiceEvent::Transcribing);
+            continue;
+        }
         if now >= active_deadline {
             timed_out = true;
             drop(guard);
@@ -813,7 +824,7 @@ impl VoiceSession for NoSession {
 
 /// The speech helper, built from `window/voice-helper/main.swift`, sits next to the program.
 #[cfg(target_os = "macos")]
-const HELPER_NAME: &str = "bate-voice";
+pub(crate) const HELPER_NAME: &str = "bate-voice";
 
 /// Local macOS click-to-dictate backend: it runs the `bate-voice` helper that sits next to the
 /// running program (on-device recognition, no audio leaves the Mac). Without the helper it
@@ -857,6 +868,18 @@ impl VoiceBackend for MacVoiceBackend {
                 Ok(Box::new(NoSession))
             }
         }
+    }
+
+    fn language(&self) -> Option<String> {
+        let helper = &self.inner.as_ref()?.program;
+        let mut asked = Command::new(helper);
+        let said = safe_env(asked.arg("--language"))
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        let language = sanitize_transcript(&said.stdout);
+        (said.status.success() && !language.is_empty()).then_some(language)
     }
 }
 
@@ -997,6 +1020,10 @@ impl VoiceBackend for MockVoiceBackend {
             ended: false,
         }))
     }
+
+    fn language(&self) -> Option<String> {
+        Some("English (United States)".to_owned())
+    }
 }
 
 #[cfg(test)]
@@ -1082,6 +1109,30 @@ mod tests {
             ev,
             VoiceEvent::Transcript(format!("heard {home} /usr/bin:/bin empty"))
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_capture_at_its_limit_is_asked_to_finish_and_loses_nothing() {
+        let said = "blue plums and ".repeat(60);
+        let backend = SubprocessVoiceBackend::new(
+            "/bin/sh",
+            vec![
+                "-c".to_owned(),
+                "cat >/dev/null; printf '%s' \"$0\"".to_owned(),
+                said.clone(),
+            ],
+        )
+        .with_timeouts(Duration::ZERO, Duration::from_secs(60));
+        let (tx, rx) = mpsc::channel();
+        let _session = backend
+            .start(Box::new(move |ev| {
+                let _ = tx.send(ev);
+            }))
+            .expect("spawn subprocess");
+        let next = || rx.recv_timeout(Duration::from_secs(60)).expect("an event");
+        assert_eq!(next(), VoiceEvent::Transcribing);
+        assert_eq!(next(), VoiceEvent::Transcript(said.trim().to_owned()));
     }
 
     #[cfg(unix)]

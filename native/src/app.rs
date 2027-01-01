@@ -280,6 +280,8 @@ pub struct App {
     pub plugins: crate::plugins::Page,
     pub changes: crate::changes::Page,
     pub turn_files: crate::turn_files::Page,
+    /// The meeting that is recorded, and the recordings that wait to be used.
+    pub meeting: crate::meeting::Page,
     pub filmstrip: crate::filmstrip::Page,
     pub call_pictures: crate::call_pictures::Pictures,
     /// The list a `/` in the message box calls up.
@@ -343,6 +345,16 @@ pub fn should_mark_seen(
         return false;
     };
     !last_sent.is_some_and(|(b, c, r)| b == bot && c == conversation && *r == revision)
+}
+
+fn tell(
+    windows: &Mutex<Vec<Proxy<App>>>,
+    what: impl Fn(&mut App, &mut Act) + Clone + Send + 'static,
+) {
+    let windows = windows.lock().unwrap_or_else(PoisonError::into_inner);
+    for window in windows.iter() {
+        window.send(what.clone());
+    }
 }
 
 /// The words of two messages in one box.
@@ -428,6 +440,7 @@ impl App {
             plugins: Default::default(),
             changes: Default::default(),
             turn_files: Default::default(),
+            meeting: Default::default(),
             filmstrip: Default::default(),
             call_pictures: Default::default(),
             slash: Default::default(),
@@ -483,6 +496,9 @@ impl App {
             app.projects.pane.view_with(viewer);
         }
         app.windows = self.windows.clone();
+        app.shell.talk.show(self.shell.talk.shown());
+        app.shell.anywhere.key.show(self.shell.anywhere.key.shown());
+        app.meeting.shared = self.meeting.shared.clone();
         app
     }
 
@@ -525,6 +541,19 @@ impl App {
             .push(proxy);
     }
 
+    /// Does `what` in the first window, which alone has the system's keys: now when this is it.
+    pub fn in_first(&mut self, what: impl Fn(&mut App) + Clone + Send + 'static) {
+        if self.shell.active {
+            what(self);
+        } else {
+            self.tell_windows(move |app, _| {
+                if app.shell.active {
+                    what(app);
+                }
+            });
+        }
+    }
+
     /// The window the app began with, which opens again when it was closed.
     pub fn first_window(&self) -> Option<Proxy<App>> {
         let windows = self.windows.lock().unwrap_or_else(PoisonError::into_inner);
@@ -533,10 +562,16 @@ impl App {
 
     /// Does `what` in every window that joined, each on its own turn.
     pub fn tell_windows(&self, what: impl Fn(&mut App, &mut Act) + Clone + Send + 'static) {
-        let windows = self.windows.lock().unwrap_or_else(PoisonError::into_inner);
-        for window in windows.iter() {
-            window.send(what.clone());
-        }
+        tell(&self.windows, what);
+    }
+
+    /// [`App::tell_windows`] for another thread, whichever windows are there by then.
+    pub fn windows_teller<F>(&self) -> impl Fn(F) + Send + Sync + 'static
+    where
+        F: Fn(&mut App, &mut Act) + Clone + Send + 'static,
+    {
+        let windows = self.windows.clone();
+        move |what| tell(&windows, what)
     }
 
     /// The way in for other threads, once the window is made ready.
@@ -557,6 +592,11 @@ impl App {
     /// Whether the window records and transcribes by itself (else the system's Dictation).
     pub fn has_voice_backend(&self) -> bool {
         self.voice_ptt.has_backend()
+    }
+
+    /// The recognizer, for dictation into another app.
+    pub fn voice_backend(&self) -> Option<std::sync::Arc<dyn crate::voice::VoiceBackend>> {
+        self.voice_ptt.backend()
     }
 
     /// The words heard so far while listening, shown dimmed until the final text comes.
@@ -608,6 +648,7 @@ impl App {
         // The rows it asks for are those of the conversation as it now stands.
         crate::mail::follow(self);
         crate::turn_files::follow(self);
+        crate::meeting::follow(self);
         if self.screen == Screen::BotSettings {
             crate::bot_settings::sync(self);
         }
@@ -1091,6 +1132,7 @@ impl App {
         crate::talk::forget(self);
         crate::changes::forget(self);
         crate::turn_files::leave(self);
+        crate::meeting::leave(self);
         crate::filmstrip::forget(self);
         crate::call_pictures::forget(self);
         crate::slash::forget(self);
@@ -1752,6 +1794,13 @@ impl App {
         if words.is_empty() {
             return;
         }
+        if crate::meeting::runs(self) {
+            self.state.error = Some(
+                "A meeting is being recorded: a reply read aloud would be in it. Stop the recording first."
+                    .to_owned(),
+            );
+            return;
+        }
         let done = move || proxy.send(move |app: &mut App, _| app.reading_ended(id));
         match self.voice.speak(&words, Box::new(done)) {
             Ok(()) => self.reading = Some(id),
@@ -1783,6 +1832,8 @@ impl App {
         match self.voice_ptt.state() {
             crate::voice::VoiceState::Idle | crate::voice::VoiceState::Error(_) => {
                 act.focus(COMPOSER);
+                // One microphone.
+                crate::dictate::give_microphone(self);
                 if self.voice_ptt.has_backend() {
                     self.shell.dictation_error = None;
                     if let Some(proxy) = self.proxy.get().cloned() {
@@ -1870,9 +1921,15 @@ impl App {
     /// Bate is no longer in front, so the talk key is let go and its release will not be told: what
     /// a held key was listening for stops, as if it had been let go.
     pub fn talk_lost(&mut self) {
-        if self.talk_down.take().is_some() {
-            self.voice_ptt.stop_listening();
+        if self.talk_down.is_some() {
+            self.stop_talking();
         }
+    }
+
+    /// The box listens no more, and what it heard is written down.
+    pub fn stop_talking(&mut self) {
+        self.talk_down = None;
+        self.voice_ptt.stop_listening();
     }
 
     /// Dismisses an inline voice error and returns to Idle.
@@ -2008,6 +2065,7 @@ impl App {
             self.cancel_voice_ptt();
             self.send_all(requests);
             self.end_edit();
+            crate::meeting::sent(self);
             self.state.files.clear();
             self.state.compacted = false;
             self.refold();
@@ -2029,6 +2087,7 @@ impl App {
         self.saved.clear();
         self.dropped = false;
         self.state.draft_sent();
+        crate::meeting::sent(self);
         self.state.files.clear();
         self.state.compacted = false;
         self.refold();
@@ -2059,6 +2118,9 @@ impl App {
     /// shut first. A list, the sheet and a pane over the conversation are overlays: weft gives them
     /// the key first.
     pub fn escape(&mut self) -> bool {
+        if crate::meeting::escape(self) {
+            return true;
+        }
         if crate::changes::escape(self) || crate::pane::escape(self) {
             return true;
         }
@@ -2100,6 +2162,7 @@ impl App {
             || self.rooms.dialog.is_some()
             || self.deleting.is_some()
             || crate::call_pictures::is_large(self)
+            || crate::meeting::asks(self)
     }
 
     /// ⌘Enter allows the question that waits once: a chord, so that a stray Enter cannot approve.

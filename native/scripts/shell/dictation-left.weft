@@ -1,0 +1,8 @@
+# The sign of dictation into any app: Words that could not be put in, with Copy.
+# Light, then dark. Run it with `--sign left --scale 1`.
+size 360 168
+settle
+snapshot native-dictation-left-light
+dark on
+settle
+snapshot native-dictation-left-dark

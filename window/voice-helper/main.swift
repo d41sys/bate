@@ -1,10 +1,13 @@
-// bate-voice: the dictation helper of the Bate window.
+// bate-voice: the program that listens for the Bate window. `bate-voice record` records a meeting
+// (record.swift); with no argument it is the dictation helper.
 //
 // The window starts it when the person presses the microphone button or the talk key, and closes
 // its standard input when they press it again or let the key go. Line protocol:
 //   stderr  "bate-voice-ready"  the microphone is open (audio heard from now on is kept)
 //   stderr  "bate-voice-partial <words>"  what has been heard so far, on one line, while listening
 //   stdout  the transcript, once, after standard input closes
+// `bate-voice --language` opens no microphone and asks for nothing: it prints, in English, the
+// language that would be heard, or ends with 5.
 //   exit    0 done, 3 microphone refused, 4 speech recognition refused,
 //           5 no on-device recognizer for this Mac's language, 6 no microphone
 // The microphone opens first. Audio heard before a recognizer is ready is kept and handed to it
@@ -164,17 +167,31 @@ func listenWithRecognizer(_ sink: Sink, _ heard: Heard) -> Bool {
     return true
 }
 
+/// The Mac's language as the newer transcriber has it, when its asset is installed.
+@available(macOS 26.0, *)
+func transcriberLocale() async -> Locale? {
+    guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: Locale.current) else {
+        return nil
+    }
+    let installed = await SpeechTranscriber.installedLocales
+    return installed.contains { $0.identifier(.bcp47) == locale.identifier(.bcp47) } ? locale : nil
+}
+
+/// The language that would be heard now, chosen as listening chooses it.
+func language() async -> String? {
+    var locale: Locale?
+    if #available(macOS 26.0, *) { locale = await transcriberLocale() }
+    if locale == nil, let recognizer = SFSpeechRecognizer(), recognizer.supportsOnDeviceRecognition {
+        locale = recognizer.locale
+    }
+    return locale.flatMap { Locale(identifier: "en").localizedString(forIdentifier: $0.identifier) }
+}
+
 /// The newer on-device transcriber of macOS 26, when the language asset is installed. False when
 /// it cannot be used, before anything has been taken from the sink.
 @available(macOS 26.0, *)
 func listenWithTranscriber(_ sink: Sink, _ heard: Heard, micFormat: AVAudioFormat) async -> Bool {
-    guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: Locale.current) else {
-        return false
-    }
-    let installed = await SpeechTranscriber.installedLocales
-    guard installed.contains(where: { $0.identifier(.bcp47) == locale.identifier(.bcp47) }) else {
-        return false
-    }
+    guard let locale = await transcriberLocale() else { return false }
     let transcriber = SpeechTranscriber(locale: locale, preset: .transcription)
     guard await AssetInventory.status(forModules: [transcriber]) == .installed,
         let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber], considering: micFormat)
@@ -228,6 +245,19 @@ func listenWithTranscriber(_ sink: Sink, _ heard: Heard, micFormat: AVAudioForma
         heard.finish()
     }
     return true
+}
+
+if CommandLine.arguments.dropFirst().first == "--language" {
+    Task.detached {
+        guard let language = await language() else { exit(5) }
+        print(language)
+        exit(0)
+    }
+    dispatchMain()
+}
+
+if CommandLine.arguments.dropFirst().first == "record" {
+    recordMeeting(system: CommandLine.arguments.contains("--system"))
 }
 
 guard askMicrophone() else { exit(3) }

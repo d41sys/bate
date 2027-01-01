@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds the dictation helper (main.swift) into one program, with its Info.plist embedded.
+# Builds the listening helper (main.swift, record.swift) into one program, with its Info.plist embedded.
 #
 #   window/voice-helper/build.sh <output file>
 #
@@ -9,5 +9,6 @@ set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 out=${1:?usage: build.sh <output file>}
 mkdir -p "$(dirname "$out")"
-swiftc -O -o "$out" "$here/main.swift" \
+# For the oldest macOS the app runs on, whatever this Mac has: newer calls are behind `#available`.
+swiftc -O -target "$(uname -m)-apple-macos13.0" -o "$out" "$here/main.swift" "$here/record.swift" \
     -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker "$here/Info.plist"
