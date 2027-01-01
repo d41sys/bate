@@ -3,20 +3,20 @@
 //! folder within the limits of every skill, and what the person is shown has a hash that an
 //! install must match. Only GitHub's own hosts are asked, without an account.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use proto::skills::{FILE, Skill};
+use proto::skills::FILE;
 use ring::digest::{Context, SHA256};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::download;
-use crate::skills::{self, SKILL, StageDir};
+use crate::skills::{self, SKILL, StageDir, Staged};
 use crate::sys::log;
 use crate::workplaces::Refusal;
 
@@ -34,9 +34,10 @@ const MAX_SMALL: u64 = 1 << 20;
 const MAX_KEPT: usize = 20_000;
 /// Most skills of a repository offered to choose from.
 const MAX_CHOICES: usize = 200;
-/// Most bytes of text shown, of one file and of all.
-const MAX_SHOWN_FILE: usize = 1 << 20;
-const MAX_SHOWN: usize = 8 << 20;
+/// Most bytes of text in one skill: all of it is shown before it is installed, in one answer.
+const MAX_TEXT: usize = 8 << 20;
+/// Most commits remembered as their repository's own.
+const MAX_OWN: usize = 64;
 /// How long one answer may take, and all of them together.
 const ONE: Duration = Duration::from_secs(300);
 const ALL: Duration = Duration::from_secs(600);
@@ -48,10 +49,15 @@ pub struct Source {
     pub repository: String,
     pub folder: String,
     pub commit: String,
+    /// The commit may be from someone else's copy of the repository. Only the service says so, never
+    /// a window.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unverified: bool,
 }
 
 impl Source {
-    /// The source a window names, checked: each part goes into an address.
+    /// The source a window names, checked: each part goes into an address. Unverified until it is
+    /// asked about.
     pub fn new(repository: &str, folder: &str, commit: &str) -> Result<Source, String> {
         let named = repository
             .split_once('/')
@@ -69,6 +75,7 @@ impl Source {
             repository: repository.to_owned(),
             folder: folder.to_owned(),
             commit: commit.to_owned(),
+            unverified: true,
         })
     }
 
@@ -239,6 +246,10 @@ struct Tree {
 /// many questions an hour. What a commit holds does not change; its files are always read anew.
 static LAST: Mutex<Option<Arc<Tree>>> = Mutex::new(None);
 
+/// The repositories and commits last found to belong together: a choice and an install name the
+/// commit only, and no longer the branch or tag that proved it.
+static OWN: Mutex<VecDeque<(String, String)>> = Mutex::new(VecDeque::new());
+
 struct GitHub {
     agent: download::Agent,
     api: String,
@@ -345,42 +356,73 @@ impl GitHub {
         }
     }
 
-    /// Whether `commit`, which the link calls `name`, is known to be the repository's own. GitHub
+    /// Whether `commit`, which the link calls `name` if there is one, is known to be the repository's own. GitHub
     /// answers for a commit of anyone's copy (a fork, a pull request) under the name of the
     /// repository it was copied from, and has many ways to write one, so only the main branch and
     /// what is a branch or tag there by this very name count. A question that fails counts as no.
-    fn is_own(&self, repository: &str, name: &str, commit: &str) -> bool {
+    fn is_own(&self, repository: &str, name: Option<&str>, commit: &str) -> bool {
+        let this = (repository.to_owned(), commit.to_owned());
+        if OWN
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&this)
+        {
+            return true;
+        }
         let repo = format!("{}/repos/{repository}", self.api);
         let answer = |url: String| {
             let (status, response) = self.get(&url, Some("application/vnd.github+json")).ok()?;
             let body = (status == 200).then(|| download::read(response, MAX_SMALL).ok())??;
             serde_json::from_slice::<Value>(&body).ok()
         };
-        answer(format!("{repo}/compare/HEAD...{commit}?per_page=1"))
-            .is_some_and(|v| matches!(v["status"].as_str(), Some("identical" | "behind")))
-            || ["heads", "tags"].iter().any(|kind| {
-                answer(format!("{repo}/git/ref/{kind}/{}", encoded(name)))
-                    .is_some_and(|v| v["ref"] == format!("refs/{kind}/{name}"))
-            })
+        let own = name == Some("HEAD")
+            || answer(format!("{repo}/compare/HEAD...{commit}?per_page=1"))
+                .is_some_and(|v| matches!(v["status"].as_str(), Some("identical" | "behind")))
+            || name.is_some_and(|name| {
+                ["heads", "tags"].iter().any(|kind| {
+                    answer(format!("{repo}/git/ref/{kind}/{}", encoded(name)))
+                        .is_some_and(|v| v["ref"] == format!("refs/{kind}/{name}"))
+                })
+            });
+        if own {
+            let mut known = OWN.lock().unwrap_or_else(|e| e.into_inner());
+            known.push_back(this);
+            if known.len() > MAX_OWN {
+                known.pop_front();
+            }
+        }
+        own
     }
 
-    /// The commit of `link` and the folder it names, and whether that commit is the repository's own.
-    fn settle(&self, link: &Link) -> Result<(Source, bool), Refusal> {
-        let source = |commit: String, folder: &[String]| {
-            Source::new(&link.repository, &folder.join("/"), &commit)
-                .map_err(|e| ("invalid_link", e))
+    /// As [`Self::is_own`], for a source that a window names.
+    fn verified(&self, source: Source) -> Source {
+        let own = self.is_own(&source.repository, None, &source.commit);
+        Source {
+            unverified: !own,
+            ..source
+        }
+    }
+
+    /// The commit of `link` and the folder it names.
+    fn settle(&self, link: &Link) -> Result<Source, Refusal> {
+        let source = |name: &str, commit: String, folder: &[String]| {
+            let source = Source::new(&link.repository, &folder.join("/"), &commit)
+                .map_err(|e| ("invalid_link", e))?;
+            Ok(Source {
+                unverified: !self.is_own(&link.repository, Some(name), &commit),
+                ..source
+            })
         };
         if link.rest.is_empty() {
             return match self.commit(&link.repository, "HEAD")? {
-                Some(commit) => Ok((source(commit, &[])?, true)),
+                Some(commit) => source("HEAD", commit, &[]),
                 None => Err(none_in(&link.repository)),
             };
         }
         for n in 1..=link.rest.len().min(MAX_REF_PARTS) {
             let name = link.rest[..n].join("/");
             if let Some(commit) = self.commit(&link.repository, &name)? {
-                let own = self.is_own(&link.repository, &name, &commit);
-                return Ok((source(commit, &link.rest[n..])?, own));
+                return source(&name, commit, &link.rest[n..]);
             }
         }
         Err((
@@ -498,7 +540,8 @@ impl GitHub {
         let scratch = StageDir::new(None).map_err(io)?;
         let root = scratch.path().join("skill");
         fs::create_dir(&root).map_err(io)?;
-        let (mut hash, mut files, mut total) = (Context::new(&SHA256), Vec::new(), 0u64);
+        let (mut hash, mut files) = (Context::new(&SHA256), Vec::new());
+        let (mut total, mut texts) = (0u64, 0);
         for (path, entry) in entries {
             let to = root.join(path);
             if entry.is_folder() {
@@ -532,15 +575,25 @@ impl GitHub {
             fs::set_permissions(&to, fs::Permissions::from_mode(mode)).map_err(io)?;
             // No name holds a zero byte or a line's end.
             hash.update(format!("{path}\0{mode:o} {} {}\n", got.size, got.sha256).as_bytes());
+            let text = String::from_utf8(fs::read(&to).map_err(io)?)
+                .ok()
+                .filter(|t| !t.contains('\0'));
+            texts += text.as_ref().map_or(0, String::len);
+            if texts > MAX_TEXT {
+                return Err(wrong(
+                    "This skill has too much text to show you all of it, so Bate does not install it.".into(),
+                ));
+            }
             files.push(File {
                 path: path.to_owned(),
                 size: got.size,
                 runnable,
+                text,
             });
         }
         Ok(Fetched {
             root,
-            _scratch: scratch,
+            scratch,
             sha256: download::hex(hash.finish().as_ref()),
             files,
         })
@@ -576,12 +629,14 @@ struct File {
     path: String,
     size: u64,
     runnable: bool,
+    /// None when it is not text.
+    text: Option<String>,
 }
 
 /// A skill's files in the staging folder; they go with it.
 struct Fetched {
     root: PathBuf,
-    _scratch: StageDir,
+    scratch: StageDir,
     /// Of every path, mode, size and content.
     sha256: String,
     files: Vec<File>,
@@ -591,12 +646,8 @@ struct Fetched {
 pub fn look(link: &str) -> Result<Value, Refusal> {
     let link = parse_link(link).map_err(|e| ("invalid_link", e))?;
     let github = GitHub::new();
-    let (source, own) = github.settle(&link)?;
-    let mut found = find(&github, &link, source)?;
-    if !own {
-        found["unverified"] = json!(true);
-    }
-    Ok(found)
+    let source = github.settle(&link)?;
+    find(&github, &link, source)
 }
 
 fn find(github: &GitHub, link: &Link, source: Source) -> Result<Value, Refusal> {
@@ -641,13 +692,14 @@ fn find(github: &GitHub, link: &Link, source: Source) -> Result<Value, Refusal> 
 
 /// The skill of `source`, one of those a look found.
 pub fn look_at(source: Source) -> Result<Value, Refusal> {
-    show(&GitHub::new(), source)
+    let github = GitHub::new();
+    let source = github.verified(source);
+    show(&github, source)
 }
 
 fn show(github: &GitHub, source: Source) -> Result<Value, Refusal> {
     let fetched = github.fetch(&source)?;
     let preview = skills::preview(&fetched.root).map_err(|e| ("invalid_skill", e))?;
-    let mut left = MAX_SHOWN;
     let mut files = Vec::new();
     // What the bot reads first comes first.
     let (first, rest): (Vec<&File>, _) = fetched.files.iter().partition(|f| f.path == FILE);
@@ -656,15 +708,8 @@ fn show(github: &GitHub, source: Source) -> Result<Value, Refusal> {
         if file.runnable {
             shown["runnable"] = json!(true);
         }
-        let bytes = fs::read(fetched.root.join(&file.path))
-            .map_err(|e| ("internal", format!("cannot read the download: {e}")))?;
-        if let Some(text) = text_of(&bytes) {
-            let kept = text.floor_char_boundary(MAX_SHOWN_FILE.min(left));
-            left -= kept;
-            shown["text"] = json!(&text[..kept]);
-            if kept < text.len() {
-                shown["cut"] = json!(true);
-            }
+        if let Some(text) = &file.text {
+            shown["text"] = json!(text);
         }
         files.push(shown);
     }
@@ -682,29 +727,11 @@ fn show(github: &GitHub, source: Source) -> Result<Value, Refusal> {
     Ok(found)
 }
 
-fn text_of(bytes: &[u8]) -> Option<&str> {
-    std::str::from_utf8(bytes)
-        .ok()
-        .filter(|t| !t.contains('\0'))
-}
-
-/// A skill that is downloaded, checked and the same as was shown, not in any bot yet.
-pub struct Ready {
-    pub skill: Skill,
-    pub source: Source,
-    fetched: Fetched,
-}
-
-impl Ready {
-    /// Its folder, to be moved in.
-    pub fn folder(&self) -> &std::path::Path {
-        &self.fetched.root
-    }
-}
-
-/// Downloads the skill of `source` again. `shown` is the hash of what the person was shown.
-pub fn ready(source: Source, shown: &str) -> Result<Ready, Refusal> {
-    let fetched = GitHub::new().fetch(&source)?;
+/// Downloads the skill of `source` again, which must be the same as was shown. `shown` is the hash
+/// of what the person was shown.
+pub fn ready(source: Source, shown: &str) -> Result<(Staged, Source), Refusal> {
+    let github = GitHub::new();
+    let fetched = github.fetch(&source)?;
     if fetched.sha256 != shown {
         return Err((
             "skill_changed",
@@ -712,9 +739,10 @@ pub fn ready(source: Source, shown: &str) -> Result<Ready, Refusal> {
         ));
     }
     let preview = skills::preview(&fetched.root).map_err(|e| ("invalid_skill", e))?;
-    Ok(Ready {
+    let staged = Staged {
         skill: preview.skill,
-        source,
-        fetched,
-    })
+        folder: fetched.root,
+        _stage: fetched.scratch,
+    };
+    Ok((staged, github.verified(source)))
 }

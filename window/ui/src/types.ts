@@ -223,8 +223,8 @@ export type Skill = { name: string; description: string; author?: string };
 /** A skill as `list_skills` gives it: whether it is on for that bot (off: installed, but the model is not told of it). */
 export type InstalledSkill = Skill & { enabled: boolean; source?: SkillSource };
 
-/** Where a skill that came from a link is from: a folder (empty: the whole) of a GitHub repository at one commit. */
-export type SkillSource = { repository: string; folder: string; commit: string };
+/** Where a skill that came from a link is from: a folder (empty: the whole) of a GitHub repository at one commit, which may be from someone else's copy of it (`unverified`). */
+export type SkillSource = { repository: string; folder: string; commit: string; unverified?: boolean };
 
 /** What `preview_skill` says of a skill folder: the skill and how much an install would copy. `preview_skill_catalog` adds the entry of the list it came from. */
 export type SkillPreview = { skill: Skill; entries: number; bytes: number; entry?: { sha256: string; author?: string } };

@@ -183,3 +183,22 @@ dark on
 settle
 snapshot native-skill-link-8-installed-wide-dark
 dark off
+press skill-watering-plan-more
+settle
+press skill-watering-plan-menu:0
+wait
+settle
+settle
+snapshot native-skill-link-9-copied-wide-light
+dark on
+settle
+snapshot native-skill-link-9-copied-wide-dark
+dark off
+size 560 800
+settle
+settle
+snapshot native-skill-link-9-copied-narrow-light
+dark on
+settle
+snapshot native-skill-link-9-copied-narrow-dark
+dark off

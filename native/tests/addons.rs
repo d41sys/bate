@@ -161,6 +161,24 @@ fn a_skill_chosen_from_someone_elses_copy_is_not_said_to_be_the_repositorys() {
     }
 }
 
+#[test]
+fn a_look_at_a_link_whose_sheet_is_closed_says_nothing_in_another_sheet() {
+    let mut w = on_page("Skills");
+    w.service.hold("preview_skill_link");
+    press(&mut w, "skills-link");
+    type_into(&mut w, "skills:link", "https://github.com/orchard/empty");
+    press(&mut w, "sheet-go");
+    sent(&w, |r| r["type"] == "preview_skill_link");
+    press(&mut w, "sheet-cancel");
+    assert!(!sheet_is_open(&mut w));
+    press(&mut w, "skill-pruning-guide-more");
+    press(&mut w, "skill-pruning-guide-menu:1");
+    assert!(sheet_is_open(&mut w));
+    w.service.release("preview_skill_link");
+    quiet(&mut w);
+    assert!(!shows(&mut w.rt, "There is no skill in orchard/empty"));
+}
+
 // ---- Workplaces -------------------------------------------------------------------------
 
 #[test]

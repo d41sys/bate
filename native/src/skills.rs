@@ -347,11 +347,33 @@ pub fn sheet(cx: &Cx, app: &App, k: &Tokens, ask: &Ask) -> Option<Content> {
             maker,
         } => {
             let source = source.clone();
+            // A copy of one that came from a link is from there too, and stays off if it is off.
+            let copied = match &source {
+                Source::FromBot { bot, name } => (lists(app).0.into_iter())
+                    .find(|(b, _)| b == bot)
+                    .and_then(|(_, skills)| skills.into_iter().find(|s| s.name == *name))
+                    .and_then(|s| Some((s.source?, s.enabled))),
+                _ => None,
+            };
+            let mut may = vec![
+                "It does nothing by itself: the bot reads it when a task fits, and may use the files in it.".to_owned(),
+                "Each command or file access the bot makes for it is asked about under that bot's permissions.".to_owned(),
+            ];
+            if let Some((_, false)) = copied {
+                may.insert(
+                    0,
+                    "It stays switched off. Switch it on for a bot in the list of skills."
+                        .to_owned(),
+                );
+            }
             Content {
                 title: format!("Install {}", preview.name),
                 about: Some(preview.description.clone()),
                 maker: Some(maker.clone()),
-                author: preview.author.clone().or_else(|| preview.entry_author.clone()),
+                author: preview
+                    .author
+                    .clone()
+                    .or_else(|| preview.entry_author.clone()),
                 facts: vec![
                     format!(
                         "{} {}, {}",
@@ -365,12 +387,11 @@ pub fn sheet(cx: &Cx, app: &App, k: &Tokens, ask: &Ask) -> Option<Content> {
                     ),
                     "Instructions in SKILL.md, and the files they refer to.".to_owned(),
                 ],
-                may: vec![
-                    "It does nothing by itself: the bot reads it when a task fits, and may use the files in it.".to_owned(),
-                    "Each command or file access the bot makes for it is asked about under that bot's permissions.".to_owned(),
-                ],
+                may,
                 agree: None,
-                fields: Vec::new(),
+                fields: (copied.iter())
+                    .flat_map(|(source, _)| skill_link::whence(k, source, &[]))
+                    .collect(),
                 who: Some(Who {
                     legend: "Install for",
                     items: bots_for(app, &preview.name),

@@ -18,6 +18,8 @@ use weft::{Act, Align, Cx, El, col, list, row, wrap_row};
 type V = El<App>;
 
 const LINK: &str = "skills:link";
+/// What the looks at a link are asked and answered under.
+const LOOK: &str = "skills:link:look:";
 /// What is open of the files that are shown.
 const FILES: &str = "skills:link:file:";
 /// The top of what the sheet asks.
@@ -34,6 +36,8 @@ pub struct Origin {
     /// Empty: the whole repository.
     pub folder: String,
     pub commit: String,
+    /// The commit may be from someone else's copy of the repository.
+    pub unverified: bool,
 }
 
 impl Origin {
@@ -42,6 +46,7 @@ impl Origin {
             repository: v["repository"].as_str()?.to_owned(),
             folder: v["folder"].as_str()?.to_owned(),
             commit: v["commit"].as_str()?.to_owned(),
+            unverified: v["unverified"].as_bool().unwrap_or(false),
         })
     }
 
@@ -53,8 +58,13 @@ impl Origin {
         } else {
             format!(", folder {}", mark_plain(&self.folder))
         };
+        let whose = if self.unverified {
+            ", not confirmed to be theirs"
+        } else {
+            ""
+        };
         format!(
-            "From github.com/{}{folder}, commit {commit}",
+            "From github.com/{}{folder}, commit {commit}{whose}",
             self.repository
         )
     }
@@ -103,14 +113,11 @@ struct Choices {
     source: Origin,
     folders: Vec<String>,
     more: bool,
-    unverified: bool,
 }
 
 #[derive(Debug)]
 struct Shown {
     source: Origin,
-    /// The commit may be from someone else's copy of the repository.
-    unverified: bool,
     name: String,
     description: String,
     author: Option<String>,
@@ -128,7 +135,6 @@ struct File {
     runnable: bool,
     /// Its lines, hidden characters marked; none when it is not text.
     lines: Option<Vec<String>>,
-    cut: bool,
 }
 
 fn strings(v: &Value) -> Vec<String> {
@@ -164,7 +170,6 @@ impl Shown {
     fn from_value(v: &Value) -> Option<Shown> {
         Some(Shown {
             source: Origin::from_value(&v["source"])?,
-            unverified: v["unverified"].as_bool().unwrap_or(false),
             name: v["skill"]["name"].as_str()?.to_owned(),
             description: v["skill"]["description"]
                 .as_str()
@@ -184,7 +189,6 @@ impl Shown {
                         size: f["size"].as_u64().unwrap_or(0),
                         runnable: f["runnable"].as_bool().unwrap_or(false),
                         lines: f["text"].as_str().map(lines_of),
-                        cut: f["cut"].as_bool().unwrap_or(false),
                     })
                 })
                 .collect(),
@@ -197,6 +201,12 @@ pub fn open(app: &mut App) {
     app.skills.link = Page::default();
     app.forms.set(LINK, "");
     sheet::open(app, sheet::Ask::Skill(skills::Ask::Link));
+}
+
+/// The sheet is closed: what it knew goes, and an answer still on its way is for no other sheet.
+pub fn forget(app: &mut App) {
+    app.skills.link = Page::default();
+    app.state.pages.unwatch(LOOK);
 }
 
 /// The sheet's action while no skill is shown: the link is looked at. False when the action is
@@ -223,7 +233,7 @@ fn look(app: &mut App, chosen: Option<String>, fields: Value) {
         open.error.clear();
     }
     app.addons.serial += 1;
-    let key = format!("{LINK}:look:{}", app.addons.serial);
+    let key = format!("{LOOK}{}", app.addons.serial);
     app.skills.link.looking = Some((key.clone(), chosen));
     app.read_now(&key, "preview_skill_link", fields);
 }
@@ -249,9 +259,7 @@ pub fn arrived(app: &mut App) {
     };
     let pages = &app.state.pages;
     let why = if let Some(value) = pages.get(&key) {
-        if let Some(mut shown) = Shown::from_value(value) {
-            // The look at the link found that out; the one at the chosen skill is not asked.
-            shown.unverified |= (app.skills.link.choices.as_ref()).is_some_and(|c| c.unverified);
+        if let Some(shown) = Shown::from_value(value) {
             app.forms.forget_prefix(FILES);
             app.forms.set_open(&format!("{FILES}0"), true);
             app.skills.link.shown = Some(shown);
@@ -263,7 +271,6 @@ pub fn arrived(app: &mut App) {
                     .filter_map(|c| c["folder"].as_str().map(str::to_owned))
                     .collect(),
                 more: value["more"].as_bool().unwrap_or(false),
-                unverified: value["unverified"].as_bool().unwrap_or(false),
             });
             None
         } else {
@@ -277,6 +284,7 @@ pub fn arrived(app: &mut App) {
         return;
     };
     app.skills.link.looking = None;
+    app.state.pages.unwatch(&key);
     if let (Some(why), Some(open)) = (why, &mut app.addons.sheet) {
         open.error = why;
     }
@@ -308,15 +316,12 @@ pub fn content(app: &App, cx: &Cx, k: &Tokens, bots: impl Fn(&str) -> Vec<Item>)
         });
         fields.push((SPACE_2, SPACE_2, row().child(back)));
     }
-    fields.push((SPACE_3, SPACE_3, from(k, &shown.source)));
-    if shown.unverified || !shown.warnings.is_empty() {
-        fields.push((SPACE_3, SPACE_3, warnings(k, shown)));
-    }
+    fields.extend(whence(k, &shown.source, &shown.warnings));
     fields.push((SPACE_3, SPACE_3, files(app, k, &shown.files)));
     Content {
         title: format!("Install {}", shown.name),
         about: Some(mark_plain(&shown.description)),
-        maker: Some(if shown.unverified {
+        maker: Some(if shown.source.unverified {
             "Someone on GitHub. Bate cannot tell who, and has not checked what the skill says."
                 .to_owned()
         } else {
@@ -464,6 +469,15 @@ fn choosing(k: &Tokens, page: &Page, choices: &Choices) -> V {
         .child(rows)
 }
 
+/// Where a skill is from, and what to know of it before it is installed.
+pub fn whence(k: &Tokens, source: &Origin, said: &[String]) -> Vec<(f32, f32, V)> {
+    let mut fields = vec![(SPACE_3, SPACE_3, from(k, source))];
+    if source.unverified || !said.is_empty() {
+        fields.push((SPACE_3, SPACE_3, warnings(k, source, said)));
+    }
+    fields
+}
+
 fn from(k: &Tokens, source: &Origin) -> V {
     let mut lines = vec![workplaces::code_line(
         k,
@@ -484,7 +498,7 @@ fn from(k: &Tokens, source: &Origin) -> V {
         .child(col().gap(SPACE_0).children(lines))
 }
 
-fn warnings(k: &Tokens, shown: &Shown) -> V {
+fn warnings(k: &Tokens, source: &Origin, said: &[String]) -> V {
     let part = |title: &str, lines: Vec<V>| {
         col()
             .gap(SPACE_1)
@@ -492,8 +506,8 @@ fn warnings(k: &Tokens, shown: &Shown) -> V {
             .children(lines)
     };
     let line = |s: String| words(s, SIZE_SMALL, LEADING_SMALL, k.fg);
-    let whose = shown.unverified.then(|| {
-        let repository = &shown.source.repository;
+    let whose = source.unverified.then(|| {
+        let repository = &source.repository;
         part(
             "It may be someone else's",
             vec![line(format!(
@@ -501,8 +515,8 @@ fn warnings(k: &Tokens, shown: &Shown) -> V {
             ))],
         )
     });
-    let said = (!shown.warnings.is_empty()).then(|| {
-        let lines = shown.warnings.iter().map(|w| line(mark_plain(w)));
+    let said = (!said.is_empty()).then(|| {
+        let lines = said.iter().map(|w| line(mark_plain(w)));
         part("Read these parts first", lines.collect())
     });
     col()
@@ -529,6 +543,9 @@ fn files(app: &App, k: &Tokens, files: &[File]) -> V {
         ];
         if file.runnable {
             summary.push(addons::summary_text(k, "Can be run"));
+        }
+        if file.lines.is_none() {
+            summary.push(addons::summary_text(k, "Not text, cannot be shown"));
         }
         flow.push(
             SPACE_2,
@@ -582,7 +599,7 @@ fn inside(k: &Tokens, i: usize, file: &File) -> Vec<V> {
         },
     )
     .estimate(|_| LEADING_SMALL);
-    let mut all = vec![under(
+    vec![under(
         col().radius(RADIUS_M).fill(k.tile_fill()).child(
             col()
                 .key(format!("skill-link-text-{i}"))
@@ -591,14 +608,7 @@ fn inside(k: &Tokens, i: usize, file: &File) -> Vec<V> {
                 .pad(SPACE_3)
                 .child(text),
         ),
-    )];
-    if file.cut {
-        all.push(under(addons::note(
-            k,
-            "Only the start of this file is shown. It is longer than can be shown here.",
-        )));
-    }
-    all
+    )]
 }
 
 fn under(what: V) -> V {

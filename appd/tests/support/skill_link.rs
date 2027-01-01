@@ -239,7 +239,7 @@ fn a_commit_of_someone_elses_copy_is_said_to_be_one_whatever_the_link_calls_it()
     );
     let mut unverified = |at: &str| {
         let link = format!("https://github.com/ann/tools/tree/{at}");
-        w.ok("preview_skill_link", json!({"link": link}))["unverified"] == true
+        w.ok("preview_skill_link", json!({"link": link}))["source"]["unverified"] == true
     };
     // GitHub does not say how it stands.
     assert!(unverified(COMMIT));
@@ -251,6 +251,79 @@ fn a_commit_of_someone_elses_copy_is_said_to_be_one_whatever_the_link_calls_it()
     assert!(!unverified("feat/new/skills/pdf"));
     repo.stands("behind");
     assert!(!unverified(COMMIT));
+}
+
+#[test]
+fn a_copy_of_a_skill_from_a_link_stays_off_and_says_the_same_of_where_it_is_from() {
+    let home = home("skill-link-copy");
+    let repo = two_skills();
+    repo.serve(
+        &format!("/api/repos/ann/tools/commits/{COMMIT}"),
+        reply(200, COMMIT.as_bytes()),
+    );
+    repo.stands("diverged");
+    let _service = repo.service(&home);
+    let mut w = Window::connect(&home);
+    let (bot, other) = (w.create_bot(), w.create_bot());
+    let link = format!("https://github.com/ann/tools/tree/{COMMIT}/skills/pdf");
+    let seen = w.ok("preview_skill_link", json!({"link": link}));
+    w.ok("install_skill_link", shown(&bot, &seen));
+    let copy = json!({"bot": other, "fromBot": bot, "name": "pdf-forms"});
+    w.ok("install_skill", copy.clone());
+    let source = json!({"repository": "ann/tools", "folder": "skills/pdf", "commit": COMMIT, "unverified": true});
+    for of in [&bot, &other] {
+        let listed = w.ok("list_skills", json!({"bot": of}))["skills"].clone();
+        assert_eq!(listed[0]["source"], source);
+        assert_eq!(listed[0]["enabled"], false);
+    }
+
+    w.ok(
+        "set_skill_enabled",
+        json!({"bot": bot, "name": "pdf-forms", "enabled": true}),
+    );
+    w.ok("install_skill", copy);
+    let listed = w.ok("list_skills", json!({"bot": other}))["skills"].clone();
+    assert_eq!(listed[0]["enabled"], true);
+    assert_eq!(listed[0]["source"], source);
+
+    // The files of a folder on this Mac are not said to be from that link.
+    let folder = home.join("bots").join(&bot).join("skills/pdf-forms");
+    w.ok("install_skill", json!({"bot": other, "path": folder}));
+    let listed = w.ok("list_skills", json!({"bot": other}))["skills"].clone();
+    assert!(listed[0].get("source").is_none());
+}
+
+#[test]
+fn a_skill_with_more_text_than_can_be_shown_is_neither_shown_nor_installed() {
+    let home = home("skill-link-long");
+    let long = "a".repeat(1 << 20);
+    let names: Vec<String> = (1..=8).map(|n| format!("a{n}.txt")).collect();
+    let mut files = vec![("SKILL.md", "100644", SKILL)];
+    files.extend(names.iter().map(|n| (n.as_str(), "100644", long.as_str())));
+    files.push(("run.sh", "100755", SCRIPT));
+    let repo = Repo::of(&files);
+    let _service = repo.service(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    assert_eq!(
+        refused(
+            &mut w,
+            "preview_skill_link",
+            json!({"link": "https://github.com/ann/tools"})
+        ),
+        "invalid_skill"
+    );
+    let unseen = json!({"bot": bot, "repository": "ann/tools", "folder": "", "commit": COMMIT,
+        "sha256": "0".repeat(64)});
+    assert_eq!(
+        refused(&mut w, "install_skill_link", unseen),
+        "invalid_skill"
+    );
+    assert_eq!(
+        w.ok("list_skills", json!({"bot": bot}))["skills"],
+        json!([])
+    );
+    staging_is_empty(&home);
 }
 
 #[test]

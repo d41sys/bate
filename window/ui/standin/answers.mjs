@@ -186,7 +186,7 @@ export const answers = (now) => {
   const skills = {
     b1: [skill("firmware-triage", "Unpack an image, list what it talks to and what it runs."), skill("report-writing", "Turn findings into a short report with evidence.", { enabled: false })],
     b2: [skill("firmware-triage", "Unpack an image, list what it talks to and what it runs.")],
-    b3: [skill("source-notes", "Keep one note per source, with the address and the date read.", { author: undefined, enabled: false, source: { repository: "example-lab/skills", folder: "research/source-notes", commit: "4f1d0c6b2a9e8d7c6b5a49382716f5e4d3c2b1a0" } })],
+    b3: [skill("source-notes", "Keep one note per source, with the address and the date read.", { author: undefined, enabled: false, source: { repository: "example-lab/skills", folder: "research/source-notes", commit: "4f1d0c6b2a9e8d7c6b5a49382716f5e4d3c2b1a0", unverified: true } })],
   };
 
   const routines = {

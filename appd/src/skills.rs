@@ -365,17 +365,33 @@ pub fn preview(source: &Path) -> Result<SkillPreview, String> {
     })
 }
 
+/// A skill whose files are checked and in the staging folder, not in any bot yet. They go with it.
+pub struct Staged {
+    pub skill: Skill,
+    pub folder: PathBuf,
+    /// Holds `folder`.
+    pub _stage: StageDir,
+}
+
+/// Copies the skill folder `source` into the staging folder, checked.
+pub fn stage(source: &Path) -> Result<Staged, String> {
+    let (from, skill) = open(source)?;
+    let stage = StageDir::new(None).map_err(|e| format!("cannot install the skill: {e}"))?;
+    let folder = stage.path().join("skill");
+    copy(&from, &folder, &SKILL, 0, &mut (0, 0))?;
+    Ok(Staged {
+        skill,
+        folder,
+        _stage: stage,
+    })
+}
+
 /// Copies the skill folder `source` into the bot's skills, in place of one of the same name.
 pub fn install(bot: &str, source: &Path) -> Result<Skill, String> {
-    let (from, skill) = open(source)?;
-    let failed = |e: io::Error| format!("cannot install the skill: {e}");
-    let staged = staging().map_err(failed)?;
-    let installed = copy(&from, &staged, &SKILL, 0, &mut (0, 0))
-        .and_then(|()| place(bot, &staged, &skill.name).map_err(failed));
-    if installed.is_err() {
-        discard(Some(staged));
-    }
-    installed.map(|()| skill)
+    let staged = stage(source)?;
+    place(bot, &staged.folder, &staged.skill.name)
+        .map_err(|e| format!("cannot install the skill: {e}"))?;
+    Ok(staged.skill)
 }
 
 /// Moves the checked folder `staged`, which is in the service's own staging folder, into the bot's
@@ -1022,31 +1038,23 @@ pub fn preview_archive(
     })
 }
 
-/// Verifies a skill `.tar.gz` archive's exact size and SHA-256 while copying it into a private
-/// `0700` staging directory, bounds decompression and listing against `SKILL` limits before
-/// unpacking, validates `SKILL.md`, checks `accept` against the parsed skill before committing,
-/// and installs it atomically into `<bot_dir>/skills/<name>/`.
-pub fn install_archive_checked<E>(
-    bot_dir: &Path,
+/// As [`preview_archive`] checks, and keeps the skill in a staging directory (see
+/// [`StageDir::new`] for `bot_dir`). Nothing is installed.
+pub fn stage_archive(
+    bot_dir: Option<&Path>,
     archive_path: &Path,
     expected_size: u64,
     expected_sha256: &str,
-    map_err: impl Fn(String) -> E,
-    accept: impl FnOnce(&Skill) -> Result<(), E>,
-) -> Result<Skill, E> {
-    validate_archive_pin(expected_size, expected_sha256).map_err(&map_err)?;
-    let failed = |e: io::Error| map_err(format!("cannot install the skill: {e}"));
-    let stage = StageDir::new(Some(bot_dir)).map_err(&failed)?;
-    let (skill, _, _, ready) =
-        prepare_archive_in_stage(archive_path, expected_size, expected_sha256, stage.path())
-            .map_err(&map_err)?;
-    accept(&skill)?;
-    let skills_dir = Dir::open(bot_dir)
-        .and_then(|bot| bot.subdir(DIR, true))
-        .map_err(&failed)?;
-    let old = stage.path().join("old");
-    let _had = swap(&skills_dir, &ready, &skill.name, &old).map_err(&failed)?;
-    Ok(skill)
+) -> Result<Staged, String> {
+    validate_archive_pin(expected_size, expected_sha256)?;
+    let stage = StageDir::new(bot_dir).map_err(|e| format!("cannot install the skill: {e}"))?;
+    let (skill, _, _, folder) =
+        prepare_archive_in_stage(archive_path, expected_size, expected_sha256, stage.path())?;
+    Ok(Staged {
+        skill,
+        folder,
+        _stage: stage,
+    })
 }
 
 /// Copies a folder of plain files and folders to the new folder `to`. `seen` counts entries
@@ -1172,36 +1180,22 @@ pub fn delete(bot: &str, name: &str) -> io::Result<bool> {
     Ok(found)
 }
 
-/// Takes back a skill an install wrote for a bot that was deleted meanwhile, and the empty
-/// folders the install made for it (`remove_dir` takes none that holds anything).
-pub fn drop_orphan(bot: &str, name: &str) {
-    if let Err(e) = delete(bot, name) {
-        log!("bot {bot}: skill `{name}` of a deleted bot not removed: {e}");
-    }
-    let dir = paths::bot_dir(bot);
-    let _ = fs::remove_dir(dir.join(DIR));
-    let _ = fs::remove_dir(dir);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// [`install_archive_checked`] that accepts any skill, with its refusals as text.
+    /// [`stage_archive`], and the skill moved into `bot_dir`.
     fn install_archive(
         bot_dir: &Path,
         archive_path: &Path,
         expected_size: u64,
         expected_sha256: &str,
     ) -> Result<Skill, String> {
-        install_archive_checked(
-            bot_dir,
-            archive_path,
-            expected_size,
-            expected_sha256,
-            std::convert::identity,
-            |_| Ok(()),
-        )
+        let staged = stage_archive(Some(bot_dir), archive_path, expected_size, expected_sha256)?;
+        let dir = Dir::open(bot_dir).unwrap().subdir(DIR, true).unwrap();
+        let old = staged._stage.path().join("old");
+        swap(&dir, &staged.folder, &staged.skill.name, &old).unwrap();
+        Ok(staged.skill)
     }
 
     #[test]

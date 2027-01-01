@@ -177,22 +177,13 @@ pub enum Msg {
     SleepSettings(crate::power::IdleSleep),
     /// What came of reading the feed: a release staged, nothing new, or why not.
     Update(Result<Option<update::Staged>, String>),
-    /// A skill (from disk, another bot, or the catalog) is installed in a bot, or why not.
-    SkillInstalled {
+    /// A skill is checked and in the staging folder, or why not.
+    SkillReady {
         client: u64,
         id: Value,
         command: &'static str,
         bot: String,
-        /// The link it came from first, when it is another bot's copy.
-        source: Option<skill_link::Source>,
-        result: Result<proto::skills::Skill, Refusal>,
-    },
-    /// A skill from a link is downloaded and the one that was shown, or why not.
-    SkillReady {
-        client: u64,
-        id: Value,
-        bot: String,
-        result: Result<Box<skill_link::Ready>, Refusal>,
+        result: Result<Box<skill_links::Incoming>, Refusal>,
     },
     /// A workplace's files were re-fingerprinted off `Core::run` for `approve_workplace`.
     WorkplaceApproved {
@@ -582,7 +573,6 @@ impl Msg {
             Msg::Models { .. } => "Models".into(),
             Msg::PlanModel { .. } => "PlanModel".into(),
             Msg::ProviderChecked { .. } => "ProviderChecked".into(),
-            Msg::SkillInstalled { .. } => "SkillInstalled".into(),
             Msg::SkillReady { .. } => "SkillReady".into(),
             Msg::WorkplaceApproved { .. } => "WorkplaceApproved".into(),
             Msg::VaultChecked { .. } => "VaultChecked".into(),
@@ -3398,40 +3388,15 @@ impl Core {
                 });
                 self.reply(client, &id, "install_agent", result);
             }
-            Msg::SkillInstalled {
+            Msg::SkillReady {
                 client,
                 id,
                 command,
                 bot,
-                source,
                 result,
             } => {
-                let result = result.and_then(|skill| {
-                    if self.deleting.contains(&bot)
-                        || self.store.bot(&bot).map_err(internal)?.is_none()
-                    {
-                        // The thread wrote into a folder of a bot that is gone meanwhile.
-                        skills::drop_orphan(&bot, &skill.name);
-                        return Err(("no_such_bot", format!("no bot `{bot}`")));
-                    }
-                    // Installing a skill puts it on, also in place of one that was off.
-                    (self.store.set_skill_off(&bot, &skill.name, false)).map_err(internal)?;
-                    (self.store)
-                        .set_skill_source(&bot, &skill.name, source.as_ref())
-                        .map_err(internal)?;
-                    self.skills_changed(&bot);
-                    Ok(json!({"skill": skill}))
-                });
+                let result = result.and_then(|new| self.skill_ready(&bot, &new));
                 self.reply(client, &id, command, result);
-            }
-            Msg::SkillReady {
-                client,
-                id,
-                bot,
-                result,
-            } => {
-                let result = result.and_then(|ready| self.skill_ready(&bot, &ready));
-                self.reply(client, &id, "install_skill_link", result);
             }
             Msg::WorkplaceApproved {
                 client,
@@ -5501,25 +5466,15 @@ impl Core {
                 let name = str_field(f, "name")?.to_owned();
                 // The hash of the entry the person was shown: what is installed is that archive.
                 let shown = str_field(f, "sha256")?.to_owned();
-                let (tx, id) = (self.tx.clone(), id.clone());
-                thread::spawn(move || {
-                    let result = catalog::skill_entry(&name).and_then(|entry| {
-                        if entry.sha256 != shown {
-                            return Err((
-                                "catalog_changed",
-                                format!("the catalog now lists another {name} than the one shown: look at it again"),
-                            ));
-                        }
-                        catalog::install_skill(&bot, &entry)
-                    });
-                    let _ = tx.send(Msg::SkillInstalled {
-                        client,
-                        id,
-                        command: "install_skill_catalog",
-                        bot,
-                        source: None,
-                        result,
-                    });
+                self.install_later(client, id, "install_skill_catalog", bot, move || {
+                    let entry = catalog::skill_entry(&name)?;
+                    if entry.sha256 != shown {
+                        return Err((
+                            "catalog_changed",
+                            format!("the catalog now lists another {name} than the one shown: look at it again"),
+                        ));
+                    }
+                    catalog::stage_skill(&entry).map(skill_links::Incoming::plain)
                 });
                 Ok(None)
             }
@@ -5552,7 +5507,14 @@ impl Core {
                 .map_err(bad)?;
                 // The hash of the files the person was shown: what is installed is those.
                 let shown = str_field(f, "sha256")?.to_owned();
-                self.install_skill_link(client, id, bot, source, shown);
+                self.install_later(client, id, "install_skill_link", bot, move || {
+                    let (staged, source) = skill_link::ready(source, &shown)?;
+                    Ok(skill_links::Incoming {
+                        staged,
+                        source: Some(source),
+                        off: true,
+                    })
+                });
                 Ok(None)
             }
             "preview_catalog" => {
@@ -5863,27 +5825,14 @@ impl Core {
             "install_skill" => {
                 let bot = self.bot_of(f)?;
                 let source = self.skill_source(f)?;
-                let came = match (f.get("fromBot"), f.get("name")) {
-                    (Some(from), Some(name)) => self
-                        .store
-                        .skill_source(
-                            from.as_str().unwrap_or_default(),
-                            name.as_str().unwrap_or_default(),
-                        )
-                        .map_err(internal)?,
-                    _ => None,
-                };
-                let (tx, id) = (self.tx.clone(), id.clone());
-                thread::spawn(move || {
-                    let result = skills::install(&bot, &source).map_err(|e| ("invalid_skill", e));
-                    let _ = tx.send(Msg::SkillInstalled {
-                        client,
-                        id,
-                        command: "install_skill",
-                        bot,
-                        source: came,
-                        result,
-                    });
+                let (from, off) = self.copied_from(f)?;
+                self.install_later(client, id, "install_skill", bot, move || {
+                    let staged = skills::stage(&source).map_err(|e| ("invalid_skill", e))?;
+                    Ok(skill_links::Incoming {
+                        staged,
+                        source: from,
+                        off,
+                    })
                 });
                 Ok(None)
             }
@@ -6342,15 +6291,10 @@ impl Core {
                         ));
                     }
                 }
-                let skill =
-                    skills::install_markdown(&bot, markdown).map_err(|e| ("invalid_skill", e))?;
-                self.store
-                    .set_skill_off(&bot, &skill.name, false)
-                    .map_err(internal)?;
-                self.store
-                    .set_skill_source(&bot, &skill.name, None)
-                    .map_err(internal)?;
-                self.skills_changed(&bot);
+                let skill = proto::skills::parse(markdown).map_err(|e| ("invalid_skill", e))?;
+                self.replace_skill(&bot, &skill.name, None, false, || {
+                    skills::install_markdown(&bot, markdown).map(drop)
+                })?;
                 Ok(Some(json!({"skill": skill})))
             }
             "get_helper" => Ok(Some(self.desktop.info())),
@@ -26474,10 +26418,11 @@ mod waits {
     ];
 
     /// What hands a closure to a thread of its own.
-    const OFF_THREAD: [&str; 4] = [
+    const OFF_THREAD: [&str; 5] = [
         "thread::spawn(",
         ".spawn(move ",
         "self.reply_later(",
+        "self.install_later(",
         "self.install(",
     ];
 

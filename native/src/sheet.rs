@@ -162,6 +162,7 @@ pub fn open(app: &mut App, ask: Ask) {
 /// The sheet is closed (Cancel, Esc, a press on the scrim, or it is done). True when there was one.
 pub fn close(app: &mut App) -> bool {
     crate::forms::wipe_string(&mut app.connectors.token);
+    crate::skill_link::forget(app);
     app.addons.sheet.take().is_some()
 }
 

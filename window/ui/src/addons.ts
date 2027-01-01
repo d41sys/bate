@@ -21,9 +21,9 @@ export function origins(users: { bot: string; item: InstalledSkill }[], names: (
   const places = new Map<string, string[]>();
   for (const { bot, item } of users) {
     if (!item.source) continue;
-    const { repository, folder, commit } = item.source;
+    const { repository, folder, commit, unverified } = item.source;
     const marked = reveal(folder).map((p) => (p.hidden ? `[${p.text}]` : p.text)).join("");
-    const line = `From github.com/${repository}${marked && `, folder ${marked}`}, commit ${commit.slice(0, 7)}`;
+    const line = `From github.com/${repository}${marked && `, folder ${marked}`}, commit ${commit.slice(0, 7)}${unverified ? ", not confirmed to be theirs" : ""}`;
     places.set(line, [...(places.get(line) ?? []), bot]);
   }
   return [...places].map(([line, bots]) => (bots.length === users.length ? line : `${names(bots)}: ${line}`));

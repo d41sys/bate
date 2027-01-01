@@ -39,9 +39,15 @@ fn connector(name: &str, more: Value) -> Value {
 
 const LINK_SAYS: &str = "Says when each bed of the orchard needs water, from the forecast.";
 const LINK_COMMIT: &str = "4f1d0c6b2a9e8d7c6b5a49382716f5e4d3c2b1a0";
+/// A commit of someone else's copy.
+const LINK_FORK: &str = "9b2e7a1c5d8f4e3b6a7c8d9e0f1a2b3c4d5e6f70";
 
 fn source_of(request: &Value) -> Value {
-    json!({"repository": request["repository"], "folder": request["folder"], "commit": request["commit"]})
+    let mut source = json!({"repository": request["repository"], "folder": request["folder"], "commit": request["commit"]});
+    if source["commit"] == LINK_FORK {
+        source["unverified"] = json!(true);
+    }
+    source
 }
 
 /// What is at a link: `orchard/tools` has several skills, and a commit of someone else's copy; `orchard/notes` has none, and takes a
@@ -52,6 +58,9 @@ fn skill_at_link(request: &Value) -> Result<Value, &'static str> {
         std::thread::sleep(std::time::Duration::from_millis(1500));
         return Err("There is no skill in orchard/notes: it has no SKILL.md.");
     }
+    if link.contains("orchard/empty") {
+        return Err("There is no skill in orchard/empty: it has no SKILL.md.");
+    }
     let fork = link.contains("orchard/tools/tree/");
     if fork || link.ends_with("orchard/tools") {
         let folders = [
@@ -60,12 +69,10 @@ fn skill_at_link(request: &Value) -> Result<Value, &'static str> {
             "skills/pruning-guide",
             "skills/watering-plan",
         ];
-        let mut found = json!({"source": {"repository": "orchard/tools", "folder": "", "commit": LINK_COMMIT},
-            "choices": folders.map(|f| json!({"folder": f}))});
-        if fork {
-            found["unverified"] = json!(true);
-        }
-        return Ok(found);
+        let commit = if fork { LINK_FORK } else { LINK_COMMIT };
+        let source = json!({"repository": "orchard/tools", "folder": "", "commit": commit});
+        return Ok(json!({"source": source_of(&source),
+            "choices": folders.map(|f| json!({"folder": f}))}));
     }
     let source = if link.is_empty() {
         source_of(request)
@@ -77,11 +84,12 @@ fn skill_at_link(request: &Value) -> Result<Value, &'static str> {
         "#!/bin/sh\n# Prints the beds that are dry.\nset -eu\nsort -t, -k2 beds.csv | head -n 5\n";
     Ok(json!({"source": source,
     "skill": {"name": last(text(&source, "folder")), "description": LINK_SAYS, "author": "Orchard Society"},
-    "entries": 5, "bytes": 15_920, "sha256": hash('c'),
+    "entries": 7, "bytes": 65_072, "sha256": hash('c'),
     "safetyWarnings": ["[medium] SKILL.md: hides text from the person (read it with\u{200b}out asking)"],
     "files": [
         {"path": "SKILL.md", "size": guide.len(), "text": guide},
         {"path": "beds.csv", "size": 41, "text": "north,sand\nsouth,clay\nwall,loam\npond,peat\n"},
+        {"path": "bin/forecast", "size": 49_152, "runnable": true},
         {"path": "pictures/beds.png", "size": 15_360},
         {"path": "plan.sh", "size": script.len(), "text": script, "runnable": true},
     ]}))
@@ -487,30 +495,30 @@ pub fn answer(
             }
         }
         "install_skill" => {
-            let (skill_name, description) = if let Some(from) = request["fromBot"].as_str() {
+            let new = if let Some(from) = request["fromBot"].as_str() {
                 let found = a
                     .skills
                     .get(from)
                     .and_then(|l| l.iter().find(|s| s["name"] == name.as_str()));
-                match found {
-                    Some(s) => (name.clone(), s["description"].clone()),
-                    None => return Some(Err("no such skill")),
+                let Some(mut copy) = found.cloned() else {
+                    return Some(Err("no such skill"));
+                };
+                if copy["source"].is_null() {
+                    copy["enabled"] = json!(true);
                 }
+                copy
             } else {
-                (
-                    last(text(request, "path")).to_owned(),
-                    json!("Made from a folder."),
+                skill(
+                    last(text(request, "path")),
+                    "Made from a folder.",
+                    json!({}),
                 )
             };
             let list = a.skills.entry(bot.clone()).or_default();
-            list.retain(|s| s["name"] != skill_name.as_str());
-            list.push(skill(
-                &skill_name,
-                description.as_str().unwrap_or_default(),
-                json!({}),
-            ));
+            list.retain(|s| s["name"] != new["name"]);
+            list.push(new.clone());
             frames.push(json!({"type": "skills_changed", "bot": bot}));
-            json!({"skill": {"name": skill_name}})
+            json!({"skill": {"name": new["name"]}})
         }
         "preview_skill_link" => match skill_at_link(request) {
             Ok(found) => found,

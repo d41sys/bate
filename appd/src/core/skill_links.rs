@@ -1,53 +1,114 @@
-//! Skills from a link: the download runs on a thread of its own, and the core moves in what it
-//! got, switched off.
+//! Skills on their way into a bot: a thread of its own gets and checks the files, and the core moves
+//! them in. What is kept of a skill (that it is off, the link it came from) never speaks of files
+//! other than its own, also when the service stops halfway.
 
 use super::*;
-use crate::skill_link::{Ready, Source};
+use crate::skill_link::Source;
+use crate::skills::Staged;
+
+/// A skill to be moved into a bot.
+pub struct Incoming {
+    pub staged: Staged,
+    /// The link it came from, if it came from one.
+    pub source: Option<Source>,
+    /// It is not told to the bot until the person switches it on.
+    pub off: bool,
+}
+
+impl Incoming {
+    /// One that did not come from a link.
+    pub fn plain(staged: Staged) -> Incoming {
+        Incoming {
+            staged,
+            source: None,
+            off: false,
+        }
+    }
+}
 
 impl Core {
-    /// Downloads the skill of `source` again for `bot`; [`Core::skill_ready`] gets it.
-    pub(super) fn install_skill_link(
+    /// Gets a skill for `bot` on a thread of its own; [`Core::skill_ready`] moves it in and answers.
+    pub(super) fn install_later(
         &self,
         client: u64,
         id: &Value,
+        command: &'static str,
         bot: String,
-        source: Source,
-        shown: String,
+        get: impl FnOnce() -> Result<Incoming, Refusal> + Send + 'static,
     ) {
         let (tx, id) = (self.tx.clone(), id.clone());
         thread::spawn(move || {
-            let result = skill_link::ready(source, &shown);
+            let result = get().map(Box::new);
             let _ = tx.send(Msg::SkillReady {
                 client,
                 id,
+                command,
                 bot,
-                result: result.map(Box::new),
+                result,
             });
         });
     }
 
-    pub(super) fn skill_ready(&mut self, bot: &str, ready: &Ready) -> Result<Value, Refusal> {
+    /// The link that the copy an `install_skill` asks for came from, and whether it is off there. A
+    /// skill of the person's own is put on, as one from a folder is.
+    pub(super) fn copied_from(&self, f: &Value) -> Result<(Option<Source>, bool), Refusal> {
+        let (Some(from), Some(name)) = (f["fromBot"].as_str(), f["name"].as_str()) else {
+            return Ok((None, false));
+        };
+        let source = self.store.skill_source(from, name).map_err(internal)?;
+        let off = source.is_some() && self.is_off(from, name)?;
+        Ok((source, off))
+    }
+
+    fn is_off(&self, bot: &str, name: &str) -> Result<bool, Refusal> {
+        let off = self.store.skills_off(bot).map_err(internal)?;
+        Ok(off.iter().any(|n| n == name))
+    }
+
+    pub(super) fn skill_ready(&mut self, bot: &str, new: &Incoming) -> Result<Value, Refusal> {
         if self.deleting.contains(bot) || self.store.bot(bot).map_err(internal)?.is_none() {
             return Err(("no_such_bot", format!("no bot `{bot}`")));
         }
-        let name = &ready.skill.name;
-        let was_off = self.store.skills_off(bot).map_err(internal)?.contains(name);
-        // Off before it is there, so the bot is never told of it.
-        self.store
-            .set_skill_off(bot, name, true)
-            .map_err(internal)?;
-        self.skills_changed(bot);
-        if let Err(e) = skills::place(bot, ready.folder(), name) {
+        let Staged { skill, folder, .. } = &new.staged;
+        self.replace_skill(bot, &skill.name, new.source.as_ref(), new.off, || {
+            skills::place(bot, folder, &skill.name)
+                .map_err(|e| format!("cannot install the skill: {e}"))
+        })?;
+        Ok(json!({"skill": skill}))
+    }
+
+    /// `put` puts the files of the skill `name` in `bot`, in place of one of that name.
+    pub(super) fn replace_skill(
+        &mut self,
+        bot: &str,
+        name: &str,
+        source: Option<&Source>,
+        off: bool,
+        put: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), Refusal> {
+        let was_off = self.is_off(bot, name)?;
+        let was_from = self.store.skill_source(bot, name).map_err(internal)?;
+        if off && !was_off {
+            // Off before it is there, so the bot is never told of it.
             self.store
-                .set_skill_off(bot, name, was_off)
+                .set_skill_off(bot, name, true)
                 .map_err(internal)?;
             self.skills_changed(bot);
-            return Err(("internal", format!("cannot install the skill: {e}")));
         }
+        // Before the files are there, so new ones never stand under the old link.
         self.store
-            .set_skill_source(bot, name, Some(&ready.source))
+            .set_skill_source(bot, name, None)
             .map_err(internal)?;
+        let put = put();
+        let (source, off) = match &put {
+            Ok(()) => (source, off),
+            Err(_) => (was_from.as_ref(), was_off),
+        };
+        self.store
+            .set_skill_source(bot, name, source)
+            .map_err(internal)?;
+        self.store.set_skill_off(bot, name, off).map_err(internal)?;
         self.skills_changed(bot);
-        Ok(json!({"skill": ready.skill}))
+        put.map_err(|e| ("invalid_skill", e))
     }
 }
