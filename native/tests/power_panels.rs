@@ -121,6 +121,7 @@ fn provider_profile_crud_sends_set_and_delete_and_wipes_key_buffer() {
             "name": "Local GPU",
             "url": "http://127.0.0.1:1234/v1",
             "defaultModel": "fast-7b",
+            "pictureModel": null,
             "apiKey": made_up_key,
         })
     );
@@ -744,8 +745,12 @@ fn import_stands(w: &mut World, state: &str, done: u64, error: Option<&str>) {
         json!({"import": {"state": state, "bot": "b1", "done": done, "total": 403, "added": done,
             "known": 12, "grown": 3, "empty": 2, "broken": 1, "error": error}}),
     );
+    let asked = requests_of(&w.service, "get_import").len();
     w.service.send(json!({"type": "import_progress"}));
-    idle(w);
+    let service = &w.service;
+    settle(&mut w.rt, |a| {
+        requests_of(service, "get_import").len() > asked && a.state.idle()
+    });
 }
 
 #[test]

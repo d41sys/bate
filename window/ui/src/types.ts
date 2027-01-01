@@ -44,8 +44,6 @@ export type Bot = {
   agentModels?: { models: Choice[]; model?: string; efforts: Choice[]; effort?: string };
   /** Backup model used when the primary model fails due to rate limits, quota, or server errors. */
   fallbackModel?: string;
-  /** The saved model server the bot is bound to, if any. */
-  providerId?: string;
   /** The project the bot is in, if any. */
   project?: { id: string; name: string };
 };

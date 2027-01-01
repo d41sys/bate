@@ -165,7 +165,7 @@ impl Topic {
             Topic::Models => "What your bots think with. One of these is enough.",
             Topic::Notifications => "When Bate may interrupt you.",
             Topic::Quick => "Ask a bot from any app, and speak instead of typing.",
-            Topic::Apps => "What bots may use of the apps on this Mac.",
+            Topic::Apps => "What bots may use on this Mac, and conversations from other apps.",
             Topic::Devices => "Bate from a phone or a tablet, and on this Mac.",
             Topic::Help => "The version you have, and what to send when something breaks.",
         }
