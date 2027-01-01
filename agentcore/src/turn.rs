@@ -833,6 +833,20 @@ fn connector_instructions(mcp: &Servers) -> String {
     format_connector_instructions_section(&mcp.instructions())
 }
 
+/// Names the connectors that do not work now: else the bot looks for the same thing elsewhere,
+/// and the person never learns that the one they set up is broken. Why it fails is not said
+/// here: those are the program's words, not ours.
+fn missing_connectors(mcp: &Servers) -> String {
+    let missing = mcp.missing();
+    if missing.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\n\nThese connectors, which the user set up for you, do not work now, so you lack their tools: {}. When a request may need one, say so first and by name; the user sees the reason in Bate under Add-ons, Connectors.",
+        missing.join(", ")
+    )
+}
+
 /// The deferred plugin tool catalog appended to the system prompt when deferred loading is active.
 fn deferred_catalog_prompt(mcp: &Servers, blocked: &[String]) -> String {
     if !should_defer_schemas(mcp, blocked) {
@@ -3096,6 +3110,7 @@ impl Run<'_> {
         }
         base.push_str(ROUTINE_SYSTEM);
         base.push_str(&connector_instructions(mcp));
+        base.push_str(&missing_connectors(mcp));
         base.push_str(&deferred_catalog_prompt(mcp, &self.blocked_tools));
         base
     }
