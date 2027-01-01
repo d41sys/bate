@@ -20816,6 +20816,8 @@ const NOT_WALKED: &[(&str, &str)] = &[(
 /// The walk holds their frames to "answered at last", and to the order of answers only for
 /// what the service refuses at once.
 const ANSWERS_LATER: &[&str] = &[
+    "list_claude_connectors",
+    "add_claude_connector",
     "delete_conversation",
     "ask_aside",
     "prompt",
