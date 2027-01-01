@@ -45,7 +45,7 @@ pub fn bar(app: &App) -> MenuBar<App> {
                 .standard(Standard::CloseWindow),
         )
         .menu(
-            Menu::edit(&strings)
+            edit(app, &strings)
                 .separator()
                 .entry(item(app, "Find…", "find")),
         )
@@ -58,6 +58,22 @@ pub fn bar(app: &App) -> MenuBar<App> {
                 .standard(Standard::Minimise)
                 .standard(Standard::Zoom),
         )
+}
+
+/// The Edit menu's own items. An item of the menu takes its chord also when it is disabled, as
+/// the fields' Undo is with none focused, so where ⌘Z brings conversations back, that is the item.
+fn edit(app: &App, strings: &Strings) -> Menu<App> {
+    if !crate::archive::can_undo(app) {
+        return Menu::edit(strings);
+    }
+    Menu::new(strings.get(weft::strings::key::MENU_EDIT))
+        .entry(Command::new("Undo Archive").shortcut("undo-archive"))
+        .standard(Standard::Redo)
+        .separator()
+        .standard(Standard::Cut)
+        .standard(Standard::Copy)
+        .standard(Standard::Paste)
+        .standard(Standard::SelectAll)
 }
 
 /// The item in the status bar: the mark, "Bate" as its hint, Open Bate, Quick Ask, New Window, Pause All Bots and Resume All Bots with what the last of the two did, and

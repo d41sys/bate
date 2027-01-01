@@ -82,7 +82,7 @@ static ANTHROPIC: [Price; 25] = [
     price("claude-sonnet-4-0", 3_000, 300, 15_000, FLAT),
 ];
 
-static OPENAI: [Price; 24] = [
+static OPENAI: [Price; 29] = [
     price("gpt-6.3-astra", 8_000, 400, 40_000, OPENAI_LONG),
     price("gpt-6.2-astra", 8_000, 400, 40_000, OPENAI_LONG),
     price("gpt-6-astra", 10_000, 1_000, 50_000, OPENAI_LONG),
@@ -107,6 +107,13 @@ static OPENAI: [Price; 24] = [
     price("gpt-4.1-mini", 400, 100, 1_600, FLAT),
     price("gpt-4o", 2_500, 1_250, 10_000, FLAT),
     price("gpt-4o-mini", 150, 75, 600, FLAT),
+    // These make pictures. What goes in is words or pictures, and the reply counts them
+    // together: all of it is taken at the price of pictures, the higher one.
+    price("gpt-image-2.6-sunburst", 8_000, 2_000, 30_000, FLAT),
+    price("gpt-image-2.6-flare", 8_000, 2_000, 30_000, FLAT),
+    price("gpt-image-2.5-sunburst", 8_000, 2_000, 30_000, FLAT),
+    price("gpt-image-2.5-flare", 8_000, 2_000, 30_000, FLAT),
+    price("gpt-image-2", 8_000, 2_000, 30_000, FLAT),
 ];
 
 /// Who a bot's model requests go to, as far as money goes.

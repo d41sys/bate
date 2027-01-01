@@ -1,0 +1,48 @@
+# Pictures a bot made: one under its reply, several in a row with one that is gone, one shown large
+# with its two buttons, and a refusal. Light, then dark, then narrow. Run it with
+# `--scale 1 --pictures`.
+size 1180 800
+press bot-b5
+wait
+settle
+snapshot native-made-picture-light
+press made:pictures/picture-2026-03-02-0000000a.png
+settle
+snapshot native-made-picture-large-light
+key Escape
+press bot-b6
+wait
+settle
+snapshot native-made-pictures-light
+press made:pictures/picture-2026-03-02-0000000a.png
+settle
+snapshot native-made-pictures-large-light
+key Escape
+press bot-b4
+wait
+settle
+snapshot native-made-picture-refused-light
+dark on
+settle
+snapshot native-made-picture-refused-dark
+press bot-b6
+wait
+settle
+snapshot native-made-pictures-dark
+press made:pictures/picture-2026-03-02-0000000a.png
+settle
+snapshot native-made-pictures-large-dark
+key Escape
+press bot-b5
+wait
+settle
+snapshot native-made-picture-dark
+size 560 800
+settle
+snapshot native-made-picture-narrow-dark
+press made:pictures/picture-2026-03-02-0000000a.png
+settle
+snapshot native-made-picture-large-narrow-dark
+dark off
+settle
+snapshot native-made-picture-large-narrow-light

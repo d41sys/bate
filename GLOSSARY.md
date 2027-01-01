@@ -95,6 +95,10 @@ A folder of instructions that a bot reads when a task calls for it.
 One file that holds a bot's instructions, skills, routines, notes and connectors, to give to someone or to move to another Mac.
 _Avoid_: backup, archive, template
 
+**Imported conversation**:
+A conversation that came in from the export of another app. It is archived and read, and the bot is given what was said in it when the person writes on.
+_Avoid_: history, backup
+
 **Routine**:
 A prompt that a bot runs on a schedule or when something triggers it.
 _Avoid_: job, automation, cron

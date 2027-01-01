@@ -50,6 +50,8 @@ export const screens = [
     // Analyst is not at work here, so the last line offers Retry.
     answers: (usual) => ({ list_bots: { bots: usual.list_bots.bots.map((b) => (b.id === "b1" ? { ...b, busy: false, waiting: false } : b)) } }),
   },
+  { name: "chat-sources", title: "Conversation (the sources of a reply, opened)", steps: [...bot("Scout"), ".item.sources summary"], parts: [".item.sources .run[open] a"] },
+  { name: "chat-picture", title: "Conversation (a picture the bot made)", steps: [...bot("Analyst"), chip[0], [`${chip[1]} li .row`, "A fox for the cover"]], parts: ["img.made"] },
   {
     name: "chat-interrupted", title: "Conversation (the service stopped in the middle of a turn)", steps: [...bot("Analyst"), chip[0], [`${chip[1]} li .row`, "Names of the boot stages"]],
     parts: [".item.ended button"],
