@@ -165,6 +165,7 @@ pub mod bot_settings_made_up;
 pub mod bot_settings_perms;
 #[cfg(feature = "gui")]
 pub mod bot_settings_recordings;
+#[cfg(feature = "gui")]
 pub mod bot_settings_rows;
 #[cfg(feature = "gui")]
 pub mod bot_settings_usage;
