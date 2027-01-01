@@ -86,6 +86,7 @@ enum Run {
     Recording,
     Meeting,
     Teach,
+    MakeSkill,
     Stop,
     /// The text of the saved prompt goes into the box.
     Prompt,
@@ -214,6 +215,14 @@ fn commands(app: &App) -> Vec<Line> {
         view::teach_refused(app, bot),
         Run::Teach,
     );
+    if own {
+        add(
+            "skill",
+            "Make a skill from this chat…".into(),
+            talk::aside_refused(app),
+            Run::MakeSkill,
+        );
+    }
     // The last: a `/` and a stray Enter must not stop it.
     if app.working() {
         add("stop", format!("Stop {}", bot.name), None, Run::Stop);
@@ -396,6 +405,7 @@ fn pick(app: &mut App, act: &mut Act, word: &str, run: Run) {
                 crate::skills::teach(app, &bot);
             }
         }
+        Run::MakeSkill => as_palette(app, act, Do::SkillFromChat),
         Run::Stop => app.stop(),
         Run::Prompt | Run::Skill => {}
     }

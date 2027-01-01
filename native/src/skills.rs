@@ -141,6 +141,10 @@ pub enum Ask {
         /// There were more steps than are kept.
         cut: bool,
     },
+    /// "Make a skill from this chat" (`skill_draft`).
+    Draft {
+        bot: String,
+    },
 }
 
 /// A local skill folder found on this Mac (`discover_skills`).
@@ -496,6 +500,7 @@ pub fn sheet(cx: &Cx, app: &App, k: &Tokens, ask: &Ask) -> Option<Content> {
             sheet.fields.insert(1, (SPACE_2, 0.0, says(NOT_RECORDED)));
             sheet
         }
+        Ask::Draft { bot } => crate::skill_draft::sheet(app, cx, k, bot),
         Ask::Review { bot, steps, cut } => {
             let markdown = app.forms.value(REVIEW_MD, "").to_owned();
             let field = weft::col()
@@ -550,7 +555,7 @@ pub fn sheet(cx: &Cx, app: &App, k: &Tokens, ask: &Ask) -> Option<Content> {
 }
 
 /// Every bot, as a sheet lists whom something is for.
-fn bots(app: &App) -> Vec<Item> {
+pub(crate) fn bots(app: &App) -> Vec<Item> {
     app.state
         .bots
         .iter()
