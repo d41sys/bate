@@ -1032,9 +1032,7 @@ pub fn dialog(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
         SPACE_3,
         fieldset(k, "New bot in this project", make),
     );
-    if !d.error.is_empty() {
-        flow.p(addons::error_line(k, &d.error).key("dialog-error"));
-    }
+    let error = (!d.error.is_empty()).then(|| addons::error_line(k, &d.error).key("dialog-error"));
 
     let label = match (&d.project, &d.made) {
         (Some(_), _) => "Save",
@@ -1057,6 +1055,7 @@ pub fn dialog(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
         key: DIALOG.to_owned(),
         title,
         body: flow.col(),
+        error,
         actions,
         focus: None,
     };

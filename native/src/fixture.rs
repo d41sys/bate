@@ -1002,7 +1002,14 @@ fn answer(shared: &Shared, request: &Value) -> (String, Vec<Value>) {
                     "touchedAt": at, "title": "Notes about the orchard", "name": "", "pinned": false,
                     "archived": false, "busy": false})]
             });
-            json!({"conversations": listed, "current": conversation_of(bot_id)})
+            let usual = conversation_of(bot_id);
+            let there = listed.iter().any(|c| c["id"] == usual.as_str());
+            let current = if there {
+                json!(usual)
+            } else {
+                listed[0]["id"].clone()
+            };
+            json!({"conversations": listed, "current": current})
         }
         "open_bot" => {
             let bot = inner
@@ -1332,6 +1339,14 @@ fn answer(shared: &Shared, request: &Value) -> (String, Vec<Value>) {
                 failure = Some("no such conversation");
             }
             json!({})
+        }
+        "delete_conversation" => {
+            let clock = inner.clock;
+            let all = talks_of(&mut inner.data, bot_id, clock);
+            all.retain(|c| c["id"] != request["conversation"]);
+            let current = all.first().map(|c| c["id"].clone());
+            frames.push(json!({"type": "conversations_changed", "bot": bot_id}));
+            json!({"current": current})
         }
         "export_chat" => {
             let here = conversation_of(bot_id);

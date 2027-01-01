@@ -756,17 +756,14 @@ fn talk(app: &App, k: &Tokens, c: &Conversation, shown: &str) -> V {
         let (pin, name, archive, promote) = (id.clone(), id.clone(), id.clone(), id);
         let (pinned, archived, ephemeral) = (c.pinned, c.archived, c.ephemeral);
         let current = c.name.clone();
-        let mut action_row =
-            row()
-                .w_full()
-                .justify(Justify::End)
-                .gap(SPACE_1)
-                .pad_edges(weft::Edges {
-                    top: 0.0,
-                    right: SPACE_2,
-                    bottom: SPACE_1,
-                    left: SPACE_2,
-                });
+        let asked = c.clone();
+        // No gap: a button's own padding parts the words, and five of them just fit the list.
+        let mut action_row = row().w_full().justify(Justify::End).pad_edges(weft::Edges {
+            top: 0.0,
+            right: SPACE_2,
+            bottom: SPACE_1,
+            left: SPACE_2,
+        });
         if ephemeral {
             action_row = action_row.child(
                 controls::ghost(k, format!("talk-promote-{}", c.id), "Keep", "Keep", false)
@@ -817,6 +814,16 @@ fn talk(app: &App, k: &Tokens, c: &Conversation, shown: &str) -> V {
                         app.acting = None;
                         app.change_conversation(&archive, Change::Archived(!archived));
                     }),
+                )
+                .child(
+                    controls::ghost(
+                        k,
+                        format!("talk-delete-{}", c.id),
+                        "Delete…",
+                        "Delete…",
+                        false,
+                    )
+                    .on_press(move |app: &mut App| crate::conversation_delete::ask(app, &asked)),
                 ),
         );
     }

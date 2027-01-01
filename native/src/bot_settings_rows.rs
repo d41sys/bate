@@ -329,11 +329,13 @@ pub fn thousands(n: u64) -> String {
 }
 
 /// What the page asks in a dialog, over the whole window (see [`crate::dialog::dialog`]).
+#[allow(clippy::too_many_arguments)]
 pub fn sheet(
     cx: Ctx<'_>,
     key: String,
     title: &str,
     body: Flow,
+    error: Option<V>,
     actions: V,
     focus: Option<String>,
     close: impl Fn(&mut App) + 'static,
@@ -342,6 +344,7 @@ pub fn sheet(
         key,
         title: title.to_owned(),
         body: body.col(),
+        error,
         actions,
         focus,
     };
