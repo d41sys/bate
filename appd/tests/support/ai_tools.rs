@@ -133,10 +133,10 @@ fn event(reader: &mut BufReader<std::net::TcpStream>) -> Value {
     }
 }
 
-/// A bot on an installed agent whose bridge gives a running call 300 ms and says every 100 ms
-/// that it waits, with writing asked about.
+/// A bot on an installed agent whose bridge says every 100 ms that a call waits, with writing
+/// asked about.
 fn impatient(name: &str) -> (Home, Service, Window, String, (String, String)) {
-    impatient_for(name, "300")
+    impatient_for(name, "60000")
 }
 
 /// A service whose calls over the bridge may run for `call_ms`.

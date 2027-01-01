@@ -648,6 +648,12 @@ impl Window {
         w
     }
 
+    /// Goes, and waits until the service has let it go: only then does it close its own end.
+    fn leave(mut self) {
+        self.writer.shutdown(std::net::Shutdown::Write).unwrap();
+        std::io::copy(&mut self.reader, &mut std::io::sink()).unwrap();
+    }
+
     fn frame(&mut self) -> Value {
         let mut line = String::new();
         self.reader
@@ -47655,7 +47661,7 @@ fn a_routines_own_run_and_a_plan_turn_propose_nothing_and_few_cards_wait_at_once
     w.ok(
         "prompt",
         // A turn that stays open.
-        json!({"bot": other, "nonce": "plan", "text": "check_back 5 later", "mode": "plan"}),
+        json!({"bot": other, "nonce": "plan", "text": "work", "mode": "plan"}),
     );
     w.wait_for(|f| f["entry"]["type"] == "turn_start" && f["bot"] == json!(other));
     let why = bridge_refusal(&mut w, &other, weekday_mail());
@@ -52458,7 +52464,7 @@ fn a_window_gone_while_stop_waits_leaves_the_recording_to_be_stopped_again() {
     // Its Stop is taken in before it goes.
     let twice = w.err("stop_recording", json!({"bot": bot}));
     assert_eq!(twice["code"], "busy", "{twice}");
-    drop(w);
+    w.leave();
     let mut w = Window::connect(&home);
     open_gate(&gate);
     // The browser's thread is through with the first Stop once it has done this.
