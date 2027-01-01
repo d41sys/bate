@@ -105,6 +105,7 @@ pub fn view(app: &App, cx: &Cx) -> V {
     // The palette is a sheet over all of it.
     window
         .children(crate::rooms::dialog(app, cx, &k))
+        .children(crate::conversation_delete::dialog(app, cx, &k))
         .children(crate::meeting::dialog(app, cx, &k))
         .children(lists::open_list(app, cx, &k))
         .children(crate::call_pictures::large(app, cx, &k))

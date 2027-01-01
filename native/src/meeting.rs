@@ -1058,6 +1058,7 @@ fn quit_dialog(cx: &Cx, k: &Tokens) -> Vec<V> {
             LEADING,
             k.fg,
         ),
+        error: None,
         actions,
         focus: Some(QUIT_STAY.to_owned()),
     };
@@ -1115,6 +1116,7 @@ pub fn dialog(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
         key: DIALOG.to_owned(),
         title: "Record a meeting".to_owned(),
         body,
+        error: None,
         actions,
         focus: Some(START.to_owned()),
     };
