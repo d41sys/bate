@@ -608,6 +608,7 @@ pub fn sheet(app: &App, ask: &Ask) -> Option<sheet::Content> {
         Box::new(move |_, _| {
             vec![sheet::Step {
                 who: String::new(),
+                what: None,
                 command: "remove_plugin",
                 fields: json!({"plugin": id}),
                 then: vec![PLUGINS_KEY.to_owned(), RECIPES_KEY.to_owned()],

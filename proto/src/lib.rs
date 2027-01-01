@@ -28,6 +28,7 @@ pub mod paths;
 pub mod permissions;
 pub mod pipe;
 pub mod projects;
+pub mod prompts;
 pub mod qr;
 pub mod quick;
 pub mod recording;
