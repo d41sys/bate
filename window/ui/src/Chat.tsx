@@ -940,7 +940,7 @@ function Said({ item, busy, fixed, retry, edit, fork, firstOfDay, chosen: all = 
       <div className="meta">
         <div className="actions">
           <CopyButton label="Copy the message" text={() => item.text} />
-          {!item.past && !fixed && (
+          {!item.past && !fixed && !item.nonce.startsWith("imported-") && (
             <>
               <button aria-label="Retry" data-tip="Retry: send it again" disabled={busy} onClick={() => retry(item)}><RotateCcw /></button>
               <button aria-label="Edit" data-tip="Edit" disabled={busy} onClick={() => edit(item)}><Pencil /></button>

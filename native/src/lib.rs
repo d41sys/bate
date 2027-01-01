@@ -95,6 +95,8 @@ pub mod settings_general;
 #[cfg(feature = "gui")]
 pub mod settings_helper;
 #[cfg(feature = "gui")]
+pub mod settings_import;
+#[cfg(feature = "gui")]
 pub mod settings_quick;
 #[cfg(feature = "gui")]
 pub mod settings_sample;

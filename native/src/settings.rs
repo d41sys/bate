@@ -18,6 +18,7 @@ use crate::palettes;
 use crate::resource::{Failure, Resource};
 use crate::settings_devices as devices;
 use crate::settings_helper as helper;
+use crate::settings_import as import;
 use crate::settings_quick as quick;
 use crate::settings_shortcuts as shortcuts;
 use crate::settings_updates as updates;
@@ -98,6 +99,7 @@ pub enum Section {
     Voice,
     Shortcuts,
     Vault,
+    Import,
     General,
     Updates,
     Notifications,
@@ -191,7 +193,7 @@ impl Topic {
             ],
             Topic::Notifications => &[Section::Notifications],
             Topic::Quick => &[Section::Quick, Section::Voice],
-            Topic::Apps => &[Section::Shortcuts, Section::Vault],
+            Topic::Apps => &[Section::Shortcuts, Section::Vault, Section::Import],
             Topic::Devices => &[Section::Devices, Section::Helper],
             Topic::Help => &[Section::Updates, Section::Report],
         }
@@ -204,7 +206,7 @@ impl Topic {
 
 impl Section {
     /// Every section, as the pages list them.
-    pub const ALL: [Section; 16] = [
+    pub const ALL: [Section; 17] = [
         Section::Appearance,
         Section::About,
         Section::General,
@@ -217,6 +219,7 @@ impl Section {
         Section::Voice,
         Section::Shortcuts,
         Section::Vault,
+        Section::Import,
         Section::Devices,
         Section::Helper,
         Section::Updates,
@@ -232,7 +235,7 @@ impl Section {
             }
             Section::Notifications => Topic::Notifications,
             Section::Quick | Section::Voice => Topic::Quick,
-            Section::Shortcuts | Section::Vault => Topic::Apps,
+            Section::Shortcuts | Section::Vault | Section::Import => Topic::Apps,
             Section::Devices | Section::Helper => Topic::Devices,
             Section::Updates | Section::Report => Topic::Help,
         }
@@ -254,6 +257,7 @@ impl Section {
             Section::Voice => "voice",
             Section::Shortcuts => "shortcuts",
             Section::Vault => "vault",
+            Section::Import => "import",
             Section::Updates => "updates",
             Section::Notifications => "notifications",
             Section::Report => "report",
@@ -275,6 +279,7 @@ impl Section {
             Section::Voice => "Voice",
             Section::Shortcuts => "Shortcuts app",
             Section::Vault => "Notes vault",
+            Section::Import => "Import conversations",
             Section::Updates => "Updates",
             Section::Notifications => "Notifications",
             Section::Report => "Bug report",
@@ -492,6 +497,7 @@ pub fn enter(app: &mut App) -> Vec<String> {
         &["shortcuts_folder_changed"],
     );
     watch(app, vault::VAULT, "get_vault", &["vault_changed"]);
+    watch(app, import::IMPORT, "get_import", &["import_progress"]);
     watch(app, UPDATE, "get_update", &["update_changed"]);
     watch(
         app,
@@ -559,6 +565,7 @@ pub fn after_lines(app: &mut App) {
     shortcuts::forget_when_saved(app);
     crate::settings_about::forget_when_saved(app);
     vault::forget_when_saved(app);
+    import::forget_when_saved(app);
     let saves = &app.state.pages.saves;
     if saves.saved(SAVE) || saves.saved(REMOVE) {
         app.forms.forget(URL);
@@ -703,6 +710,7 @@ fn section(app: &App, cx: &Cx, k: &Tokens, section: Section) -> V {
         Section::Voice => voice::group(app, cx, k),
         Section::Shortcuts => shortcuts::group(cx, app, k),
         Section::Vault => vault::group(app, k),
+        Section::Import => import::group(app, cx, k),
         Section::Updates => updates::group(app, k),
         Section::Notifications => notifications(app, cx, k),
         Section::Report => report(app, k),
