@@ -16412,7 +16412,10 @@ fn an_earlier_text_of_the_instructions_comes_back_and_the_others_stay() {
         json!([]),
         "the one it has is not an earlier one"
     );
-    sql(&home, "UPDATE instruction_versions SET at = at - 600000");
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    db.execute("UPDATE instruction_versions SET at = at - 600000", [])
+        .unwrap();
+    drop(db);
     w.ok("set_bot", json!({"bot": bot, "instructions": "Be long."}));
     let all = list(&mut w);
     assert_eq!(all.as_array().map(Vec::len), Some(1), "{all}");
