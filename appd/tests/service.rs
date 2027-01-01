@@ -3708,6 +3708,7 @@ fn another_device_pairs_with_a_code_and_then_works_as_a_window() {
         "copy_bot",
         "list_instruction_versions",
         "restore_instructions",
+        "find_files",
         // The lists, and what they would install, are for the window on this Mac.
         "list_catalog",
         "preview_catalog",
@@ -21102,6 +21103,7 @@ const ANSWERS_LATER: &[&str] = &[
     "check_backup",
     "restore_backup",
     "copy_bot",
+    "find_files",
     "export_bot",
     "export_chat",
     "attach",
@@ -39678,6 +39680,7 @@ fn a_vault_that_reaches_bates_folders_for_bots_is_refused_and_says_why() {
         ("import_bot", json!({"path": role, "sha256": "0"})),
         ("copy_bot", json!({"bot": bot, "name": "Bo"})),
         ("list_instruction_versions", json!({"bot": bot})),
+        ("find_files", json!({"bot": bot, "query": ""})),
     ] {
         let said = w.err(command, fields);
         assert_eq!(said["code"], "vault_conflict", "{command}: {said}");

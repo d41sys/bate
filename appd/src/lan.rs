@@ -1653,6 +1653,7 @@ mod tests {
         "restore_backup",
         "get_restored",
         "copy_bot",
+        "find_files",
         "preview_workplace",
         "install_workplace",
         "list_catalog",

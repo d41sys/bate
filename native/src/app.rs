@@ -302,6 +302,8 @@ pub struct App {
     pub call_pictures: crate::call_pictures::Pictures,
     /// The list a `/` in the message box calls up.
     pub slash: crate::slash::Page,
+    /// The list an `@` in the message box calls up.
+    pub at_files: crate::at_files::Page,
     /// What goes on now, as it is said.
     pub names: crate::steady::Names,
     pub projects: crate::projects::Page,
@@ -465,6 +467,7 @@ impl App {
             filmstrip: Default::default(),
             call_pictures: Default::default(),
             slash: Default::default(),
+            at_files: Default::default(),
             names: Default::default(),
             projects: Default::default(),
             side: Default::default(),
@@ -1164,6 +1167,7 @@ impl App {
         crate::filmstrip::forget(self);
         crate::call_pictures::forget(self);
         crate::slash::forget(self);
+        self.at_files = Default::default();
         crate::later::leave(self);
         crate::later::follow(self);
         crate::mail::follow(self);
@@ -1430,6 +1434,7 @@ impl App {
             .state
             .files
             .iter()
+            .filter(|f| f.error.is_none())
             .filter_map(|f| f.path.as_deref().map(|p| format!("- {p}")))
             .collect();
         let words = self.text.trim();
@@ -2087,6 +2092,9 @@ impl App {
     /// do that", and the bot reads it as a steer. After a message that replaces another (Edit) the
     /// box holds again what it held before. True when it went.
     pub fn submit(&mut self, steer: bool) -> bool {
+        if self.state.lost_files() {
+            return false;
+        }
         let message = self.message();
         let Some(bot) = self.bot() else {
             return false;
@@ -2264,7 +2272,7 @@ impl App {
     /// that choose in it, ⌘Enter allows the question that waits (else the box's own ⌘Enter sends),
     /// ⌥Enter puts the message into the turn that runs.
     pub fn composer_key(&mut self, act: &mut Act, ev: &KeyEvent) -> bool {
-        if crate::slash::key(self, act, ev) {
+        if crate::slash::key(self, act, ev) || crate::at_files::key(self, act, ev) {
             return true;
         }
         if ev.key != "Enter" {
