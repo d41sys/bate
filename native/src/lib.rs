@@ -76,6 +76,8 @@ pub mod later;
 #[cfg(feature = "gui")]
 pub mod lists;
 #[cfg(feature = "gui")]
+pub mod meeting;
+#[cfg(feature = "gui")]
 pub mod menus;
 #[cfg(feature = "gui")]
 pub mod pages;

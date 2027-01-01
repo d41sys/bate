@@ -3,7 +3,7 @@
 # certificate "Bate Dev" (window/dev-identity.sh makes it the first time, #21), so the
 # access list of Bate's items in its keychain file stays valid across rebuilds: a build signed
 # ad hoc, or not at all, is a new program to macOS, which asks again after every build.
-# The dictation helper (window/voice-helper) is built and signed next to them, and the window is
+# The listening helper (window/voice-helper) is built and signed next to them, and the window is
 # signed with the audio-input entitlement it needs to record. Run it after each `cargo build`.
 set -eu
 cd "$(dirname "$0")/.."

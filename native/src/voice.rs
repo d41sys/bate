@@ -493,7 +493,7 @@ impl Drop for SubprocessSession {
 
 /// What a helper program may see of the environment: where the person's files and temporary
 /// files are (the toolchain needs both) and the system's own programs. Nothing else.
-fn safe_env(cmd: &mut Command) -> &mut Command {
+pub(crate) fn safe_env(cmd: &mut Command) -> &mut Command {
     cmd.env_clear().env("PATH", "/usr/bin:/bin");
     for key in ["HOME", "TMPDIR"] {
         if let Some(value) = std::env::var_os(key) {
@@ -813,7 +813,7 @@ impl VoiceSession for NoSession {
 
 /// The speech helper, built from `window/voice-helper/main.swift`, sits next to the program.
 #[cfg(target_os = "macos")]
-const HELPER_NAME: &str = "bate-voice";
+pub(crate) const HELPER_NAME: &str = "bate-voice";
 
 /// Local macOS click-to-dictate backend: it runs the `bate-voice` helper that sits next to the
 /// running program (on-device recognition, no audio leaves the Mac). Without the helper it

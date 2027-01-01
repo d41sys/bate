@@ -1,0 +1,62 @@
+# A meeting from the menu to the notes: the entry, the dialog, the sign while it is recorded, the
+# message that asks for the notes, the offer of a recording that was not used, and the button under
+# the notes; light and dark. Run it with `--meeting --scale 1 --snapshots tests/snapshots`: the
+# recorder is made up.
+size 1000 720
+press bot-b1
+wait
+settle
+press attach
+settle
+snapshot native-talk-meeting-menu-light
+dark on
+settle
+snapshot native-talk-meeting-menu-dark
+dark off
+key Escape
+settle
+focus composer
+type /meeting
+settle
+key Enter
+settle
+snapshot native-talk-meeting-dialog-light
+dark on
+settle
+snapshot native-talk-meeting-dialog-dark
+dark off
+press meeting-system
+settle
+press meeting-start
+settle
+snapshot native-talk-meeting-sign-light
+dark on
+settle
+snapshot native-talk-meeting-sign-dark
+dark off
+press meeting-stop
+wait
+settle
+snapshot native-talk-meeting-box-light
+press file-remove-1
+wait
+settle
+snapshot native-talk-meeting-offer-light
+press meeting-discard
+settle
+dark on
+settle
+snapshot native-talk-meeting-offer-sure-dark
+dark off
+press meeting-use
+wait
+settle
+press send
+wait
+settle
+snapshot native-talk-meeting-notes-light
+press meeting-delete
+settle
+dark on
+settle
+snapshot native-talk-meeting-notes-sure-dark

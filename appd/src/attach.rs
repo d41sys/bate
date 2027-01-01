@@ -2,7 +2,7 @@
 //! chat written out as Markdown.
 
 use crate::{memory, paths};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::io::{self, Write};
 
 /// Most bytes of one attached file.
@@ -74,6 +74,31 @@ pub fn save(bot: &str, name: &str, bytes: &[u8], full: bool) -> io::Result<Strin
         }
     }
     Err(io::Error::other(format!("too many files named {name}")))
+}
+
+/// The meetings Bate recorded that are in the bot's folder: their names and sizes.
+pub fn recordings(bot: &str) -> io::Result<Vec<Value>> {
+    let Some(dir) = memory::folder(bot, DIR)? else {
+        return Ok(Vec::new());
+    };
+    let mut found = Vec::new();
+    for name in dir.names()? {
+        if proto::recording::is_meeting(&name)
+            && let Some(file) = dir.regular(&name)?
+        {
+            found.push(json!({"name": name, "bytes": file.metadata()?.len()}));
+        }
+    }
+    Ok(found)
+}
+
+/// Deletes the recorded meeting `name` from the bot's folder; false if there is none. `name` is
+/// one that [`proto::recording::is_meeting`] takes, so it is one part and no other attachment.
+pub fn delete_recording(bot: &str, name: &str) -> io::Result<bool> {
+    match memory::folder(bot, DIR)? {
+        Some(dir) => dir.remove(name),
+        None => Ok(false),
+    }
 }
 
 /// Every line of `text` quoted, so nothing in it reads as a heading of the export.

@@ -269,6 +269,10 @@ pub fn install_system(app: &mut App, home: std::path::PathBuf) {
             .quick
             .set_keys(Box::new(crate::quick_ask::SystemKeys));
     }
+    let recorder = (std::env::current_exe().ok())
+        .and_then(|exe| crate::meeting::Helper::beside(&exe))
+        .map(|helper| std::sync::Arc::new(helper) as _);
+    crate::meeting::install(app, recorder, &home);
     app.shell.quick.keep_in(home.clone());
     app.shell.talk.keep_in(home.clone());
     app.shell.first_run.keep_in(home.clone());

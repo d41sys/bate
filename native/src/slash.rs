@@ -58,6 +58,7 @@ enum Run {
     Attach,
     Picture,
     Recording,
+    Meeting,
     Teach,
     Stop,
     /// The message goes on with the skill named.
@@ -159,6 +160,12 @@ fn commands(app: &App) -> Vec<Line> {
         "Notes from a recording…".into(),
         None,
         Run::Recording,
+    );
+    add(
+        "meeting",
+        "Record a meeting…".into(),
+        crate::meeting::refused(app),
+        Run::Meeting,
     );
     add(
         "teach",
@@ -311,6 +318,7 @@ fn pick(app: &mut App, act: &mut Act, word: &str, run: Run) {
         Run::Attach => app.choose_files(act),
         Run::Picture => view::ask_windows(app),
         Run::Recording => app.choose_recording(act),
+        Run::Meeting => crate::meeting::ask(app),
         Run::Teach => {
             if let Some(bot) = app.bot().map(|b| b.id.clone()) {
                 crate::skills::teach(app, &bot);

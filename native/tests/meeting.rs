@@ -1,0 +1,282 @@
+//! A meeting is recorded by a made-up recorder: where its file is at each step, and that none is
+//! lost or sent without the person.
+
+mod support;
+
+use native::app::{App, COMPOSER, NOTES_REQUEST, SEND};
+use native::meeting::{
+    self, DELETE, DISCARD, End, Event, Helper, MadeUp, OFFER, Recorder, SIGN, START, STOP, SYSTEM,
+    USE,
+};
+use native::window::{rest, settle};
+use std::fs::{self, File};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, mpsc};
+use support::*;
+
+/// `b1`'s conversation, and a recorder in place of the Mac's. The folder goes with the service's.
+fn with(recorder: &MadeUp) -> (World, PathBuf) {
+    let mut w = opened("b1");
+    let home = w.service.socket().with_file_name("window");
+    w.rt.update(|app, _| meeting::install(app, Some(Arc::new(recorder.clone())), &home));
+    (w, home)
+}
+
+fn start(w: &mut World) {
+    w.rt.update(|app, _| meeting::ask(app));
+    rest(&mut w.rt);
+    press(w, START);
+}
+
+/// The recordings that the person's own folder has.
+fn kept(home: &Path) -> Vec<PathBuf> {
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, out);
+            } else {
+                out.push(path);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(&home.join("recordings"), &mut out);
+    out
+}
+
+fn attached(app: &App) -> bool {
+    app.state.files.len() == 1 && app.state.files[0].path.is_some() && app.state.idle()
+}
+
+#[test]
+fn stop_puts_the_recording_in_the_box_and_only_sending_it_lets_the_own_copy_go() {
+    let recorder = MadeUp::default();
+    let (mut w, home) = with(&recorder);
+    start(&mut w);
+    assert_eq!(
+        recorder.starts(),
+        [false],
+        "the Mac's sound is not chosen for the person"
+    );
+    recorder.says(Event::Started);
+    recorder.says(Event::Time(754));
+    w.rt.run_proxied();
+    rest(&mut w.rt);
+    assert!(shows(&mut w.rt, "12:34"));
+    let file = kept(&home).remove(0);
+    let mode = fs::metadata(&file).unwrap().permissions().mode();
+    assert_eq!(mode & 0o077, 0, "only the person can read it");
+
+    press(&mut w, STOP);
+    settle(&mut w.rt, attached);
+    rest(&mut w.rt);
+    assert!(!has_key(&mut w.rt, SIGN));
+    assert_eq!(w.rt.state().text, NOTES_REQUEST);
+    assert!(
+        requests_of(&w.service, "prompt").is_empty(),
+        "the person sends it"
+    );
+    assert!(file.exists());
+
+    press(&mut w, SEND);
+    let prompt = sent(&w, |r| r["type"] == "prompt");
+    assert!(
+        prompt["text"]
+            .as_str()
+            .unwrap()
+            .contains("attachments/meeting-")
+    );
+    assert!(kept(&home).is_empty());
+}
+
+#[test]
+fn at_the_limit_it_is_said_and_the_recording_is_attached() {
+    let recorder = MadeUp::default();
+    let (mut w, _) = with(&recorder);
+    start(&mut w);
+    recorder.says(Event::Started);
+    recorder.says(Event::Time(13_790));
+    recorder.says(Event::Ending(600));
+    w.rt.run_proxied();
+    rest(&mut w.rt);
+    assert!(shows(&mut w.rt, "in 10 minutes"));
+    recorder.ends(End::Limit, b"sound");
+    settle(&mut w.rt, attached);
+    rest(&mut w.rt);
+    assert!(shows(&mut w.rt, "stopped by itself"));
+}
+
+#[test]
+fn a_recording_left_by_a_crash_is_offered_in_its_conversation() {
+    let mut w = opened("b1");
+    let home = w.service.socket().with_file_name("window");
+    let conversation = {
+        let open = w.rt.state().state.open.as_ref().unwrap();
+        open.conversation.clone().unwrap()
+    };
+    let dir = home.join("recordings/b1").join(conversation);
+    fs::create_dir_all(&dir).unwrap();
+    let left = dir.join("meeting-2026-11-30-101500.aac");
+    fs::write(&left, b"sound").unwrap();
+    // One that never began, and a file that is no recording of Bate's.
+    fs::write(dir.join("meeting-2026-11-30-090000.aac"), b"").unwrap();
+    fs::write(dir.join("other.aac"), b"sound").unwrap();
+    w.rt.update(|app, _| meeting::install(app, None, &home));
+    rest(&mut w.rt);
+
+    press(&mut w, USE);
+    settle(&mut w.rt, attached);
+    rest(&mut w.rt);
+    assert!(!has_key(&mut w.rt, OFFER), "it is in the box");
+    // Taken out of the box it is offered again, and the bot's folder does not keep the copy.
+    w.rt.update(|app, _| {
+        let id = app.state.files[0].id;
+        app.state.remove_file(id);
+        meeting::follow(app);
+    });
+    rest(&mut w.rt);
+    let gone = sent(&w, |r| r["type"] == "delete_recording");
+    assert_eq!(gone["name"], "meeting-2026-11-30-101500.aac");
+    assert!(left.exists());
+    press(&mut w, DISCARD);
+    assert!(left.exists(), "it is asked twice");
+    press(&mut w, DISCARD);
+    assert_eq!(kept(&home), [dir.join("other.aac")]);
+    assert!(!has_key(&mut w.rt, OFFER));
+}
+
+#[test]
+fn with_the_microphone_refused_nothing_is_recorded_and_it_is_said() {
+    let recorder = MadeUp::default();
+    let (mut w, home) = with(&recorder);
+    start(&mut w);
+    recorder.ends(End::Refused, b"");
+    w.rt.run_proxied();
+    rest(&mut w.rt);
+    assert!(shows(&mut w.rt, "Privacy & Security > Microphone"));
+    assert!(!has_key(&mut w.rt, SIGN));
+    assert!(kept(&home).is_empty() && w.rt.state().state.files.is_empty());
+}
+
+#[test]
+fn a_recording_that_ends_in_another_bots_sight_waits_in_its_own_conversation() {
+    let recorder = MadeUp::default();
+    let (mut w, home) = with(&recorder);
+    start(&mut w);
+    recorder.says(Event::Started);
+    press(&mut w, "bot-b2");
+    settle(&mut w.rt, |a| a.state.loaded && a.state.idle());
+    rest(&mut w.rt);
+    press(&mut w, STOP);
+    w.rt.run_proxied();
+    rest(&mut w.rt);
+    assert!(w.rt.state().state.files.is_empty() && w.rt.state().text.is_empty());
+    assert_eq!(kept(&home).len(), 1);
+    press(&mut w, meeting::OPEN);
+    settle(&mut w.rt, |a| a.state.loaded && a.state.idle());
+    rest(&mut w.rt);
+    press(&mut w, USE);
+    settle(&mut w.rt, attached);
+}
+
+#[test]
+fn a_mac_that_cannot_give_its_sound_is_not_asked_for_it() {
+    let mut recorder = MadeUp::default();
+    recorder.old = true;
+    let (mut w, _) = with(&recorder);
+    w.rt.update(|app, _| meeting::ask(app));
+    rest(&mut w.rt);
+    assert!(!has_key(&mut w.rt, SYSTEM));
+    assert!(shows(&mut w.rt, "macOS 14.4"));
+    press(&mut w, START);
+    assert_eq!(recorder.starts(), [false]);
+}
+
+#[test]
+fn the_button_under_the_notes_deletes_the_recording_at_the_second_press() {
+    let recorder = MadeUp::default();
+    let (mut w, _) = with(&recorder);
+    start(&mut w);
+    press(&mut w, STOP);
+    settle(&mut w.rt, attached);
+    rest(&mut w.rt);
+    press(&mut w, SEND);
+    let prompt = sent(&w, |r| r["type"] == "prompt");
+    for entry in [
+        serde_json::json!({"type": "prompt", "nonce": prompt["nonce"], "text": prompt["text"]}),
+        serde_json::json!({"type": "turn_start", "nonce": prompt["nonce"]}),
+        serde_json::json!({"type": "text", "delta": "The notes of the meeting."}),
+        serde_json::json!({"type": "turn_end", "reason": "done"}),
+    ] {
+        w.service.say("b1", entry);
+    }
+    settle(&mut w.rt, |a| {
+        !a.working()
+            && a.state.idle()
+            && a.state
+                .pages
+                .watched()
+                .iter()
+                .any(|r| r.key.starts_with("meetings:"))
+    });
+    rest(&mut w.rt);
+    press(&mut w, DELETE);
+    assert!(requests_of(&w.service, "delete_recording").is_empty());
+    press(&mut w, DELETE);
+    let gone = sent(&w, |r| r["type"] == "delete_recording");
+    assert!(gone["name"].as_str().unwrap().starts_with("meeting-"));
+    settle(&mut w.rt, |a| a.state.idle());
+    rest(&mut w.rt);
+    assert!(!has_key(&mut w.rt, DELETE));
+    assert!(has_key(&mut w.rt, COMPOSER));
+}
+
+/// The program itself is a script here: it says what the recorder says, and opens no microphone.
+#[test]
+fn the_recorder_ends_when_its_input_closes_and_its_reasons_come_through() {
+    let dir = std::env::temp_dir().join(format!("bate-meeting-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let program = dir.join("bate-voice");
+    let run = |script: &str, stop: bool| {
+        // In one step, so that no other test's child holds it open while it is run.
+        let made = dir.join("made");
+        fs::write(&made, format!("#!/bin/sh\n{script}\n")).unwrap();
+        fs::set_permissions(&made, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::rename(&made, &program).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let recorder = Helper::beside(&dir.join("bate")).unwrap();
+        let out = dir.join("out");
+        let mut session = recorder
+            .start(
+                File::create(&out).unwrap(),
+                true,
+                Box::new(move |e| {
+                    let _ = tx.send(e);
+                }),
+            )
+            .unwrap();
+        let mut events = Vec::new();
+        for event in rx {
+            events.push(event);
+            if event == Event::Started && stop {
+                session.stop();
+            }
+        }
+        (events, fs::read_to_string(&out).unwrap())
+    };
+    let (events, wrote) = run(
+        "echo bate-voice-ready >&2; cat >/dev/null; printf \"$*\"",
+        true,
+    );
+    assert_eq!(events, [Event::Started, Event::Ended(End::Done)]);
+    assert_eq!(wrote, "record --system");
+    let (events, _) = run("echo noise >&2; exit 3", false);
+    assert_eq!(events, [Event::Ended(End::Refused)]);
+    let (events, _) = run("echo bate-voice-limit >&2", false);
+    assert_eq!(events, [Event::Ended(End::Limit)]);
+    let (events, _) = run("kill -9 $$", false);
+    assert_eq!(events, [Event::Ended(End::Lost)]);
+    fs::remove_dir_all(&dir).unwrap();
+}

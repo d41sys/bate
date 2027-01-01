@@ -105,6 +105,7 @@ pub fn view(app: &App, cx: &Cx) -> V {
     // The palette is a sheet over all of it.
     window
         .children(crate::rooms::dialog(app, cx, &k))
+        .children(crate::meeting::dialog(app, cx, &k))
         .children(lists::open_list(app, cx, &k))
         .children(crate::call_pictures::large(app, cx, &k))
         .children(crate::palette::view(app, cx, &k))
@@ -999,6 +1000,7 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> V {
     if let Some((notice, dismiss_key)) = app.version_notice() {
         s = s.child(version_banner(&notice, dismiss_key, k));
     }
+    s = s.children(crate::meeting::signs(app, k));
     match app.screen {
         // With no model to answer with, the first screen is the card that gets one.
         Screen::Today if crate::first_run::showing(app) => {
@@ -1623,6 +1625,9 @@ fn message(app: &App, cx: &Cx, i: usize) -> V {
     }
     if let Some(files) = crate::turn_files::chips(app, i, &k) {
         inner = inner.child(files);
+    }
+    if let Some(kept) = crate::meeting::kept_row(app, i, &k) {
+        inner = inner.child(kept);
     }
     // The person's words have the ring on their bubble.
     if marked && !ringed {
@@ -2837,12 +2842,19 @@ fn add_menu(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> (V, Option<V>) {
             Some(why) => format!("Teach {} a task… ({why})", bot.name),
             None => format!("Teach {} a task…", bot.name),
         };
+        let meeting = crate::meeting::refused(app);
         let mut items = vec![
             weft::MenuItem::new("Attach files…")
                 .on_press_with(|app: &mut App, act| app.choose_files(act)),
             weft::MenuItem::new("Attach a picture of a window…").on_press(ask_windows),
             weft::MenuItem::new("Notes from a recording…")
                 .on_press_with(|app: &mut App, act| app.choose_recording(act)),
+            weft::MenuItem::new(match meeting {
+                Some(why) => format!("Record a meeting… ({why})"),
+                None => "Record a meeting…".to_owned(),
+            })
+            .disabled(meeting.is_some())
+            .on_press(crate::meeting::ask),
             weft::MenuItem::new(teach)
                 .disabled(off.is_some())
                 .on_press(move |app: &mut App| crate::skills::teach(app, &id)),

@@ -280,6 +280,8 @@ pub struct App {
     pub plugins: crate::plugins::Page,
     pub changes: crate::changes::Page,
     pub turn_files: crate::turn_files::Page,
+    /// The meeting that is recorded, and the recordings that wait to be used.
+    pub meeting: crate::meeting::Page,
     pub filmstrip: crate::filmstrip::Page,
     pub call_pictures: crate::call_pictures::Pictures,
     /// The list a `/` in the message box calls up.
@@ -339,6 +341,16 @@ pub fn should_mark_seen(
         return false;
     };
     !last_sent.is_some_and(|(b, c, r)| b == bot && c == conversation && *r == revision)
+}
+
+fn tell(
+    windows: &Mutex<Vec<Proxy<App>>>,
+    what: impl Fn(&mut App, &mut Act) + Clone + Send + 'static,
+) {
+    let windows = windows.lock().unwrap_or_else(PoisonError::into_inner);
+    for window in windows.iter() {
+        window.send(what.clone());
+    }
 }
 
 /// The words of two messages in one box.
@@ -424,6 +436,7 @@ impl App {
             plugins: Default::default(),
             changes: Default::default(),
             turn_files: Default::default(),
+            meeting: Default::default(),
             filmstrip: Default::default(),
             call_pictures: Default::default(),
             slash: Default::default(),
@@ -474,6 +487,7 @@ impl App {
         }
         app.settings.look = self.settings.look;
         app.windows = self.windows.clone();
+        app.meeting.shared = self.meeting.shared.clone();
         app
     }
 
@@ -518,10 +532,16 @@ impl App {
 
     /// Does `what` in every window that joined, each on its own turn.
     pub fn tell_windows(&self, what: impl Fn(&mut App, &mut Act) + Clone + Send + 'static) {
-        let windows = self.windows.lock().unwrap_or_else(PoisonError::into_inner);
-        for window in windows.iter() {
-            window.send(what.clone());
-        }
+        tell(&self.windows, what);
+    }
+
+    /// [`App::tell_windows`] for another thread, whichever windows are there by then.
+    pub fn windows_teller<F>(&self) -> impl Fn(F) + Send + Sync + 'static
+    where
+        F: Fn(&mut App, &mut Act) + Clone + Send + 'static,
+    {
+        let windows = self.windows.clone();
+        move |what| tell(&windows, what)
     }
 
     /// The way in for other threads, once the window is made ready.
@@ -593,6 +613,7 @@ impl App {
         // The rows it asks for are those of the conversation as it now stands.
         crate::mail::follow(self);
         crate::turn_files::follow(self);
+        crate::meeting::follow(self);
         if self.screen == Screen::BotSettings {
             crate::bot_settings::sync(self);
         }
@@ -1065,6 +1086,7 @@ impl App {
         crate::talk::forget(self);
         crate::changes::forget(self);
         crate::turn_files::leave(self);
+        crate::meeting::leave(self);
         crate::filmstrip::forget(self);
         crate::call_pictures::forget(self);
         crate::slash::forget(self);
@@ -1726,6 +1748,13 @@ impl App {
         if words.is_empty() {
             return;
         }
+        if crate::meeting::runs(self) {
+            self.state.error = Some(
+                "A meeting is being recorded: a reply read aloud would be in it. Stop the recording first."
+                    .to_owned(),
+            );
+            return;
+        }
         let done = move || proxy.send(move |app: &mut App, _| app.reading_ended(id));
         match self.voice.speak(&words, Box::new(done)) {
             Ok(()) => self.reading = Some(id),
@@ -1982,6 +2011,7 @@ impl App {
             self.cancel_voice_ptt();
             self.send_all(requests);
             self.end_edit();
+            crate::meeting::sent(self);
             self.state.files.clear();
             self.state.compacted = false;
             self.refold();
@@ -2003,6 +2033,7 @@ impl App {
         self.saved.clear();
         self.dropped = false;
         self.state.draft_sent();
+        crate::meeting::sent(self);
         self.state.files.clear();
         self.state.compacted = false;
         self.refold();

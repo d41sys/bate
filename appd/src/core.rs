@@ -6629,6 +6629,30 @@ impl Core {
                 });
                 Ok(None)
             }
+            "list_recordings" => {
+                let bot = self.bot_of(f)?;
+                self.reply_later(client, id, "list_recordings", move || {
+                    attach::recordings(&bot)
+                        .map(|found| json!({"recordings": found}))
+                        .map_err(|e| ("internal", e.to_string()))
+                });
+                Ok(None)
+            }
+            "delete_recording" => {
+                let bot = self.bot_of(f)?;
+                let name = str_field(f, "name")?.to_owned();
+                if !proto::recording::is_meeting(&name) {
+                    return Err(bad("`name` is not a meeting that Bate recorded"));
+                }
+                self.reply_later(client, id, "delete_recording", move || {
+                    match attach::delete_recording(&bot, &name) {
+                        Ok(true) => Ok(json!({})),
+                        Ok(false) => Err(("no_such_recording", "the recording is gone".into())),
+                        Err(e) => Err(("internal", format!("the recording was not deleted: {e}"))),
+                    }
+                });
+                Ok(None)
+            }
             "export_chat" => {
                 let bot = self.bot_of(f)?;
                 let conversation = self.conversation_of(f, &bot)?;

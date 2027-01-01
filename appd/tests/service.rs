@@ -2919,6 +2919,56 @@ fn now_ms() -> i64 {
 }
 
 #[test]
+fn only_a_meeting_bate_recorded_is_deleted_and_never_through_a_link() {
+    let home = home("recordings");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let ours = "meeting-2026-11-30-214509.aac";
+    for name in [ours, ours, "interview.aac", "meeting-notes.aac"] {
+        w.ok(
+            "attach",
+            json!({"bot": bot, "name": name, "data": "eA==", "last": true}),
+        );
+    }
+    let folder = home.join("bots").join(&bot);
+    let listed = |w: &mut Window| {
+        let found = w.ok("list_recordings", json!({"bot": bot}));
+        let mut names: Vec<String> = (found["recordings"].as_array().unwrap().iter())
+            .map(|r| r["name"].as_str().unwrap().to_owned())
+            .collect();
+        names.sort();
+        names
+    };
+    assert_eq!(listed(&mut w), [format!("1-{ours}"), ours.to_owned()]);
+    let refused = |w: &mut Window, name: &str| {
+        let id = w.send("delete_recording", json!({"bot": bot, "name": name}));
+        w.wait_for(|f| f["type"] == "response" && f["id"] == id.as_str())["code"].clone()
+    };
+    for name in [
+        "interview.aac",
+        "meeting-notes.aac",
+        "../attachments/meeting-2026-11-30-214509.aac",
+        "",
+    ] {
+        assert_eq!(refused(&mut w, name), "bad_request", "{name}");
+    }
+    w.ok("delete_recording", json!({"bot": bot, "name": ours}));
+    assert_eq!(listed(&mut w), [format!("1-{ours}")]);
+    assert_eq!(refused(&mut w, ours), "no_such_recording");
+    assert!(folder.join("attachments/interview.aac").exists());
+
+    // The bot made `attachments` a link to another folder that has such a file.
+    let outside = home.join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join(ours), "x").unwrap();
+    fs::rename(folder.join("attachments"), folder.join("kept")).unwrap();
+    std::os::unix::fs::symlink(&outside, folder.join("attachments")).unwrap();
+    assert_eq!(refused(&mut w, ours), "internal");
+    assert!(outside.join(ours).exists());
+}
+
+#[test]
 fn a_file_comes_in_parts_into_the_bots_folder_and_a_chat_exports_as_markdown() {
     let home = home("attach");
     let _service = Service::start(&home);
@@ -3487,6 +3537,9 @@ fn another_device_pairs_with_a_code_and_then_works_as_a_window() {
         "quick_shot",
         "list_windows",
         "take_picture",
+        // A recorded meeting is listed and deleted in the window on this Mac.
+        "list_recordings",
+        "delete_recording",
         // Secrets are typed in the window on this Mac: a device can neither read, set nor remove one.
         "answer_secret",
         "list_secrets",
@@ -20459,6 +20512,8 @@ const ANSWERS_LATER: &[&str] = &[
     "export_bot",
     "export_chat",
     "attach",
+    "list_recordings",
+    "delete_recording",
     "undo_change",
     "approve_workplace",
     "preview_workplace",

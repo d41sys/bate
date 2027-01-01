@@ -168,6 +168,9 @@ pub fn install(service: &Fixture, signed_in: bool) -> Machine {
 /// What the bot answers to a question asked through Quick Ask in a picture.
 pub const REPLY: &str = "Use the **late blue plums**: they hold their shape in the pan.";
 
+/// The notes of a made-up meeting.
+pub const NOTES: &str = "**Summary.** The garden opens in spring.\n\n- Decided (4:10): the gate opens at nine.\n- Anna calls the builder by Monday (7:32).";
+
 /// Has the bot answer every prompt with `reply` (Markdown), in one turn that ends as it should.
 pub fn reply_to_prompts(service: &Fixture, reply: &'static str) {
     service.answer_with("prompt", move |data, request| {

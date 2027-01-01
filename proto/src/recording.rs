@@ -13,3 +13,28 @@ pub fn named(name: &str) -> bool {
     name.rsplit_once('.')
         .is_some_and(|(_, ending)| KINDS.iter().any(|k| ending.eq_ignore_ascii_case(k)))
 }
+
+/// The name of a meeting that Bate recorded: `meeting-2026-11-30-214509.aac`, when it began.
+pub fn meeting(date: &str, clock: &str) -> String {
+    format!("meeting-{date}-{clock}.aac")
+}
+
+/// Whether `name` is one that [`meeting`] gives, or that one with the number `attach` puts before
+/// a name that is taken. Only such a file is deleted for the person: no other attachment is.
+pub fn is_meeting(name: &str) -> bool {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let rest = match name.split_once('-') {
+        Some((n, rest)) if digits(n) && n.len() <= 3 => rest,
+        _ => name,
+    };
+    let Some(when) = rest
+        .strip_prefix("meeting-")
+        .and_then(|r| r.strip_suffix(".aac"))
+    else {
+        return false;
+    };
+    let parts: Vec<&str> = when.split('-').collect();
+    parts.len() == 4
+        && parts.iter().all(|p| digits(p))
+        && parts.iter().map(|p| p.len()).eq([4, 2, 2, 6])
+}
