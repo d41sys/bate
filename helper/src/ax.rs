@@ -764,15 +764,19 @@ fn focus_window(win: &Win) -> Result<CFType, String> {
 }
 
 /// Waits up to a second for `ready`: focusing lands only once the window server caught up.
-/// False when it did not, so nothing is sent to whatever is in front instead.
+/// False when it did not, so nothing is sent to whatever is in front instead. By the clock: an app
+/// that hangs makes each look take seconds.
 fn settled(ready: impl Fn() -> bool) -> bool {
-    for _ in 0..20 {
+    let end = Instant::now() + Duration::from_secs(1);
+    loop {
         if ready() {
             return true;
         }
+        if Instant::now() >= end {
+            return false;
+        }
         thread::sleep(Duration::from_millis(50));
     }
-    ready()
 }
 
 /// The window an event at `point` lands on: the frontmost of `wins` (front to back) holding it.
@@ -2401,11 +2405,16 @@ fn put_in_with<F: Field>(
     now.field.put(&text)?;
     // Some apps answer that they did it, and do nothing. Only what was read and is another says
     // that it went in: a read that failed says nothing.
+    let end = Instant::now() + Duration::from_secs(1);
     if settled(|| {
+        if differs(&now.field.selected(), &Some(old.clone())) {
+            return true;
+        }
+        if Instant::now() >= end {
+            return false;
+        }
         let (range, length) = now.field.place();
-        differs(&now.field.selected(), &Some(old.clone()))
-            || differs(&range, &place.0)
-            || differs(&length, &place.1)
+        differs(&range, &place.0) || differs(&length, &place.1)
     }) {
         return Ok(());
     }

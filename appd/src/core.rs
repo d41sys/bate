@@ -6210,10 +6210,15 @@ impl Core {
                 let text = text_to_put_in(f)?;
                 let helper = self.desktop.clone();
                 self.reply_later(client, id, "quick_replace", move || {
-                    helper
-                        .put_in(field, text)
-                        .map(|()| json!({}))
-                        .map_err(|e| ("helper_failed", e))
+                    helper.put_in(field, text).map(|()| json!({})).map_err(|e| {
+                        let unsure = e.ends_with(proto::desktop::MAYBE_PUT_IN);
+                        let code = if unsure {
+                            "helper_unsure"
+                        } else {
+                            "helper_failed"
+                        };
+                        (code, e)
+                    })
                 });
                 Ok(None)
             }

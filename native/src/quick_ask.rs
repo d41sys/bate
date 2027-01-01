@@ -19,7 +19,7 @@
 
 use crate::app::{App, Screen};
 use crate::ask;
-use crate::chat::Item;
+use crate::chat::{CheckResult, Item};
 use crate::controls::{self, Tip, words};
 use crate::forms::{self, Kind};
 use crate::icons::Glyph;
@@ -726,9 +726,9 @@ pub fn used(ids: &[String], id: &str) -> Vec<String> {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Answer {
     pub text: String,
-    /// The last of the replies: what came before it in the turn is a word about a tool, or an
-    /// answer the bot's own check turned down.
-    pub last: String,
+    /// Each of its replies. The last is the answer: what came before it in the turn is a word about
+    /// a tool, or an answer the bot's own check turned down.
+    pub replies: Vec<String>,
     /// `(reason, error)` of the turn's end.
     pub ended: Option<(String, Option<String>)>,
 }
@@ -739,20 +739,42 @@ pub fn answer_of(items: &[Item]) -> Answer {
         .iter()
         .rposition(|i| matches!(i, Item::User(_)))
         .map_or(items, |at| &items[at + 1..]);
-    let replies: Vec<&str> = after
-        .iter()
-        .filter_map(|i| match i {
-            Item::Reply { text, .. } => Some(text.as_str()),
-            _ => None,
-        })
-        .collect();
+    let mut replies: Vec<String> = Vec::new();
+    // Whether the next piece goes on with the last reply, and whether the model stopped in between.
+    let (mut goes_on, mut paused) = (false, false);
+    for item in after {
+        match item {
+            Item::Reply { text, .. } => {
+                match replies.last_mut().filter(|_| goes_on) {
+                    Some(last) => {
+                        // A sentence that had ended, and one that only now begins.
+                        let apart = !last.ends_with(char::is_whitespace)
+                            && !text.starts_with(char::is_whitespace);
+                        if paused && apart && last.ends_with(['.', '!', '?', ':', '…', '`']) {
+                            last.push_str("\n\n");
+                        }
+                        last.push_str(text);
+                    }
+                    None => replies.push(text.clone()),
+                }
+                (goes_on, paused) = (true, false);
+            }
+            // None of these ends an answer: they only came while it was written.
+            Item::Notice { .. } => {}
+            Item::Thinking { .. } => paused = true,
+            // The provider's own, in the middle of what the model says.
+            Item::Tool(call) if call.tool == "web_search" => paused = true,
+            Item::Checked { result, .. } if *result != CheckResult::Failed => {}
+            _ => goes_on = false,
+        }
+    }
     let ended = after.iter().find_map(|i| match i {
         Item::Ended { reason, error, .. } => Some((reason.clone(), error.clone())),
         _ => None,
     });
     Answer {
         text: replies.join("\n\n"),
-        last: replies.last().copied().unwrap_or_default().to_owned(),
+        replies,
         ended,
     }
 }
@@ -777,7 +799,9 @@ pub fn plain<'a>(answer: &'a str, quote: &str) -> &'a str {
 fn shown_answer(app: &App) -> String {
     let answer = answer_of(&app.state.items);
     match &panel_of(app).about {
-        Some((quote, _)) => plain(&answer.last, quote).to_owned(),
+        Some((quote, _)) => {
+            plain(answer.replies.last().map_or("", String::as_str), quote).to_owned()
+        }
         None => answer.text,
     }
 }
@@ -1502,6 +1526,9 @@ fn answering(app: &App, cx: &Cx, k: &Tokens, panel: &Panel, root: V) -> V {
     let over = over && !queued && app.state.questions.is_empty();
     // Half an answer takes no text's place.
     let whole = over && reply.ended.is_none() && panel.about.is_some();
+    // It may be there already: once more would put it in twice.
+    let unsure =
+        (app.state.pages.saves.failure(REPLACE)).is_some_and(|f| f.code == "helper_unsure");
     let (bot_id, conversation) = panel.asked.clone().unwrap_or_default();
     let holder = app.state.bots.iter().find(|b| b.id == bot_id);
     let mut head = row().gap(SPACE_2).align(Align::Center).shrink(0.0);
@@ -1519,7 +1546,7 @@ fn answering(app: &App, cx: &Cx, k: &Tokens, panel: &Panel, root: V) -> V {
                 .line_height(LEADING)
                 .color(k.fg),
         )
-        .children((whole && field_of(app).is_some()).then(|| {
+        .children((whole && !unsure && field_of(app).is_some()).then(|| {
             if app.state.pages.saves.busy(REPLACE) {
                 return controls::busy(k, "quick-replace", "Replace", true);
             }
@@ -1548,12 +1575,23 @@ fn answering(app: &App, cx: &Cx, k: &Tokens, panel: &Panel, root: V) -> V {
         .gap(SPACE_2)
         .scroll_y();
     let shown = shown_answer(app);
+    let marked = (panel.about.is_some())
+        .then(|| reveal::mark_unseen(&shown))
+        .flatten();
+    let hides = marked.is_some();
+    if panel.about.is_some() {
+        // What the bot said on the way is neither copied nor put in.
+        let earlier = reply.replies.len().saturating_sub(1);
+        answer = answer.children(reply.replies[..earlier].iter().map(|said| {
+            words(said.trim(), SIZE_UI, LEADING, k.fg_muted)
+                .shrink(0.0)
+                .selectable()
+        }));
+    }
     if !reply.text.is_empty() {
         // On the panel itself, as the chat has it; what may be put in, letter for letter.
         let said = match panel.about {
-            Some(_) => {
-                words(reveal::mark_plain(&shown), SIZE_CHAT, LEADING_CHAT, k.fg).selectable()
-            }
+            Some(_) => words(marked.unwrap_or(shown), SIZE_CHAT, LEADING_CHAT, k.fg).selectable(),
             None => crate::view::reply(app, cx, 0, &reply.text),
         };
         answer = answer.child(col().shrink(0.0).child(said));
@@ -1592,7 +1630,7 @@ fn answering(app: &App, cx: &Cx, k: &Tokens, panel: &Panel, root: V) -> V {
                 .shrink(0.0),
         )
         .child(answer);
-    if whole && reveal::has_hidden([shown.as_str()]) {
+    if whole && hides {
         body = body.child(note(
             k,
             "Some characters here cannot be seen or change the order of the text. They are marked, like U+200B, and go along with the text.",
@@ -1671,11 +1709,32 @@ mod tests {
         let mut panel = Panel::new(None, None);
         panel.about = Some(("old".to_owned(), Some(7)));
         app.panel = Some(panel);
-        for (id, text) in [(1, "Let me look."), (2, "```\nThe text.\n```")] {
-            let text = text.to_owned();
-            app.state.items.push(Item::Reply { id, text });
-        }
-        assert_eq!(shown_answer(&app), "The text.");
+        let reply = |text: &str| Item::Reply {
+            id: 1,
+            text: text.to_owned(),
+        };
+        let tool = |tool: &str| {
+            Item::Tool(crate::chat::Call {
+                tool: tool.to_owned(),
+                ..Default::default()
+            })
+        };
+        let notice = Item::Notice {
+            id: 1,
+            text: "80% of the plan is used.".to_owned(),
+        };
+        let thinking = Item::Thinking {
+            id: 1,
+            text: "Hm.".to_owned(),
+        };
+        app.state.items = vec![reply("Let me look."), tool("read"), reply("```\nThe te")];
+        // What comes in the middle of an answer does not cut it.
+        app.state.items.extend([notice, reply("xt."), thinking]);
+        app.state
+            .items
+            .extend([reply("It"), tool("web_search"), reply(" goes on.\n```")]);
+        assert_eq!(shown_answer(&app), "The text.\n\nIt goes on.");
+        assert_eq!(answer_of(&app.state.items).replies.len(), 2);
     }
 
     #[test]

@@ -1423,7 +1423,7 @@ pub fn is_service(exe: &Path) -> bool {
     exe.file_name() == Some(OsStr::new("appd"))
 }
 
-/// Said of a `put_in` whose end nobody saw.
+/// Said last of a `put_in` whose end nobody saw: the service knows it by this very text.
 pub const MAYBE_PUT_IN: &str =
     "The text may still have been put in: look there before you paste it.";
 

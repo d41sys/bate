@@ -233,6 +233,17 @@ fn replace_puts_in_what_the_panel_shows_and_a_refusal_keeps_the_answer_to_copy()
     assert!(p.is_open());
     assert!(panel_shows(&p, "Other text is selected"));
     assert!(has_key(&mut p.runtime(), "quick-copy"));
+    assert!(has_key(&mut p.runtime(), "quick-replace"));
+
+    // It may have gone in: not twice.
+    s.w.service
+        .refuse("quick_replace", "helper_unsure", "It may be there");
+    panel_press(&p, "quick-replace");
+    settle(&mut p.runtime(), |a| a.state.idle());
+    p.runtime().finish_rows();
+    assert!(panel_shows(&p, "It may be there"));
+    assert!(!has_key(&mut p.runtime(), "quick-replace"));
+    assert!(has_key(&mut p.runtime(), "quick-copy"));
 
     // It went in: the panel makes way for the app it stands in.
     let mut s = shell();
