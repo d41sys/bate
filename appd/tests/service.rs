@@ -17908,7 +17908,7 @@ fn nothing_is_said_to_be_gone_from_a_long_answer_that_only_grew() {
         turns_ended(&mut w, &bot, "done", nth);
         let sent = prompts_log(&home, &bot);
         let last = sent.lines().last().unwrap();
-        assert!(last.contains("is not known: an answer"), "{last}");
+        assert!(last.contains("came is not known."), "{last}");
         assert!(!last.contains("Lines that are"), "{last}");
     }
 
