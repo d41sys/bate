@@ -286,6 +286,7 @@ fn screen_of(page: BotPage) -> Screen {
         BotPage::Chat => Screen::Chat,
         BotPage::Routines => Screen::Routines,
         BotPage::Memory => Screen::Memory,
+        BotPage::Files => Screen::Files,
         BotPage::Channels => Screen::Channels,
         BotPage::Settings => Screen::BotSettings,
     }

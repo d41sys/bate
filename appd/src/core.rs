@@ -5852,6 +5852,28 @@ impl Core {
                 });
                 Ok(None)
             }
+            "bot_files" => {
+                let bot = self.bot_of(f)?;
+                let text = match f.get("text") {
+                    None | Some(Value::Null) => String::new(),
+                    Some(_) => str_field(f, "text")?.to_owned(),
+                };
+                if text.chars().count() > 200 {
+                    return Err(bad("`text` must be at most 200 characters"));
+                }
+                let limit = f.get("limit").and_then(Value::as_u64).unwrap_or(50);
+                let limit = limit.clamp(1, 200) as usize;
+                let rights = self.file_rights(&bot)?;
+                let db = paths::db();
+                self.reply_later(client, id, "bot_files", move || {
+                    Store::open_readonly(&db)
+                        .and_then(|store| {
+                            turn_files::list_of_bot(&store, &bot, &text, limit, &rights)
+                        })
+                        .map_err(internal)
+                });
+                Ok(None)
+            }
             "turn_file" => {
                 let bot = self.bot_of(f)?;
                 let action = match str_field(f, "action")? {
@@ -10587,7 +10609,12 @@ impl Core {
                 });
             }
         }
-        let rights = turn_files::Rights {
+        Ok((files, self.file_rights(bot)?))
+    }
+
+    /// Where the files of `bot` may be opened from.
+    fn file_rights(&self, bot: &str) -> Result<turn_files::Rights, Refusal> {
+        Ok(turn_files::Rights {
             roots: self.undo_roots(bot),
             whole_disk: self.store.whole_disk(bot).map_err(internal)?,
             vault: self
@@ -10597,8 +10624,7 @@ impl Core {
                 .map(|v| proto::dir::real_path(&v.path).unwrap_or(v.path)),
             work: self.changes_root(bot).ok(),
             made: Vec::new(),
-        };
-        Ok((files, rights))
+        })
     }
 
     fn turn_error_refusal(e: undo::TurnError) -> Refusal {

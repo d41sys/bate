@@ -72,6 +72,8 @@ pub enum Screen {
     Routines,
     /// The open bot's notes (and its project's).
     Memory,
+    /// What the open bot made or changed.
+    Files,
     /// The open bot's Channels.
     Channels,
     /// The open project's Room.
@@ -102,6 +104,7 @@ impl Screen {
             Screen::Projects => Some("projects:"),
             Screen::Routines => Some("routines:"),
             Screen::Memory | Screen::ProjectMemory => Some("memory:"),
+            Screen::Files => Some("files:"),
             Screen::Channels => Some("channels:"),
             Screen::Room => Some("room:"),
             Screen::ProjectBots => Some("pbots:"),
@@ -117,6 +120,7 @@ impl Screen {
             Screen::Chat
                 | Screen::Routines
                 | Screen::Memory
+                | Screen::Files
                 | Screen::Channels
                 | Screen::BotSettings
         )
@@ -280,6 +284,7 @@ pub struct App {
     pub plugins: crate::plugins::Page,
     pub changes: crate::changes::Page,
     pub turn_files: crate::turn_files::Page,
+    pub files: crate::files::Page,
     /// The meeting that is recorded, and the recordings that wait to be used.
     pub meeting: crate::meeting::Page,
     pub filmstrip: crate::filmstrip::Page,
@@ -438,6 +443,7 @@ impl App {
             plugins: Default::default(),
             changes: Default::default(),
             turn_files: Default::default(),
+            files: Default::default(),
             meeting: Default::default(),
             filmstrip: Default::default(),
             call_pictures: Default::default(),
@@ -646,6 +652,9 @@ impl App {
         crate::mail::follow(self);
         crate::turn_files::follow(self);
         crate::meeting::follow(self);
+        if self.screen == Screen::Files {
+            crate::files::sync(self);
+        }
         if self.screen == Screen::BotSettings {
             crate::bot_settings::sync(self);
         }
@@ -895,7 +904,7 @@ impl App {
     }
 
     /// The person opens `bot` from its row or by a key: the page of a bot that is in the panel
-    /// (Routines, Memory, Channels, Settings) stays open, as the new bot's.
+    /// (Routines, Memory, Files, Channels, Settings) stays open, as the new bot's.
     pub fn open_keeping_page(&mut self, bot: &str) {
         self.drawer = false;
         let page = if self.screen.of_bot() {
@@ -994,7 +1003,11 @@ impl App {
         self.drawer = false;
         let needs_bot = matches!(
             to,
-            Screen::BotSettings | Screen::Routines | Screen::Memory | Screen::Channels
+            Screen::BotSettings
+                | Screen::Routines
+                | Screen::Memory
+                | Screen::Files
+                | Screen::Channels
         ) && self.state.open.is_none();
         // A page that is asked for comes out from under the changes or a shown file.
         if to.in_panel() && !needs_bot {
@@ -1032,6 +1045,7 @@ impl App {
             Screen::Projects => crate::projects::enter(self),
             Screen::Routines => crate::routines::enter(self),
             Screen::Memory => crate::memory::enter(self),
+            Screen::Files => crate::files::enter(self),
             Screen::Channels => crate::channels::enter(self),
             Screen::Room => Vec::new(),
             Screen::ProjectBots => crate::project_bots::enter(self),
