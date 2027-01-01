@@ -2,7 +2,6 @@
 //! Today shows. The page's rules are
 //! `window/ui/src/attention.ts`.
 
-use crate::call_words;
 use crate::chat::{Doing, Question};
 use serde::Deserialize;
 use serde_json::Value;
@@ -203,9 +202,14 @@ pub fn grouped(items: &[AttentionItem]) -> Vec<(Section, &'static str, Vec<&Atte
         .collect()
 }
 
+/// The step a card of a turn that runs names: with helpers at work it says how many instead.
+pub fn own_step(item: &AttentionItem) -> Option<&Doing> {
+    item.step.as_ref().filter(|_| item.agents.is_empty())
+}
+
 /// What a card says under the name: the question asks for itself, a turn that runs says what it
-/// is doing, the rest give the last line or why it failed.
-pub fn said(item: &AttentionItem) -> String {
+/// is doing, in the words of `name`, the rest give the last line or why it failed.
+pub fn said(item: &AttentionItem, name: impl FnOnce(&Doing) -> String) -> String {
     let section = section_of(item);
     if item.ended.as_deref() == Some("limit") && section == Some(Section::Failed) {
         return match item.error.as_deref().filter(|e| !e.is_empty()) {
@@ -233,8 +237,7 @@ pub fn said(item: &AttentionItem) -> String {
             .unwrap_or_else(|| "Stopped with an error.".to_owned());
     }
     if section == Some(Section::Working)
-        && let Some(now) =
-            at_work(item.agents.len()).or_else(|| item.step.as_ref().map(call_words::now))
+        && let Some(now) = at_work(item.agents.len()).or_else(|| own_step(item).map(name))
     {
         return now;
     }
