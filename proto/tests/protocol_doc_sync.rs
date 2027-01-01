@@ -102,6 +102,7 @@ impl OpKind {
                 text: String::new(),
                 check: false,
                 check_back: false,
+                routine: false,
                 mode: proto::TurnMode::Act,
                 ephemeral: false,
                 output_schema: None,
@@ -315,6 +316,7 @@ enum EventKind {
     BriefCard,
     RewindLesson,
     Silent,
+    RunNote,
     StructuredOutput,
     TurnEnd,
     ModelLimit,
@@ -361,6 +363,7 @@ impl EventKind {
         Self::BriefCard,
         Self::RewindLesson,
         Self::Silent,
+        Self::RunNote,
         Self::ModelLimit,
         Self::StructuredOutput,
         Self::TurnEnd,
@@ -566,6 +569,9 @@ impl EventKind {
             Self::Silent => Event::Silent {
                 reason: String::new(),
             },
+            Self::RunNote => Event::RunNote {
+                note: String::new(),
+            },
             Self::StructuredOutput => Event::StructuredOutput {
                 value: serde_json::Value::Null,
             },
@@ -618,6 +624,7 @@ impl EventKind {
             Event::RewindLesson { .. } => Self::RewindLesson,
             Event::ModelLimit { .. } => Self::ModelLimit,
             Event::Silent { .. } => Self::Silent,
+            Event::RunNote { .. } => Self::RunNote,
             Event::StructuredOutput { .. } => Self::StructuredOutput,
             Event::TurnEnd { .. } => Self::TurnEnd,
         }

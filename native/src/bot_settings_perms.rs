@@ -3,6 +3,7 @@
 //! `set_permission`, `delete_grant`, `block_tool`, `list_secrets`, `remove_secret`).
 
 use crate::app::App;
+use crate::ask::named;
 use crate::bot_settings_rows::{Ctx, Hint, code_span, key, problem, row_of, run};
 use crate::controls::{self, words};
 use crate::conversations;
@@ -43,11 +44,6 @@ pub fn action(kind: &str) -> &'static str {
         "apple_change" => "Send and change in those apps (always shows what it sends)",
         _ => "Use something this window does not know",
     }
-}
-
-/// What a grant is for, as it is listed: a site by its host alone.
-fn named(target: &str) -> &str {
-    target.strip_prefix("site:").unwrap_or(target)
 }
 
 /// What `get_permissions` says.
@@ -217,7 +213,7 @@ pub fn always(cx: Ctx<'_>) -> Option<V> {
         let label = format!("Remove: {}, {}", action(&grant.kind), named(&grant.target));
         rows.push(
             row_of(cx, action(&grant.kind))
-                .hint(Hint::Rich(revealed(k, named(&grant.target))))
+                .hint(Hint::Rich(revealed(k, &named(&grant.target))))
                 .control(
                     remove(cx, cx.key(&format!("grant-{n}")), &label, "Remove").on_press(
                         move |app: &mut App| {
@@ -246,7 +242,7 @@ pub fn in_conversation(cx: Ctx<'_>) -> Option<V> {
     }
     let mut rows: Vec<V> = Vec::new();
     for (n, grant) in found.conversation_grants.iter().enumerate() {
-        let mut hint = revealed(k, named(&grant.target));
+        let mut hint = revealed(k, &named(&grant.target));
         hint.push(span(if grant.title.is_empty() {
             " in a conversation with no title yet. It ends with that conversation.".to_owned()
         } else {
@@ -449,7 +445,7 @@ pub fn history(cx: Ctx<'_>) -> Option<V> {
         );
         rows.push(
             row_of(cx, action(&entry.kind))
-                .hint(Hint::Rich(revealed(k, named(&entry.target))))
+                .hint(Hint::Rich(revealed(k, &named(&entry.target))))
                 .control(words(&said, SIZE_SMALL, LEADING_SMALL, k.fg_muted)),
         );
     }

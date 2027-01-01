@@ -1409,6 +1409,7 @@ pub fn tool_schemas() -> Value {
         tooldefs::propose_routine(),
         tooldefs::emit_brief_card(),
         tooldefs::nothing_to_report(),
+        tooldefs::note_for_next_run(),
         tooldefs::vault(),
     ])
     .map(|mut definition| {

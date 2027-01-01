@@ -254,7 +254,7 @@ impl Core {
     pub(super) fn study_denies(&self, bot: &str, kind: Kind, target: &str) -> bool {
         let within = match kind {
             Kind::Read | Kind::Write => true,
-            Kind::Connector => target != BROWSER_TARGET && !target.starts_with("bot:"),
+            Kind::Connector => !target.starts_with("bot:"),
             _ => false,
         };
         !within && self.studying(bot)

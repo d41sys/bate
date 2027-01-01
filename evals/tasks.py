@@ -625,6 +625,7 @@ def _setup_failing_script(work: Path, _bot: Path) -> None:
     (work / "calc.py").write_text("def double(n: int) -> int:\n    return n + 1\n", encoding="utf-8")
     (work / "check.py").write_text(
         '''import sys
+sys.dont_write_bytecode = True  # a fix of the same size within the same second would go unseen
 from calc import double
 if double(21) != 42:
     print("FAIL: check mismatch (inspect calc.py)", file=sys.stderr)
