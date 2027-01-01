@@ -11,7 +11,7 @@
 use crate::addons::{self, Flow};
 use crate::app::App;
 use crate::bot_settings_rows::{Ctx, code_span, sheet, sheet_heading};
-use crate::bot_settings_usage::token_count;
+use crate::bot_settings_usage::{cost_text, token_count};
 use crate::connectors::{self, Connector};
 use crate::controls::{self, words};
 use crate::forms::{self, Kind};
@@ -21,8 +21,9 @@ use crate::state::Bot;
 use crate::times::{self, Calendar};
 use crate::tokens::*;
 use proto::routines::{
-    Frequency as ProtoFrequency, MissWhy, PAGE_CONNECTOR, PAGE_TOOL, Schedule, SchedulePreview,
-    Weekday, leading_schedule, parse_natural_schedule, schedule_words,
+    Frequency as ProtoFrequency, MissWhy, PAGE_CONNECTOR, PAGE_TOOL, REASON_ROUTINE_LIMIT,
+    RoutineCost, Schedule, SchedulePreview, Weekday, leading_schedule, parse_natural_schedule,
+    schedule_words,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -92,6 +93,8 @@ pub struct Dialog {
     after_outcome: String,
     /// `""`: as it was before there was a choice, or, for a new one, the service's own.
     after_miss: String,
+    /// The routine's token limit: `"default"`, `"number"` (the field holds it) or `"none"`.
+    limit: String,
     connector: String,
     /// `""` or `"<channel>:<chat>"` for optional Routine → Channel delivery.
     deliver: String,
@@ -291,7 +294,7 @@ pub fn skip_why(reason: Option<&str>, detail: Option<&str>) -> Option<String> {
         "paused" => "The bot was paused.".to_owned(),
         "signed_out" => format!("The connector {detail} needs a sign-in."),
         "backoff" => "Held back: the last runs failed.".to_owned(),
-        "limit" => format!("The token limit stopped it: {detail}."),
+        "limit" | REASON_ROUTINE_LIMIT => format!("The token limit stopped it: {detail}."),
         "busy" => "The bot was busy.".to_owned(),
         "rate" => "Held back: it already started 20 times in the last hour.".to_owned(),
         "precheck" => format!("The precheck stopped it: {detail}"),
@@ -437,6 +440,8 @@ pub struct Run {
     pub detail: Option<String>,
     pub by: Option<String>,
     pub tokens: Option<crate::bot_settings_usage::Tally>,
+    pub cost_micros: Option<u64>,
+    pub unpriced: bool,
     pub structured_output: Option<Value>,
     pub diff: Option<proto::routines::RunDiff>,
     /// Names a run whose prompt the service sent and followed to its end.
@@ -595,6 +600,9 @@ pub struct Routine {
     pub miss: Option<proto::routines::Miss>,
     /// Given when the Mac will probably be asleep at the next run.
     pub sleeps_after_min: Option<u32>,
+    /// A number or `"none"`; missing for the default.
+    pub token_limit: Option<Value>,
+    pub cost: Option<RoutineCost>,
 }
 
 #[derive(Deserialize)]
@@ -637,13 +645,13 @@ fn channel_label(kind: &str) -> &str {
 }
 
 fn paired_chats_of(app: &App, bot: &str) -> Vec<(String, String)> {
+    paired_chats(app.state.pages.get(&key(bot, "channels")))
+}
+
+/// The paired chats of a `get_channels` answer, each as `app:chat` and in words.
+pub(crate) fn paired_chats(answer: Option<&Value>) -> Vec<(String, String)> {
     let mut out = Vec::new();
-    let Some(channels) = app
-        .state
-        .pages
-        .get(&key(bot, "channels"))
-        .and_then(|v| v["channels"].as_array())
-    else {
+    let Some(channels) = answer.and_then(|v| v["channels"].as_array()) else {
         return out;
     };
     for ch in channels {
@@ -814,7 +822,14 @@ fn open_dialog(app: &mut App, edit: Option<Value>) {
         .filter(|s| frequency == "weekly" && s.days_of_week.is_empty())
         .and_then(|_| times::parse_date(r.anchor.as_deref()?))
         .map(|date| WEEKDAYS[times::weekday_from_monday(date)].0);
+    let (limit, number) = match r.token_limit.as_ref() {
+        Some(Value::Number(n)) => ("number", n.as_u64()),
+        Some(Value::String(word)) if word == "none" => ("none", None),
+        _ => ("default", r.cost.as_ref().and_then(|c| c.limit)),
+    };
+    set(app, "limit", &number.unwrap_or(200_000).to_string());
     app.routines.ask = Some(Dialog {
+        limit: limit.to_owned(),
         anchor_day,
         scheduled: blank || r.schedule.is_some(),
         after: r.after.is_some(),
@@ -990,6 +1005,15 @@ fn time_ok(time: &str) -> bool {
     parse_time_hhmm(time).is_some()
 }
 
+/// The token limit as typed, with or without separators.
+fn limit_typed(app: &App) -> Option<u64> {
+    let digits: String = typed(app, "limit")
+        .chars()
+        .filter(|c| !matches!(c, ',' | '_' | ' '))
+        .collect();
+    digits.parse().ok().filter(|&n| n > 0)
+}
+
 /// The fields the browser holds the page's form to: a name and a prompt, a time of day, a count in
 /// its range (or a valid date for a one-shot schedule), a connector and a tool for a watch. The
 /// action is grey until they are.
@@ -1005,6 +1029,7 @@ fn ready(app: &App, d: &Dialog) -> bool {
         && !typed(app, "prompt").is_empty()
         && schedule_ok
         && (!d.scheduled || d.frequency != "weekly" || !d.days_of_week.is_empty())
+        && (d.limit != "number" || limit_typed(app).is_some())
         && (!d.watching
             || (!d.connector.is_empty()
                 && !typed(app, if d.page() { "page" } else { "tool" })
@@ -1041,6 +1066,19 @@ fn routine_of(app: &App, d: &Dialog) -> Result<Value, String> {
         r.remove("afterMiss");
     } else {
         r.insert("afterMiss".into(), json!(d.after_miss));
+    }
+    match d.limit.as_str() {
+        "number" => {
+            r.insert("tokenLimit".into(), json!(limit_typed(app)));
+        }
+        "none" => {
+            r.insert("tokenLimit".into(), json!("none"));
+        }
+        // Only a routine that had its own says it gives that up; the default needs no word.
+        _ if r.contains_key("tokenLimit") => {
+            r.insert("tokenLimit".into(), json!("default"));
+        }
+        _ => {}
     }
     let precheck = typed(app, "precheck").trim();
     if precheck.is_empty() {
@@ -1345,6 +1383,49 @@ fn by_suffix(by: Option<&str>) -> &'static str {
     }
 }
 
+fn tokens_text(n: u64) -> String {
+    token_count(&crate::bot_settings_usage::Tally {
+        input: n,
+        ..Default::default()
+    })
+}
+
+/// A price that is known and above nothing: rounded up to a cent, so never "$0.00".
+fn money_text(micros: u64) -> String {
+    cost_text(micros.div_ceil(10_000), 0)
+}
+
+/// "12,345 tokens · ≈ $0.04": the money only when every request of it had a price.
+fn with_money(tokens: String, micros: Option<u64>) -> String {
+    match micros.filter(|&m| m > 0) {
+        Some(micros) => format!("{tokens} \u{b7} {}", money_text(micros)),
+        None => tokens,
+    }
+}
+
+/// What a run used.
+fn used_words(run: &Run) -> Option<String> {
+    let tokens = token_count(run.tokens.as_ref()?);
+    Some(with_money(
+        tokens,
+        run.cost_micros.filter(|_| !run.unpriced),
+    ))
+}
+
+/// What a month of the routine comes to, or a run of one that starts on an event.
+fn estimate_words(r: &Routine) -> Option<String> {
+    let cost = r.cost.as_ref()?;
+    if let Some(month) = cost.month {
+        let words = format!("About {} a month", tokens_text(month));
+        return Some(with_money(words, cost.month_micros));
+    }
+    if r.schedule.is_some() {
+        return None;
+    }
+    let words = format!("About {} a run", tokens_text(cost.per_run?));
+    Some(with_money(words, cost.per_run_micros))
+}
+
 fn row_of(app: &App, k: &Tokens, cx: &Cx, bot: &Bot, r: &Routine) -> V {
     let (cal, now) = (&app.zone, app.now);
     let day = |ms: i64| times::day_time(cal, ms, now);
@@ -1451,8 +1532,8 @@ fn row_of(app: &App, k: &Tokens, cx: &Cx, bot: &Bot, r: &Routine) -> V {
         {
             alerts.push(addons::small(k, &words));
         }
-        if let Some(tokens) = &last.tokens {
-            lines.push(addons::small(k, &format!("Used {}", token_count(tokens))));
+        if let Some(used) = used_words(last) {
+            lines.push(addons::small(k, &format!("Used {used}")));
         }
         if last.reason.as_deref() == Some("signed_out")
             && let Some(name) = &last.detail
@@ -1473,6 +1554,38 @@ fn row_of(app: &App, k: &Tokens, cx: &Cx, bot: &Bot, r: &Routine) -> V {
                         saves.edit(&save_key(&bot));
                         saves.edit(&dialog_key(&bot));
                         app.sign_in(&key, "sign_in_connector", json!({"bot": bot, "name": name}));
+                    }),
+                ),
+            );
+        }
+    }
+    if let Some(words) = estimate_words(r) {
+        lines.push(addons::small(k, &words));
+    }
+    if let Some(cost) = &r.cost
+        && let Some(limit) = cost.limit
+    {
+        let words = format!("Token limit: {} a day", tokens_text(limit));
+        lines.push(addons::small(k, &with_money(words, cost.limit_micros)));
+        if cost.today >= limit {
+            alerts.push(addons::small_error(
+                k,
+                "At its token limit for today. It runs again tomorrow.",
+            ));
+            let (bot_id, id) = (bot.id.clone(), r.id.clone());
+            alerts.push(
+                row().child(
+                    addons::button(
+                        k,
+                        format!("routine-{}-limit", r.id),
+                        "Change limit",
+                        "Change limit",
+                    )
+                    .on_press(move |app: &mut App| {
+                        let raw = listed(app, &bot_id)
+                            .and_then(|l| l.into_iter().find(|(r, _)| r.id == id))
+                            .map(|(_, raw)| raw);
+                        open_dialog(app, raw);
                     }),
                 ),
             );
@@ -1978,6 +2091,9 @@ fn past_runs(app: &App, k: &Tokens, bot: &str, id: &str) -> V {
                                     k.fg,
                                 )];
                                 parts.extend(reason_line(k, x));
+                                if let Some(used) = used_words(x) {
+                                    parts.push(addons::small(k, &used));
+                                }
                                 for words in [x.why_skipped(), x.note(&app.zone, app.now)]
                                     .into_iter()
                                     .flatten()
@@ -2574,6 +2690,7 @@ fn dialog(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &Dialog) -> [V; 2] {
             "From Telegram, Discord or Slack: write /run and the routine's name in a paired chat.",
         ));
     }
+    limit_fields(&mut flow, app, cx, k, d);
     // The rest is for few routines: it is built apart and put behind "More options".
     let mut common = flow;
     let mut flow = Flow::new();
@@ -2800,6 +2917,84 @@ pub(crate) fn head_actions(app: &App, k: &Tokens, bot: &Bot) -> Vec<V> {
             .on_press(|app: &mut App| open_dialog(app, None)),
     );
     actions
+}
+
+/// The routine's own token limit per day.
+fn limit_fields(flow: &mut Flow, app: &App, cx: &Cx, k: &Tokens, d: &Dialog) {
+    let cost: Option<RoutineCost> = d
+        .edit
+        .as_ref()
+        .and_then(|v| serde_json::from_value(v["cost"].clone()).ok());
+    let choices = [
+        ("default", "Default"),
+        ("number", "A number of tokens"),
+        ("none", "No limit of its own"),
+    ];
+    flow.push(
+        SPACE_3,
+        SPACE_3,
+        labelled(
+            k,
+            "Token limit per day",
+            forms::select(
+                app,
+                cx,
+                &field_key("limit-kind"),
+                "Token limit per day",
+                &choices,
+                &d.limit,
+                |app, v| {
+                    let v = v.to_owned();
+                    edit(app, |d| d.limit = v)
+                },
+            ),
+        ),
+    );
+    if d.limit == "number" {
+        let label = "Tokens per day";
+        flow.push(
+            SPACE_3,
+            SPACE_1,
+            labelled(
+                k,
+                label,
+                forms::field(app, k, &field_key("limit"), label, "")
+                    .max_len(17)
+                    .on_submit(|app, _| save(app))
+                    .build(cx),
+            ),
+        );
+    }
+    let today = cost.as_ref().and_then(|c| c.limit);
+    // What a token of this routine has cost, when that is known.
+    let price = cost
+        .as_ref()
+        .and_then(|c| c.per_run_micros.zip(c.per_run))
+        .filter(|&(_, tokens)| tokens > 0);
+    let shown = match d.limit.as_str() {
+        "number" => limit_typed(app),
+        "default" => today.filter(|_| d.edit.as_ref().is_some_and(|e| e["tokenLimit"].is_null())),
+        _ => None,
+    };
+    let money = shown.zip(price).map(|(limit, (micros, tokens))| {
+        let all = u128::from(limit) * u128::from(micros) / u128::from(tokens);
+        money_text(u64::try_from(all).unwrap_or(u64::MAX))
+    });
+    let mut words = match (d.limit.as_str(), shown) {
+        ("none", _) => "Only the bot\u{2019}s own limits hold it.".to_owned(),
+        ("default", Some(n)) => format!("Now {}.", tokens_text(n)),
+        ("default", None) if d.webhook || d.chat || d.after => {
+            "Ten times what its runs of a day use, at least 200,000 tokens. Until it has 3 finished runs and a day before today with runs, only the bot\u{2019}s own limits hold it.".to_owned()
+        }
+        ("default", None) => {
+            "Ten times what its runs of a day use, at least 200,000 tokens. Until 3 runs have finished, only the bot\u{2019}s own limits hold it.".to_owned()
+        }
+        _ => "At the limit the routine stops and you are told. Your other routines and your chat go on.".to_owned(),
+    };
+    if let Some(money) = money {
+        words.push_str(&format!(" At this routine\u{2019}s price, {money} a day."));
+    }
+    flow.p(note(k, &words));
 }
 
 /// What happens when the Mac slept, or the bot could not run, at the routine's time.

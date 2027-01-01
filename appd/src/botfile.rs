@@ -1128,6 +1128,8 @@ fn check(file: BotFile, now: u64) -> Result<Checked, String> {
             after_miss: r.after_miss,
             miss: None,
             sleeps_after_min: None,
+            token_limit: None,
+            cost: None,
         };
         routine.after_miss = routine.after_miss.or_else(|| routine.default_after_miss());
         let shown = short(&routine.name);

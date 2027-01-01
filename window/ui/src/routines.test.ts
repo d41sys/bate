@@ -10,6 +10,7 @@ test("a skipped run says why, and names the connector or the precheck's line", (
   assert.equal(skipWhy({ outcome: "skipped", reason: "precheck", detail: "nothing new" }), "The precheck stopped it: nothing new");
   assert.equal(skipWhy({ outcome: "skipped", reason: "limit", detail: "the bot used its limit of 50 tokens for today; it counts again from midnight" }), "The token limit stopped it: the bot used its limit of 50 tokens for today; it counts again from midnight.");
   assert.equal(skipWhy({ outcome: "skipped", reason: "busy" }), "The bot was busy.");
+  assert.equal(skipWhy({ outcome: "skipped", reason: "routine_limit", detail: "this routine used its token limit of 50 for today" }), "The token limit stopped it: this routine used its token limit of 50 for today.");
   assert.equal(skipWhy({ outcome: "skipped", reason: "backoff" }), "Held back: the last runs failed.");
   assert.equal(skipWhy({ outcome: "skipped", reason: "rate" }), "Held back: it already started 20 times in the last hour.");
   assert.equal(skipWhy({ outcome: "skipped", reason: "something new" }), "something new");

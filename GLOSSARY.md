@@ -15,7 +15,7 @@ A bot the person stopped until they resume it: its turn is stopped, its routines
 _Avoid_: disabled, muted, stopped
 
 **Token limit**:
-What a bot may use per day and per month, in tokens. It stops unattended work (routines, other bots' messages, channels) or everything. A bot may also have a limit per **Handover**.
+What a bot may use per day and per month, in tokens. It stops unattended work (routines, other bots' messages, channels) or everything. A bot may also have a limit per **Handover**, and a **Routine** one of its own per day, which stops that routine alone.
 _Avoid_: budget, quota
 
 **Spend limit**:
@@ -108,7 +108,7 @@ A routine to install: its prompt, what starts it, the bundles it needs and which
 _Avoid_: template, workflow
 
 **Later turn**:
-A turn a bot sets for itself with `check_back`, in the conversation it is in, to run once at a time it names, from one minute to 90 days away. It starts with the bot's own note, under the bot's usual permissions.
+A turn a bot sets for itself with `check_back`, in the conversation it is in, to run once at a time it names, from one minute to 90 days away. It starts with the bot's own note, under the bot's usual permissions. One set from a paired chat answers in that chat.
 _Avoid_: reminder, timer, scheduled message
 
 **Continuation**:
