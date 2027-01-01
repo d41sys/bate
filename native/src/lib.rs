@@ -33,6 +33,8 @@ pub mod addons_fixture;
 #[cfg(feature = "gui")]
 pub mod app;
 #[cfg(feature = "gui")]
+pub mod archive;
+#[cfg(feature = "gui")]
 pub mod ask;
 #[cfg(feature = "gui")]
 pub mod bot_lists;

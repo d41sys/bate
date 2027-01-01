@@ -26,6 +26,9 @@ pub struct Conversation {
     pub expires_at: Option<i64>,
     /// The bot works in it now.
     pub busy: bool,
+    /// A question of it is open, or a message waits in it.
+    #[serde(default)]
+    pub waiting: bool,
 }
 
 /// What the person sees: the name they gave, else the title the first reply made, else that it has none yet.
@@ -50,6 +53,15 @@ pub fn listed<'a>(all: &'a [Conversation], open: &str, archived: bool) -> Vec<&'
     all.iter()
         .filter(|c| archived || !c.archived || c.id == open)
         .collect()
+}
+
+/// What "Archive all" takes: not what is pinned, at work or waiting, nor the one that is open.
+pub fn archivable<'a>(
+    all: &'a [Conversation],
+    open: &'a str,
+) -> impl Iterator<Item = &'a Conversation> {
+    all.iter()
+        .filter(move |c| !(c.archived || c.pinned || c.busy || c.waiting || c.id == open))
 }
 
 /// The sidebar's few: not archived, the pinned first, then the one used last.
@@ -81,6 +93,7 @@ mod tests {
             ephemeral: false,
             expires_at: None,
             busy: false,
+            waiting: false,
         }
     }
 

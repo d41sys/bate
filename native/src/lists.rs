@@ -389,8 +389,12 @@ fn conversations_list(app: &App, k: &Tokens, tall: f32) -> V {
     )
     .on_key(|app: &mut App, ev| ev.key == "Escape" && app.acting.take().is_some())
     .child(rows);
+    let mut archive = crate::archive::lines(app, k);
     if state.conversations.iter().any(|c| c.archived) {
-        list = list.child(archived_switch(app, k));
+        archive.insert(0, archived_switch(app, k));
+    }
+    if !archive.is_empty() {
+        list = list.child(col().shrink(0.0).children(archive));
     }
     // Lines part what starts a conversation, what is done with the one shown, and what it holds.
     let mut foot = col()
@@ -534,7 +538,7 @@ fn export_popover(app: &App, k: &Tokens) -> V {
 
 /// A line of the list's foot. What it is for is a `hint` of two or three quiet words at its end:
 /// a tooltip would lie over the rows next to it.
-fn foot_row(k: &Tokens, key: &str, says: &str, hint: &str, disabled: bool) -> V {
+pub(crate) fn foot_row(k: &Tokens, key: &str, says: &str, hint: &str, disabled: bool) -> V {
     let mut b = controls::button(k, key.to_owned(), says, disabled)
         .w_full()
         .h(CONTROL_H)

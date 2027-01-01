@@ -1346,6 +1346,21 @@ fn answer(shared: &Shared, request: &Value) -> (String, Vec<Value>) {
             frames.push(json!({"type": "conversations_changed", "bot": bot_id}));
             json!({"current": current})
         }
+        "archive_conversations" => {
+            let clock = inner.clock;
+            let mut changed = Vec::new();
+            for talk in talks_of(&mut inner.data, bot_id, clock) {
+                let asked = request["conversations"]
+                    .as_array()
+                    .is_some_and(|ids| ids.contains(&talk["id"]));
+                if asked && talk["archived"] != request["archived"] {
+                    talk["archived"] = request["archived"].clone();
+                    changed.push(talk["id"].clone());
+                }
+            }
+            frames.push(json!({"type": "conversations_changed", "bot": bot_id}));
+            json!({"conversations": changed})
+        }
         "export_chat" => {
             let here = conversation_of(bot_id);
             let id = request["conversation"].as_str().unwrap_or(&here);

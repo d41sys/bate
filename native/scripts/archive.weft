@@ -1,0 +1,51 @@
+# "Archive all" of the conversation list, and the line that takes it back. Run it with `--scale 1`.
+size 1180 760
+settle
+press conversation-chip
+settle
+press foot-new
+settle
+press conversation-chip
+settle
+press talk-more-c-b1-plums
+settle
+press talk-archive-c-b1-plums
+settle
+expect-missing archive-all
+expect-menu "Edit/Undo Archive" enabled
+snapshot native-archive-one-light
+key z cmd
+settle
+settle
+expect-missing archived-last
+expect-missing archive-undo
+snapshot native-archive-before-light
+press archive-all
+settle
+hover archive-undo
+settle
+snapshot native-archive-done-light
+dark on
+settle
+snapshot native-archive-done-dark
+menu "Edit/Undo Archive"
+settle
+expect-menu "Edit/Undo Archive" missing
+hover archive-all
+settle
+snapshot native-archive-before-dark
+size 560 760
+settle
+press archive-all
+settle
+snapshot native-archive-done-narrow
+press conversation-chip
+settle
+focus composer
+type some words
+expect-menu "Edit/Undo Archive" missing
+key z cmd
+settle
+press conversation-chip
+settle
+expect archive-undo w > 10

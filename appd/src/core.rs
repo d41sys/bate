@@ -4912,10 +4912,13 @@ impl Core {
                     .get(&bot)
                     .filter(|r| r.busy || r.compacting > 0)
                     .map(|r| r.conversation.clone());
+                let waiting = self.store.waiting_conversations().map_err(internal)?;
                 let mut list = Vec::new();
                 for c in self.store.conversations(&bot).map_err(internal)? {
+                    let waits = waiting.contains(&c.id);
                     let mut c = serde_json::to_value(&c).expect("serializable");
                     c["busy"] = json!(working.as_deref() == c["id"].as_str());
+                    c["waiting"] = json!(waits);
                     list.push(c);
                 }
                 let current = self.current_conversation(&bot)?;
@@ -5061,6 +5064,32 @@ impl Core {
                 let conversation = self.conversation_of(f, &bot)?;
                 self.delete_conversation(client, id, &bot, &conversation)?;
                 Ok(None)
+            }
+            "archive_conversations" => {
+                let bot = self.bot_of(f)?;
+                let ids: Option<Vec<&str>> = f
+                    .get("conversations")
+                    .and_then(Value::as_array)
+                    .and_then(|a| a.iter().map(Value::as_str).collect());
+                let (Some(ids), Some(archived)) = (ids, f.get("archived").and_then(Value::as_bool))
+                else {
+                    return Err(bad(
+                        "`conversations` must be a list of ids and `archived` true or false",
+                    ));
+                };
+                let working = self
+                    .engines
+                    .get(&bot)
+                    .filter(|r| r.busy || r.compacting > 0)
+                    .map(|r| r.conversation.as_str());
+                let changed = self
+                    .store
+                    .archive_conversations(&bot, &ids, archived, working)
+                    .map_err(internal)?;
+                if !changed.is_empty() {
+                    self.broadcast(&json!({"type": "conversations_changed", "bot": bot}));
+                }
+                Ok(Some(json!({"conversations": changed})))
             }
             "list_routines" => {
                 let bot = self.bot_of(f)?;
