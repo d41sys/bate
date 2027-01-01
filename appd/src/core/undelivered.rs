@@ -16,7 +16,10 @@ impl Core {
             let name = |text: String| proto::reveal::mark_plain(&text);
             let file =
                 (row.file.as_ref()).map(|f| chat_files::shown_name(&f.path.to_string_lossy()));
-            let why = plain_why(&row);
+            let mut why = plain_why(&row);
+            if row.pieces_sent > 0 {
+                why += " The start of the message is in the chat: Try again sends only the rest.";
+            }
             let routine = routines.get(&(row.bot.clone(), row.routine_id.clone()));
             out.push(json!({
                 "id": row.id,
@@ -40,6 +43,16 @@ impl Core {
             Ok(()) => self.undelivered_changed(),
             Err(e) => log!("delivery outbox {id} not updated: {e}"),
         }
+    }
+
+    /// A delivery is in the outbox: it goes when it is its turn. `made_room`: one that was given
+    /// up went for it.
+    pub(super) fn delivery_stored(&mut self, made_room: bool) {
+        if made_room {
+            self.undelivered_changed();
+        }
+        self.outbox_due = 0;
+        let _ = self.run_due_outbox();
     }
 
     pub(super) fn undelivered_changed(&mut self) {
@@ -74,7 +87,15 @@ fn plain_why(row: &OutboxRow) -> String {
         }
         _ => {}
     }
-    if raw.starts_with("no connection") || raw.starts_with("no answer") {
+    let lost = || {
+        format!(
+            "{app} did not answer, so it may have arrived. Look in the chat before you try again."
+        )
+    };
+    if raw.starts_with("no answer") {
+        return lost();
+    }
+    if raw.starts_with("no connection") {
         return format!("{app} could not be reached. Is this Mac online?");
     }
     // What `channels::answer_classed` says: `refused (403 Forbidden): <the chat app's words>`.
@@ -103,6 +124,11 @@ fn plain_why(row: &OutboxRow) -> String {
         return format!(
             "{app} no longer accepts the bot's token. Save a new one in the bot's Channels first."
         );
+    }
+    // A time-out on the way, or a yes that could not be read.
+    let unread = status.starts_with('2') && said.is_empty();
+    if unread || matches!(status, "408" | "504") || any(&["request_timeout"]) {
+        return lost();
     }
     if any(&["blocked by the user"]) {
         return format!("The bot is blocked in this chat. Unblock it in {app} first.");

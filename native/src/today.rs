@@ -31,7 +31,7 @@ use weft::{Align, Cx, Edges, El, Justify, col, row};
 type V = El<App>;
 
 /// Kept on every screen: the sidebar and the Dock count what waits.
-const LISTED: &str = "day:list";
+pub const LISTED: &str = "day:list";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Tab {

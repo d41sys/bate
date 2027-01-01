@@ -274,6 +274,37 @@ fn a_picture_and_a_pdf_reach_each_chat_once_though_a_connection_breaks_halfway()
 }
 
 #[test]
+fn a_note_that_a_file_was_not_sent_goes_when_the_file_is_sent_after_all() {
+    let (at, telegram) = (home("files-note"), Telegram::start());
+    let door = Door::before(&telegram.base);
+    let script = vec![sends(&["report.pdf"]), says("Done.")];
+    let (_service, mut w, bot, _requests) = sending(&at, script, "BATE_TELEGRAM_API", &door.base);
+    let token = json!({"token": Telegram::TOKEN});
+    pair(&mut w, &bot, "telegram", token, |code| {
+        telegram.say(7, code)
+    });
+    // Neither the file nor the note about it gets through.
+    door.cut.store(usize::MAX, Ordering::SeqCst);
+    *telegram.refuse.lock().unwrap() = "report.pdf".into();
+    telegram.say(7, "send me the report");
+    eventually("the file and the note given up", || {
+        let rows = outbox(&mut w, &bot);
+        rows.len() == 2 && rows.iter().all(|r| r["deadLettered"] == true)
+    });
+    door.cut.store(0, Ordering::SeqCst);
+    telegram.refuse.lock().unwrap().clear();
+    let file = outbox(&mut w, &bot)[0]["id"].clone();
+    w.ok("retry_outbox", json!({"entryId": file}));
+    eventually("an empty outbox", || outbox(&mut w, &bot).is_empty());
+    door.uploads(1);
+    let sent = telegram.sent.lock().unwrap();
+    assert!(
+        !sent.iter().any(|(_, t)| t.contains("report.pdf")),
+        "{sent:?}"
+    );
+}
+
+#[test]
 fn a_file_that_may_not_leave_is_not_sent_and_the_chat_says_why() {
     let (at, telegram) = (home("files-refused"), Telegram::start());
     let door = Door::before(&telegram.base);

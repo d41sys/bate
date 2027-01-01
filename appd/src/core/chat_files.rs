@@ -157,7 +157,7 @@ impl Core {
         if files > MOST {
             if files == MOST + 1 {
                 let text = format!("{name} was not sent: one turn sends at most {MOST} files.");
-                self.tell_chat(bot, &place, &text);
+                self.tell_chat(bot, &place, &text, None);
             }
             let why = format!("Not sent: one turn sends at most {MOST} files.");
             return self.answer_file(bot, asker, Err(why));
@@ -221,7 +221,7 @@ impl Core {
         if stopped || self.file_place(bot).as_ref() != Some(&place) {
             return self.answer_file(bot, asker, Err("Not sent: the turn was stopped.".into()));
         }
-        let result = match self.queue_delivery(bot, &place, "", Some(&file)) {
+        let result = match self.queue_delivery(bot, &place, "", Some(&file), None) {
             Ok(()) => Ok(format!(
                 "{name} is on its way to the chat. If it cannot go there, the chat is told why."
             )),
@@ -236,6 +236,7 @@ impl Core {
         place: &Place,
         text: &str,
         file: Option<&SentFile>,
+        note_of: Option<i64>,
     ) -> rusqlite::Result<()> {
         let delivery = NewDelivery {
             bot,
@@ -246,16 +247,16 @@ impl Core {
             text,
             file,
             conversation: place.conversation.as_deref(),
+            note_of,
         };
-        self.store.deliver(&delivery, now_ms())?;
-        self.outbox_due = 0;
-        let _ = self.run_due_outbox();
+        let (_, made_room) = self.store.deliver(&delivery, now_ms())?;
+        self.delivery_stored(made_room);
         Ok(())
     }
 
     /// Says in the chat and to the bot why a file is not sent.
     fn refuse_file(&mut self, bot: &str, asker: CallAsker, place: &Place, name: &str, why: &str) {
-        self.tell_chat(bot, place, &format!("{name} was not sent: {why}."));
+        self.tell_chat(bot, place, &format!("{name} was not sent: {why}."), None);
         self.answer_file(
             bot,
             asker,
@@ -263,7 +264,8 @@ impl Core {
         );
     }
 
-    fn tell_chat(&mut self, bot: &str, place: &Place, text: &str) {
+    /// `note_of`: the delivery of the file `text` says was not sent, if it got as far as that.
+    fn tell_chat(&mut self, bot: &str, place: &Place, text: &str, note_of: Option<i64>) {
         // The outbox sends texts to paired chats, which a group is not.
         if place.group {
             return self.say_in_thread(
@@ -278,7 +280,7 @@ impl Core {
         if let Ok(Some(token)) = self.store.channel(bot, place.kind) {
             text = channels::scrub_token(text, &token);
         }
-        if let Err(e) = self.queue_delivery(bot, place, &text, None) {
+        if let Err(e) = self.queue_delivery(bot, place, &text, None, note_of) {
             log!("bot {bot}: a note for a chat not stored: {e}");
         }
     }
@@ -374,6 +376,11 @@ impl Core {
             reply_to: row.reply_to,
             routine: row.routine_id,
         };
-        self.tell_chat(&row.bot, &place, &format!("{name} was not sent: {why}."));
+        let what = match why.starts_with("no answer") {
+            true => "may not have arrived",
+            false => "was not sent",
+        };
+        let text = format!("{name} {what}: {why}.");
+        self.tell_chat(&row.bot, &place, &text, Some(row.id));
     }
 }

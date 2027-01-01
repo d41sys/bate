@@ -2304,8 +2304,13 @@ impl State {
                     self.pages.take(key, id, Err(failure));
                     return Vec::new();
                 }
-                Asked::Run { key, .. } => {
+                Asked::Run { key, then, .. } => {
+                    // What it was about is gone: the screen shows an old list.
+                    let gone = failure.code == "no_such_outbox";
                     self.pages.saves.failed(key, failure);
+                    if gone {
+                        return then.iter().filter_map(|key| self.refetch(key)).collect();
+                    }
                     return Vec::new();
                 }
                 // The page that was not read can be asked for again; the words are the window's.

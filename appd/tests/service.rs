@@ -8988,6 +8988,8 @@ struct Telegram {
     files: TelegramFiles,
     /// When `true`, `sendMessage` returns HTTP 500 with an error description echoing the bot token.
     fail_send: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// A `sendMessage` with this in its text is answered as with `fail_send`; empty: none is.
+    refuse: std::sync::Arc<std::sync::Mutex<String>>,
     /// When `true`, the next `sendMessage` returns HTTP 429 asking to retry after 1 second, and
     /// the flag clears.
     rate_limit_next: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -9016,6 +9018,12 @@ impl Telegram {
         );
         let rate_limit_next = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let rate_limit_flag = rate_limit_next.clone();
+        let refuse = Arc::new(Mutex::new(String::new()));
+        let refused = refuse.clone();
+        let refuses = move |body: &[u8]| {
+            let part = refused.lock().unwrap();
+            !part.is_empty() && String::from_utf8_lossy(body).contains(&*part)
+        };
         let (queue, log, log_raw, typing_log, cb_log, file_map, fail_send_flag) = (
             updates.clone(),
             sent.clone(),
@@ -9109,7 +9117,9 @@ impl Telegram {
                                     "parameters": {"retry_after": 1},
                                 }),
                             )
-                        } else if fail_send_flag.load(std::sync::atomic::Ordering::SeqCst) {
+                        } else if fail_send_flag.load(std::sync::atomic::Ordering::SeqCst)
+                            || refuses(&body)
+                        {
                             (
                                 500,
                                 json!({
@@ -9183,6 +9193,7 @@ impl Telegram {
             callbacks_answered,
             files,
             fail_send,
+            refuse,
             rate_limit_next,
             next: std::sync::atomic::AtomicI64::new(1000),
         }
@@ -31670,10 +31681,38 @@ fn outbox_rpcs_list_retry_dismiss_and_lan_guard() {
     w.wait_for(|f| f["type"] == "outbox_changed");
     let listed = w.ok("list_today", today)["undelivered"].clone();
     assert_eq!(listed, json!([]), "dismissed");
-    let sent = telegram.sent.lock().unwrap();
-    let arrived = (sent.iter()).filter(|(_, text)| text.contains("Summary"));
-    assert_eq!(arrived.count(), 1, "sent once: {sent:?}");
-    drop(sent);
+    let arrived = |part: &str| {
+        let sent = telegram.sent.lock().unwrap();
+        sent.iter().filter(|(_, text)| text.contains(part)).count()
+    };
+    assert_eq!(arrived("Summary"), 1, "sent once");
+
+    // A text of two pieces whose second is refused: no try sends the first again.
+    telegram
+        .fail_send
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    *telegram.refuse.lock().unwrap() = "TAIL".into();
+    let long = format!("say HEAD{}TAIL", "a".repeat(1900));
+    w.ok(
+        "set_routine",
+        json!({"bot": bot, "routine": {"id": routine_id, "name": "OutboxRpcRoutine",
+            "prompt": long, "enabled": true, "webhook": true, "chat": false,
+            "deliverChannel": "telegram", "deliverChat": "7"}}),
+    );
+    w.ok("run_routine", json!({"bot": bot, "routineId": routine_id}));
+    let mut entry = Value::Null;
+    eventually("the long text given up", || {
+        entry = w.ok("list_outbox", json!({"bot": bot}))["entries"][0].clone();
+        entry["deadLettered"] == true
+    });
+    assert_eq!(entry["attempts"], 8, "{entry}");
+    assert_eq!((arrived("HEAD"), arrived("TAIL")), (1, 0));
+    telegram.refuse.lock().unwrap().clear();
+    w.ok("retry_outbox", json!({"entryId": entry["id"]}));
+    eventually("the rest sent", || {
+        w.ok("list_outbox", json!({"bot": bot}))["entries"] == json!([])
+    });
+    assert_eq!((arrived("HEAD"), arrived("TAIL")), (1, 1));
     assert!(
         w.ok("list_outbox", json!({"bot": bot}))["entries"]
             .as_array()

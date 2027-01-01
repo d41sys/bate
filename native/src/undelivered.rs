@@ -132,8 +132,7 @@ fn line(app: &App, k: &Tokens, one: &Undelivered, main: &mut bool) -> V {
         .label(format!("{shown}: {what}"))
         .on_press(move |app: &mut App| {
             if !app.state.pages.saves.busy(&key) {
-                // `outbox_changed` has the list read again.
-                app.run(&key, command, fields.clone(), &[]);
+                app.run(&key, command, fields.clone(), &[crate::today::LISTED]);
             }
         })
     };

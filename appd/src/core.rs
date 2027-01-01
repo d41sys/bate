@@ -449,6 +449,11 @@ pub enum Msg {
         saved: Vec<SavedAttachment>,
         skipped: Vec<String>,
     },
+    /// The first `sent` pieces of a tracked delivery's text are in the chat.
+    OutboxPieces {
+        id: i64,
+        sent: usize,
+    },
     /// Outcome of a tracked routine delivery sent off `Core::run`.
     OutboxResult {
         id: i64,
@@ -584,6 +589,7 @@ impl Msg {
             Msg::SurfaceNews { .. } => "SurfaceNews".into(),
             Msg::ProjectRetry { .. } => "ProjectRetry".into(),
             Msg::ChannelAttachments { .. } => "ChannelAttachments".into(),
+            Msg::OutboxPieces { .. } => "OutboxPieces".into(),
             Msg::OutboxResult { .. } => "OutboxResult".into(),
             Msg::PluginToolDone { .. } => "PluginToolDone".into(),
             Msg::BriefPluginDone { .. } => "BriefPluginDone".into(),
@@ -3652,6 +3658,11 @@ impl Core {
                     skipped,
                 },
             ),
+            Msg::OutboxPieces { id, sent } => {
+                if let Err(e) = self.store.outbox_pieces_sent(id, sent) {
+                    log!("delivery outbox {id}: what was sent not kept: {e}");
+                }
+            }
             Msg::OutboxResult { id, result } => self.on_outbox_result(id, result),
             Msg::SignIn { client, id, result } => {
                 let reply = match result {
@@ -13047,13 +13058,12 @@ impl Core {
             text: &out,
             file: None,
             conversation,
+            note_of: None,
         };
-        if let Err(e) = self.store.deliver(&delivery, now_ms()) {
-            log!("bot {bot}: delivery outbox not stored: {e}");
-            return;
+        match self.store.deliver(&delivery, now_ms()) {
+            Ok((_, made_room)) => self.delivery_stored(made_room),
+            Err(e) => log!("bot {bot}: delivery outbox not stored: {e}"),
         }
-        self.outbox_due = 0;
-        let _ = self.run_due_outbox();
     }
 
     /// Posts a structured completion status summary for a webhook-triggered routine to its paired
@@ -13234,7 +13244,7 @@ impl Core {
                         kind,
                         &token,
                         (&row.chat, row.reply_to),
-                        &row.text,
+                        (&row.text, row.pieces_sent),
                         self.tx.clone(),
                     );
                 }
@@ -24456,6 +24466,9 @@ impl Core {
             }
         };
         let mut changed_bots: HashSet<String> = HashSet::new();
+        if swept.iter().any(|gone| gone.undelivered) {
+            self.undelivered_changed();
+        }
         for gone in &swept {
             self.forgotten(&gone.bot, &gone.conversation);
             changed_bots.insert(gone.bot.clone());
