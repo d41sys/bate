@@ -111,6 +111,13 @@ impl Drop for Open<'_> {
 /// The sub-agents at work, by name, each with what stops it.
 pub type Helpers = Arc<Mutex<HashMap<String, Arc<Control>>>>;
 
+/// A model and the thinking effort chosen with it; no model: the one the service names.
+#[derive(Clone)]
+pub struct Choice {
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
 pub struct Turn {
     pub out: Out,
     /// The bot's own folder: its conversations, notes and skills.
@@ -121,6 +128,10 @@ pub struct Turn {
     /// The model chosen for the bot; without one, the service names it with the token.
     pub model: Option<String>,
     pub effort: Option<String>,
+    /// What takes the place of `model` and `effort` once the server said it has no such model.
+    pub instead: Option<Choice>,
+    /// Latched once it said so.
+    pub gone: AtomicBool,
     /// Backup model used for the rest of this turn if the primary model fails due to rate limits,
     /// quota, or server/network errors.
     pub fallback_model: Option<String>,
@@ -1732,6 +1743,37 @@ impl Turn {
         self.fallback = Some((policy, breaker));
     }
 
+    fn model(&self) -> Option<&str> {
+        self.chosen().0
+    }
+
+    fn effort(&self) -> Option<&str> {
+        self.chosen().1
+    }
+
+    fn chosen(&self) -> (Option<&str>, Option<&str>) {
+        match &self.instead {
+            Some(instead) if self.gone.load(Ordering::Relaxed) => {
+                (instead.model.as_deref(), instead.effort.as_deref())
+            }
+            _ => (self.model.as_deref(), self.effort.as_deref()),
+        }
+    }
+
+    /// Whether `why`, the failure of a call of `model`, says that the model the turn was given is
+    /// gone, and there is another to go on with from here. The service is told once.
+    fn lost(&self, model: &str, why: &str) -> bool {
+        let lost = self.instead.is_some()
+            && self.model.as_deref() == Some(model)
+            && crate::model::no_such_model(why, model);
+        if lost && !self.gone.swap(true, Ordering::Relaxed) {
+            self.out.send(&Event::ModelGone {
+                model: model.to_owned(),
+            });
+        }
+        lost
+    }
+
     /// The turn itself, as a piece of work.
     pub fn whole(&self) -> Run<'_> {
         Run {
@@ -1789,7 +1831,7 @@ impl Run<'_> {
             skills_off: &self.skills_off,
             blocked_tools: &self.blocked_tools,
             hydrated_tools: hydrated,
-            effort: self.effort.as_deref(),
+            effort: self.effort(),
             context_limit,
         };
         let report = inspect_context(&inputs, session, mcp);
@@ -1925,7 +1967,7 @@ impl Run<'_> {
             if holds.is_some() && holds != *lock(&self.last_context) {
                 self.refresh_context_snapshot(session, mcp, holds);
             }
-            let output_reserve = crate::model::output_reservation(self.effort.as_deref());
+            let output_reserve = crate::model::output_reservation(self.effort());
             let input_room = resolve_input_room(self.window(holds), output_reserve);
             // Auto-compaction triggers at 70% of output-aware input room (via Fast slot if set).
             if session.tokens() > input_room.saturating_mul(7) / 10 {
@@ -2296,9 +2338,9 @@ impl Run<'_> {
         let token = self.token(true)?;
         let (url, key, api, named, ..) = parse_token(&token);
         // The service names the model that checks, or leaves it to the bot's own.
-        let model = match (named.is_empty(), &self.model) {
+        let model = match (named.is_empty(), self.model()) {
             (false, _) => named.to_owned(),
-            (true, Some(own)) => own.clone(),
+            (true, Some(own)) => own.to_owned(),
             (true, None) => return Err("no model chosen".into()),
         };
         let (who, rules) = checker(&token);
@@ -2327,7 +2369,7 @@ impl Run<'_> {
         ask.web_search = false;
         ask.prompt_cache = false;
         // The bot's effort is for the bot's model: another one may refuse it.
-        if self.model.as_deref() != Some(&model) {
+        if self.model() != Some(&model) {
             ask.effort = None;
         }
         // A flag of its own: set by the person's abort and by the end of the time allowed.
@@ -2580,7 +2622,7 @@ impl Run<'_> {
             call: call.to_owned(),
             calls: helper.calls.clone(),
             task: task.to_owned(),
-            model: helper.model.clone().or_else(|| self.model.clone()),
+            model: (helper.model.clone()).or_else(|| self.model().map(str::to_owned)),
             read_only: helper.worker || self.mode != TurnMode::Act,
         });
         let answer = run.work_on(mcp, task, &helper);
@@ -2642,10 +2684,8 @@ impl Run<'_> {
                 *lock(&self.last_context) = Some(limit);
             }
             let window = self.window(holds);
-            let input_room = resolve_input_room(
-                window,
-                crate::model::output_reservation(self.effort.as_deref()),
-            );
+            let input_room =
+                resolve_input_room(window, crate::model::output_reservation(self.effort()));
             // As in the turn's own loop: a summary that fails does not end the work.
             if !shrunk && talk.tokens() > input_room.saturating_mul(7) / 10 {
                 shrunk = true;
@@ -2831,9 +2871,21 @@ impl Run<'_> {
         key: Option<&str>,
         api: Api,
         ask: &Ask,
-        on: impl FnMut(Delta),
+        mut on: impl FnMut(Delta),
     ) -> Result<Reply, String> {
-        self.stream_until(self.control.aborted_flag(), url, key, api, ask, true, on)
+        let abort = self.control.aborted_flag();
+        match self.stream_until(abort, url, key, api, ask, true, &mut on) {
+            Err(why) if self.lost(ask.model, &why) => {
+                let (url, key, api, model, _) = self.get_token()?;
+                let ask = Ask {
+                    model: &model,
+                    effort: ask.effort.and(self.effort()),
+                    ..*ask
+                };
+                self.stream_until(abort, &url, key.as_deref(), api, &ask, true, on)
+            }
+            reply => reply,
+        }
     }
 
     /// `stream` that gives up when `abort` is set. With `failover`, a configured cross-provider
@@ -3283,8 +3335,7 @@ impl Run<'_> {
         Ask {
             model,
             // The bot's effort is for the bot's model: another one may refuse it.
-            effort: (self.effort.as_deref())
-                .filter(|_| self.helper.is_none_or(|h| h.model.is_none())),
+            effort: (self.effort()).filter(|_| self.helper.is_none_or(|h| h.model.is_none())),
             system,
             messages,
             last,
@@ -3430,7 +3481,7 @@ impl Run<'_> {
         let mut messages = session
             .map_or(Ok(Vec::new()), |id| Session::peek(&self.dir, id))
             .map_err(|e| format!("cannot read the conversation: {e}"))?;
-        let (url, key, api, model, holds) = self.get_token()?;
+        let (url, key, api, mut model, holds) = self.get_token()?;
         // Near the model's size, older tool output goes, as in a turn.
         let guessed = crate::session::size(&messages) / 4;
         if guessed >= self.window(holds).saturating_mul(6) / 10 {
@@ -3445,21 +3496,22 @@ impl Run<'_> {
         );
         let last = json!({"role": "user", "content": question});
         let none = json!([]);
-        let mut ask = self.ask_model(&model, &system, &messages, Some(&last), &none);
-        ask.web_search = false;
-        ask.prompt_cache = false;
-        ask.cache_key = session;
-        let reply = self
-            .provider
-            .stream(
-                &url,
-                key.as_deref(),
-                api,
-                &ask,
-                self.control.aborted_flag(),
-                |_| {},
-            )
-            .map_err(|f| f.why)?;
+        let asked = |url: &str, key: Option<&str>, api: Api, model: &str| {
+            let mut ask = self.ask_model(model, &system, &messages, Some(&last), &none);
+            ask.web_search = false;
+            ask.prompt_cache = false;
+            ask.cache_key = session;
+            let abort = self.control.aborted_flag();
+            (self.provider.stream(url, key, api, &ask, abort, |_| {})).map_err(|f| f.why)
+        };
+        let reply = match asked(&url, key.as_deref(), api, &model) {
+            Err(why) if self.lost(&model, &why) => {
+                let token = self.get_token()?;
+                model = token.3;
+                asked(&token.0, token.1.as_deref(), token.2, &model)?
+            }
+            reply => reply?,
+        };
         if !reply.aborted {
             self.out.send(&Event::Usage {
                 reported: reply.usage.is_some(),
@@ -4335,7 +4387,7 @@ impl Run<'_> {
         let token = self.token(false)?;
         let (url, key, api, named, context) = parse_token(&token);
         let model = (self.helper.and_then(|h| h.model.clone()))
-            .or_else(|| self.model.clone())
+            .or_else(|| self.model().map(str::to_owned))
             .or_else(|| (!named.is_empty()).then(|| named.to_owned()))
             .ok_or("no model chosen")?;
         Ok((url.to_owned(), key, api, model, context))
@@ -4352,6 +4404,7 @@ impl Run<'_> {
             request: wait.id.clone(),
             check,
             side: self.side,
+            model: self.model().map(str::to_owned),
         });
         match self.reply_of(&wait) {
             Some(answer) => answer,

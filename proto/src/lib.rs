@@ -165,6 +165,13 @@ pub enum Op {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         effort: Option<String>,
     },
+    /// What to go on with when the model of the last `SetModel` turns out to be gone (see
+    /// `Event::ModelGone`); an empty `model` is the engine's default. The next `SetModel` clears it.
+    InsteadModel {
+        model: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<String>,
+    },
     /// Backup model used for the rest of a turn when the primary model fails due to rate limits,
     /// quota, or server/network errors; empty clears it.
     FallbackModel { model: String },
@@ -715,6 +722,9 @@ pub enum Event {
         /// The request is for a question asked aside, not for the turn that may run beside it.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         side: bool,
+        /// The model the engine was told to call; none: it takes the one the service names.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
     },
     /// A model call failed in a way that may pass; the engine asks again after `wait_ms`.
     /// This is retry `attempt` of at most `of`.
@@ -729,6 +739,11 @@ pub enum Event {
         from: String,
         to: String,
         error: String,
+    },
+    /// The server or the agent does not offer `model`, the one of the last `SetModel`, any more:
+    /// the engine went on with that of `InsteadModel`. Only sent when it was told one.
+    ModelGone {
+        model: String,
     },
     /// Something `model` does not take, or did that was not acted on. The service says it in a
     /// plain sentence; the engine asked without it, so the turn went on.

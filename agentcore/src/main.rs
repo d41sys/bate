@@ -157,6 +157,8 @@ struct Engine {
     asides: HashMap<String, Aside>,
     model: Option<String>,
     effort: Option<String>,
+    /// What to go on with when the server has `model` no more (`Op::InsteadModel`).
+    instead: Option<turn::Choice>,
     fallback_model: Option<String>,
     fallback: Option<(model::FallbackPolicy, Arc<Mutex<model::CircuitBreaker>>)>,
     fast_model: Option<String>,
@@ -276,6 +278,7 @@ fn main() {
         asides: HashMap::new(),
         model: default_model(),
         effort: None,
+        instead: None,
         fallback_model: None,
         fallback,
         fast_model: default_fast_model(),
@@ -506,7 +509,13 @@ impl Engine {
                 // Empty: back to the default.
                 self.model = Some(model).filter(|m| !m.is_empty()).or_else(default_model);
                 self.effort = effort;
+                self.instead = None;
                 *lock(&self.last_context) = None;
+                self.respond(id, Ok(()));
+            }
+            Op::InsteadModel { model, effort } => {
+                let model = Some(model).filter(|m| !m.is_empty()).or_else(default_model);
+                self.instead = Some(turn::Choice { model, effort });
                 self.respond(id, Ok(()));
             }
             Op::FallbackModel { model } => {
@@ -974,6 +983,8 @@ impl Engine {
             provider: model::Provider::new(self.refused.clone()),
             model: self.model.clone(),
             effort: self.effort.clone(),
+            instead: self.instead.clone(),
+            gone: AtomicBool::new(false),
             fallback_model: self.fallback_model.clone(),
             fast_model: self.fast_model.clone(),
             auto_route_fast: self.auto_route_fast,
