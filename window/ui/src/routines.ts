@@ -42,6 +42,7 @@ export function skipWhy({ outcome, reason, detail }: Pick<RoutineRun, "outcome" 
     case "backoff":
       return "Held back: the last runs failed.";
     case "limit":
+    case "routine_limit":
       return info ? `The token limit stopped it: ${info}.` : "The token limit stopped it.";
     case "busy":
       return "The bot was busy.";

@@ -151,9 +151,16 @@ pub struct RoutineRun {
     /// bot's turn started, `chat` for one that a chat's `/run` started; missing for the others.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<String>,
-    /// What the run's model requests used, when the model server reported it.
+    /// What the run's model requests used, those of bots it asked for help included, when the
+    /// model server reported it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tokens: Option<crate::Tokens>,
+    /// What those requests cost, in millionths of a dollar, of those whose price is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_micros: Option<u64>,
+    /// Some request of the run has no known price: `cost_micros` is not the run's cost.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unpriced: bool,
     /// Validated structured output emitted via `final_output`, with the bot's secrets scrubbed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub structured_output: Option<Value>,
@@ -173,6 +180,9 @@ pub struct RoutineRun {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diff: Option<RunDiff>,
 }
+
+/// The `reason` of a run that the routine's own token limit stopped or skipped.
+pub const REASON_ROUTINE_LIMIT: &str = "routine_limit";
 
 /// The `reason` of a `failed` run the person stopped, `Pause` stopped, or the service's own end
 /// cut short.
@@ -392,6 +402,46 @@ pub struct Miss {
     pub told: bool,
 }
 
+/// A routine's own limit in tokens per day, in `set_routine` and `list_routines`: a number,
+/// `"none"`, or `"default"`, which the service works out from the finished runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum TokenCap {
+    Tokens(u64),
+    Word(CapWord),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CapWord {
+    Default,
+    None,
+}
+
+/// Output only: what a routine's runs use and what it may use. Money is in millionths of a
+/// dollar and is left out when a price is not known or nothing is charged per request.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct RoutineCost {
+    /// The average tokens of the finished runs, at most the last 10.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub per_run: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub per_run_micros: Option<u64>,
+    /// The tokens of the runs the schedule has in the next 30 days, to two digits.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub month: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub month_micros: Option<u64>,
+    /// The limit that holds today; none when there is none, or the default has too few runs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit_micros: Option<u64>,
+    /// Tokens used today.
+    pub today: u64,
+}
+
 /// A routine. `hook_token`, `hook_url` and the fields after them are output only: the service
 /// ignores them in `set_routine`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -510,6 +560,13 @@ pub struct Routine {
     /// this many minutes with nobody at it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sleeps_after_min: Option<u32>,
+    /// The routine's own token limit per day; missing in `set_routine`: kept as it is. Stored
+    /// and listed as missing when it is the default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_limit: Option<TokenCap>,
+    /// Output only: what its runs use.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost: Option<RoutineCost>,
 }
 
 /// A declarative routine proposal drafted by a bot for the person to inspect and confirm.

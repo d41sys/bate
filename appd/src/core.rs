@@ -25,8 +25,8 @@ use proto::permissions::{
 use proto::projects::{Peer, Project, ProjectConnector, Room};
 use proto::risk::{BrowserContext, DesktopContext, RiskSummary};
 use proto::routines::{
-    After, AfterMiss, AfterOutcome, Backoff, Check, ENDED_PAUSED, ENDED_STOPPED, Frequency,
-    MissWhy, Routine, RoutineRun, RunOutcome, Watch,
+    After, AfterMiss, AfterOutcome, Backoff, CapWord, Check, ENDED_PAUSED, ENDED_STOPPED,
+    Frequency, MissWhy, REASON_ROUTINE_LIMIT, Routine, RoutineRun, RunOutcome, TokenCap, Watch,
 };
 use proto::{
     ConnectorHealthState, Engine, EngineInput, Event, MAX_STEP_LIMIT, ModelLimit, Op, PROTOCOL,
@@ -77,6 +77,7 @@ mod missed;
 use missed::often;
 mod notes;
 mod routine_cards;
+mod spend;
 mod study;
 mod told;
 
@@ -1764,9 +1765,6 @@ struct Running {
     /// Who checks, for each `token` request that waits for the ChatGPT sign-in; taken by the
     /// answer to it.
     checking: HashMap<String, Checking>,
-    /// What the running turn's model requests used, as the servers reported it; `None` until
-    /// one did.
-    used: Option<proto::Tokens>,
     /// Set while the running turn is in the bot's own chat: how many turns that began from the
     /// bot's own notes it follows in a row (0 when the person wrote it). `check_back` is
     /// offered while it is under `LATER_CHAIN`; a turn begun from a note is unattended work.
@@ -9608,7 +9606,6 @@ impl Core {
                 cards: Vec::new(),
                 structured_output: None,
                 checking: HashMap::new(),
-                used: None,
                 later: None,
                 depth: 0,
                 said: String::new(),
@@ -11334,16 +11331,24 @@ impl Core {
     /// still waits, the runs since `since_ms`, and what each bot spent since `day_start_ms`.
     fn today(&mut self, since_ms: u64, day_start_ms: u64) -> Result<Value, Refusal> {
         let briefs = self.store.today_briefs(day_start_ms).map_err(internal)?;
-        let names: HashMap<(String, String), String> = (self.store.all_routines())
+        let routines: HashMap<(String, String), Routine> = (self.store.all_routines())
             .map_err(internal)?
             .into_iter()
-            .map(|(bot, r)| ((bot, r.id.unwrap_or_default()), r.name))
+            .map(|(bot, r)| ((bot, r.id.clone().unwrap_or_default()), r))
             .collect();
         let runs: Vec<Value> = (self.store.runs_since(since_ms).map_err(internal)?)
             .into_iter()
             .map(|(bot, routine, run)| {
-                let name = names.get(&(bot.clone(), routine.clone()));
-                json!({"bot": bot, "routine": routine, "name": name, "run": run})
+                let r = routines.get(&(bot.clone(), routine.clone()));
+                let name = r.map(|r| &r.name);
+                let mut row = json!({"bot": bot, "routine": routine, "name": name, "run": run});
+                // Only while it still holds is changing the limit what helps.
+                if run.reason.as_deref() == Some(REASON_ROUTINE_LIMIT)
+                    && r.is_some_and(|r| self.routine_limit_stop(&bot, r).is_some())
+                {
+                    row["atLimit"] = json!(true);
+                }
+                row
             })
             .collect();
         let spend: Vec<Value> = (self.store.spend_since(day_start_ms).map_err(internal)?)
@@ -11358,7 +11363,10 @@ impl Core {
         missed.sort_by_key(|(_, _, miss)| std::cmp::Reverse(miss.due_ms));
         let mut told = Vec::new();
         for (bot, routine, miss) in missed {
-            match names.get(&(bot.clone(), routine.clone())) {
+            match routines
+                .get(&(bot.clone(), routine.clone()))
+                .map(|r| &r.name)
+            {
                 Some(name) => {
                     told.push(json!({"bot": bot, "routine": routine, "name": name, "miss": miss}));
                 }
@@ -11909,11 +11917,13 @@ impl Core {
             .map_err(|e| e.to_string())?
             .handover;
         let conversation = self.engines.get(from).map(|r| r.conversation.clone());
+        let for_run = self.routine_run_of(from);
         // In order: behind its user's prompts and the messages already waiting.
         let paused = self.is_paused(to);
         if paused || !self.free(to) || !queued.is_empty() || !waiting.is_empty() {
             self.room_in_inbox(to)?;
             let waits = NewMail {
+                for_run: for_run.as_ref(),
                 from,
                 to,
                 text,
@@ -11937,6 +11947,7 @@ impl Core {
             )));
         }
         let working = NewMail {
+            for_run: for_run.as_ref(),
             from,
             to,
             text,
@@ -16459,7 +16470,11 @@ impl Core {
             })
             .and_then(|request| {
                 let in_room = card.map_or_else(|| self.in_room(bot, parent), |(_, room, _)| room);
+                let for_run = (card.and_then(|(mail, ..)| mail))
+                    .and_then(|seq| self.store.mail_run(seq).ok().flatten())
+                    .or_else(|| self.routine_run_of(running?));
                 let waits = NewMail {
+                    for_run: for_run.as_ref(),
                     from: bot,
                     to: &peer.id,
                     text,
@@ -19038,6 +19053,7 @@ impl Core {
             && let Some(why) = self
                 .token_stop(bot, self.unattended(bot))
                 .or_else(|| self.over_limit(self.working_mail(bot)?))
+                .or_else(|| self.refuse_for_routine_limit(bot))
         {
             // The engine ends its turn with this reason; the service marks that end `limit`.
             if let Some(r) = self.engines.get_mut(bot).filter(|r| r.busy) {
@@ -19697,7 +19713,6 @@ impl Core {
                     r.plan_stopped = None;
                     r.silent = None;
                     r.structured_output = None;
-                    r.used = None;
                     r.filmstrip_step = 0;
                 } else {
                     r.mode = TurnMode::Act;
@@ -19736,7 +19751,6 @@ impl Core {
                 } else {
                     std::mem::take(&mut r.routine_webhook)
                 };
-                let used = if r.busy { None } else { r.used.take() };
                 if !r.busy {
                     r.later = None;
                     r.answer_of = None;
@@ -19858,9 +19872,10 @@ impl Core {
                         let output = structured.clone().filter(|_| outcome == RunOutcome::Done);
                         self.end_run(bot, run, routine_webhook, |ended| {
                             ended.outcome = outcome;
-                            ended.reason = why.map(str::to_owned);
+                            ended.reason = why.map(str::to_owned).or_else(|| {
+                                (ended.reason.take()).filter(|_| outcome == RunOutcome::Limit)
+                            });
                             ended.error = error;
-                            ended.tokens = used;
                             ended.structured_output = output;
                         });
                     }
@@ -21875,6 +21890,16 @@ impl Core {
         }
         r.miss = None;
         r.sleeps_after_min = None;
+        r.cost = None;
+        // Missing keeps the limit the routine has.
+        if r.token_limit == Some(TokenCap::Tokens(0))
+            || matches!(r.token_limit, Some(TokenCap::Tokens(n)) if n > tokens::MAX_LIMIT)
+        {
+            return Err(invalid(format!(
+                "`tokenLimit` must be 1 to {}, \"default\" or \"none\"",
+                tokens::MAX_LIMIT
+            )));
+        }
         // Output-only flag; always computed from authoritative Keychain state below.
         r.has_webhook_secret = false;
         clean_routine(&mut r).map_err(invalid)?;
@@ -21925,6 +21950,22 @@ impl Core {
             (Some(_), Some(anchor)) => Some(anchor),
             (Some(s), None) => Some(schedule::anchor_today(s, now).map_err(invalid)?),
         };
+        // Only Bate's own window raises or removes a limit; the schedule as saved says what the
+        // default would be.
+        if keep_precheck && !self.device_limit_allowed(bot, old, &r) {
+            return Err((
+                "forbidden",
+                "only Bate's own window can raise or remove a routine's token limit".into(),
+            ));
+        }
+        // Nor does what else it changes raise the default under a routine.
+        if keep_precheck && let Some(kept) = old.and_then(|o| self.device_limit_kept(bot, o, &r)) {
+            r.token_limit = Some(kept);
+        }
+        r.token_limit = r
+            .token_limit
+            .or(old.and_then(|o| o.token_limit))
+            .filter(|&cap| cap != TokenCap::Word(CapWord::Default));
         r.last_run = old.and_then(|o| o.last_run.clone());
         r.next_run_ms = None;
         if let (true, Some(s), Some(anchor)) = (r.enabled, &r.schedule, &r.anchor) {
@@ -22003,6 +22044,7 @@ impl Core {
     /// The fields of a routine that are output only.
     fn decorate(&self, bot: &str, r: &mut Routine) {
         self.set_hook_url(r);
+        r.cost = self.routine_cost(bot, r);
         r.backoff = self.backoff_of(bot, r);
         let id = r.id.as_deref().unwrap_or_default();
         r.miss = self.store.miss(bot, id).unwrap_or_else(|e| {
@@ -22083,6 +22125,10 @@ impl Core {
         // The routine is unattended work, so the limit always holds it.
         if let Some(why) = self.token_stop(bot, true) {
             return Gate::Skip("limit", Some(why));
+        }
+        if let Some((limit, why)) = self.routine_limit_stop(bot, r) {
+            self.tell_of_routine_limit(bot, r.id.as_deref().unwrap_or_default(), limit);
+            return Gate::Skip(REASON_ROUTINE_LIMIT, Some(why));
         }
         if unattended
             && let Some(hours) = &r.active_hours
@@ -22941,10 +22987,6 @@ impl Core {
             let Some(r) = self.engines.get_mut(bot) else {
                 return;
             };
-            // A question asked aside is none of the turn's work that may run beside it.
-            if reported && !side {
-                *r.used.get_or_insert_default() += used;
-            }
             let conversation = (r.waiting.values())
                 .find_map(|w| match w {
                     Waiter::Aside { conversation, .. } if side => Some(conversation.clone()),
@@ -22979,6 +23021,11 @@ impl Core {
             true => billing.cost(answered, used),
             false => (matches!(billing, Billing::Free) && answered.is_some()).then_some(0),
         };
+        // A question asked aside is none of the turn's work that may run beside it.
+        if let Some(of) = self.routine_run_of(bot).filter(|_| !side) {
+            self.count_for_run(&of, reported.then_some(used), cost);
+            self.tell_if_routine_spent(&of);
+        }
         if used.input > 0 || used.cached > 0 || used.output > 0 || cost.is_none() {
             let model = (answered.map(str::to_owned))
                 .or(recorded_model)
@@ -23062,6 +23109,7 @@ impl Core {
         let (failures, last) = runs.map_or((0, 0), |runs| health(&runs));
         let held = at < last + hold_ms(failures)
             || self.token_stop(bot, true).is_some()
+            || self.routine_limit_stop(bot, r).is_some()
             || r.active_hours.as_ref().is_some_and(|hours| {
                 !schedule::now_in_active_hours(r.schedule.as_ref(), hours, at)
             })
@@ -23351,7 +23399,13 @@ impl Core {
         // A watch held back by the same rule time after time is one entry too.
         let held = matches!(
             reason,
-            "backoff" | "busy" | "rate" | "active_hours" | "cooldown" | "dedup"
+            "backoff"
+                | "busy"
+                | "rate"
+                | "active_hours"
+                | "cooldown"
+                | "dedup"
+                | REASON_ROUTINE_LIMIT
         ) || routine.watch.is_some()
             && matches!(reason, "paused" | "signed_out" | "limit")
             || due.is_some() && matches!(reason, "paused" | "limit");
@@ -23459,6 +23513,20 @@ impl Core {
                 json!({
                     "wouldRun": false,
                     "reason": "limit",
+                    "detail": why,
+                    "nextRunMs": r.next_run_ms,
+                }),
+            );
+            return Ok(());
+        }
+        if let Some((_, why)) = self.routine_limit_stop(bot, &r) {
+            self.reply_test_routine(
+                client,
+                &id,
+                bot,
+                json!({
+                    "wouldRun": false,
+                    "reason": REASON_ROUTINE_LIMIT,
                     "detail": why,
                     "nextRunMs": r.next_run_ms,
                 }),
@@ -24771,6 +24839,8 @@ fn run_of(outcome: RunOutcome, error: Option<String>) -> RoutineRun {
         detail: None,
         by: None,
         tokens: None,
+        cost_micros: None,
+        unpriced: false,
         structured_output: None,
         missed_count: None,
         first_missed_at_ms: None,
@@ -24793,7 +24863,7 @@ fn skip_text(reason: &str, detail: Option<&str>) -> String {
     let detail = detail.unwrap_or_default();
     match reason {
         "signed_out" => format!("the connector {detail} needs a sign-in"),
-        "limit" => detail.to_owned(),
+        "limit" | REASON_ROUTINE_LIMIT => detail.to_owned(),
         "active_hours" => {
             if detail.is_empty() {
                 "outside active hours".to_owned()

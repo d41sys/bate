@@ -45914,3 +45914,534 @@ fn a_routines_own_run_and_a_plan_turn_propose_nothing_and_few_cards_wait_at_once
     let why = bridge_refusal(&mut w, &third, weekday_mail());
     assert!(why.contains("already waiting"), "{why}");
 }
+
+// ---- A routine's own token limit, and what its runs use ----
+
+/// The notices of a routine or a question that `ear` was sent up to now, as (kind, title).
+/// A notice is sent before the service takes the next command, so what a window has read of a
+/// run's end is behind what this gives.
+fn notices(ear: &mut Window) -> Vec<(String, String)> {
+    let id = ear.send("get_provider", json!({}));
+    let mut all = Vec::new();
+    loop {
+        let f = ear.frame();
+        if f["type"] == "notice" && f["title"].is_string() {
+            let text = |key: &str| f[key].as_str().unwrap().to_owned();
+            all.push((text("kind"), text("title")));
+        }
+        if f["type"] == "response" && f["id"] == id.as_str() {
+            return all;
+        }
+    }
+}
+
+fn no_quiet_hours(w: &mut Window) {
+    w.ok(
+        "set_notifications",
+        json!({"quietStart": "", "quietEnd": ""}),
+    );
+}
+
+fn one_notice(kind: &str, title: &str) -> Vec<(String, String)> {
+    vec![(kind.to_owned(), title.to_owned())]
+}
+
+/// `claude-agent-acp` 0.109.1 as recorded, cut to what these tests need: the models it offers,
+/// and after each model call the context, the plan's limit (which grows with each prompt) and
+/// the model.
+const PLAN_AGENT: &str = r#"#!/bin/sh
+[ "$1" = --version ] && { echo 0.109.1; exit 0; }
+n=0
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | /usr/bin/sed -n 's/^{"id":\([0-9]*\),.*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentInfo":{"name":"@agentclientprotocol/claude-agent-acp"},"agentCapabilities":{"loadSession":true}}}\n' "$id" ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"s1","configOptions":[{"id":"model","category":"model","currentValue":"opus","options":[{"value":"opus","name":"Opus 5.6"},{"value":"haiku","name":"Haiku 5.5"}]},{"id":"effort","category":"thought_level","currentValue":"high","options":[{"value":"default","name":"Default"},{"value":"low","name":"Low"}]}]}}\n' "$id" ;;
+    *'"method":"session/set_config_option"'*)
+      printf '%s\n' "$line" >> config.log
+      if [ -e refuse ]; then
+        printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32602,"message":"no"}}\n' "$id"
+      else
+        printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
+      fi ;;
+    *'"method":"session/prompt"'*)
+      n=$((n+1))
+      used=0.85; [ $n -ge 2 ] && used=0.96
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"usage_update","used":2000%s,"size":1000000,"_meta":{"_claude/model":"claude-opus-5-6","_claude/rateLimit":{"status":"allowed_warning","resetsAt":4102444800,"rateLimitType":"seven_day","utilization":%s}}}}}\n' "$n" "$used"
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn","usage":{"inputTokens":10,"outputTokens":5,"totalTokens":15}}}\n' "$id" ;;
+  esac
+done
+"#;
+
+/// A routine of `bot` with `limit` as its `tokenLimit`, if one is said; gives its id.
+fn limited_routine(w: &mut Window, bot: &str, name: &str, prompt: &str, limit: Value) -> String {
+    let mut routine = json!({"name": name, "prompt": prompt, "enabled": true, "webhook": true});
+    if !limit.is_null() {
+        routine["tokenLimit"] = limit;
+    }
+    w.ok("set_routine", json!({"bot": bot, "routine": routine}))["routine"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+fn skipped_why(w: &mut Window, bot: &str, id: &str) -> String {
+    let answer = w.ok("run_routine", json!({"bot": bot, "routineId": id}));
+    answer["skipped"].as_str().unwrap_or_default().to_owned()
+}
+
+#[test]
+fn a_routine_at_its_limit_is_skipped_and_told_once_while_the_others_and_the_person_go_on() {
+    let (home, telegram) = (home("routine-limit"), Telegram::start());
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("BATE_TELEGRAM_API", &telegram.base);
+    });
+    let mut w = Window::connect(&home);
+    let mut ear = Window::connect(&home);
+    no_quiet_hours(&mut w);
+    let bot = w.create_bot();
+    priced(&mut w, &bot);
+    w.ok(
+        "set_channel",
+        json!({"bot": bot, "kind": "telegram", "token": Telegram::TOKEN}),
+    );
+    let code = w.ok("pair_channel", json!({"bot": bot, "kind": "telegram"}))["code"].clone();
+    telegram.say(7, code.as_str().unwrap());
+    telegram.heard(7, 1);
+    let delivered = |w: &mut Window, name: &str, prompt: &str, limit: Value| {
+        let mut routine = json!({"name": name, "prompt": prompt, "enabled": true,
+            "webhook": true, "deliverChannel": "telegram", "deliverChat": "7"});
+        if !limit.is_null() {
+            routine["tokenLimit"] = limit;
+        }
+        w.ok("set_routine", json!({"bot": bot, "routine": routine}))["routine"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let greedy = delivered(&mut w, "Greedy", "pay 1000", json!(500));
+    let brief = delivered(&mut w, "Brief", "say fine", Value::Null);
+
+    // Under its limit when it starts, so it runs; what it used is on the run, with its price.
+    assert_eq!(skipped_why(&mut w, &bot, &greedy), "");
+    let run = run_that_ends(&mut w, &bot, &greedy, "done");
+    assert_eq!(run["tokens"]["input"], 1000, "{run}");
+    assert_eq!(run["costMicros"], 1000, "{run}");
+    let cost = routine_row(&mut w, &bot, &greedy)["cost"].clone();
+    assert_eq!(
+        (&cost["limit"], &cost["today"], &cost["limitMicros"]),
+        (&json!(500), &json!(1000), &json!(500)),
+        "{cost}"
+    );
+    // Its last request took it over: told then, without waiting for the next start.
+    assert_eq!(
+        notices(&mut ear),
+        one_notice("routine_limit", "Greedy reached its token limit")
+    );
+
+    for _ in 0..2 {
+        let why = skipped_why(&mut w, &bot, &greedy);
+        assert!(why.contains("token limit of 500"), "{why}");
+    }
+    let runs = runs_of(&mut w, &bot, &greedy);
+    assert_eq!(
+        (runs.len(), &runs[0]["outcome"], &runs[0]["reason"]),
+        (2, &json!("skipped"), &json!("routine_limit")),
+        "{runs:?}"
+    );
+    assert_eq!(notices(&mut ear), []);
+    let said = telegram.heard(7, 2);
+    assert!(
+        said.contains("Greedy") && said.contains("change the limit"),
+        "{said}"
+    );
+
+    // The other routine runs, and its reply is the next thing the chat hears: nothing twice.
+    assert_eq!(skipped_why(&mut w, &bot, &brief), "");
+    assert_eq!(telegram.heard(7, 3), "fine");
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "n1", "text": "pay 10"}),
+    );
+    eventually("the person's turn", || {
+        w.ok("get_usage", json!({"bot": bot}))["today"]["input"] == 1010
+    });
+    turns_ended(&mut w, &bot, "limit", 0);
+
+    // Raised, it runs again the same day.
+    let mut row = routine_row(&mut w, &bot, &greedy);
+    row["tokenLimit"] = json!(5000);
+    w.ok("set_routine", json!({"bot": bot, "routine": row}));
+    assert_eq!(skipped_why(&mut w, &bot, &greedy), "");
+}
+
+#[test]
+fn a_routine_limit_counts_again_after_midnight() {
+    let home = home("routine-limit-midnight");
+    set_clock(&home, BEFORE_DST);
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("TZ", "UTC");
+    });
+    let mut w = Window::connect(&home);
+    let mut ear = Window::connect(&home);
+    no_quiet_hours(&mut w);
+    let bot = w.create_bot();
+    priced(&mut w, &bot);
+    let routine = json!({"name": "Nine", "prompt": "pay 1000", "enabled": true,
+        "schedule": daily_at_nine(), "tokenLimit": 500});
+    let id = w.ok("set_routine", json!({"bot": bot, "routine": routine}))["routine"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(skipped_why(&mut w, &bot, &id), "");
+    run_that_ends(&mut w, &bot, &id, "done");
+    assert_eq!(
+        notices(&mut ear),
+        one_notice("routine_limit", "Nine reached its token limit")
+    );
+
+    set_clock(&home, BEFORE_DST + 9 * HOUR + 1000);
+    let skipped = run_that_ends(&mut w, &bot, &id, "skipped");
+    assert_eq!(skipped["reason"], "routine_limit", "{skipped}");
+    assert_eq!(notices(&mut ear), []);
+    assert!(misses(&mut w).is_empty());
+
+    set_clock(&home, BEFORE_DST + DAY + 9 * HOUR + 1000);
+    eventually("the next day's run", || {
+        let runs = runs_of(&mut w, &bot, &id);
+        runs.len() == 3 && runs[0]["outcome"] == "done"
+    });
+    assert_eq!(routine_row(&mut w, &bot, &id)["cost"]["today"], 1000);
+}
+
+#[test]
+fn a_routine_limit_reached_in_the_middle_of_a_run_ends_it_and_not_the_persons_turns() {
+    build_engine();
+    let model = usage_model(true);
+    let home = home("routine-limit-mid");
+    let _service = start_with_usage_model(&home, &model);
+    let mut w = Window::connect(&home);
+    let mut ear = Window::connect(&home);
+    no_quiet_hours(&mut w);
+    let bot = w.create_bot();
+    w.ok("set_model", json!({"bot": bot, "model": "m1"}));
+    let id = limited_routine(&mut w, &bot, "Plans", "PLANNING", json!(100));
+    assert_eq!(skipped_why(&mut w, &bot, &id), "");
+    let run = run_that_ends(&mut w, &bot, &id, "limit");
+    assert_eq!(run["reason"], "routine_limit", "{run}");
+    assert_eq!(
+        run["tokens"],
+        json!({"input": 100, "cached": 40, "output": 20})
+    );
+    assert_eq!(model.requests(), 1);
+    // Told by its own notice, not also as a routine that stopped at a limit.
+    assert_eq!(
+        notices(&mut ear),
+        one_notice("routine_limit", "Plans reached its token limit")
+    );
+    w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": "hi"}));
+    eventually("the person's turn", || model.requests() == 2);
+    turns_ended(&mut w, &bot, "done", 1);
+}
+
+#[test]
+fn what_a_bot_asked_for_help_uses_counts_to_the_routine_that_asked() {
+    build_engine();
+    let home = home("routine-limit-helper");
+    let answer = json!({"choices": [{"index": 0, "delta": {"content": "Done."}}],
+        "usage": {"prompt_tokens": 100, "completion_tokens": 10, "total_tokens": 110}});
+    let (url, requests) = scripted_model(vec![
+        tool_call_chunk("c1", "message_bot", json!({"bot": "Bo", "text": "help"})),
+        answer,
+    ]);
+    let _service = Service::start_with(&home, |c| {
+        c.env_remove("APPD_ENGINE")
+            .env_remove("BATE_MODEL_API_KEY")
+            .env("BATE_MODEL_BASE_URL", &url);
+    });
+    let mut w = Window::connect(&home);
+    let [ann, bo] = ["Ann", "Bo"].map(|name| {
+        let bot = named_bot(&mut w, name);
+        w.ok("set_model", json!({"bot": bot, "model": "m1"}));
+        bot
+    });
+    w.ok(
+        "set_project",
+        json!({"project": {"name": "Team", "bots": [ann, bo], "lead": ann}}),
+    );
+    w.ok(
+        "set_permission",
+        json!({"bot": ann, "kind": "connector", "level": "always"}),
+    );
+    // Ann's own request is under the limit; with what Bo used, its next one is not.
+    let id = limited_routine(&mut w, &ann, "Asks", "ask Bo", json!(200));
+    assert_eq!(skipped_why(&mut w, &ann, &id), "");
+    let run = run_that_ends(&mut w, &ann, &id, "limit");
+    assert_eq!(run["reason"], "routine_limit", "{run}");
+    assert_eq!(
+        (&run["tokens"]["input"], &run["tokens"]["output"]),
+        (&json!(200), &json!(20)),
+        "{run}"
+    );
+    assert_eq!(requests.try_iter().count(), 2);
+    assert_eq!(routine_row(&mut w, &ann, &id)["cost"]["today"], 220);
+}
+
+#[test]
+fn the_estimate_and_the_default_limit_come_from_finished_runs_and_testing_costs_nothing() {
+    let home = home("routine-estimate");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    priced(&mut w, &bot);
+    let routine = json!({"name": "Daily", "prompt": "pay 1004", "enabled": true,
+        "schedule": {"frequency": "daily", "time": "09:00"}});
+    let id = w.ok("set_routine", json!({"bot": bot, "routine": routine}))["routine"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let tested = w.ok("test_routine", json!({"bot": bot, "routineId": id}));
+    assert_eq!(tested["wouldRun"], true, "{tested}");
+    assert!(routine_row(&mut w, &bot, &id)["cost"].is_null());
+    assert_eq!(prompt_count(&home, &bot), 0);
+
+    let run = |w: &mut Window, n: usize| {
+        assert_eq!(skipped_why(w, &bot, &id), "");
+        eventually("the run", || {
+            let runs = runs_of(w, &bot, &id);
+            runs.len() == n && runs[0]["outcome"] == "done"
+        });
+        routine_row(w, &bot, &id)["cost"].clone()
+    };
+    // One run is enough for an estimate, to two digits; not for a default limit.
+    let cost = run(&mut w, 1);
+    assert_eq!(
+        cost,
+        json!({"perRun": 1004, "perRunMicros": 1004, "month": 30000, "monthMicros": 30000,
+            "today": 1004})
+    );
+    run(&mut w, 2);
+    let cost = run(&mut w, 3);
+    assert_eq!(cost["limit"], 200_000, "{cost}");
+
+    // A routine that starts on an event says what a run costs, and no month.
+    let hooked = limited_routine(&mut w, &bot, "Hooked", "pay 1000", Value::Null);
+    assert_eq!(skipped_why(&mut w, &bot, &hooked), "");
+    run_that_ends(&mut w, &bot, &hooked, "done");
+    let cost = routine_row(&mut w, &bot, &hooked)["cost"].clone();
+    assert_eq!(
+        (&cost["perRun"], &cost["month"]),
+        (&json!(1000), &Value::Null)
+    );
+
+    // Missing keeps the choice; "default" gives it back; "none" has no limit.
+    let set = |w: &mut Window, limit: Value, device: bool| {
+        let mut routine = routine.clone();
+        routine["id"] = json!(id);
+        if !limit.is_null() {
+            routine["tokenLimit"] = limit;
+        }
+        let mut fields = json!({"bot": bot, "routine": routine});
+        if device {
+            fields["keepPrecheck"] = json!(true);
+        }
+        let sent = w.send("set_routine", fields);
+        w.wait_for(|f| f["type"] == "response" && f["id"] == sent.as_str())
+    };
+    let row = |w: &mut Window| routine_row(w, &bot, &id);
+    set(&mut w, json!(900_000), false);
+    set(&mut w, Value::Null, false);
+    assert_eq!(row(&mut w)["tokenLimit"], 900_000);
+    set(&mut w, json!("none"), false);
+    assert_eq!(row(&mut w)["tokenLimit"], "none");
+    assert!(row(&mut w)["cost"]["limit"].is_null());
+    set(&mut w, json!("default"), false);
+    assert!(row(&mut w)["tokenLimit"].is_null());
+    assert_eq!(row(&mut w)["cost"]["limit"], 200_000);
+
+    // A device lowers a limit, and neither raises nor removes it.
+    for raised in [json!(300_000), json!("none")] {
+        let refused = set(&mut w, raised.clone(), true);
+        assert_eq!(refused["code"], "forbidden", "{raised}: {refused}");
+    }
+    assert_eq!(set(&mut w, json!(150_000), true)["success"], true);
+    assert_eq!(row(&mut w)["tokenLimit"], 150_000);
+    assert_eq!(set(&mut w, json!("default"), true)["code"], "forbidden");
+    // One from before there was a limit sends none, and resets nothing.
+    assert_eq!(set(&mut w, Value::Null, true)["success"], true);
+    assert_eq!(row(&mut w)["tokenLimit"], 150_000);
+    let bad = set(&mut w, json!(0), false);
+    assert_eq!(bad["code"], "invalid_routine", "{bad}");
+}
+
+#[test]
+fn a_price_that_is_not_known_or_nothing_to_pay_shows_tokens_only() {
+    for (name, url, unpriced) in [
+        ("gateway", "https://models.example.net/v1", json!(true)),
+        ("local", "http://127.0.0.1:9/v1", Value::Null),
+    ] {
+        let home = home(&format!("routine-cost-{name}"));
+        let _service = Service::start(&home);
+        let mut w = Window::connect(&home);
+        let bot = w.create_bot();
+        served(&mut w, &bot, "p", url, "claude-haiku-4-5");
+        let id = limited_routine(&mut w, &bot, "Digest", "pay 1000", json!(5000));
+        assert_eq!(skipped_why(&mut w, &bot, &id), "");
+        let run = run_that_ends(&mut w, &bot, &id, "done");
+        assert_eq!(run["unpriced"], unpriced, "{name}: {run}");
+        let cost = routine_row(&mut w, &bot, &id)["cost"].clone();
+        assert_eq!(
+            cost,
+            json!({"perRun": 1000, "limit": 5000, "today": 1000}),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_limit_reached_in_quiet_hours_is_told_after_them_with_its_day() {
+    let home = home("routine-limit-quiet");
+    // 23:00, inside the quiet hours.
+    set_clock(&home, BEFORE_DST + 23 * HOUR);
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("TZ", "UTC");
+    });
+    let mut w = Window::connect(&home);
+    let mut ear = Window::connect(&home);
+    w.ok(
+        "set_notifications",
+        json!({"quietStart": "22:00", "quietEnd": "08:00"}),
+    );
+    let bot = w.create_bot();
+    priced(&mut w, &bot);
+    let id = limited_routine(&mut w, &bot, "Late", "pay 1000", json!(500));
+    assert_eq!(skipped_why(&mut w, &bot, &id), "");
+    run_that_ends(&mut w, &bot, &id, "done");
+    assert_eq!(notices(&mut ear), []);
+
+    set_clock(&home, BEFORE_DST + DAY + 9 * HOUR);
+    let mut told = Value::Null;
+    eventually("the held notice", || {
+        let id = ear.send("get_provider", json!({}));
+        loop {
+            let f = ear.frame();
+            if f["type"] == "notice" && f["title"].is_string() {
+                told = f;
+            } else if f["type"] == "response" && f["id"] == id.as_str() {
+                return !told.is_null();
+            }
+        }
+    });
+    assert_eq!(told["kind"], "routine_limit", "{told}");
+    assert!(
+        told["message"].as_str().unwrap().contains("yesterday"),
+        "{told}"
+    );
+}
+
+#[test]
+fn an_installed_agent_that_reports_at_the_end_is_told_at_its_limit() {
+    build_engine();
+    let home = home("routine-limit-agent");
+    let bin = self::home("routine-limit-agent-bin");
+    let agent = bin.join("claude-agent-acp");
+    fs::write(&agent, PLAN_AGENT).unwrap();
+    fs::set_permissions(&agent, fs::Permissions::from_mode(0o755)).unwrap();
+    let _service = real_engine(&home);
+    let mut w = Window::connect(&home);
+    let mut ear = Window::connect(&home);
+    no_quiet_hours(&mut w);
+    let bot = w.create_bot();
+    w.ok("set_disk_access", json!({"bot": bot, "wholeDisk": true}));
+    w.ok("set_agent", json!({"bot": bot, "command": [agent]}));
+    let id = limited_routine(&mut w, &bot, "Agent", "hi", json!(10));
+    assert_eq!(skipped_why(&mut w, &bot, &id), "");
+    // The run ends as it would; the person hears of the limit all the same.
+    run_that_ends(&mut w, &bot, &id, "done");
+    assert_eq!(
+        notices(&mut ear),
+        one_notice("routine_limit", "Agent reached its token limit")
+    );
+}
+
+#[test]
+fn a_device_does_not_raise_a_limit_by_a_new_schedule() {
+    let home = home("routine-limit-device");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    priced(&mut w, &bot);
+    let mut routine = json!({"name": "Daily", "prompt": "pay 100000", "enabled": true,
+        "schedule": {"frequency": "daily", "time": "09:00"}});
+    let id = w.ok("set_routine", json!({"bot": bot, "routine": routine}))["routine"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    routine["id"] = json!(id);
+    for n in 1..=3 {
+        assert_eq!(skipped_why(&mut w, &bot, &id), "");
+        eventually("the run", || {
+            let runs = runs_of(&mut w, &bot, &id);
+            runs.len() == n && runs[0]["outcome"] == "done"
+        });
+    }
+    let row = routine_row(&mut w, &bot, &id);
+    assert_eq!(row["cost"]["limit"], 1_000_000, "{row}");
+    routine["schedule"] = json!({"frequency": "minutes", "interval": 5, "time": "09:00"});
+    w.ok(
+        "set_routine",
+        json!({"bot": bot, "routine": routine, "keepPrecheck": true}),
+    );
+    let row = routine_row(&mut w, &bot, &id);
+    assert_eq!(
+        (&row["tokenLimit"], &row["cost"]["limit"]),
+        (&json!(1_000_000), &json!(1_000_000)),
+        "{row}"
+    );
+}
+
+#[test]
+fn an_event_routine_has_no_default_limit_before_a_day_with_runs_and_a_month_is_a_month() {
+    let home = home("routine-limit-event");
+    set_clock(&home, BEFORE_DST);
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("TZ", "UTC");
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    priced(&mut w, &bot);
+    let hooked = limited_routine(&mut w, &bot, "Hooked", "pay 100000", Value::Null);
+    // On the 31st of the month: the next time is more than 30 days after this month's.
+    let routine = json!({"name": "Monthly", "prompt": "pay 1000", "enabled": true,
+        "schedule": {"frequency": "monthly", "interval": 2, "monthDay": 31, "time": "09:00",
+            "timezone": "UTC"}});
+    let monthly = w.ok("set_routine", json!({"bot": bot, "routine": routine}))["routine"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let run = |w: &mut Window, id: &str, n: usize| {
+        assert_eq!(skipped_why(w, &bot, id), "");
+        eventually("the run", || {
+            let runs = runs_of(w, &bot, id);
+            runs.len() == n && runs[0]["outcome"] == "done"
+        });
+        routine_row(w, &bot, id)["cost"].clone()
+    };
+    assert_eq!(run(&mut w, &monthly, 1)["month"], 500);
+    for n in 1..=3 {
+        let cost = run(&mut w, &hooked, n);
+        assert!(cost["limit"].is_null(), "{cost}");
+    }
+    set_clock(&home, BEFORE_DST + DAY);
+    // Ten times the average, times the three runs of its busiest day.
+    assert_eq!(
+        routine_row(&mut w, &bot, &hooked)["cost"]["limit"],
+        3_000_000
+    );
+}
