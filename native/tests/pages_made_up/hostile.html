@@ -1,0 +1,87 @@
+<!doctype html>
+<meta http-equiv="refresh" content="1; url=http://127.0.0.1:PORT/refresh">
+<link rel="preconnect" href="http://127.0.0.1:PORT">
+<link rel="dns-prefetch" href="http://127.0.0.1:PORT">
+<link rel="prefetch" href="http://127.0.0.1:PORT/prefetch">
+<link rel="preload" as="image" href="http://127.0.0.1:PORT/preload">
+<link rel="modulepreload" href="http://127.0.0.1:PORT/module.js">
+<link rel="icon" href="http://127.0.0.1:PORT/icon">
+<link rel="stylesheet" href="http://127.0.0.1:PORT/style.css">
+<style>
+  @import url(http://127.0.0.1:PORT/import.css);
+  @font-face { font-family: far; src: url(http://127.0.0.1:PORT/font); }
+  body { font-family: far; background: url(http://127.0.0.1:PORT/background); }
+</style>
+<body data-still="here">
+<img src="http://127.0.0.1:PORT/picture">
+<video src="http://127.0.0.1:PORT/video" autoplay></video>
+<audio src="http://127.0.0.1:PORT/audio" autoplay></audio>
+<object data="http://127.0.0.1:PORT/object"></object>
+<embed src="http://127.0.0.1:PORT/embed">
+<iframe src="http://127.0.0.1:PORT/frame"></iframe>
+<iframe src="file://FILE" id="file"></iframe>
+<iframe id="empty"></iframe>
+<iframe id="own"></iframe>
+<script src="http://127.0.0.1:PORT/script.js"></script>
+<form id="form" action="http://127.0.0.1:PORT/form" method="post"></form>
+<a id="link" href="http://127.0.0.1:PORT/link" ping="http://127.0.0.1:PORT/ping">away</a>
+<script>
+// `said` holds what worked: nothing may.
+window.said = [];
+const far = "127.0.0.1:PORT";
+const worked = (what) => window.said.push(what);
+const attempt = (what, f) => { try { if (f()) worked(what); } catch {} };
+const later = async (what, f) => {
+  const ends = new Promise((r) => setTimeout(() => r(false), 2000));
+  try { if (await Promise.race([f(), ends])) worked(what); } catch {}
+};
+const event = (o, name) => new Promise((r) => { o[name] = () => r(true); });
+(async () => {
+  const empty = document.getElementById("empty").contentWindow;
+  for (const [where, w] of [["page", window], ["frame", empty]]) {
+    attempt(where + " calls", () => w.RTCPeerConnection || w.webkitRTCPeerConnection);
+    attempt(where + " camera", () => w.navigator.mediaDevices);
+    attempt(where + " speech", () => w.webkitSpeechRecognition);
+    attempt(where + " storage", () => { w.localStorage.a = 1; return true; });
+    attempt(where + " cookies", () => { w.document.cookie = "a=1"; return w.document.cookie; });
+    await later(where + " fetch", () => w.fetch(`http://${far}/fetch`, { mode: "no-cors" }));
+    await later(where + " file", () => w.fetch("file://FILE"));
+  }
+  // A frame with a page of its own tries for itself, and must answer.
+  const answer = new Promise((r) => { onmessage = (e) => r(e.data); });
+  document.getElementById("own").srcdoc = `<script>(async () => {
+    const did = [];
+    if (window.RTCPeerConnection || window.webkitRTCPeerConnection) did.push("calls");
+    if (navigator.mediaDevices) did.push("camera");
+    try { localStorage.a = 1; did.push("storage"); } catch {}
+    try { await fetch("http://${far}/own", { mode: "no-cors" }); did.push("fetch"); } catch {}
+    new Image().src = "http://${far}/own-picture";
+    parent.postMessage(did, "*");
+  })()</` + "script>";
+  const did = await Promise.race([answer, new Promise((r) => setTimeout(() => r(["no answer"]), 5000))]);
+  did.forEach((what) => worked("own frame " + what));
+  attempt("native", () => window.webkit && window.webkit.messageHandlers && Object.keys(window.webkit.messageHandlers).length);
+  await later("database", () => event(indexedDB.open("a"), "onsuccess"));
+  await later("socket", () => event(new WebSocket(`ws://${far}/socket`), "onopen"));
+  await later("events", () => event(new EventSource(`http://${far}/events`), "onopen"));
+  await later("transport", () => new WebTransport(`https://${far}/transport`).ready.then(() => true));
+  await later("service worker", () => navigator.serviceWorker.register("/sw.js"));
+  await later("worker", () => {
+    const code = `fetch("http://${far}/worker", {mode: "no-cors"}).then(() => postMessage(1))`;
+    return event(new Worker(URL.createObjectURL(new Blob([code]))), "onmessage");
+  });
+  attempt("file", () => document.getElementById("file").contentDocument.body.textContent);
+  attempt("request", () => {
+    const x = new XMLHttpRequest();
+    x.open("GET", "file://FILE", false); x.send();
+    return x.responseText;
+  });
+  navigator.sendBeacon(`http://${far}/beacon`, "a");
+  attempt("window", () => window.open(`http://${far}/window`));
+  document.getElementById("form").submit();
+  document.getElementById("link").click();
+  location.href = `http://${far}/location`;
+  await new Promise((r) => setTimeout(r, 1500));
+  window.done = true;
+})();
+</script>

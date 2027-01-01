@@ -500,17 +500,22 @@ fn show(app: &mut App, act: &mut Act, sign: Sign) {
 /// Opens the sign's window, which leaves the keys and the app in front as they are.
 pub fn open(act: &mut Act, sign: Sign, scheme: SchemeChoice) -> (Rc<Window<Sign>>, Proxy<Sign>) {
     let size = sign.size();
-    let window = Window::new("Bate Dictation", size, sign, view as fn(&Sign, &Cx) -> El<Sign>)
-        .level(WindowLevel::Status)
-        .borderless()
-        .takes_no_keys()
-        .resizable(false)
-        // Over the foot of the screen, out of the way of what is written.
-        .place(WindowPlace::PointerScreenAnchored {
-            anchor: Anchor::BOTTOM,
-            x: 0.5,
-            y: 0.96,
-        });
+    let window = Window::new(
+        "Bate Dictation",
+        size,
+        sign,
+        view as fn(&Sign, &Cx) -> El<Sign>,
+    )
+    .level(WindowLevel::Status)
+    .borderless()
+    .takes_no_keys()
+    .resizable(false)
+    // Over the foot of the screen, out of the way of what is written.
+    .place(WindowPlace::PointerScreenAnchored {
+        anchor: Anchor::BOTTOM,
+        x: 0.5,
+        y: 0.96,
+    });
     let proxy = {
         let mut rt = window.runtime();
         prepare(&mut rt);

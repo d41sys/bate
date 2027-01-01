@@ -1055,6 +1055,7 @@ fn filter_lan_frame(body: &[u8]) -> LanFrame {
                     "watch",
                     "deliverChannel",
                     "deliverChat",
+                    "deliverFiles",
                     "outputSchema",
                     "webhookSecret",
                     "webhookHmacHeader",

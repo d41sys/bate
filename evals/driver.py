@@ -176,8 +176,6 @@ def run_trial(
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     if env_overrides:
         env.update(env_overrides)
-    if task.needs_mcp:
-        env["EVAL_MCP_LEDGER"] = str(work_dir / "mcp_credits.jsonl")
 
     started = time.monotonic()
     timed_out = False
@@ -258,6 +256,10 @@ def run_trial(
                                         "type": "stdio",
                                         "command": sys.executable,
                                         "args": [str(mcp_script)],
+                                        # A connector is given its own variables, not the engine's.
+                                        "env": {
+                                            "EVAL_MCP_LEDGER": str(work_dir / "mcp_credits.jsonl")
+                                        },
                                     },
                                 }
                             ],
@@ -328,7 +330,11 @@ def run_trial(
                     else:
                         choice = "Approve" if "Approve" in options else options[0]
                     send({"type": "answer", "question": ev["question"], "choice": choice})
-                elif et in ("browser", "desktop", "apple", "check_back"):
+                elif et == "keep":
+                    # The engine changes a file only once the service has kept what was there.
+                    # Nothing is undone here, so nothing is stored.
+                    send({"type": "keep_result", "operation": ev["operation"]})
+                elif et in ("browser", "desktop", "apple", "vault", "check_back", "propose_routine"):
                     send(
                         {
                             "type": f"{et}_result",

@@ -11,8 +11,22 @@ pub const DENY: &str = "Deny";
 pub const ALWAYS: &str = "Always";
 pub const CONVERSATION: &str = "Conversation";
 
-/// The permission target for the bot's built-in browser tool (`Kind::Connector`).
-pub const BROWSER_TARGET: &str = "browser";
+/// What a bot is asked about as when it wants a folder outside its own (`Kind::HardStop`):
+/// `write` to change files there too.
+pub fn folder_target(path: &str, write: bool) -> String {
+    let may = if write { "write" } else { "read" };
+    format!("folder:{may}:{path}")
+}
+
+/// The path and `write` of a [`folder_target`].
+pub fn asked_folder(target: &str) -> Option<(&str, bool)> {
+    let (may, path) = target.strip_prefix("folder:")?.split_once(':')?;
+    match may {
+        "read" => Some((path, false)),
+        "write" => Some((path, true)),
+        _ => None,
+    }
+}
 
 /// A kind of action. An engine names it in the `question` it asks before acting.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -636,6 +650,25 @@ fn is_plain_subcommand_token(tok: &str) -> bool {
     };
     first.is_ascii_alphanumeric()
         && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
+/// A command that only says what time it is: nothing to ask the person about.
+pub fn tells_time(command: &str) -> bool {
+    let Some(rest) = command.strip_prefix("date") else {
+        return false;
+    };
+    let rest = rest.strip_prefix(" -u").unwrap_or(rest);
+    let Some(format) = rest.strip_prefix(' ') else {
+        return rest.is_empty();
+    };
+    let quoted = ['\'', '"']
+        .iter()
+        .find_map(|&q| format.strip_prefix(q)?.strip_suffix(q));
+    (quoted.unwrap_or(format).strip_prefix('+')).is_some_and(|format| {
+        (format.bytes()).all(|b| {
+            b.is_ascii_alphanumeric() || b"%:-_/.,".contains(&b) || (b == b' ' && quoted.is_some())
+        })
+    })
 }
 
 /// Whether `prefix` is safe to save and match as a [`GrantScope::Prefix`] rule.
@@ -1301,5 +1334,46 @@ mod tests {
         }
         assert!(!grant.matches(Kind::AppleChange, "mail:send"));
         assert!(!GrantScope::App.valid_target("disk"));
+    }
+
+    #[test]
+    fn a_folder_target_is_read_back_as_it_was_written() {
+        for (path, write) in [("/Users/mai/Documents", false), ("/Users/mai/a:b", true)] {
+            assert_eq!(
+                asked_folder(&folder_target(path, write)),
+                Some((path, write))
+            );
+        }
+        for other in ["/Users/mai", "folder:/Users/mai", "site:folder:read:/x"] {
+            assert_eq!(asked_folder(other), None);
+        }
+    }
+
+    #[test]
+    fn only_a_bare_date_tells_the_time() {
+        for yes in [
+            "date",
+            "date -u",
+            "date +%Y-%m-%dT%H:%M:%S%z",
+            "date '+%H:%M %Z %z'",
+            "date -u \"+%A, %F\"",
+        ] {
+            assert!(tells_time(yes), "{yes}");
+        }
+        for no in [
+            "dated",
+            "date 0101",
+            "date +%s; id",
+            "date +$(id)",
+            "date -f x",
+            "date\nid",
+            "date > x",
+            "date '+%F' 'x'",
+            "date +%F 0101",
+            "date \"+$(id)\"",
+            "date '+%F'; id",
+        ] {
+            assert!(!tells_time(no), "{no}");
+        }
     }
 }

@@ -77,12 +77,17 @@ fn prompt_with_on_date(folder: &Path, named: &Path, ephemeral: bool, today: &str
         format!(
             "\n\nYou keep notes across conversations in the folder `{}`: Markdown files, one topic \
              each, short facts. When you learn something worth keeping (who the user is, what they \
-             prefer, what was decided), write it there with the write or edit tool. The user reads \
+             prefer, what was decided), write it there with the write or edit tool, never with a command. The user reads \
              and edits these files too.",
             shown.display()
         )
     };
-    notes_on_date(&folder.join(DIR), &shown, &mut text, today);
+    let dir = folder.join(DIR);
+    // Said, or the model looks for itself and the person is asked about a command.
+    if fs::read_dir(&dir).map_or(true, |mut notes| notes.next().is_none()) {
+        text.push_str(" There are none yet.");
+    }
+    notes_on_date(&dir, &shown, &mut text, today);
     text
 }
 

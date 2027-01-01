@@ -485,6 +485,15 @@ pub fn main(args: impl IntoIterator<Item = String>) -> Result<(), String> {
         };
         let mut app = App::new(Bridge::start(socket), Zone::Local, None, want);
         app.settings.poll_every(crate::settings::POLL);
+        #[cfg(target_os = "macos")]
+        app.projects
+            .pane
+            .view_with(std::rc::Rc::new(crate::page_view::System));
+        if asked.projects
+            && let Some(service) = &service
+        {
+            (app.projects.pane).keep_home(crate::projects_made_up::home(service));
+        }
         // What the person keeps outlasts the window; a made-up world keeps none.
         if service.is_none() {
             keep(&mut app);
@@ -527,6 +536,9 @@ pub fn main(args: impl IntoIterator<Item = String>) -> Result<(), String> {
         app.projects
             .pane
             .keep_home(crate::projects_made_up::home(&service));
+        app.projects
+            .pane
+            .view_with(std::rc::Rc::new(crate::projects_made_up::Viewer));
     }
     let mut rt = if asked.quick {
         crate::quick_ask::runtime(app, size, args.scale, args.dark)

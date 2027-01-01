@@ -11,14 +11,69 @@ use crate::reveal::{self, Piece};
 use crate::state::Queued;
 use crate::tokens::*;
 use proto::risk::{RiskCategory, RiskSummary};
+use std::borrow::Cow;
 use weft::motion::Motion;
 use weft::{Align, Color, Cursor, Cx, Edges, El, Role, Span, col, rich, row, span, text, wrap_row};
 
 type V = El<App>;
 
+/// The folder a question asks for: it is kept, not used once.
+fn folder_of(q: &Question) -> Option<&str> {
+    let (path, _) = proto::permissions::asked_folder(q.target.as_deref()?)?;
+    Some(path)
+}
+
+/// The action of a click or a key on a web page; none for a page's own tool, which is named
+/// with its site.
+fn page_action(target: &str) -> Option<&str> {
+    let action = target.strip_prefix("browser_act:")?;
+    let action = action.strip_prefix("submit:true:").unwrap_or(action);
+    (!action.contains(':')).then_some(action)
+}
+
+/// The question's title as the person reads it: a number of the page's list says nothing to them,
+/// and `detail` says what it stands for. Only a title that is that number and no more.
+fn title_words(q: &Question) -> &str {
+    let only_number = |what: &str| {
+        (q.title.strip_prefix(what))
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    };
+    if q.detail.is_none() {
+        &q.title
+    } else if only_number("Browser: click element ") {
+        "Click this on the page"
+    } else if only_number("Browser: hover element ") {
+        "Point at this on the page"
+    } else {
+        &q.title
+    }
+}
+
+/// A permission's target as the person knows it: a site by its host, a folder by its path.
+pub(crate) fn named(target: &str) -> Cow<'_, str> {
+    if let Some(action) = page_action(target) {
+        let doing = match action {
+            "click" | "click_at" => "clicks",
+            "type" => "typing",
+            "press" => "key presses",
+            other => other,
+        };
+        return format!("{doing} on any page").into();
+    }
+    if let Some((path, _)) = proto::permissions::asked_folder(target) {
+        return path.into();
+    }
+    ["site:", proto::browser::PAGE_TOOL_TARGET_PREFIX]
+        .iter()
+        .find_map(|prefix| target.strip_prefix(prefix))
+        .unwrap_or(target)
+        .into()
+}
+
 /// What each of a question's options says on its button.
-fn choice_words(choice: &str) -> &str {
+fn choice_words<'a>(q: &Question, choice: &'a str) -> &'a str {
     match choice {
+        "Approve" if folder_of(q).is_some() => "Allow",
         "Approve" => "Allow once",
         "Conversation" => "Allow in this conversation",
         other => other,
@@ -73,7 +128,7 @@ fn tip(q: &Question, choice: &str, keys: bool) -> Option<String> {
         _ => "this exact action",
     };
     match choice {
-        "Approve" => keys.then(|| "Allow once (⌘Enter)".to_owned()),
+        "Approve" => keys.then(|| format!("{} (⌘Enter)", choice_words(q, choice))),
         "Deny" => keys.then(|| "Deny (Esc)".to_owned()),
         "Conversation" => Some(format!(
             "Bate stops asking for {covers} in this conversation only. Another conversation, a fork and a routine's run still ask. Remove it in Settings."
@@ -97,13 +152,11 @@ fn choice_button(
     let label = match choice {
         "Always" => format!(
             "Always allow {}",
-            q.target.as_deref().map_or_else(
-                || "this action".to_owned(),
-                // A site is named as the person knows it.
-                |t| short(t.strip_prefix("site:").unwrap_or(t))
-            )
+            q.target
+                .as_deref()
+                .map_or_else(|| "this action".to_owned(), |t| short(&named(t)))
         ),
-        other => choice_words(other).to_owned(),
+        other => choice_words(q, other).to_owned(),
     };
     let (variant, danger) = match choice {
         "Approve" if main => (weft_kit::ButtonVariant::Primary, false),
@@ -300,7 +353,7 @@ pub fn card(
     let mut c = col()
         .key(format!("question-{}", q.question))
         .role(Role::Group)
-        .label(&q.title)
+        .label(title_words(q))
         .shrink(0.0)
         .gap(PART_GAP);
     if framed {
@@ -314,7 +367,7 @@ pub fn card(
             left: SPACE_2,
         });
     }
-    let title: Vec<Span> = revealed(&q.title, k)
+    let title: Vec<Span> = revealed(title_words(q), k)
         .into_iter()
         .map(|s| s.weight(WEIGHT_STRONG))
         .collect();
@@ -335,8 +388,10 @@ pub fn card(
     if let Some(risk) = &q.risk {
         c = c.child(risk_summary(q, risk, k));
     }
-    let target = q.target.as_deref().filter(|t| !t.is_empty());
-    let target = target.map(|t| t.strip_prefix("site:").unwrap_or(t));
+    // What a click is on is in the detail: its target says no more than the title.
+    let target = (q.target.as_deref()).filter(|t| !t.is_empty() && page_action(t).is_none());
+    let target = target.map(named);
+    let target = target.as_deref();
     let detail = q.detail.as_deref().filter(|t| !t.is_empty());
     // What is asked for in full, and under it the small lines that say more of it.
     let mut about: Vec<V> = Vec::new();
@@ -381,6 +436,14 @@ pub fn card(
     if let Some(folder) = q.folder.as_deref().filter(|f| !f.is_empty()) {
         lines.push(
             rich([span("In "), span(folder.to_owned()).mono().background(fill)])
+                .font_size(SIZE_SMALL)
+                .line_height(LEADING)
+                .color(k.fg_muted),
+        );
+    }
+    if folder_of(q).is_some() {
+        lines.push(
+            text("The bot keeps this folder until you remove it in its Settings.")
                 .font_size(SIZE_SMALL)
                 .line_height(LEADING)
                 .color(k.fg_muted),

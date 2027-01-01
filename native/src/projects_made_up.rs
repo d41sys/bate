@@ -200,6 +200,26 @@ const CHART: [u8; 75] = [
     96, 130,
 ];
 
+/// Maple's chart, as it wrote it and as `page_view` drew it.
+pub const PEARS: &[u8] = include_bytes!("made_up_pages/pears.svg");
+const PEARS_DRAWN: &[u8] = include_bytes!("made_up_pages/pears.png");
+/// Maple's page.
+pub const PAGE: &[u8] = include_bytes!("made_up_pages/pears.html");
+
+/// Stands in for the system's web view in a picture: no window opens, and a page
+/// is at once seen as its source.
+pub struct Viewer;
+
+impl crate::pane::Viewer for Viewer {
+    fn show(&self, page: crate::pane::Seen) {
+        (page.source)();
+    }
+
+    fn draw(&self, _: Vec<u8>, done: Box<dyn FnOnce(crate::pane::Drawn)>) {
+        done(Ok(PEARS_DRAWN.to_vec()));
+    }
+}
+
 fn write_files(home: &Path) {
     let own = home.join("bots").join("b1");
     let made = std::fs::create_dir_all(own.join("notes"))
@@ -210,6 +230,8 @@ fn write_files(home: &Path) {
             )
         })
         .and_then(|()| std::fs::write(own.join("chart.png"), CHART))
+        .and_then(|()| std::fs::write(own.join("pears.svg"), PEARS))
+        .and_then(|()| std::fs::write(own.join("pears.html"), PAGE))
         .and_then(|()| std::fs::write(own.join("report.pdf"), [0u8, 1, 2]));
     made.expect("the made-up folder of a bot is written");
 }
@@ -225,7 +247,8 @@ pub fn install(service: &Fixture) {
             rows.push(
                 json!({"seq": last["seq"].as_i64().unwrap_or(0) + 1, "at": last["at"],
                 "entry": {"type": "text",
-                    "delta": "\n\nThe pears are in [the pear note](notes/pears.md)."}}),
+                    "delta": "\n\nThe pears are in [the pear note](notes/pears.md), \
+                        as [a chart](pears.svg) and on [a page](pears.html)."}}),
             );
         }
     });

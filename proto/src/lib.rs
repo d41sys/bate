@@ -142,6 +142,9 @@ pub enum Op {
         check: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         check_back: bool,
+        /// The turn is a run of a routine.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        routine: bool,
         #[serde(default, skip_serializing_if = "TurnMode::is_act")]
         mode: TurnMode,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -280,6 +283,15 @@ pub enum Op {
     /// What came of the open `propose_routine` request: what the model is told, or why the
     /// proposal is refused.
     ProposeRoutineResult {
+        request: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// What came of the open `send_file` request: that the file is on its way, or why it is not
+    /// sent.
+    SendFileResult {
         request: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         output: Option<String>,
@@ -577,6 +589,13 @@ pub enum Event {
         request: String,
         args: Map<String, Value>,
     },
+    /// The model sends a file to the chat its turn came from (`send_file`, with `path`). The
+    /// service looks at the file and sends it; the engine waits until it sends
+    /// `send_file_result` for `request`. Not part of the transcript.
+    SendFile {
+        request: String,
+        args: Map<String, Value>,
+    },
     /// The connector `name` has just been loaded (started or reached) and has the tools `names`,
     /// each as the model names it (`<connector>__<tool>`), blocked ones included. `read_only` are
     /// those the server marks read-only (`readOnlyHint: true`), a claim of the server's. A connector
@@ -742,6 +761,10 @@ pub enum Event {
     Silent {
         #[serde(default)]
         reason: String,
+    },
+    /// What `note_for_next_run` keeps for the next run of the routine. Not part of the transcript.
+    RunNote {
+        note: String,
     },
     /// Validated structured output emitted by `final_output` when `Op::Prompt` carries `output_schema`.
     StructuredOutput {
@@ -1067,6 +1090,7 @@ mod tests {
                 text: "hello".into(),
                 check: false,
                 check_back: false,
+                routine: false,
                 mode: TurnMode::Act,
                 ephemeral: false,
                 output_schema: None,
@@ -1088,6 +1112,7 @@ mod tests {
                 text: "inspect".into(),
                 check: false,
                 check_back: false,
+                routine: false,
                 mode: TurnMode::Plan,
                 ephemeral: false,
                 output_schema: None,

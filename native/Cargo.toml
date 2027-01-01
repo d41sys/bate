@@ -14,25 +14,35 @@ proto = { path = "../proto" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 libc = "0.2"
-weft = { git = "https://github.com/d41sys/weft", rev = "ed9550b1d79247cf469b56c297be5d8b675af735", optional = true }
-weft-gfx = { git = "https://github.com/d41sys/weft", rev = "ed9550b1d79247cf469b56c297be5d8b675af735", optional = true }
-weft-kit = { git = "https://github.com/d41sys/weft", rev = "ed9550b1d79247cf469b56c297be5d8b675af735", optional = true }
-weft-md = { git = "https://github.com/d41sys/weft", rev = "ed9550b1d79247cf469b56c297be5d8b675af735", optional = true }
-weft-platform = { git = "https://github.com/d41sys/weft", rev = "ed9550b1d79247cf469b56c297be5d8b675af735", optional = true }
-weft-text = { git = "https://github.com/d41sys/weft", rev = "ed9550b1d79247cf469b56c297be5d8b675af735", optional = true }
+weft = { git = "https://github.com/d41sys/weft", rev = "bb71d5ce5aa2267a5accd9785683a3d9c51830a3", optional = true }
+weft-gfx = { git = "https://github.com/d41sys/weft", rev = "bb71d5ce5aa2267a5accd9785683a3d9c51830a3", optional = true }
+weft-kit = { git = "https://github.com/d41sys/weft", rev = "bb71d5ce5aa2267a5accd9785683a3d9c51830a3", optional = true }
+weft-md = { git = "https://github.com/d41sys/weft", rev = "bb71d5ce5aa2267a5accd9785683a3d9c51830a3", optional = true }
+weft-platform = { git = "https://github.com/d41sys/weft", rev = "bb71d5ce5aa2267a5accd9785683a3d9c51830a3", optional = true }
+weft-text = { git = "https://github.com/d41sys/weft", rev = "bb71d5ce5aa2267a5accd9785683a3d9c51830a3", optional = true }
 
 # What the window asks of macOS itself: a notification for a bot that needs the person, and the
 # system's Dictation. The Dock's badge, the menus and the window's panel options are weft's.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { version = "0.6", optional = true }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSResponder", "NSWindow", "NSWorkspace"], optional = true }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSAppearance", "NSApplication", "NSBitmapImageRep", "NSColor", "NSGraphics", "NSImage", "NSImageRep", "NSMenu", "NSMenuItem", "NSResponder", "NSToolbar", "NSToolbarItem", "NSUserInterfaceItemIdentification", "NSView", "NSWindow", "NSWorkspace"], optional = true }
 block2 = { version = "0.6", optional = true }
-objc2-foundation = { version = "0.3", default-features = false, features = ["NSArray", "NSBundle", "NSError", "NSNotification", "NSObject", "NSOperation", "NSSet", "NSString"], optional = true }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSArray", "NSBundle", "NSData", "NSDictionary", "NSError", "NSGeometry", "NSNotification", "NSObject", "NSOperation", "NSSet", "NSString", "NSURL", "NSURLRequest"], optional = true }
 objc2-user-notifications = { version = "0.3", optional = true }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSDate", "NSRunLoop"] }
 
 [[bin]]
 name = "native"
 path = "src/main.rs"
+required-features = ["gui"]
+
+# The system's web view works on the program's first thread only, which a test of the usual
+# harness does not have.
+[[test]]
+name = "page_view"
+harness = false
 required-features = ["gui"]
 
 [lints]

@@ -117,6 +117,8 @@ mod solar_icons_data;
 #[cfg(feature = "gui")]
 pub mod starters;
 #[cfg(feature = "gui")]
+pub mod steady;
+#[cfg(feature = "gui")]
 pub mod talk;
 #[cfg(feature = "gui")]
 pub mod tokens;
@@ -170,6 +172,8 @@ pub mod nav_fixture;
 pub mod newbot;
 #[cfg(feature = "gui")]
 pub mod notify;
+#[cfg(all(feature = "gui", target_os = "macos"))]
+pub mod page_view;
 #[cfg(feature = "gui")]
 pub mod palette;
 #[cfg(feature = "gui")]

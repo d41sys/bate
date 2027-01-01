@@ -284,6 +284,8 @@ pub struct App {
     pub call_pictures: crate::call_pictures::Pictures,
     /// The list a `/` in the message box calls up.
     pub slash: crate::slash::Page,
+    /// What goes on now, as it is said.
+    pub names: crate::steady::Names,
     pub projects: crate::projects::Page,
     /// The panel of a bot's or a project's pages.
     pub side: crate::panel::Panel,
@@ -427,6 +429,7 @@ impl App {
             filmstrip: Default::default(),
             call_pictures: Default::default(),
             slash: Default::default(),
+            names: Default::default(),
             projects: Default::default(),
             side: Default::default(),
             rooms: Default::default(),
@@ -473,6 +476,9 @@ impl App {
             app.voice_ptt.set_backend(backend);
         }
         app.settings.look = self.settings.look;
+        if let Some(viewer) = self.projects.pane.viewer() {
+            app.projects.pane.view_with(viewer);
+        }
         app.windows = self.windows.clone();
         app.shell.talk.show(self.shell.talk.shown());
         app.shell.anywhere.key.show(self.shell.anywhere.key.shown());
@@ -529,6 +535,12 @@ impl App {
                 }
             });
         }
+    }
+
+    /// The window the app began with, which opens again when it was closed.
+    pub fn first_window(&self) -> Option<Proxy<App>> {
+        let windows = self.windows.lock().unwrap_or_else(PoisonError::into_inner);
+        windows.first().cloned()
     }
 
     /// Does `what` in every window that joined, each on its own turn.
@@ -622,6 +634,7 @@ impl App {
         crate::changes::after(self);
         crate::filmstrip::after_lines(self);
         crate::call_pictures::after_lines(self);
+        crate::steady::follow(self, act);
         crate::palette::after_lines(self);
         crate::newbot::after(self);
         if self.anew && !self.state.making() {
