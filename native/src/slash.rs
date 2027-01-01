@@ -25,7 +25,7 @@ const SKILLS: &str = "slash:skills";
 /// What the saved prompts are kept under while a chat is open.
 const PROMPTS: &str = "slash:prompts";
 /// The words of the commands: no saved prompt may have one of them for its name.
-pub const WORDS: [&str; 13] = [
+pub const WORDS: [&str; 14] = [
     "new",
     "temp",
     "compact",
@@ -37,6 +37,7 @@ pub const WORDS: [&str; 13] = [
     "attach",
     "picture",
     "recording",
+    "meeting",
     "teach",
     "stop",
 ];
