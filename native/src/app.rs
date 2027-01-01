@@ -90,6 +90,8 @@ pub enum Screen {
     Usage,
     /// The replies the person keeps.
     Kept,
+    /// When every routine runs in the next days.
+    Week,
 }
 
 impl Screen {
@@ -101,6 +103,7 @@ impl Screen {
             Screen::Today => Some("today:"),
             Screen::Usage => Some("usage:"),
             Screen::Kept => Some("kept:"),
+            Screen::Week => Some("week:"),
             Screen::Settings => Some("settings:"),
             Screen::BotSettings => Some("bot:"),
             Screen::Addons => Some("addons:"),
@@ -1075,6 +1078,7 @@ impl App {
             Screen::Today => crate::today::enter(self),
             Screen::Usage => crate::usage::enter(self),
             Screen::Kept => crate::kept::enter(self),
+            Screen::Week => crate::week::enter(self),
         };
         self.send_all(requests);
         crate::pane::sync(self);

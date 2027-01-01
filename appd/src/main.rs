@@ -66,6 +66,7 @@ mod undo;
 mod update;
 mod usage;
 mod vault;
+mod week;
 mod workplaces;
 
 use std::fs;

@@ -379,7 +379,12 @@ fn sections(cx: &Cx, app: &App, k: &Tokens) -> V {
     if !nothing.is_empty() {
         page = page.child(col().key("today-quiet").gap(SPACE_1).children(nothing));
     }
-    page
+    page.child(
+        row().child(
+            forms::action(k, "today-week", "Week ahead", Kind::Fill, true, true)
+                .on_press(|app: &mut App| app.go(Screen::Week)),
+        ),
+    )
 }
 
 fn missed(app: &App, k: &Tokens, listed: &Listed, main: &mut bool) -> Vec<V> {

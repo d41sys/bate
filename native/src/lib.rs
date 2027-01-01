@@ -139,6 +139,8 @@ pub mod usage;
 #[cfg(feature = "gui")]
 pub mod view;
 #[cfg(feature = "gui")]
+pub mod week;
+#[cfg(feature = "gui")]
 pub mod window;
 #[cfg(feature = "gui")]
 pub mod workplaces;

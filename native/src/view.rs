@@ -1011,6 +1011,7 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> V {
         Screen::Today => return s.child(today::view(app, cx, k)),
         Screen::Usage => return s.child(crate::usage::view(app, cx, k)),
         Screen::Kept => return s.child(crate::kept::view(app, cx, k)),
+        Screen::Week => return s.child(crate::week::view(app, cx, k)),
         Screen::Settings => {
             let topic = app.settings.current.topic();
             return s

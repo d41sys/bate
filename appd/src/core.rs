@@ -5173,6 +5173,23 @@ impl Core {
                 routines.iter_mut().for_each(|r| self.decorate(&bot, r));
                 Ok(Some(json!({"routines": routines})))
             }
+            "list_week" => {
+                let mut all = Vec::new();
+                for bot in self.store.bots().map_err(internal)? {
+                    let bot_paused = self.is_paused(&bot.id);
+                    for routine in self.store.routines(&bot.id).map_err(internal)? {
+                        let held = self.backoff_of(&bot.id, &routine);
+                        all.push(crate::week::Planned {
+                            bot: bot.id.clone(),
+                            paused: bot_paused || !routine.enabled,
+                            held_until_ms: held.and_then(|b| b.next_run_ms),
+                            routine,
+                        });
+                    }
+                }
+                let (zone, max) = (TimeZone::system(), crate::week::MAX_LINES);
+                Ok(Some(crate::week::page(&all, now_ms(), &zone, max)))
+            }
             "preview_schedule" => {
                 let now = match f.get("nowMs") {
                     None | Some(Value::Null) => now_ms(),

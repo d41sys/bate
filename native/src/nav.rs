@@ -226,6 +226,7 @@ pub enum Do {
     Today,
     Usage,
     Kept,
+    Week,
     Project(String),
     Bot(String),
     BotPage(BotPage),
@@ -434,6 +435,7 @@ pub fn choices(bots: &[Bot], projects: &[Project], front: Front<'_>) -> Vec<Choi
     all.push(Choice::new("Pages", "Today", Do::Today));
     all.push(Choice::new("Pages", "Usage", Do::Usage));
     all.push(Choice::new("Pages", "Kept replies", Do::Kept));
+    all.push(Choice::new("Pages", "Week ahead", Do::Week));
     all.push(Choice::new("Pages", "App settings", Do::AppSettings).keys("⌘,"));
     all.push(Choice::new(
         "Pages",

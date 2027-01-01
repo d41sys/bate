@@ -17,7 +17,7 @@ Early development. A version is released when it is on the [releases page](../..
 
 What the code does today:
 
-- **Routines:** a bot runs on a schedule, owned by the background service. What waits for you is on one page, Today.
+- **Routines:** a bot runs on a schedule, owned by the background service. What waits for you is on one page, Today. Another, Week ahead, shows when each one runs in the next seven days.
 - **Usage:** one page says what your bots used and about what it cost, per day, by bot, by model and by what started the work.
 - **Kept replies:** press Keep under a good answer. All of them are on one page, with a search, and each opens where it was said.
 - **Briefs:** a bot proposes actions on a card, such as a reply to a mail. Each one runs only when you approve it.
