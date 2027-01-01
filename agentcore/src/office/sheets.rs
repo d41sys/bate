@@ -32,7 +32,7 @@ const KNOWN: &str = "ABS ACCRINT ACCRINTM ACOS ACOSH ADDRESS AND AREAS ASIN ASIN
     INDIRECT INT INTERCEPT INTRATE IPMT IRR ISBLANK ISERR ISERROR ISEVEN ISLOGICAL ISNA \
     ISNONTEXT ISNUMBER ISODD ISPMT ISREF ISTEXT KURT LARGE LCM LEFT LEN LN LOG LOG10 LOGINV \
     LOGNORMDIST LOOKUP LOWER MATCH MAX MAXA MDETERM MDURATION MEDIAN MID MIN MINA MINUTE \
-    MIRR MOD MODE MONTH MROUND MULTINOMIAL N NA NEGBINOMDIST NETWORKDAYS NOMINAL NORMDIST \
+    MIRR MOD MODE MONTH MROUND MULTINOMIAL N NA NEGBINOMDIST NETWORKDAYS NETWORKDAYS.INTL NOMINAL NORMDIST \
     NORMINV NORMSDIST NORMSINV NOT NOW NPER NPV OCT2BIN OCT2DEC OCT2HEX ODD OFFSET OR \
     PEARSON PERCENTILE PERCENTRANK PERMUT PI PMT POISSON POWER PPMT PRICE PRICEDISC PRICEMAT \
     PROB PRODUCT PROPER PV QUARTILE QUOTIENT RADIANS RAND RANDBETWEEN RANK RATE RECEIVED \
@@ -41,7 +41,7 @@ const KNOWN: &str = "ABS ACCRINT ACCRINTM ACOS ACOSH ADDRESS AND AREAS ASIN ASIN
     STEYX SUBSTITUTE SUBTOTAL SUM SUMIF SUMIFS SUMPRODUCT SUMSQ SUMX2MY2 SUMX2PY2 SUMXMY2 \
     SYD T TAN TANH TBILLEQ TBILLPRICE TBILLYIELD TDIST TEXT TIME TIMEVALUE TINV TODAY TRIM \
     TRIMMEAN TRUE TRUNC TTEST TYPE UPPER VALUE VAR VARA VARP VARPA VDB VLOOKUP WEEKDAY \
-    WEEKNUM WEIBULL WORKDAY XIRR XNPV YEAR YEARFRAC YIELD YIELDDISC YIELDMAT ZTEST";
+    WEEKNUM WEIBULL WORKDAY WORKDAY.INTL XIRR XNPV YEAR YEARFRAC YIELD YIELDDISC YIELDMAT ZTEST";
 /// Those that came after Excel 2007: a file names them with `NEWER` before the name, or the cell
 /// shows `#NAME?`.
 const KNOWN_NEWER: &str = "ACOT ACOTH AGGREGATE ARABIC BASE BETA.DIST BETA.INV BINOM.DIST BINOM.DIST.RANGE \
@@ -206,7 +206,7 @@ fn of_sheet(
     };
     if let Some(wrong) = formats.iter().find(|f| !format_ok(f)) {
         return Err(format!(
-            "{wrong:?} is not a number format of Excel: write one such as #,##0.00, 0.0% or yyyy-mm-dd"
+            "{wrong:?} is not a number format of Excel: write one such as #,##0.00, 0.0% or yyyy-mm-dd, with words in quotes, as in #,##0 \"đ\""
         ));
     }
     let (mut data, mut widths) = (String::new(), Vec::<usize>::new());
@@ -499,8 +499,8 @@ fn formula_of(formula: &str, sheets: &[String]) -> Result<String, String> {
     // The word that is being read: the name of a function, a cell or a sheet.
     let mut word = String::new();
     let mut last = ' ';
-    while let Some((_, c)) = chars.next() {
-        if c.is_whitespace() && !word.is_empty() && chars.peek().is_some_and(|(_, n)| *n == '(') {
+    while let Some((at, c)) = chars.next() {
+        if c.is_whitespace() && !word.is_empty() && formula[at..].trim_start().starts_with('(') {
             continue;
         }
         let joins = matches!(c, '*' | '/' | '^' | '&');
@@ -590,15 +590,16 @@ fn formula_of(formula: &str, sheets: &[String]) -> Result<String, String> {
                 return Err("a comma stands between what a function is given, not `;`".into());
             }
             '!' if last != '\'' => {
-                known(&word, sheets)?;
                 once(&out)?;
+                known(&word, sheets)?;
                 // In quotes always: `2025` or `Q1` is a number or a cell without.
                 let _ = write!(out, "'{}'!", std::mem::take(&mut word));
             }
             c if c.is_alphanumeric() || matches!(c, '_' | '.') => word.push(c),
             c => {
                 out.push_str(&std::mem::take(&mut word));
-                out.push(c);
+                // Of the spaces there are, Excel takes one.
+                out.push(if c.is_whitespace() { ' ' } else { c });
             }
         }
         if !c.is_whitespace() {
@@ -621,13 +622,18 @@ fn formula_of(formula: &str, sheets: &[String]) -> Result<String, String> {
 /// A range names its sheet once, before its first cell.
 fn once(before: &str) -> Result<(), String> {
     match before.trim_end().ends_with(':') {
-        true => Err("a range names its sheet once, as in Sheet!A1:B2".into()),
+        true => Err(
+            "a range names one sheet, once, as in Sheet!A1:B2: add sheets up one by one, as in Jan!B2+Feb!B2"
+                .into(),
+        ),
         false => Ok(()),
     }
 }
 
-/// Whether a sign stands beside a range, as in `SUM(IF(A2:A9="x",B2:B9))`: Excel works such a
-/// formula out cell by cell only when the file says that it is one of ranges.
+/// Whether a range stands where one value belongs, beside a sign as in
+/// `SUM(IF(A2:A9="x",B2:B9))` or in a function as in `SUM(LEN(A2:A9))`: Excel works such a formula
+/// out cell by cell only when the file says that it is one of ranges. To say so of one that needs
+/// it not changes no answer.
 fn works_on_ranges(formula: &str) -> bool {
     let sign = |c: char| matches!(c, '+' | '-' | '*' | '/' | '^' | '&' | '=' | '<' | '>');
     // Without the texts and the names of sheets.
@@ -643,12 +649,55 @@ fn works_on_ranges(formula: &str) -> bool {
         }
     }
     let of_cell = |c: char| c.is_ascii_alphanumeric() || c == '$';
-    plain.match_indices(':').any(|(at, _)| {
-        let (before, after) = (&plain[..at], &plain[at + 1..]);
-        let before = before.trim_end_matches(of_cell).chars().next_back();
-        let after = after.trim_start_matches(of_cell).chars().next();
-        before.is_some_and(sign) || after.is_some_and(sign)
-    })
+    // The functions that are open, and how many values each was given before.
+    let mut within: Vec<(&str, usize)> = Vec::new();
+    for (at, c) in plain.char_indices() {
+        let before = &plain[..at];
+        match c {
+            '(' => {
+                let of_name = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_');
+                let name = &before[before.trim_end_matches(of_name).len()..];
+                within.push((name.strip_prefix(NEWER).unwrap_or(name), 0));
+            }
+            ')' => drop(within.pop()),
+            ',' => {
+                if let Some((_, given)) = within.last_mut() {
+                    *given += 1;
+                }
+            }
+            ':' => {
+                let before = before.trim_end_matches(of_cell).chars().next_back();
+                let after = (plain[at + 1..].trim_start_matches(of_cell).chars()).next();
+                if before.is_some_and(sign)
+                    || after.is_some_and(sign)
+                    || (within.last()).is_some_and(|(name, given)| !takes_ranges(name, *given))
+                {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Whether the function takes a range as the value after `given` others.
+fn takes_ranges(name: &str, given: usize) -> bool {
+    const ALL: &str = "AGGREGATE AND AVERAGE AVERAGEA COLUMN COLUMNS CONCAT CORREL COUNT COUNTA \
+        COUNTBLANK DEVSQ FORECAST FORECAST.LINEAR GEOMEAN HARMEAN INTERCEPT IRR MAX MAXA MEDIAN \
+        MIN MINA MIRR MODE MODE.SNGL NETWORKDAYS NETWORKDAYS.INTL NPV OFFSET OR PRODUCT ROW ROWS \
+        SLOPE STDEV STDEV.P STDEV.S STDEVP SUBTOTAL SUM SUMPRODUCT SUMSQ TEXTJOIN VAR VAR.P VAR.S \
+        VARP WORKDAY WORKDAY.INTL XIRR XNPV";
+    match name {
+        "COUNTIF" | "COUNTIFS" => given.is_multiple_of(2),
+        "SUMIF" | "AVERAGEIF" => given != 1,
+        "SUMIFS" | "AVERAGEIFS" | "MAXIFS" | "MINIFS" => given == 0 || !given.is_multiple_of(2),
+        "VLOOKUP" | "HLOOKUP" | "LOOKUP" | "MATCH" | "XLOOKUP" | "XMATCH" => given > 0,
+        "RANK" | "RANK.EQ" | "RANK.AVG" => given == 1,
+        "INDEX" | "LARGE" | "SMALL" | "PERCENTILE" | "PERCENTILE.INC" | "PERCENTILE.EXC"
+        | "QUARTILE" | "QUARTILE.INC" | "QUARTILE.EXC" => given == 0,
+        _ => ALL.split(' ').any(|known| known == name),
+    }
 }
 
 /// The sheet a formula names is one of this file's.
