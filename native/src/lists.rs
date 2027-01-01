@@ -750,16 +750,12 @@ fn talk(app: &App, k: &Tokens, c: &Conversation, shown: &str) -> V {
         let current = c.name.clone();
         let asked = c.clone();
         // No gap: a button's own padding parts the words, and five of them just fit the list.
-        let mut action_row =
-            row()
-                .w_full()
-                .justify(Justify::End)
-                .pad_edges(weft::Edges {
-                    top: 0.0,
-                    right: SPACE_2,
-                    bottom: SPACE_1,
-                    left: SPACE_2,
-                });
+        let mut action_row = row().w_full().justify(Justify::End).pad_edges(weft::Edges {
+            top: 0.0,
+            right: SPACE_2,
+            bottom: SPACE_1,
+            left: SPACE_2,
+        });
         if ephemeral {
             action_row = action_row.child(
                 controls::ghost(k, format!("talk-promote-{}", c.id), "Keep", "Keep", false)

@@ -111,7 +111,10 @@ fn a_conversation_is_deleted_only_when_the_question_is_answered_with_delete() {
     let sent = w
         .service
         .wait_request(|r| r["type"] == "delete_conversation");
-    assert_eq!((&sent["bot"], &sent["conversation"]), (&"b1".into(), &first.as_str().into()));
+    assert_eq!(
+        (&sent["bot"], &sent["conversation"]),
+        (&"b1".into(), &first.as_str().into())
+    );
     // The window goes to one that is there, and the question is over.
     let gone = first.clone();
     settle(&mut w.rt, move |a| {
