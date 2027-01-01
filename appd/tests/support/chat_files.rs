@@ -486,8 +486,9 @@ fn a_file_that_waits_is_looked_at_again_and_an_unpaired_chat_gets_none() {
     fs::write(&report, b"%PDF-1.4 something else").unwrap();
     eventually("why it did not go", || {
         let sent = telegram.sent.lock().unwrap();
-        sent.iter()
-            .any(|(_, text)| text == "report.pdf was not sent: it changed after the bot sent it.")
+        sent.iter().any(|(_, text)| {
+            text == "report.pdf may not have arrived: it changed after the bot sent it."
+        })
     });
 
     telegram.say(7, "send it again");
