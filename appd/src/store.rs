@@ -9295,7 +9295,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("appd-store-versions-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let mut store = Store::open(&dir.join("app.db")).unwrap();
+        let store = Store::open(&dir.join("app.db")).unwrap();
         store.create_bot("b1", "Ada", 1).unwrap();
         let minute = 60_000;
         let kept = |store: &Store| -> Vec<(Option<u64>, String)> {
