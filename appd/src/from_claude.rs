@@ -188,6 +188,8 @@ fn of_entry(name: &str, entry: &Value, from: String, signs_in: &impl Fn(&str) ->
         return found;
     }
     if let Some(name) = from_shell(&transport) {
+        // `${TOKEN:-a key}` may be in it.
+        found.address.clear();
         found.off = Some(format!(
             "It takes {name} from your shell, which Bate does not read. Add it with New connector and give the value there."
         ));
@@ -451,15 +453,20 @@ fn from_its_folder<'a>(command: &'a str, args: &'a [String]) -> Option<&'a str> 
     })?;
     // `uv --directory /Users/me/weather run weather.py`: the folder is said. After the script's
     // name such a flag is the script's own.
-    let said = program == "uv"
-        && args[..at].iter().enumerate().any(|(n, arg)| {
-            let value = match arg.strip_prefix("--directory") {
-                Some("") => &args[n + 1],
-                Some(rest) => rest.trim_start_matches('='),
-                None => return false,
-            };
-            value.starts_with('/')
-        });
+    let flags: &[&str] = match program {
+        "uv" => &["--directory"],
+        "poetry" => &["--directory", "-C"],
+        "bun" => &["--cwd"],
+        _ => &[],
+    };
+    let said = args[..at].iter().enumerate().any(|(n, arg)| {
+        let value = match flags.iter().find_map(|flag| arg.strip_prefix(flag)) {
+            Some("") => &args[n + 1],
+            Some(rest) => rest.trim_start_matches('='),
+            None => return false,
+        };
+        value.starts_with('/')
+    });
     (!said).then_some(file)
 }
 
@@ -502,6 +509,39 @@ fn may_hold_a_key(words: &[&str]) -> bool {
             .split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`'))
             .any(of_an_address)
         || names_its_value(&all)
+        || words
+            .iter()
+            .filter_map(|word| serde_json::from_str(word).ok())
+            .any(|json| json_has_a_key(&json))
+}
+
+/// Whether `json` gives a value to the name of a secret, as a field or as a pair of its own
+/// (`{"value": "hunter2", "type": "string", "name": "API_KEY"}`).
+fn json_has_a_key(json: &Value) -> bool {
+    let here = |value: &Value| match value {
+        Value::String(said) => {
+            let from_env = said
+                .strip_prefix("${")
+                .and_then(|name| name.strip_suffix('}'));
+            !said.is_empty() && !from_env.is_some_and(|name| !name.contains(':'))
+        }
+        Value::Number(_) => true,
+        _ => false,
+    };
+    match json {
+        Value::Array(all) => all.iter().any(json_has_a_key),
+        Value::Object(fields) => {
+            let named = fields
+                .values()
+                .filter_map(Value::as_str)
+                .any(names_a_secret);
+            fields.iter().any(|(name, value)| {
+                let holds = names_a_secret(name) || (named && name.eq_ignore_ascii_case("value"));
+                (holds && here(value)) || json_has_a_key(value)
+            })
+        }
+        _ => false,
+    }
 }
 
 /// Whether a name of a secret has a value after it, in any way a command, a line for a shell or
@@ -544,11 +584,16 @@ fn names_its_value(all: &str) -> bool {
     let mut name = Name::None;
     // What stands before a word, to know a version that is pinned.
     let mut before = None;
+    // A `=` or `:` gave the value that is awaited, so what is in quotes after it is it.
+    let mut signed = false;
+    let mut read = 0;
     for piece in all.split_inclusive(parts) {
+        read += piece.len();
         let end = piece.chars().next_back().filter(|c| parts(*c));
         let word = piece.trim_end_matches(parts);
         if !word.is_empty() {
-            let flag = word.starts_with('-') && !matches!(before, Some('=' | ':'));
+            let quoted = signed && matches!(before, Some('"' | '\''));
+            let flag = word.starts_with('-') && !quoted && !matches!(before, Some('=' | ':'));
             // `$API_KEY` and `${API_KEY}`: a value from the environment is not here.
             let taken = word.strip_prefix('$').is_some_and(|name| {
                 (name.bytes()).all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
@@ -572,8 +617,25 @@ fn names_its_value(all: &str) -> bool {
                 false => Name::None,
             };
         }
+        // `{"apiKey": "", "port": 3000}`
+        let empty = word.is_empty()
+            && matches!(
+                (before, end),
+                (Some('"'), Some('"')) | (Some('\''), Some('\'')) | (Some('['), Some(']'))
+            )
+            && all[read..]
+                .chars()
+                .next()
+                .is_none_or(|c| c.is_whitespace() || matches!(c, ',' | '}' | ']'));
+        if !word.is_empty() {
+            signed = false;
+        }
         match end {
-            Some('=' | ':') if name == Name::Read => name = Name::Given,
+            _ if empty => name = Name::None,
+            Some('=' | ':') if name == Name::Read => {
+                name = Name::Given;
+                signed = true;
+            }
             Some(';' | '&' | '}') => name = Name::None,
             _ => {}
         }
@@ -586,12 +648,12 @@ fn names_its_value(all: &str) -> bool {
 /// one in letters and digits (`?k=hunter2`).
 fn of_an_address(word: &str) -> bool {
     let (scheme, rest) = word.split_once("://").unwrap_or(("", word));
-    // `image:tag@sha256:<digest>` and `npm:package@1.0.0` have no password.
+    // `image:tag@sha256:<digest>` and `npm:package@1.0.0` have no password, and `git` is no key.
     let signs = rest.split_once('@').is_some_and(|(who, at)| {
         let password = who.split_once(':').is_some_and(|(_, p)| !p.is_empty());
         !at.starts_with("sha256:")
-            && !["npm:", "jsr:"].iter().any(|from| who.starts_with(from))
-            && (password || (scheme.contains("http") && !who.contains('/')))
+            && !(scheme.is_empty() && ["npm:", "jsr:"].iter().any(|from| who.starts_with(from)))
+            && (password || (scheme.contains("http") && who != "git" && !who.contains('/')))
     });
     let asked = rest.split_once('?').map_or("", |(_, asked)| asked);
     signs
@@ -699,6 +761,14 @@ mod tests {
             json!(["-c", "PASSWORD=$ecret serve"]),
             json!(["-c", "API_KEY=$'hunter2' serve"]),
             json!(["--env=GITHUB_PAT=abc"]),
+            json!(["https://npm:pa#ss@r.example/x"]),
+            json!(["mariadb://npm:hunter2@db/one"]),
+            json!(["--config", "{\"password\":\"-hunter2\"}"]),
+            json!([
+                "--set",
+                "{\"value\":\"hunter2\",\"type\":\"string\",\"name\":\"API_KEY\"}"
+            ]),
+            json!(["--config", "{\"apiKey\":\"\",\"password\":\"hunter2\"}"]),
         ] {
             let found = one("a", json!({"command": "npx", "args": args}));
             assert!(
@@ -730,6 +800,26 @@ mod tests {
                 "deno",
                 json!(["run", "npm:mcp-server@1.0.0"]),
                 "deno run npm:mcp-server@1.0.0",
+            ),
+            (
+                "bun",
+                json!(["--cwd", "/Users/me/a", "run", "index.ts"]),
+                "bun --cwd /Users/me/a run index.ts",
+            ),
+            (
+                "poetry",
+                json!(["-C", "/Users/me/a", "run", "python", "server.py"]),
+                "poetry -C /Users/me/a run python server.py",
+            ),
+            (
+                "npx",
+                json!(["pkg", "--config", "{'apiKey':'','tokens':[],'port':3000}"]),
+                "npx pkg --config {'apiKey':'','tokens':[],'port':3000}",
+            ),
+            (
+                "uvx",
+                json!(["--from", "git+https://git@github.com/a/b", "b"]),
+                "uvx --from git+https://git@github.com/a/b b",
             ),
             (
                 "uvx",
@@ -840,6 +930,11 @@ mod tests {
 
     #[test]
     fn an_entry_that_bate_cannot_use_says_why() {
+        let told = one(
+            "a",
+            json!({"command": "a", "args": ["--token", "${TOK:-hunter2}"]}),
+        );
+        assert!(!serde_json::to_string(&told).unwrap().contains("hunter2"));
         for (entry, why) in [
             (
                 json!({"type": "sse", "url": "https://x.example/sse"}),
