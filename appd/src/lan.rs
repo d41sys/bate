@@ -1644,6 +1644,7 @@ mod tests {
         "save_recorded_skill",
         "preview_bot_file",
         "import_bot",
+        "copy_bot",
         "preview_workplace",
         "install_workplace",
         "list_catalog",

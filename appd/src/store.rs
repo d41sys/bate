@@ -600,6 +600,15 @@ pub struct Profile {
     pub about: String,
 }
 
+/// The bot a copy is made of, and what of its rows the copy gets.
+pub struct Like {
+    pub bot: String,
+    /// Its model and limits.
+    pub settings: bool,
+    /// Which of its skills are off.
+    pub skills: bool,
+}
+
 /// Hex-encoded SHA-256 of a prompt's text, stored in `ledger.text_hash` so reusing a nonce with
 /// different text can be rejected instead of silently deduplicated.
 pub fn prompt_text_hash(text: &str) -> String {
@@ -3037,16 +3046,18 @@ impl Store {
 
     /// A new bot has one conversation.
     pub fn create_bot(&self, id: &str, name: &str, now: u64) -> Result<BotRow> {
-        self.create_bot_with(id, name, now, None)
+        self.create_bot_with(id, name, now, None, None)
     }
 
-    /// A bot made with a profile, routines and connectors too, all or nothing (a bot file).
+    /// A bot made with a profile, routines and connectors too, all or nothing (a bot file). With
+    /// `like`, it also gets that bot's model and limits; no permission comes along.
     pub fn create_bot_with(
         &self,
         id: &str,
         name: &str,
         now: u64,
         rest: Option<(&Profile, &[Routine], &[Connector])>,
+        like: Option<&Like>,
     ) -> Result<BotRow> {
         let tx = self.0.unchecked_transaction()?;
         tx.execute(
@@ -3066,6 +3077,52 @@ impl Store {
             for c in connectors {
                 self.put_connector(id, c)?;
             }
+        }
+        if let Some(Like {
+            bot, skills: true, ..
+        }) = like
+        {
+            tx.execute(
+                "INSERT INTO skills_off(bot, name) SELECT ?1, name FROM skills_off WHERE bot = ?2",
+                params![id, bot],
+            )?;
+        }
+        if let Some(Like {
+            bot: like,
+            settings: true,
+            ..
+        }) = like
+        {
+            // A table, and what is taken of its row. Not here, as each widens what a bot may do:
+            // `access`, `bot_extra_folders`, `grants`, `read_tools`, a level that lets something through unasked, and
+            // the browser's profile with its sign-ins.
+            for (table, columns) in [
+                ("agents", "command, choices"),
+                ("models", "model, effort"),
+                ("fallback_models", "model"),
+                ("fast_models", "model, auto_route"),
+                ("bot_providers", "provider_id"),
+                ("step_limits", "steps"),
+                ("checks", "kind, with_what"),
+                ("web_search", "enabled"),
+                (
+                    "token_limits",
+                    "day, month, everything, handover, daily_spend_cents",
+                ),
+                ("network", "hosts"),
+                ("blocked_tools", "tool"),
+            ] {
+                tx.execute(
+                    &format!(
+                        "INSERT INTO {table}(bot, {columns}) SELECT ?1, {columns} FROM {table} WHERE bot = ?2"
+                    ),
+                    params![id, like],
+                )?;
+            }
+            tx.execute(
+                "INSERT INTO permissions(bot, kind, level) SELECT ?1, kind, level FROM permissions WHERE bot = ?2 AND level IN (?3, ?4)",
+                params![id, like, json(&Level::Ask), json(&Level::Never)],
+            )?;
         }
         tx.commit()?;
         Ok(BotRow {
@@ -7908,6 +7965,23 @@ impl Store {
                 .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
         }
         Ok(out)
+    }
+
+    /// The connectors of `bot` that have a key or a sign-in, by name: what a copy of them lacks.
+    pub fn connectors_with_keys(&self, bot: &str) -> Result<Vec<String>> {
+        let mut stmt = self
+            .0
+            .prepare_cached("SELECT connector FROM connectors WHERE bot = ?1 ORDER BY name")?;
+        let all = stmt.query_map([bot], |r| parse::<StoredConnector>(r.get(0)?))?;
+        all.filter(|stored| {
+            stored.as_ref().map_or(true, |s| {
+                s.connector.oauth
+                    || s.keychain_secret.is_some()
+                    || !connector_secret_map(&s.connector).1.is_empty()
+            })
+        })
+        .map(|stored| Ok(stored?.connector.name))
+        .collect()
     }
 
     /// Like `connectors`, without reading `env`/`headers` from the Keychain.

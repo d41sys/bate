@@ -1,4 +1,4 @@
-//! `Export` (one file to import as a new bot) and `Delete` (`export_bot`, `delete_bot`). Where the
+//! `Copy` (another bot like this one), `Export` (one file to import as a new bot) and `Delete` (`copy_bot`, `export_bot`, `delete_bot`). Where the
 //! page asks to confirm in a dialog, the confirmation is a card in the group.
 
 use crate::addons::Flow;
@@ -6,6 +6,7 @@ use crate::app::App;
 use crate::bot_settings_rows::{Ctx, code_span, key, row_of, run, sheet, sheet_danger};
 use crate::controls::words;
 use crate::forms::{self, Kind};
+use crate::state::Bot;
 use crate::tokens::*;
 use serde::Deserialize;
 use serde_json::json;
@@ -26,6 +27,188 @@ struct Exported {
 struct Checked {
     name: String,
     command: String,
+}
+
+/// What `copy_bot` answers.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Copied {
+    pub bot: Made,
+    /// The connectors that are off until their key or sign-in is given again.
+    missing: Vec<String>,
+    /// What was taken out of its texts for looking like a key.
+    warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Made {
+    pub id: String,
+}
+
+/// What of a bot its copy may take along: the field of `copy_bot`, the switch's name, what it
+/// says, and whether it is on at first.
+const PARTS: [(&str, &str, &str, bool); 5] = [
+    (
+        "settings",
+        "Model and limits",
+        "Permissions you gave for good stay with the first bot.",
+        true,
+    ),
+    ("skills", "Skills", "", true),
+    (
+        "connectors",
+        "Connectors",
+        "Keys and sign-ins are not copied.",
+        true,
+    ),
+    ("routines", "Routines", "They arrive turned off.", false),
+    ("notes", "Memory notes", "", false),
+];
+
+/// The copy of `bot` that was just made, once the window has it in its list. It is told once.
+pub fn copied(app: &mut App, bot: &Bot) -> Option<Copied> {
+    let of = key(&bot.id, "copy");
+    let saves = &app.state.pages.saves;
+    if !saves.saved(&of) {
+        return None;
+    }
+    let made: Copied = serde_json::from_value(saves.output(&of)?.clone()).ok()?;
+    if !app.state.bots.iter().any(|b| b.id == made.bot.id) {
+        return None;
+    }
+    app.state.pages.saves.clear(&of);
+    close_copy(app, &bot.id);
+    Some(made)
+}
+
+fn close_copy(app: &mut App, id: &str) {
+    app.forms.set_open(&key(id, "copy-ask"), false);
+    app.forms.forget(&key(id, "copy-name"));
+    for (part, ..) in PARTS {
+        app.forms
+            .set_open(&key(id, &format!("copy-not-{part}")), false);
+    }
+    app.state.pages.saves.clear(&key(id, "copy"));
+}
+
+/// Over the settings of a bot that is a copy, made just now.
+pub fn was_copied(k: &Tokens, copied: &Copied) -> V {
+    let mut lines = vec!["This is the copy. Change its instructions, and it is ready.".to_owned()];
+    if !copied.missing.is_empty() {
+        lines.push(format!(
+            "These connectors are off until you sign in or give their key again: {}.",
+            copied.missing.join(", ")
+        ));
+    }
+    lines.extend(copied.warnings.iter().cloned());
+    forms::tile(
+        k,
+        lines
+            .iter()
+            .map(|line| words(line, SIZE_UI, LEADING, k.fg))
+            .collect(),
+    )
+    .key("bot-was-copied")
+}
+
+/// `Copy`: a button, and, once it is pressed, what the copy is called and what comes along.
+pub fn copy(cx: Ctx<'_>) -> V {
+    let k = cx.k;
+    let (id, name) = (cx.bot.id.clone(), cx.bot.name.clone());
+    let open = forms::action(
+        k,
+        cx.key("copy-open"),
+        "Make a copy…",
+        Kind::Fill,
+        true,
+        true,
+    )
+    .on_press_with({
+        let id = id.clone();
+        move |app: &mut App, act| {
+            app.state.pages.saves.clear(&key(&id, "copy"));
+            let field = key(&id, "copy-name");
+            app.forms.set(&field, &format!("{name} copy"));
+            app.forms.set_open(&key(&id, "copy-ask"), true);
+            act.focus(field);
+        }
+    });
+    let mut rows = vec![
+        row_of(cx, "Make a copy")
+            .hint("Another bot like this one, with an empty chat.")
+            .control(open),
+    ];
+    if cx.app.forms.is_open(&cx.key("copy-ask")) {
+        rows.extend(copy_sheet(cx));
+    }
+    forms::group(k, "copy", "Copy", rows)
+}
+
+fn copy_sheet(cx: Ctx<'_>) -> [V; 2] {
+    let k = cx.k;
+    let id = cx.bot.id.clone();
+    let working = cx.app.state.pages.saves.busy(&cx.key("copy"));
+    // A switch keeps that it was turned from what it is at first.
+    let on = |app: &App, id: &str, part: &str, first: bool| {
+        first != app.forms.is_open(&key(id, &format!("copy-not-{part}")))
+    };
+    let named = !cx.typed("copy-name", "").trim().is_empty();
+    let go = forms::action(
+        k,
+        cx.key("copy-go"),
+        "Make the copy",
+        Kind::Primary,
+        false,
+        named && !working,
+    )
+    .on_press({
+        let id = id.clone();
+        move |app: &mut App| {
+            let name = app
+                .forms
+                .value(&key(&id, "copy-name"), "")
+                .trim()
+                .to_owned();
+            let mut fields = json!({"bot": id, "name": name});
+            for (part, _, _, first) in PARTS {
+                fields[part] = json!(on(app, &id, part, first));
+            }
+            run(app, &id, "copy", "copy_bot", fields);
+        }
+    });
+    let leave = {
+        let id = id.clone();
+        move |app: &mut App| close_copy(app, &id)
+    };
+    let cancel = forms::action(k, cx.key("copy-cancel"), "Cancel", Kind::Ghost, false, true)
+        .on_press(leave.clone());
+    let mut flow = Flow::new();
+    flow.p(forms::field(cx.app, k, &cx.key("copy-name"), "Name of the copy", "").build(cx.ui));
+    let switches = PARTS.map(|(part, title, hint, first)| {
+        let turned = cx.key(&format!("copy-not-{part}"));
+        let now = on(cx.app, &id, part, first);
+        row_of(cx, title)
+            .hint(Some(hint).filter(|hint| !hint.is_empty()))
+            .control(forms::bare_switch(
+                k,
+                turned.clone(),
+                title,
+                now,
+                !working,
+                move |app| app.forms.toggle(&turned),
+            ))
+    });
+    flow.p(weft::col().children(switches));
+    let error = cx.failure("copy").map(|why| forms::error(k, &why));
+    sheet(
+        cx,
+        cx.key("copy-sheet"),
+        "Make a copy",
+        flow,
+        error,
+        forms::actions(vec![cancel, go]),
+        Some(cx.key("copy-name")),
+        leave,
+    )
 }
 
 pub fn export(cx: Ctx<'_>) -> V {
