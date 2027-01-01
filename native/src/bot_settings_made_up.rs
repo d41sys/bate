@@ -63,6 +63,7 @@ pub fn install(service: &Fixture) {
             bot["wholeDisk"] = json!(false);
             bot["network"] = json!(null);
             bot["webSearch"] = json!(false);
+            bot["makePictures"] = json!(true);
             bot["check"] = json!("off");
             bot["checkModel"] = json!("");
             bot["checkBot"] = json!("");

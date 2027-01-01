@@ -60,10 +60,12 @@ pub fn run_key(what: &str) -> String {
 
 const URL: &str = "settings:url";
 const KEY: &str = "settings:key";
+const PICTURES: &str = "settings:picture-model";
 pub const PROFILE_ID: &str = "settings:profile:id";
 pub const PROFILE_NAME: &str = "settings:profile:name";
 pub const PROFILE_URL: &str = "settings:profile:url";
 pub const PROFILE_MODEL: &str = "settings:profile:model";
+pub const PROFILE_PICTURES: &str = "settings:profile:picture-model";
 pub const PROFILE_KEY_INPUT: &str = "settings:profile:key";
 const PROFILE_SAVE: &str = "settings:run:profile-save";
 const PROFILE_DELETE: &str = "settings:run:profile-delete";
@@ -1135,6 +1137,8 @@ struct Provider {
     has_key: bool,
     #[serde(rename = "fromEnv")]
     from_env: bool,
+    #[serde(default, rename = "pictureModel")]
+    picture_model: Option<String>,
 }
 
 /// A saved model-server profile returned by `list_providers`.
@@ -1146,6 +1150,8 @@ pub struct ProviderProfile {
     pub name: String,
     pub url: String,
     pub default_model: Option<String>,
+    /// The model that makes pictures there.
+    pub picture_model: Option<String>,
     pub has_key: bool,
 }
 
@@ -1185,6 +1191,11 @@ pub fn parse_provider_profiles(value: &Value) -> Vec<ProviderProfile> {
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
                         .map(str::to_owned);
+                    let picture_model = obj
+                        .get("pictureModel")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned);
                     let has_key = obj
                         .get("hasKey")
                         .or_else(|| obj.get("has_key"))
@@ -1195,6 +1206,7 @@ pub fn parse_provider_profiles(value: &Value) -> Vec<ProviderProfile> {
                         name,
                         url,
                         default_model,
+                        picture_model,
                         has_key,
                     })
                 })
@@ -1209,6 +1221,7 @@ pub fn provider_profile_payload(
     name: &str,
     url: &str,
     default_model: &str,
+    picture_model: &str,
     api_key: &str,
 ) -> Result<Value, String> {
     let id = id.trim();
@@ -1239,6 +1252,10 @@ pub fn provider_profile_payload(
     if model.chars().count() > 200 || model.contains(char::is_control) {
         return Err("Default model must be at most 200 characters on one line.".to_owned());
     }
+    let pictures = picture_model.trim();
+    if pictures.chars().count() > 200 || pictures.contains(char::is_control) {
+        return Err("Picture model must be at most 200 characters on one line.".to_owned());
+    }
     if api_key.contains(char::is_control) {
         return Err("API key must be on one line.".to_owned());
     }
@@ -1251,6 +1268,8 @@ pub fn provider_profile_payload(
     } else {
         fields.insert("defaultModel".to_owned(), json!(model));
     }
+    let pictures = (!pictures.is_empty()).then_some(pictures);
+    fields.insert("pictureModel".to_owned(), json!(pictures));
     let trimmed_key = api_key.trim();
     if !trimmed_key.is_empty() {
         fields.insert("apiKey".to_owned(), json!(trimmed_key));
@@ -1265,6 +1284,7 @@ fn open_add_profile_form(app: &mut App) {
     app.forms.set(PROFILE_NAME, "");
     app.forms.set(PROFILE_URL, "");
     app.forms.set(PROFILE_MODEL, "");
+    app.forms.set(PROFILE_PICTURES, "");
     forms::wipe_string(&mut app.settings.profile_api_key);
     app.settings.profile_form = Some(ProfileForm {
         editing: None,
@@ -1282,6 +1302,10 @@ fn open_edit_profile_form(app: &mut App, profile: &ProviderProfile) {
         PROFILE_MODEL,
         profile.default_model.as_deref().unwrap_or(""),
     );
+    app.forms.set(
+        PROFILE_PICTURES,
+        profile.picture_model.as_deref().unwrap_or(""),
+    );
     forms::wipe_string(&mut app.settings.profile_api_key);
     app.settings.profile_form = Some(ProfileForm {
         editing: Some(profile.id.clone()),
@@ -1292,7 +1316,13 @@ fn open_edit_profile_form(app: &mut App, profile: &ProviderProfile) {
 fn close_profile_form(app: &mut App) {
     app.settings.profile_form = None;
     forms::wipe_string(&mut app.settings.profile_api_key);
-    for key in [PROFILE_ID, PROFILE_NAME, PROFILE_URL, PROFILE_MODEL] {
+    for key in [
+        PROFILE_ID,
+        PROFILE_NAME,
+        PROFILE_URL,
+        PROFILE_MODEL,
+        PROFILE_PICTURES,
+    ] {
         app.forms.forget(key);
     }
 }
@@ -1313,7 +1343,9 @@ fn save_profile_form(app: &mut App) {
     let name = app.forms.value(PROFILE_NAME, "").to_owned();
     let url = app.forms.value(PROFILE_URL, "").to_owned();
     let model = app.forms.value(PROFILE_MODEL, "").to_owned();
-    let result = provider_profile_payload(&id, &name, &url, &model, &app.settings.profile_api_key);
+    let pictures = app.forms.value(PROFILE_PICTURES, "").to_owned();
+    let key = &app.settings.profile_api_key;
+    let result = provider_profile_payload(&id, &name, &url, &model, &pictures, key);
     match result {
         Ok(fields) => {
             // The typed key stays until the save succeeds, so a refusal can be retried.
@@ -1500,6 +1532,19 @@ fn provider_profiles_panel(cx: &Cx, app: &App, k: &Tokens, profiles: &[ProviderP
             .child(
                 col()
                     .gap(SPACE_1)
+                    .child(words("Picture model (optional)", SIZE_UI, LEADING, k.fg))
+                    .child(
+                        forms::field(app, k, PROFILE_PICTURES, "Picture model", "")
+                            .placeholder("for a server that makes pictures")
+                            .max_len(200)
+                            .on_submit(|app: &mut App, _| save_profile_form(app))
+                            .build(cx)
+                            .w_full(),
+                    ),
+            )
+            .child(
+                col()
+                    .gap(SPACE_1)
                     .child(words("API key (optional)", SIZE_UI, LEADING, k.fg))
                     .child(
                         forms::secret_field(
@@ -1626,11 +1671,16 @@ fn save(app: &mut App) {
         return;
     }
     let key = app.forms.value(KEY, "").trim().to_owned();
+    let pictures = app
+        .forms
+        .value(PICTURES, picture_model(app, &provider))
+        .trim()
+        .to_owned();
     claude_key::end(app);
     app.run(
         SAVE,
         "set_provider",
-        json!({"url": url, "key": key}),
+        json!({"url": url, "key": key, "pictureModel": pictures}),
         &[PROVIDER, first_run::PROVIDER],
     );
 }
@@ -1640,6 +1690,14 @@ fn save(app: &mut App) {
 fn server_url<'a>(app: &App, provider: &'a Provider) -> &'a str {
     match provider.url.as_deref() {
         Some(url) if !claude_saved(app) => url,
+        _ => "",
+    }
+}
+
+/// The model that makes pictures on the saved model server.
+fn picture_model<'a>(app: &App, provider: &'a Provider) -> &'a str {
+    match provider.picture_model.as_deref() {
+        Some(model) if !claude_saved(app) => model,
         _ => "",
     }
 }
@@ -1686,6 +1744,23 @@ fn model(cx: &Cx, app: &App, k: &Tokens) -> V {
             "API key",
             Some("Optional. A saved key is never shown again; enter a new one to change it."),
             key,
+        ));
+        let pictures = typed_field(
+            app,
+            k,
+            PICTURES,
+            "Picture model",
+            picture_model(app, &provider),
+        )
+        .placeholder("optional")
+        .max_len(200)
+        .on_submit(|app: &mut App, _| save(app))
+        .build(cx);
+        rows.push(forms::setting_wide(
+            k,
+            "Picture model",
+            Some("The model that makes pictures, for a server that can. Without one, bots make none."),
+            pictures,
         ));
         let ready = !claude || !app.forms.value(URL, "").trim().is_empty();
         let button = forms::action(k, "settings-save", "Save", Kind::Primary, false, ready);
@@ -2043,6 +2118,7 @@ mod tests {
                     name: "Local server".to_owned(),
                     url: "http://127.0.0.1:1234/v1".to_owned(),
                     default_model: Some("model-one".to_owned()),
+                    picture_model: None,
                     has_key: true,
                 },
                 ProviderProfile {
@@ -2050,6 +2126,7 @@ mod tests {
                     name: "Staging server".to_owned(),
                     url: "https://models.example.net/v1".to_owned(),
                     default_model: None,
+                    picture_model: None,
                     has_key: false,
                 },
             ]

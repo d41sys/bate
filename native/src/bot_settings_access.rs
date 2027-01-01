@@ -332,6 +332,38 @@ pub fn files_and_network(cx: Ctx<'_>) -> V {
             )
         },
     ));
+    // The provider makes them as it searches; the model server makes them for the engine, which
+    // no network limit stops.
+    let own_server = bot.provider_id.is_some();
+    let (off, pictures_hint) = match on_plan {
+        on_plan if own_server || on_plan == Some(false) => (
+            false,
+            "Made by the model server, with the picture model named in Settings, Models.",
+        ),
+        _ if limited => (true, "Off while commands reach only some hosts."),
+        _ => (
+            false,
+            "Made at ChatGPT. They count in your plan, not in this bot's limits.",
+        ),
+    };
+    let (id, on) = (bot.id.clone(), bot.make_pictures && !off);
+    rows.push(switch_row(
+        cx,
+        "pictures",
+        "Make pictures",
+        Some(pictures_hint),
+        on,
+        !off,
+        move |app| {
+            run(
+                app,
+                &id,
+                "pictures",
+                "set_bot",
+                json!({"bot": id, "makePictures": !on}),
+            )
+        },
+    ));
     forms::group(k, "files", "Files and network", rows)
 }
 

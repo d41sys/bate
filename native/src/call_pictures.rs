@@ -7,11 +7,12 @@ use crate::call_words;
 use crate::chat::{Call, Part, Shown};
 use crate::controls::{self, kit_cx_window, words};
 use crate::icons::Glyph;
+use crate::made_pictures;
 use crate::tokens::*;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-use weft::{Align, Cx, El, ImageFit, Picture, PictureState, Role, col, row};
+use weft::{Align, Cx, El, ImageFit, Picture, PictureState, Role, col, el, row};
 
 type V = El<App>;
 
@@ -65,11 +66,12 @@ fn ask(app: &mut App, frames: Vec<String>) {
     }
     for frame in frames {
         if app.call_pictures.asked.insert(frame.clone()) {
-            app.read_now(
-                &format!("{KEY}{frame}"),
-                "get_step_frame",
-                json!({"bot": bot, "frameId": frame}),
-            );
+            let (command, fields) = if made_pictures::is_made(&frame) {
+                ("get_picture", json!({"bot": bot, "path": frame}))
+            } else {
+                ("get_step_frame", json!({"bot": bot, "frameId": frame}))
+            };
+            app.read_now(&format!("{KEY}{frame}"), command, fields);
         }
     }
 }
@@ -93,6 +95,11 @@ pub fn ask_shown(app: &mut App) {
     let rows = app.call_pictures.rows.clone();
     let mut frames = Vec::new();
     for (at, shown) in app.shown.iter().enumerate().take(rows.end).skip(rows.start) {
+        frames.extend(
+            made_pictures::names(&app.shown, at)
+                .filter(|name| !app.call_pictures.asked.contains(*name))
+                .cloned(),
+        );
         let (parts, open) = match shown {
             Shown::Run { id, parts } => {
                 let live = app.working() && at + 1 == app.shown.len();
@@ -144,14 +151,14 @@ fn picture(reply: &Value) -> Option<Picture> {
 }
 
 /// How far a frame has come.
-enum Stands<'a> {
+pub(crate) enum Stands<'a> {
     Coming,
     /// The picture and its own size.
     Here(&'a Picture, (f32, f32)),
     Gone,
 }
 
-fn stands<'a>(app: &'a App, cx: &Cx, frame: &str) -> Stands<'a> {
+pub(crate) fn stands<'a>(app: &'a App, cx: &Cx, frame: &str) -> Stands<'a> {
     match app.call_pictures.came.get(frame) {
         None => Stands::Coming,
         Some(None) => Stands::Gone,
@@ -166,14 +173,14 @@ fn stands<'a>(app: &'a App, cx: &Cx, frame: &str) -> Stands<'a> {
 }
 
 /// `size` made to fit in `room`, never larger than it is.
-fn fit(size: (f32, f32), room: (f32, f32)) -> (f32, f32) {
+pub(crate) fn fit(size: (f32, f32), room: (f32, f32)) -> (f32, f32) {
     let by = (room.0 / size.0).min(room.1 / size.1).min(1.0);
     (size.0 * by, size.1 * by)
 }
 
 /// A picture that is a button: pressed, it is shown large. The hairline is what parts a white page
 /// from the white sheet it is on.
-fn pressable(
+pub(crate) fn pressable(
     k: &Tokens,
     key: String,
     label: &str,
@@ -249,7 +256,7 @@ pub fn of_call(app: &App, cx: &Cx, call: &Call, k: &Tokens) -> Option<V> {
 }
 
 /// What the call did, in words.
-fn said(call: &Call) -> String {
+pub(crate) fn said(call: &Call) -> String {
     call_words::line(call, call_words::state(call, false, false))
 }
 
@@ -276,8 +283,8 @@ pub fn shown(app: &App, cx: &Cx, call: &Call, room: f32, k: &Tokens) -> Vec<V> {
         .collect()
 }
 
-const GONE: &str = "This picture cannot be shown.";
-const COMING: &str = "Loading the picture…";
+pub(crate) const GONE: &str = "This picture cannot be shown.";
+pub(crate) const COMING: &str = "Loading the picture…";
 
 fn quiet(k: &Tokens, says: &str) -> V {
     words(says, SIZE_SMALL, LEADING_SMALL, k.fg_muted)
@@ -288,6 +295,9 @@ fn quiet(k: &Tokens, says: &str) -> V {
 /// The pictures of the row that `frame` is in, each with its call: those that are known to be gone
 /// are passed over.
 fn beside<'a>(app: &'a App, frame: &str) -> Vec<(&'a Call, &'a String)> {
+    if made_pictures::is_made(frame) {
+        return made_pictures::beside(&app.shown, frame);
+    }
     app.shown
         .iter()
         .find_map(|shown| match shown {
@@ -350,17 +360,20 @@ pub fn large(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
         }
     }
     let many = all.len() > 1;
+    let made = made_pictures::is_made(frame);
     let window = cx.size();
     // What the dialog has round the picture: its padding and its line, the title, the buttons.
     let edge = 2.0 * (SPACE_5 + 1.0);
-    let foot = if many { FIELD_H + SPACE_4 } else { 0.0 };
+    let foot = if many || made { FIELD_H + SPACE_4 } else { 0.0 };
     let room = (
         window.0 - 2.0 * SPACE_5 - edge,
         window.1 - 2.0 * SPACE_5 - edge - CONTROL_H - SPACE_4 - foot,
     );
     let least = (THREAD_W / 2.0).min(room.0);
+    let mut actions = None;
     let (picture, wide) = match stands(app, cx, frame) {
         Stands::Here(picture, size) => {
+            actions = made.then(|| made_pictures::actions(k, picture));
             let (w, h) = fit(size, room);
             let shown = weft::image::<App>(picture)
                 .key(format!("{LARGE}:picture"))
@@ -382,7 +395,7 @@ pub fn large(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
         title.push('…');
     }
     let mut body = col().gap(SPACE_4).align(Align::Center).child(picture);
-    if many {
+    let places = many.then(|| {
         let go = |key: &str, says: &str, glyph, by: isize, on: bool| {
             controls::icon(k, format!("{LARGE}:{key}"), says, glyph, false, !on).on_press(
                 move |app: &mut App| {
@@ -390,35 +403,42 @@ pub fn large(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
                 },
             )
         };
-        body = body.child(
-            row()
-                .align(Align::Center)
-                .gap(SPACE_2)
-                .child(go(
-                    "before",
-                    "Previous picture",
-                    Glyph::ChevronLeft,
-                    -1,
-                    at > 0,
-                ))
-                .child(
-                    words(
-                        format!("{} of {}", at + 1, all.len()),
-                        SIZE_SMALL,
-                        LEADING_SMALL,
-                        k.fg_muted,
-                    )
-                    .key(format!("{LARGE}:place"))
-                    .role(Role::Status),
+        row()
+            .align(Align::Center)
+            .gap(SPACE_2)
+            .child(go(
+                "before",
+                "Previous picture",
+                Glyph::ChevronLeft,
+                -1,
+                at > 0,
+            ))
+            .child(
+                words(
+                    format!("{} of {}", at + 1, all.len()),
+                    SIZE_SMALL,
+                    LEADING_SMALL,
+                    k.fg_muted,
                 )
-                .child(go(
-                    "after",
-                    "Next picture",
-                    Glyph::ChevronRight,
-                    1,
-                    at + 1 < all.len(),
-                )),
-        );
+                .key(format!("{LARGE}:place"))
+                .role(Role::Status),
+            )
+            .child(go(
+                "after",
+                "Next picture",
+                Glyph::ChevronRight,
+                1,
+                at + 1 < all.len(),
+            ))
+    });
+    // What can be done with a picture the bot made stands at the right, as the buttons of every
+    // dialog do.
+    if let Some(actions) = actions {
+        let actions = row().gap(SPACE_2).children(actions);
+        let foot = row().w_full().align(Align::Center).children(places);
+        body = body.child(foot.child(el().grow(1.0)).child(actions));
+    } else {
+        body = body.children(places);
     }
     let [dim, panel] = kit_cx_window(k.scheme, window, |cx| {
         weft_kit::Dialog::new(LARGE, title)

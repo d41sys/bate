@@ -1621,6 +1621,13 @@ fn message(app: &App, cx: &Cx, i: usize) -> V {
         }
         Shown::Item(item) => inner = inner.child(line(cx, app, item, latest, &k)),
     }
+    inner = inner.children(crate::made_pictures::under(
+        app,
+        cx,
+        i,
+        column_room(app, cx),
+        &k,
+    ));
     if let Some(files) = crate::turn_files::chips(app, i, &k) {
         inner = inner.child(files);
     }
