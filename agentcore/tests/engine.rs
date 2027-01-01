@@ -5675,6 +5675,7 @@ fn plan_mode_restricts_tools_and_blocks_mutating_calls_while_allowing_reads() {
         "browser",
         "desktop",
         "check_back",
+        "later_turns",
         "message_bot",
         "fan_out",
         "agent",

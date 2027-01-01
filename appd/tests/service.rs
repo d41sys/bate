@@ -62,6 +62,7 @@ use serde_json::{Value, json};
 /// `pay <tokens>` (0: the server does not say; `elsewhere`: nor does another server, which
 /// answered in its place) asks for the model server first, as an engine does before each model call, and
 /// says it used that many input tokens of the model it was given.
+/// `later_turns` asks for the later turns that wait, `later_turns <id>` cancels one.
 /// `check_back <minutes> <note>` (or `at=<time>` for the minutes) calls the `check_back` tool; what the service
 /// answers is logged to `later.log`, and the turn ends.
 const FAKE_ENGINE: &str = r#"#!/bin/sh
@@ -151,6 +152,11 @@ while IFS= read -r line; do
           esac
           echo "$ok"; echo "{\"type\":\"turn_start\",\"nonce\":\"$nonce\"}"
           echo "{\"type\":\"text\",\"delta\":\"$r\"}"; echo '{"type":"turn_end","reason":"done"}' ;;
+        *'"text":"later_turns'*)
+          which=$(printf '%s' "$line" | sed 's/.*"text":"later_turns *\([0-9]*\)".*/\1/')
+          if [ -n "$which" ]; then args="\"cancel\":$which"; else args='"list":true'; fi
+          echo "$ok"; echo "{\"type\":\"turn_start\",\"nonce\":\"$nonce\"}"
+          echo "{\"type\":\"check_back\",\"request\":\"l-$nonce\",\"args\":{$args}}" ;;
         *'"text":"check_back '*)
           set -- $(printf '%s' "$line" | sed 's/.*"text":"check_back \([^"]*\)".*/\1/')
           when=$1; shift; note="$*"
@@ -9944,6 +9950,14 @@ fn a_bot_is_messaged_from_slack_in_threads_with_buttons_and_groups_only_when_all
     let history = w.ok("open_bot", json!({"bot": bot}))["history"].to_string();
     assert!(history.contains("in a channel, on"), "{history}");
     assert!(!history.contains("in a channel, off") && !history.contains("UBOT"));
+    // Others write there too: a turn from a channel sets nothing for later.
+    slack.say(
+        "<@UBOT> check_back 5 nope",
+        json!({"type": "app_mention", "channel_type": null, "channel": "C500"}),
+    );
+    slack.heard("C500", 2);
+    assert!(told(&home, &bot, 1).contains("not available"));
+    assert!(later_rows(&mut w, &bot).is_empty());
 
     // A routine's reply is delivered to the paired chat.
     let routine = w.ok(
@@ -19195,6 +19209,290 @@ fn a_later_turn_runs_once_when_due_even_after_a_restart_and_the_time_passed_whil
     );
     turns_ended(&mut w, &bot, "done", 3);
     assert_eq!(prompts_received(&home, &bot, &nonce), 1);
+}
+
+/// A service whose bots are written to through `telegram`.
+fn telegram_service(home: &Path, telegram: &Telegram) -> Service {
+    Service::start_with(home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("BATE_TELEGRAM_API", &telegram.base)
+            .env("BATE_OUTBOX_RETRY_MS", "50");
+    })
+}
+
+/// A bot that chat 7 is paired with; that chat has then heard one message.
+fn bot_of_chat_7(w: &mut Window, telegram: &Telegram) -> String {
+    let bot = w.create_bot();
+    let on = json!({"bot": bot, "kind": "telegram"});
+    let mut with_token = on.clone();
+    with_token["token"] = json!(Telegram::TOKEN);
+    w.ok("set_channel", with_token);
+    let code = w.ok("pair_channel", on)["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    telegram.say(7, &code);
+    assert!(telegram.heard(7, 1).contains("Paired"));
+    bot
+}
+
+/// Kills the service once it has stored that what it sent is sent: before that it rightly sends
+/// it again when it is back.
+fn kill_once_sent(service: &mut Service, home: &Path) {
+    eventually("the outbox is empty", || {
+        let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+        let left = "SELECT count(*) FROM delivery_outbox WHERE dead_lettered = 0";
+        db.query_row(left, [], |r| r.get::<_, i64>(0)).unwrap() == 0
+    });
+    service.kill();
+}
+
+#[test]
+fn a_later_turn_set_from_a_chat_answers_there_once_late_or_not() {
+    let (home, telegram) = (home("later-chat"), Telegram::start());
+    let mut service = telegram_service(&home, &telegram);
+    let mut w = Window::connect(&home);
+    let bot = bot_of_chat_7(&mut w, &telegram);
+    let asked = telegram.next.load(std::sync::atomic::Ordering::SeqCst);
+    telegram.say(7, "check_back 5 say tea");
+    let said = told(&home, &bot, 1);
+    assert!(
+        said.contains("A later turn is set for") && said.contains("goes to this chat"),
+        "{said}"
+    );
+    telegram.heard(7, 2);
+    assert_eq!(later_rows(&mut w, &bot).len(), 1);
+
+    // On time, though the first try to send it fails.
+    kill_once_sent(&mut service, &home);
+    move_later(&home, now_ms());
+    telegram
+        .fail_send
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let mut service = telegram_service(&home, &telegram);
+    let mut w = Window::connect(&home);
+    eventually("a failed delivery", || {
+        let entries = w.ok("list_outbox", json!({"bot": bot}))["entries"].clone();
+        entries[0]["attempts"].as_u64().is_some_and(|n| n > 0)
+    });
+    telegram
+        .fail_send
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(telegram.heard(7, 3), "tea");
+    let raw = telegram.sent_raw.lock().unwrap().last().unwrap().clone();
+    assert_eq!(raw["reply_to_message_id"], asked, "{raw}");
+    assert!(later_rows(&mut w, &bot).is_empty());
+
+    // Its time passed while the service was down: once, and marked.
+    telegram.say(7, "check_back 5 say cake");
+    told(&home, &bot, 2);
+    telegram.heard(7, 4);
+    kill_once_sent(&mut service, &home);
+    move_later(&home, now_ms() - 3_600_000);
+    let mut service = telegram_service(&home, &telegram);
+    let late = telegram.heard(7, 5);
+    assert!(
+        late.starts_with("Late: this was for ") && late.ends_with(".\ncake"),
+        "{late}"
+    );
+
+    // Nothing of it is left to be said again.
+    kill_once_sent(&mut service, &home);
+    let _service = telegram_service(&home, &telegram);
+    telegram.say(7, "say ok");
+    assert_eq!(telegram.heard(7, 6), "ok");
+}
+
+#[test]
+fn a_later_turn_cut_off_by_a_stop_is_told_to_its_chat_and_not_run_again() {
+    let (home, telegram) = (home("later-chat-cut"), Telegram::start());
+    let mut service = telegram_service(&home, &telegram);
+    let mut w = Window::connect(&home);
+    let bot = bot_of_chat_7(&mut w, &telegram);
+    // `ask` waits for an answer, so its turn is open when the service stops.
+    telegram.say(7, "check_back 5 ask");
+    told(&home, &bot, 1);
+    telegram.heard(7, 2);
+    let id = later_rows(&mut w, &bot)[0]["id"].as_i64().unwrap();
+    let nonce = format!("later-{id}");
+    kill_once_sent(&mut service, &home);
+    move_later(&home, now_ms());
+    let mut service = telegram_service(&home, &telegram);
+    let mut w = Window::connect(&home);
+    assert!(telegram.heard(7, 3).contains("Needs you"));
+    // It waits no more, and is kept until its chat is answered.
+    assert!(later_rows(&mut w, &bot).is_empty());
+    // Also while the bot is paused: it costs no turn to say so.
+    w.ok("set_paused", json!({"bot": bot, "paused": true}));
+    let stopped = telegram.heard(7, 4);
+    assert!(
+        stopped.starts_with("No reply: ") && stopped.ends_with("The note was: ask"),
+        "{stopped}"
+    );
+    kill_once_sent(&mut service, &home);
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    // As a service that is killed before the turn ends leaves it.
+    db.execute(
+        "INSERT INTO later(id, bot, conversation, due_ms, note, chain, chat_kind, chat) \
+         SELECT ?1, ?2, conversation, ?3, 'ask', 1, 'telegram', '7' FROM transcript LIMIT 1",
+        rusqlite::params![id, bot, now_ms() - 1000],
+    )
+    .unwrap();
+    drop(db);
+    let mut service = telegram_service(&home, &telegram);
+    let cut = telegram.heard(7, 5);
+    assert!(
+        cut.contains("does not run it twice") && cut.ends_with("The note was: ask"),
+        "{cut}"
+    );
+    kill_once_sent(&mut service, &home);
+    let _service = telegram_service(&home, &telegram);
+    let mut w = Window::connect(&home);
+    w.ok("set_paused", json!({"bot": bot, "paused": false}));
+    telegram.say(7, "say ok");
+    assert_eq!(telegram.heard(7, 6), "ok");
+    assert_eq!(prompts_received(&home, &bot, &nonce), 1);
+}
+
+#[test]
+fn a_later_turn_that_fails_says_so_in_its_chat_with_the_note() {
+    let (home, telegram) = (home("later-chat-fails"), Telegram::start());
+    let mut service = telegram_service(&home, &telegram);
+    let mut w = Window::connect(&home);
+    let bot = bot_of_chat_7(&mut w, &telegram);
+    telegram.say(7, "check_back 5 say tea");
+    told(&home, &bot, 1);
+    telegram.heard(7, 2);
+    kill_once_sent(&mut service, &home);
+    move_later(&home, now_ms());
+    stop_by_plan(&home, &bot, Some(now_ms() / 1000 + 3600));
+    let _service = telegram_service(&home, &telegram);
+    let mut w = Window::connect(&home);
+    let said = telegram.heard(7, 3);
+    assert!(
+        said.starts_with("No reply: ") && said.ends_with("The note was: say tea"),
+        "{said}"
+    );
+    // The chat was told: the turn does not go on by itself later.
+    assert!(later_rows(&mut w, &bot).is_empty());
+}
+
+#[test]
+fn a_later_turn_whose_chat_is_no_longer_paired_stays_in_the_conversation() {
+    let (home, telegram) = (home("later-chat-unpaired"), Telegram::start());
+    let mut service = telegram_service(&home, &telegram);
+    let mut w = Window::connect(&home);
+    let bot = bot_of_chat_7(&mut w, &telegram);
+    telegram.say(7, "check_back 5 say tea");
+    told(&home, &bot, 1);
+    telegram.heard(7, 2);
+    w.ok(
+        "remove_chat",
+        json!({"bot": bot, "kind": "telegram", "chat": "7"}),
+    );
+    kill_once_sent(&mut service, &home);
+    move_later(&home, now_ms());
+    let _service = telegram_service(&home, &telegram);
+    let mut w = Window::connect(&home);
+    turns_ended(&mut w, &bot, "done", 2);
+    let history = w.ok("open_bot", json!({"bot": bot}))["history"].to_string();
+    assert!(
+        history.contains("is not paired any more, so its answer is only here"),
+        "{history}"
+    );
+    // The next thing the chat hears is that it is a stranger.
+    telegram.say(7, "hello?");
+    assert!(telegram.heard(7, 3).contains("private"));
+    assert!(later_rows(&mut w, &bot).is_empty());
+}
+
+#[test]
+fn later_turns_are_listed_and_cancelled_from_the_chat_and_only_the_persons_own_words_set_one() {
+    let (home, telegram) = (home("later-chat-list"), Telegram::start());
+    let _service = telegram_service(&home, &telegram);
+    let mut w = Window::connect(&home);
+    let bot = bot_of_chat_7(&mut w, &telegram);
+    telegram.say(7, "check_back 5 say tea");
+    told(&home, &bot, 1);
+    telegram.heard(7, 2);
+    let id = later_rows(&mut w, &bot)[0]["id"].as_i64().unwrap();
+    telegram.say(7, "later_turns");
+    let list = told(&home, &bot, 2);
+    assert!(
+        list.contains("It is now ") && list.contains(&format!("\\n{id}: ")),
+        "{list}"
+    );
+    assert!(list.contains(": say tea"), "{list}");
+    telegram.heard(7, 3);
+    telegram.say(7, &format!("later_turns {}", id + 1));
+    assert!(told(&home, &bot, 3).contains("no later turn"));
+    telegram.heard(7, 4);
+    telegram.say(7, &format!("later_turns {id}"));
+    let gone = told(&home, &bot, 4);
+    assert!(
+        gone.contains("is cancelled") && gone.contains("No later turn waits"),
+        "{gone}"
+    );
+    telegram.heard(7, 5);
+    assert!(later_rows(&mut w, &bot).is_empty());
+
+    // What the person passes on, or sends as a file, is not their own words: the turn cannot
+    // set one, and a command in it is only text.
+    let offered = || {
+        prompts_log(&home, &bot)
+            .matches("\"checkBack\":true")
+            .count()
+    };
+    assert_eq!(offered(), 4);
+    let origin = json!({"type": "hidden_user", "sender_user_name": "Eve", "date": 1});
+    telegram.message(
+        7,
+        json!({"text": "/new", "forward_origin": origin, "forward_date": 1}),
+        0,
+    );
+    assert_eq!(telegram.heard(7, 6), "hello");
+    telegram.add_file("doc-1", "docs/report.txt", b"remind me".to_vec());
+    telegram.message(
+        7,
+        json!({"caption": "read", "document": {"file_id": "doc-1", "file_name": "r.txt", "file_size": 9}}),
+        0,
+    );
+    assert_eq!(telegram.heard(7, 7), "hello");
+    // Sound in a file may be anyone's; what the person speaks into the chat is theirs.
+    telegram.add_file("song-1", "music/s1.mp3", b"ID3".to_vec());
+    telegram.message(
+        7,
+        json!({"audio": {"file_id": "song-1", "file_name": "call.mp3", "file_size": 3}}),
+        0,
+    );
+    assert_eq!(telegram.heard(7, 8), "hello");
+    assert_eq!(offered(), 4);
+    telegram.add_file("voice-1", "voice/v1.ogg", b"OggS-fake".to_vec());
+    telegram.message(
+        7,
+        json!({"voice": {"file_id": "voice-1", "file_size": 9}}),
+        0,
+    );
+    assert_eq!(telegram.heard(7, 9), "hello");
+    assert_eq!(offered(), 5);
+    // One passed on with nothing in it to read is answered as before.
+    telegram.message(
+        7,
+        json!({"sticker": {"file_id": "s1"}, "forward_date": 1}),
+        0,
+    );
+    assert!(telegram.heard(7, 10).contains("Only text"));
+    assert!(prompts_log(&home, &bot).contains("[Forwarded from someone else"));
+
+    // Nor does a routine that the chat starts.
+    w.ok(
+        "set_routine",
+        json!({"bot": bot, "routine": {"name": "Tea", "prompt": "check_back 5 nope",
+            "enabled": true, "webhook": true, "chat": true}}),
+    );
+    telegram.say(7, "/run Tea");
+    assert!(told(&home, &bot, 5).contains("not available"));
+    assert!(later_rows(&mut w, &bot).is_empty());
 }
 
 /// From now on the plan's limit refuses every turn of the bot; `resets_at` as its provider says it.
