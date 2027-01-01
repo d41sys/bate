@@ -20054,7 +20054,16 @@ impl Core {
                         if let Some((kind, chat)) = self.routine_delivery(bot, id)
                             && already_sent_to != Some((kind, chat.clone()))
                         {
-                            self.queue_for_chat(bot, id, (kind, &chat), &brief, reads_only);
+                            let said_in = self.engines.get(bot).map(|r| r.conversation.clone());
+                            let to = (kind, &*chat);
+                            self.queue_for_chat(
+                                bot,
+                                id,
+                                to,
+                                &brief,
+                                reads_only,
+                                said_in.as_deref(),
+                            );
                         }
                     } else if routine_webhook {
                         if silent.is_none() {
