@@ -1254,6 +1254,21 @@ fn interrupted_briefs(conn: &Connection) -> Result<()> {
 /// shows it as an error with these words.
 const CUT_OFF: &str = "Bate stopped before the bot was done.";
 
+/// What `bot`'s engine, or every one, had not answered when it stopped is uncertain. A Continue is
+/// forgotten: its nonce is always the same, and the person could not press it again.
+fn stopped_while_sending(conn: &Connection, bot: Option<&str>) -> Result<()> {
+    conn.execute(
+        "DELETE FROM ledger WHERE (?1 IS NULL OR bot = ?1) AND state = 'sending' \
+         AND nonce GLOB 'continue-*'",
+        [bot],
+    )?;
+    conn.execute(
+        "UPDATE ledger SET state = 'uncertain' WHERE (?1 IS NULL OR bot = ?1) AND state = 'sending'",
+        [bot],
+    )?;
+    Ok(())
+}
+
 /// The turn a conversation was in when the service stopped has no one left to end it: it is
 /// closed here, at the time of the last thing it did. Only the newest turn: what follows an
 /// older one in the chat says that it is over.
@@ -2909,10 +2924,7 @@ impl Store {
         conn.pragma_update(None, "foreign_keys", true)?;
         // Groups are gone (ADR 0002): a project is how bots work together.
         conn.execute("DROP TABLE IF EXISTS groups", [])?;
-        conn.execute(
-            "UPDATE ledger SET state = 'uncertain' WHERE state = 'sending'",
-            [],
-        )?;
+        stopped_while_sending(&conn, None)?;
         conn.execute("DELETE FROM questions", [])?;
         let store = Store(conn);
         let tx = store.0.unchecked_transaction()?;
@@ -5586,6 +5598,14 @@ impl Store {
         if let Some(cut) = cut {
             // A proposal that was only in what goes is nobody's to settle any more.
             let cards = cards_in(&self.0, "routine_cards", "routine_card", conversation)?;
+            // The turn's end that a Continue followed is the newest again: it can be pressed again.
+            self.0.execute(
+                "DELETE FROM ledger WHERE bot = (SELECT bot FROM conversations WHERE id = ?1) \
+                 AND nonce GLOB 'continue-*' AND nonce IN \
+                 (SELECT json_extract(entry, '$.nonce') FROM transcript \
+                 WHERE conversation = ?1 AND seq >= ?2 AND json_extract(entry, '$.type') = 'prompt')",
+                params![conversation, cut],
+            )?;
             self.0.execute(
                 "DELETE FROM transcript WHERE conversation = ?1 AND seq >= ?2",
                 params![conversation, cut],
@@ -5677,12 +5697,7 @@ impl Store {
 
     /// The bot's engine stopped: what it may or may not have received is uncertain.
     pub fn ledger_engine_stopped(&self, bot: &str) -> Result<()> {
-        self.0
-            .execute(
-                "UPDATE ledger SET state = 'uncertain' WHERE bot = ?1 AND state = 'sending'",
-                [bot],
-            )
-            .map(drop)
+        stopped_while_sending(&self.0, Some(bot))
     }
 
     /// Prompts waiting for the bot, in the conversations of the bot, in the order they go.
@@ -10128,7 +10143,19 @@ mod tests {
 
         // Existing conversations, transcript, and ledger rows survive with `text_hash = None`.
         assert_eq!(store.conversations("a").unwrap().len(), 1);
-        assert_eq!(store.history("c1", i64::MAX, i64::MAX).unwrap().0.len(), 1);
+        let kept = store.history("c1", i64::MAX, i64::MAX).unwrap().0;
+        // The prompt as it was, and the end of its turn, which had none.
+        assert_eq!(kept.len(), 2, "{kept:?}");
+        assert_eq!(kept[0]["at"], 10);
+        assert_eq!(
+            kept[0]["entry"],
+            serde_json::json!({"type": "prompt", "nonce": "n1", "text": "hi"})
+        );
+        assert_eq!(kept[1]["entry"]["type"], "turn_end");
+        assert_eq!(
+            kept[1]["entry"]["interrupted"],
+            serde_json::json!({"mode": "act"})
+        );
         let n1 = store.ledger("a", "n1").unwrap().unwrap();
         assert_eq!(n1.state, Ledger::Sent);
         assert_eq!(n1.text_hash, None);
@@ -10152,6 +10179,45 @@ mod tests {
         drop(store);
         let reopened = Store::open(&db_path).unwrap();
         assert_eq!(reopened.ledger("a", "n3").unwrap(), Some(n3));
+        assert_eq!(reopened.history("c1", i64::MAX, i64::MAX).unwrap().0, kept);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_continue_that_did_not_arrive_or_was_taken_back_can_be_pressed_again() {
+        let dir = std::env::temp_dir().join(format!("appd-store-go-on-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("app.db")).unwrap();
+        store.create_bot("a", "Ada", 1).unwrap();
+        let c = store.current_conversation("a").unwrap();
+        let state = |store: &Store, nonce: &str| {
+            (store.ledger("a", nonce).unwrap()).map(|entry| entry.state)
+        };
+        let set = |store: &Store, nonce: &str, state| {
+            store.set_ledger("a", nonce, state, None, 1).unwrap();
+        };
+        for nonce in ["continue-c-1", "n1"] {
+            set(&store, nonce, Ledger::Sending);
+        }
+        store.ledger_engine_stopped("a").unwrap();
+        assert_eq!(state(&store, "continue-c-1"), None);
+        assert_eq!(state(&store, "n1"), Some(Ledger::Uncertain));
+
+        set(&store, "continue-c-1", Ledger::Sending);
+        drop(store);
+        let store = Store::open(&dir.join("app.db")).unwrap();
+        assert_eq!(state(&store, "continue-c-1"), None);
+
+        for nonce in ["continue-c-1", "n2", "continue-c-2"] {
+            set(&store, nonce, Ledger::Sent);
+            let prompt = serde_json::json!({"type": "prompt", "nonce": nonce, "text": "t"});
+            store.append(&c, 1, &prompt).unwrap();
+        }
+        store.rewind_transcript(&c, "n2").unwrap();
+        assert_eq!(state(&store, "continue-c-1"), Some(Ledger::Sent));
+        assert_eq!(state(&store, "n2"), Some(Ledger::Sent));
+        assert_eq!(state(&store, "continue-c-2"), None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

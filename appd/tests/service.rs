@@ -1004,15 +1004,30 @@ fn a_turn_the_service_died_in_is_closed_once_and_goes_on_only_when_asked() {
         "no_such_question"
     );
 
-    // Continue, as a window sends it.
-    w.ok(
-        "prompt",
-        json!({"bot": bot, "conversation": asked, "nonce": "n4", "text": "nothing"}),
-    );
+    // Continue, pressed in two windows at the same moment: one turn.
+    let opened = w.ok("open_bot", json!({"bot": bot, "conversation": asked}));
+    let end = (opened["history"].as_array().unwrap().iter())
+        .rfind(|row| row["entry"]["type"] == "turn_end")
+        .unwrap()["seq"]
+        .clone();
+    let go_on = json!({"bot": bot, "conversation": asked,
+        "nonce": format!("continue-{asked}-{end}"), "text": "nothing"});
+    let mut other = Window::connect(&home);
+    let presses = [&mut w, &mut other].map(|window| {
+        let id = window.send("prompt", go_on.clone());
+        (window, id)
+    });
+    let second = presses.map(|(window, id)| {
+        let reply = window.wait_for(|f| f["type"] == "response" && f["id"] == id.as_str());
+        assert_eq!(reply["success"], true, "{reply}");
+        reply["data"]["duplicate"] == true
+    });
+    assert_eq!(second.iter().filter(|again| **again).count(), 1);
     eventually("the turn of Continue to end", || {
         let ends = kinds(&entries(&mut w, &bot, &asked), "turn_end");
         ends.len() == 2 && ends[1]["reason"] == "done"
     });
+    assert_eq!(sent(&bot), 3);
 }
 
 #[test]
@@ -14927,7 +14942,22 @@ fn a_database_from_before_foreign_keys_is_moved_once_and_all_of_it_is_found_afte
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .unwrap();
-    assert_eq!((rows, mail), (3, 1));
+    // One more than was there: the end of the turn that had none, once for both starts.
+    assert_eq!((rows, mail), (4, 1));
+    let entries: Vec<Value> = db
+        .prepare("SELECT entry FROM transcript ORDER BY seq")
+        .unwrap()
+        .query_map([], |r| r.get::<_, String>(0))
+        .unwrap()
+        .map(|entry| serde_json::from_str(&entry.unwrap()).unwrap())
+        .collect();
+    assert_eq!(entries.len(), 2, "{entries:?}");
+    assert_eq!(
+        entries[0],
+        json!({"type": "prompt", "text": "hi", "nonce": "n1"})
+    );
+    assert_eq!(entries[1]["type"], "turn_end");
+    assert_eq!(entries[1]["interrupted"], json!({"mode": "act"}));
     let log = fs::read_to_string(home.join("logs/appd.log")).unwrap();
     assert!(
         log.contains("rows of transcript pointed at a bot that does not exist"),

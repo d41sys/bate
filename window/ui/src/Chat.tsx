@@ -483,7 +483,7 @@ export function Chat({ bot, bots, go, conversation, onFork, jump, find = false, 
       setSending(false);
     }
   };
-  const prompt = (words: string, mode?: Interrupted["mode"]) => request("prompt", { bot: bot.id, conversation, nonce: crypto.randomUUID(), text: words, mode });
+  const prompt = (words: string, nonce: string = crypto.randomUUID(), mode?: Interrupted["mode"]) => request("prompt", { bot: bot.id, conversation, nonce, text: words, mode });
   const retry = (item: { nonce: string; text: string }) =>
     once(async () => {
       await request("rewind", { bot: bot.id, conversation, entry: item.nonce, fork: false });
@@ -500,7 +500,8 @@ export function Chat({ bot, bots, go, conversation, onFork, jump, find = false, 
       setText(item.text);
       if (made.conversation) onFork(made.conversation);
     });
-  const proceed = (interrupted?: Interrupted) => once(() => (interrupted ? prompt(GO_ON, interrupted.mode) : prompt("Continue.")));
+  // The nonce is of the turn's end: pressed in two windows, it is one prompt.
+  const proceed = (end: number, interrupted?: Interrupted) => once(() => prompt(interrupted ? GO_ON : "Continue.", `continue-${conversation}-${end}`, interrupted?.mode));
   const compact = () =>
     once(async () => {
       await request("compact", { bot: bot.id, conversation });
@@ -815,7 +816,7 @@ type Actions = {
   /** Sends the person's newest message again; absent when there is none the bot still has, or no going back. */
   again?: () => void;
   /** Goes on after a turn that stopped at its step limit, or that was interrupted. */
-  proceed: (interrupted?: Interrupted) => void;
+  proceed: (end: number, interrupted?: Interrupted) => void;
   /** Whether this is the newest line of the chat, but for what the service said after it. */
   latest: boolean;
   edit: (p: Prompt) => void;
@@ -888,7 +889,7 @@ function Row({ item, busy, working, since, firstOfDay, chosen, setFold, fixed, r
         return (
           <p>
             {item.interrupted ? "This was interrupted." : `The turn stopped: ${item.error ?? "it reached its step limit"}.`}
-            {latest && goesOn(item.interrupted) && <button className="small" disabled={busy} onClick={() => proceed(item.interrupted)}>Continue</button>}
+            {latest && goesOn(item.interrupted) && <button className="small" disabled={busy} onClick={() => proceed(item.id, item.interrupted)}>Continue</button>}
           </p>
         );
       }

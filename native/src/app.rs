@@ -1411,12 +1411,14 @@ impl App {
     }
 
     /// Continue, after a turn that stopped at its step limit, or that was `interrupted`: that one
-    /// goes on in its own mode, and the bot is asked to look before it acts again.
-    pub fn proceed(&mut self, interrupted: Option<&Interrupted>) {
-        if !self.free() {
+    /// goes on in its own mode, and the bot is asked to look before it acts again. `end` is the
+    /// entry of the turn's end: pressed in two windows, it is one prompt.
+    pub fn proceed(&mut self, end: i64, interrupted: Option<&Interrupted>) {
+        let conversation = (self.state.open.as_ref()).and_then(|open| open.conversation.as_deref());
+        let Some(conversation) = conversation.filter(|_| self.free()) else {
             return;
-        }
-        let nonce = self.nonce();
+        };
+        let nonce = format!("continue-{conversation}-{end}");
         let words = interrupted.map_or("Continue.", |_| GO_ON);
         let plan = interrupted.is_some_and(|turn| turn.mode == "plan");
         let mut requests = self.state.send_with_mode(words, &nonce, plan);

@@ -2369,9 +2369,10 @@ fn line(cx: &Cx, app: &App, item: &Item, latest: bool, k: &Tokens) -> V {
     // A turn that stopped: what stopped it, and Continue if it can go on.
     let stopped = |words: String, interrupted: Option<Interrupted>| {
         let offered = latest && interrupted.as_ref().is_none_or(Interrupted::goes_on);
+        let end = item.id();
         let go_on = offered.then(|| {
             controls::small(k, "continue-turn".to_owned(), "Continue", "Continue", busy)
-                .on_press(move |app: &mut App| app.proceed(interrupted.as_ref()))
+                .on_press(move |app: &mut App| app.proceed(end, interrupted.as_ref()))
         });
         row()
             .gap(SPACE_2)
