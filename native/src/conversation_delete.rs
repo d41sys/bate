@@ -98,9 +98,11 @@ pub fn dialog(app: &App, cx: &Cx, k: &Tokens) -> Vec<El<App>> {
                 LEADING,
                 k.fg,
             ))
-            .child(words(stays, SIZE_UI, LEADING, k.fg_muted))
-            .children(failure.map(|why| forms::error(k, &why.message))),
+            .child(words(stays, SIZE_UI, LEADING, k.fg_muted)),
     };
+    let error = failure
+        .filter(|_| left.is_none())
+        .map(|why| forms::error(k, &why.message));
     let cancel = "conversation-delete-cancel";
     let free = !saves.busy(&asked.key());
     // Nothing is left to cancel once it is being deleted.
@@ -132,6 +134,7 @@ pub fn dialog(app: &App, cx: &Cx, k: &Tokens) -> Vec<El<App>> {
         key: "conversation-delete".to_owned(),
         title: title.to_owned(),
         body,
+        error,
         actions,
         // A stray Enter does not delete.
         focus: Some(cancel.to_owned()),
