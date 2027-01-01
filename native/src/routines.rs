@@ -633,11 +633,12 @@ fn connectors_of(app: &App, bot: &str) -> Vec<Connector> {
         .unwrap_or_default()
 }
 
-fn channel_label(kind: &str) -> &str {
+pub(crate) fn channel_label(kind: &str) -> &str {
     match kind {
         "telegram" => "Telegram",
         "discord" => "Discord",
         "slack" => "Slack",
+        "imessage" => "iMessage",
         other => other,
     }
 }

@@ -31602,11 +31602,35 @@ fn outbox_rpcs_list_retry_dismiss_and_lan_guard() {
         assert_eq!(batch[0]["code"], "forbidden", "{batch}");
     }
 
+    // Today lists it for the person. Tried while the chat app is still down, it is given up again
+    // after that one try, and stays listed.
+    let today = json!({"sinceMs": 0, "dayStartMs": 0});
+    let listed = w.ok("list_today", today.clone())["undelivered"].clone();
+    assert_eq!(listed.as_array().unwrap().len(), 1, "{listed}");
+    assert_eq!(listed[0]["id"], entry_id, "{listed}");
+    assert_eq!(listed[0]["bot"], bot, "{listed}");
+    assert_eq!(listed[0]["name"], "OutboxRpcRoutine", "{listed}");
+    assert!(listed[0]["chatName"].is_string(), "{listed}");
+    assert!(!listed.to_string().contains("Summary"), "{listed}");
+    w.ok("retry_outbox", json!({"entryId": entry_id}));
+    eventually("given up again after one try", || {
+        let entry = w.ok("list_outbox", json!({"bot": bot}))["entries"][0].clone();
+        let listed = w.ok("list_today", today.clone())["undelivered"].clone();
+        assert_eq!(listed[0]["id"], entry_id, "gone though not sent: {listed}");
+        entry["deadLettered"] == true && entry["attempts"] == 9
+    });
+
     // Retry from local window once upstream recovers -> delivers immediately and clears outbox.
+    // Asked twice, it is sent once: the second finds it on its way or gone.
     telegram
         .fail_send
         .store(false, std::sync::atomic::Ordering::SeqCst);
-    w.ok("retry_outbox", json!({"entryId": entry_id}));
+    w.send("retry_outbox", json!({"entryId": entry_id}));
+    let second = w.err("retry_outbox", json!({"entryId": entry_id}));
+    assert!(
+        second["code"] == "busy" || second["code"] == "no_such_outbox",
+        "{second}"
+    );
     let delivered = telegram.heard(7, 2);
     assert!(
         delivered.contains("Summary") && delivered.contains("[secret rpc_secret]"),
@@ -31638,7 +31662,15 @@ fn outbox_rpcs_list_retry_dismiss_and_lan_guard() {
     let missing_dismiss = w.err("dismiss_outbox", json!({"entryId": 999_999}));
     assert_eq!(missing_dismiss["code"], "no_such_outbox");
 
-    w.ok("dismiss_outbox", json!({"entryId": dead_id}));
+    // Whoever shows the list is told.
+    w.send("dismiss_outbox", json!({"entryId": dead_id}));
+    w.wait_for(|f| f["type"] == "outbox_changed");
+    let listed = w.ok("list_today", today)["undelivered"].clone();
+    assert_eq!(listed, json!([]), "dismissed");
+    let sent = telegram.sent.lock().unwrap();
+    let arrived = (sent.iter()).filter(|(_, text)| text.contains("Summary"));
+    assert_eq!(arrived.count(), 1, "sent once: {sent:?}");
+    drop(sent);
     assert!(
         w.ok("list_outbox", json!({"bot": bot}))["entries"]
             .as_array()

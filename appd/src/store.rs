@@ -8820,14 +8820,27 @@ impl Store {
         }
     }
 
-    /// Resets an outbox row so it retries immediately (`dead_lettered = 0`, `attempts = 0`,
-    /// `next_retry_ms = 0`). Returns `Ok(true)` if the row existed.
+    /// What Today shows: the rows that were given up and those the person is having tried again,
+    /// newest first.
+    pub fn undelivered(&self) -> Result<Vec<OutboxRow>> {
+        let mut stmt = self.0.prepare_cached(
+            "SELECT id, bot, routine_id, kind, chat, text, attempts, next_retry_ms, last_error, dead_lettered, created_at, reply_to, file \
+             FROM delivery_outbox WHERE dead_lettered = 1 OR attempts >= ?1 ORDER BY id DESC",
+        )?;
+        let rows = stmt.query_map([OUTBOX_MAX_ATTEMPTS], outbox_row_from)?;
+        rows.collect()
+    }
+
+    /// Makes an outbox row due now. One that was given up gets one try (`OutboxRow::asked_again`):
+    /// it is sent, or given up again at once with the new reason, so that the person who asked
+    /// sees what came of it. Returns `Ok(true)` if the row existed.
     pub fn retry_outbox(&self, id: i64) -> Result<bool> {
         let changed = self.0.execute(
             "UPDATE delivery_outbox \
-             SET dead_lettered = 0, attempts = 0, next_retry_ms = 0 \
+             SET attempts = CASE WHEN dead_lettered = 1 THEN ?2 ELSE attempts END, \
+                 dead_lettered = 0, next_retry_ms = 0 \
              WHERE id = ?1",
-            [id],
+            params![id, OUTBOX_MAX_ATTEMPTS],
         )?;
         Ok(changed > 0)
     }
@@ -8949,6 +8962,14 @@ pub struct OutboxRow {
     pub created_at: u64,
     pub reply_to: Option<String>,
     pub file: Option<SentFile>,
+}
+
+impl OutboxRow {
+    /// It had been given up, and the person asked for one more try. No other row that is still to
+    /// be sent has failed so often.
+    pub fn asked_again(&self) -> bool {
+        !self.dead_lettered && self.attempts >= OUTBOX_MAX_ATTEMPTS
+    }
 }
 
 /// Puts a delivery in the outbox, which holds at most `MAX_OUTBOX_PER_BOT` of a bot: its oldest
@@ -11901,12 +11922,13 @@ mod tests {
             DismissOutbox::NotFound
         );
 
-        // Retrying a dead-lettered entry resets dead_lettered, attempts, and next_retry_ms.
+        // A dead-lettered entry is given one more try, and stays listed until that is over.
         assert!(store.retry_outbox(id1).unwrap());
         assert!(!store.retry_outbox(999_999).unwrap());
         let retried = store.outbox_row(id1).unwrap().unwrap();
         assert!(!retried.dead_lettered);
-        assert_eq!(retried.attempts, 0);
+        assert!(retried.asked_again());
+        assert_eq!(store.undelivered().unwrap(), [retried.clone()]);
         assert_eq!(retried.next_retry_ms, 0);
 
         // Dead-letter again and dismiss cleanly.

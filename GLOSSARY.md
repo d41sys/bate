@@ -103,6 +103,10 @@ _Avoid_: job, automation, cron
 A time at which a routine was to run, did not and will not by itself: the Mac was asleep, Bate was not running, the bot was busy, paused or at a limit, among others. The person is told once for a routine, until they run it or dismiss it; a routine that runs by minutes or hours is also caught up by its next run.
 _Avoid_: skipped job, failed run
 
+**Not delivered**:
+A routine's reply, a brief, a later turn's answer or a file that Bate gave up sending to a chat app, after eight tries or at once when no try can help. It stays on Today until a try the person asks for sends it, or they dismiss it.
+_Avoid_: dead letter, outbox (in the window)
+
 **Recipe**:
 A routine to install: its prompt, what starts it, the bundles it needs and which Apple apps it may read without asking.
 _Avoid_: template, workflow

@@ -82,6 +82,7 @@ mod routine_cards;
 mod spend;
 mod study;
 mod told;
+mod undelivered;
 
 use chat_later::{Due, at_in_full, parse_at, passed_on};
 use missed::LATE_MS;
@@ -8633,6 +8634,7 @@ impl Core {
                 if !self.store.retry_outbox(entry_id).map_err(internal)? {
                     return Err(("no_such_outbox", format!("no outbox entry `{entry_id}`")));
                 }
+                self.undelivered_changed();
                 self.outbox_due = 0;
                 let _ = self.run_due_outbox();
                 Ok(Some(json!({})))
@@ -8644,12 +8646,15 @@ impl Core {
                     .filter(|&n| n > 0)
                     .ok_or_else(|| bad("`entryId` must be a whole number above 0"))?;
                 match self.store.dismiss_outbox(entry_id).map_err(internal)? {
-                    DismissOutbox::Deleted => Ok(Some(json!({}))),
+                    DismissOutbox::Deleted => {
+                        self.undelivered_changed();
+                        Ok(Some(json!({})))
+                    }
                     DismissOutbox::NotFound => {
                         Err(("no_such_outbox", format!("no outbox entry `{entry_id}`")))
                     }
                     DismissOutbox::NotDeadLettered => {
-                        Err(bad("only dead-lettered outbox entries can be dismissed"))
+                        Err(bad("that delivery is still being tried"))
                     }
                 }
             }
@@ -11448,7 +11453,11 @@ impl Core {
                 None => _ = self.store.delete_miss(&bot, &routine).map_err(internal)?,
             }
         }
-        Ok(json!({"briefs": briefs, "runs": runs, "spend": spend, "missed": told}))
+        let undelivered = self.undelivered(&routines)?;
+        Ok(
+            json!({"briefs": briefs, "runs": runs, "spend": spend, "missed": told,
+            "undelivered": undelivered}),
+        )
     }
 
     /// Whether `bot` is paused. Unreadable counts as paused: no turn starts on a guess.
@@ -13156,22 +13165,18 @@ impl Core {
                 break;
             }
             let Some(kind) = channels::KINDS.into_iter().find(|k| *k == row.kind) else {
-                let _ = self
-                    .store
-                    .dead_letter_outbox(row.id, "unknown channel kind");
+                self.give_up_delivery(row.id, "unknown channel kind");
                 continue;
             };
             match self.may_deliver(&row, kind) {
                 Ok(true) => {}
                 Ok(false) => {
-                    let _ = self
-                        .store
-                        .dead_letter_outbox(row.id, "chat is no longer paired");
+                    self.give_up_delivery(row.id, "chat is no longer paired");
                     continue;
                 }
                 Err(e) => {
                     let err = self.scrub_outbox_error(&row.bot, kind, e.to_string());
-                    let _ = self.store.record_outbox_failure(
+                    let failed = self.store.record_outbox_failure(
                         row.id,
                         &err,
                         now,
@@ -13179,6 +13184,9 @@ impl Core {
                         fixed,
                         sys::random_u64(),
                     );
+                    if matches!(failed, Ok(true)) {
+                        self.undelivered_changed();
+                    }
                     continue;
                 }
             }
@@ -13199,13 +13207,11 @@ impl Core {
                     );
                 }
                 Ok(None) => {
-                    let _ = self
-                        .store
-                        .dead_letter_outbox(row.id, "channel token is missing");
+                    self.give_up_delivery(row.id, "channel token is missing");
                 }
                 Err(e) => {
                     let err = self.scrub_outbox_error(&row.bot, kind, e.to_string());
-                    let _ = self.store.record_outbox_failure(
+                    let failed = self.store.record_outbox_failure(
                         row.id,
                         &err,
                         now,
@@ -13213,6 +13219,9 @@ impl Core {
                         fixed,
                         sys::random_u64(),
                     );
+                    if matches!(failed, Ok(true)) {
+                        self.undelivered_changed();
+                    }
                 }
             }
         }
@@ -13242,6 +13251,9 @@ impl Core {
                 if let Err(e) = self.store.delete_outbox(id) {
                     log!("bot {}: delivery outbox {id} not deleted: {e}", row.bot);
                 }
+                if row.asked_again() {
+                    self.undelivered_changed();
+                }
             }
             Err(failed) => {
                 let err = self.scrub_outbox_error(&row.bot, &row.kind, failed.message);
@@ -13260,7 +13272,11 @@ impl Core {
                             row.routine_id,
                             row.kind
                         );
-                        self.file_given_up(row, &err);
+                        self.undelivered_changed();
+                        // The chat was told the first time.
+                        if !row.asked_again() {
+                            self.file_given_up(row, &err);
+                        }
                     }
                     Ok(false) => log!(
                         "bot {}: routine {} delivery to {} failed (will retry): {err}",

@@ -69,6 +69,35 @@ pub fn filled_today() -> Value {
     })
 }
 
+/// `n` things that did not reach a chat, as `list_today` lists them: the first is a routine's
+/// reply, and among the rest is one of each kind a line can show.
+pub fn undelivered(n: usize) -> Value {
+    let now = crate::app::picture_now();
+    let offline = "Telegram could not be reached. Is this Mac online?";
+    (0..n)
+        .map(|i| {
+            let mut one = json!({"id": i + 1, "bot": "b1", "channel": "telegram",
+                "chatName": "Ada", "routine": "r2", "name": "Morning digest", "file": null,
+                "why": offline, "atMs": now - i as i64 * 5_400_000, "sending": false});
+            let changed = match i {
+                1 => json!({"sending": true, "file": "orchard-plan.pdf"}),
+                2 => json!({"routine": "", "name": null, "chatName": null,
+                    "why": "This chat is no longer paired. Pair it again in the bot's Channels first."}),
+                3 => json!({"bot": "b2", "channel": "discord",
+                    "chatName": "Everyone who helps with the harvest on the northern slope",
+                    "file": "minutes-of-the-meeting-about-the-irrigation-of-the-northern-slope-final.docx",
+                    "why": format!("Discord refused it: {}.", "the request was not understood by the server; ".repeat(11).trim_end_matches("; "))}),
+                4 => json!({"routine": "gone", "name": null}),
+                _ => json!({}),
+            };
+            for (key, value) in changed.as_object().into_iter().flatten() {
+                one[key] = value.clone();
+            }
+            one
+        })
+        .collect()
+}
+
 /// A picture of one pixel, base64, for a step frame the data gives no picture for.
 const ONE_PIXEL_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
 

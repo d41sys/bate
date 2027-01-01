@@ -27,7 +27,7 @@ pub struct Place {
 pub type Looked = Result<SentFile, String>;
 
 /// The name of the file at `path`, as a chat shows it.
-fn shown_name(path: &str) -> String {
+pub(super) fn shown_name(path: &str) -> String {
     let name = path.trim_end_matches('/').rsplit('/').next();
     let name: String = name.unwrap_or_default().chars().take(100).collect();
     proto::reveal::mark_plain(&name)
