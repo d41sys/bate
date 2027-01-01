@@ -40,6 +40,7 @@ pub mod secrets;
 #[cfg(target_os = "macos")]
 pub mod signer;
 pub mod skills;
+pub mod sources;
 pub mod surfaces;
 pub mod tooldefs;
 pub mod undo;
@@ -224,7 +225,7 @@ pub enum Op {
     BlockedTools { names: Vec<String> },
     /// Tool rounds a turn may take before it ends with `limit`, 1 or more; without it, `STEP_LIMIT`.
     StepLimit { steps: u32 },
-    /// Whether the model provider's own web search tool is offered, where it has one; on until told otherwise.
+    /// Whether the bot is offered a web search, its model provider's own or the engine's; on until told otherwise.
     WebSearch { on: bool },
     /// Whether this bot is offered the `vault` tool (the person's notes); off until told otherwise.
     Vault { on: bool },
@@ -396,6 +397,7 @@ pub const TRANSCRIPT_KINDS: &[&str] = &[
     "rewind_lesson",
     "silent",
     "structured_output",
+    "sources",
     "turn_end",
 ];
 
@@ -769,6 +771,11 @@ pub enum Event {
     /// Validated structured output emitted by `final_output` when `Op::Prompt` carries `output_schema`.
     StructuredOutput {
         value: Value,
+    },
+    /// The pages the turn's reply rests on (see `sources`), just before the end of a turn that
+    /// used the web and replied. At most `sources::MAX`, no page twice.
+    Sources {
+        sources: Vec<sources::Source>,
     },
     TurnEnd {
         reason: TurnEnd,

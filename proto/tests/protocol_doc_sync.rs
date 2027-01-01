@@ -327,6 +327,7 @@ enum EventKind {
     Silent,
     RunNote,
     StructuredOutput,
+    Sources,
     TurnEnd,
     ModelLimit,
 }
@@ -376,6 +377,7 @@ impl EventKind {
         Self::RunNote,
         Self::ModelLimit,
         Self::StructuredOutput,
+        Self::Sources,
         Self::TurnEnd,
     ];
 
@@ -589,6 +591,9 @@ impl EventKind {
             Self::StructuredOutput => Event::StructuredOutput {
                 value: serde_json::Value::Null,
             },
+            Self::Sources => Event::Sources {
+                sources: Vec::new(),
+            },
             Self::TurnEnd => Event::TurnEnd {
                 reason: TurnEnd::Done,
                 error: None,
@@ -641,6 +646,7 @@ impl EventKind {
             Event::Silent { .. } => Self::Silent,
             Event::RunNote { .. } => Self::RunNote,
             Event::StructuredOutput { .. } => Self::StructuredOutput,
+            Event::Sources { .. } => Self::Sources,
             Event::TurnEnd { .. } => Self::TurnEnd,
         }
     }
