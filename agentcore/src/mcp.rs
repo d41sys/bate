@@ -66,6 +66,10 @@ pub struct ToolAnnotations {
 }
 
 const STOPPED: &str = "the server stopped";
+/// Held while a connector's program is started. macOS makes a pipe first and marks it as not
+/// inherited after that: a program started in between keeps the other's stdin open, which then
+/// never ends, so the other is killed where it was to end by itself.
+static STARTING: Mutex<()> = Mutex::new(());
 
 /// The end of what a connector's program writes on stderr, which also goes on to this engine's.
 struct LastWords {
@@ -886,6 +890,7 @@ impl Server {
             Transport::Stdio { command, args, env } => {
                 let mut cmd = Command::new(command);
                 proto::safety::apply_child_env(&mut cmd, &proto::safety::PROXY_ENV);
+                let starting = lock(&STARTING);
                 let mut child = cmd
                     .args(args)
                     .envs(env)
@@ -896,6 +901,7 @@ impl Server {
                     .process_group(0)
                     .spawn()
                     .map_err(|e| format!("cannot start `{command}`: {e}"))?;
+                drop(starting);
                 let stdin = child.stdin.take().expect("stdin is piped");
                 set_nonblocking(&stdin).map_err(|e| format!("cannot start `{command}`: {e}"))?;
                 said = Some(LastWords::of(child.stderr.take().expect("stderr is piped")));
