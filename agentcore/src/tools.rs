@@ -1471,15 +1471,15 @@ pub struct Got {
     pub body: Vec<u8>,
 }
 
-/// Gets at most `cap` bytes of an HTTP(S) URL with SSRF checks across redirects.
-pub fn get(url: &str, cap: usize, control: &Control) -> Result<Got, String> {
+/// What asks an address of the web: it reaches public addresses only.
+fn web_agent() -> ureq::Agent {
     let config = ureq::Agent::config_builder()
         .http_status_as_error(false)
         .max_redirects(0)
         .timeout_global(Some(Duration::from_secs(30)))
         .build();
     let allow_local = std::env::var("BATE_WEB_FETCH_ALLOW_LOCAL").as_deref() == Ok("1");
-    let agent = if allow_local {
+    if allow_local {
         ureq::Agent::new_with_config(config)
     } else {
         let resolver: PublicOnlyResolver = PublicOnlyResolver::default();
@@ -1488,7 +1488,28 @@ pub fn get(url: &str, cap: usize, control: &Control) -> Result<Got, String> {
             ureq::unversioned::transport::DefaultConnector::default(),
             resolver,
         )
-    };
+    }
+}
+
+/// Posts `body` to an HTTP(S) URL under the rules of `get`; a redirect is not followed.
+pub fn post_json(url: &str, body: &Value, cap: usize, control: &Control) -> Result<Got, String> {
+    check_fetch_url(url)?;
+    let resp = web_agent()
+        .post(url)
+        .config()
+        .timeout_global(Some(Duration::from_secs(15)))
+        .build()
+        .header("User-Agent", "bate-agentcore/0.1")
+        .header("Content-Type", "application/json")
+        .header("Accept", "application/json, text/event-stream")
+        .send(body.to_string())
+        .map_err(|e| format!("no answer from {url}: {e}"))?;
+    read_answer(resp, url.to_owned(), cap, control)
+}
+
+/// Gets at most `cap` bytes of an HTTP(S) URL with SSRF checks across redirects.
+pub fn get(url: &str, cap: usize, control: &Control) -> Result<Got, String> {
+    let agent = web_agent();
     let mut current = url.to_owned();
     let mut response = None;
     for _ in 0..6 {
@@ -1516,7 +1537,16 @@ pub fn get(url: &str, cap: usize, control: &Control) -> Result<Got, String> {
         response = Some(resp);
         break;
     }
-    let mut resp = response.ok_or_else(|| "too many redirects".to_owned())?;
+    let resp = response.ok_or_else(|| "too many redirects".to_owned())?;
+    read_answer(resp, current, cap, control)
+}
+
+fn read_answer(
+    mut resp: ureq::http::Response<ureq::Body>,
+    current: String,
+    cap: usize,
+    control: &Control,
+) -> Result<Got, String> {
     let status = resp.status().as_u16();
     let content_type = resp
         .headers()

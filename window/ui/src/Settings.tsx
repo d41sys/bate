@@ -341,7 +341,7 @@ export function Settings({ bot, onDeleted }: { bot: Bot; onDeleted: () => void }
             bot.network !== null
               ? "Off while commands reach only some hosts."
               : onPlan === false || bot.providerId
-                ? "Bate asks a public search page, duckduckgo.com, which sees what the bot looks for."
+                ? "Bate asks exa.ai and, when that fails, duckduckgo.com. They see what the bot looks for."
                 : onPlan && "The search runs at ChatGPT."
           }
           saved={saved("search")}

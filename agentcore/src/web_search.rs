@@ -1,5 +1,5 @@
-//! The web search that the engine makes itself, for a model whose provider has none: it reads the
-//! search page that answers without a key. And the pages a turn read, which are the sources of its
+//! The web search that the engine makes itself, for a model whose provider has none: it asks a
+//! search service that answers without a key, and where that one does not, a search page. And the pages a turn read, which are the sources of its
 //! reply. What the page says is data from outside.
 
 use crate::tools::{self, Control};
@@ -9,22 +9,22 @@ use serde_json::{Map, Value, json};
 
 /// The name of the tool, and of the one a provider runs itself.
 pub const WEB_SEARCH: &str = "web_search";
+/// The service asked first (MCP over HTTP; one call needs no session).
+const SERVICE: &str = "https://mcp.exa.ai/mcp";
 const PAGE: &str = "https://html.duckduckgo.com/html/";
-/// The most of the page that is read.
-const PAGE_CAP: usize = 1 << 20;
+/// The most of an answer that is read.
+const ANSWER_CAP: usize = 1 << 20;
 const MAX_QUERY: usize = 400;
-/// The most results, and the most characters of the line of text of each.
+/// The most results, and the most characters of the text of each.
 const RESULTS: usize = 8;
-const TEXT: usize = 300;
+const TEXT: usize = 600;
 
 const SECRET: &str = "Not searched: the query holds a secret, and a search sends it to others.";
-const REFUSED: &str = "The search page refused this search, as it does after many of them or when it takes Bate for a robot: do not try again now, but open a page whose address you know, or say that you could not search.";
-const UNREACHABLE: &str = "The search page did not answer: open a page whose address you know, or say that you could not search.";
-const UNREADABLE: &str = "The search page answered with something that is no list of results: open a page whose address you know, or say that you could not search.";
+const FAILED: &str = "No search service gave results now, which they refuse when they are asked often: do not search again at once, but open a page whose address you know, or say that you could not search.";
 
 pub fn definition() -> Value {
     json!({"type": "function", "function": {"name": WEB_SEARCH,
-        "description": "Search the web. Gives a few results: the title, the address and a line of text of each. Open the ones you need before you rely on them, and give in your answer the addresses it rests on. The query goes to a search page outside: put nothing private in it.",
+        "description": "Search the web. Gives a few results: the title, the address and a line of text of each. Open the ones you need before you rely on them, and give in your answer the addresses it rests on. The query goes to search services outside: put nothing private in it.",
         "parameters": {"type": "object", "properties": {
             "query": {"type": "string", "description": "What to look for, in a few words"}},
             "required": ["query"]}}})
@@ -32,6 +32,8 @@ pub fn definition() -> Value {
 
 pub struct Hit {
     source: Source,
+    /// `2026-06-10`; empty when it is not known.
+    day: String,
     text: String,
 }
 
@@ -48,23 +50,87 @@ pub fn search(args: &Map<String, Value>, control: &Control) -> Result<Vec<Hit>, 
     if !redact_tool_secrets(&query).1.is_empty() {
         return Err(SECRET.into());
     }
-    let page = std::env::var("BATE_WEB_SEARCH_URL").unwrap_or_else(|_| PAGE.into());
-    let url = format!("{page}?q={}", encoded(&query));
-    let got = tools::get(&url, PAGE_CAP, control).map_err(|e| {
-        if control.aborted() {
-            return e;
+    for (name, ask) in [("service", ask_service as Ask), ("page", ask_page)] {
+        match ask(&query, control) {
+            Ok(hits) => return Ok(hits),
+            Err(_) if control.aborted() => return Err("aborted".into()),
+            Err(why) => eprintln!("no results from the search {name}: {why}"),
         }
-        eprintln!("the search page was not read: {e}");
-        UNREACHABLE.into()
-    })?;
+    }
+    Err(FAILED.into())
+}
+
+/// Empty results are an honest "nothing was found"; an error is for the log, without the query.
+type Ask = fn(&str, &Control) -> Result<Vec<Hit>, String>;
+
+fn ask_service(query: &str, control: &Control) -> Result<Vec<Hit>, String> {
+    let url = std::env::var("BATE_WEB_SEARCH_SERVICE_URL").unwrap_or_else(|_| SERVICE.into());
+    let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+        "name": "web_search_exa", "arguments": {"query": query, "numResults": RESULTS}}});
+    let got = tools::post_json(&url, &call, ANSWER_CAP, control)?;
+    if got.status != 200 {
+        return Err(format!("it answered {}", got.status));
+    }
+    let body = String::from_utf8_lossy(&got.body);
+    // One event of a stream, or the answer alone.
+    let data = (body.lines().find_map(|l| l.strip_prefix("data:"))).unwrap_or(&body);
+    let answer: Value = serde_json::from_str(data).map_err(|_| "it gave no JSON".to_owned())?;
+    let result = &answer["result"];
+    if result["isError"] == true || !result.is_object() {
+        return Err("it answered with an error".into());
+    }
+    let texts = || {
+        let parts = result["content"].as_array().into_iter().flatten();
+        parts.filter_map(|part| part["text"].as_str())
+    };
+    let mut hits: Vec<Hit> = Vec::new();
+    for hit in texts()
+        .flat_map(|t| t.split("\n\n---\n\n"))
+        .filter_map(service_hit)
+    {
+        if hits.len() < RESULTS && !hits.iter().any(|h| same(&h.source.url, &hit.source.url)) {
+            hits.push(hit);
+        }
+    }
+    if hits.is_empty() && !texts().any(|t| t.starts_with("No search results")) {
+        return Err("it gave nothing that is a result".into());
+    }
+    Ok(hits)
+}
+
+/// A result of the service: a line for each of its fields, then its text.
+fn service_hit(block: &str) -> Option<Hit> {
+    // A note of the service may stand before the first.
+    let at = if block.starts_with("Title: ") {
+        0
+    } else {
+        block.find("\nTitle: ")? + 1
+    };
+    let (fields, text) = block[at..]
+        .split_once("\nHighlights:")
+        .unwrap_or((&block[at..], ""));
+    let field = |name: &str| fields.lines().find_map(|l| l.strip_prefix(name));
+    let day = field("Published: ").and_then(|d| d.get(..10));
+    let day = day.filter(|d| d.bytes().all(|b| b.is_ascii_digit() || b == b'-'));
+    Some(Hit {
+        source: Source::new(field("Title: ")?, field("URL: ")?.trim())?,
+        day: day.unwrap_or_default().to_owned(),
+        text: line(text, TEXT),
+    })
+}
+
+fn ask_page(query: &str, control: &Control) -> Result<Vec<Hit>, String> {
+    let page = std::env::var("BATE_WEB_SEARCH_URL").unwrap_or_else(|_| PAGE.into());
+    let url = format!("{page}?q={}", encoded(query));
+    let got = tools::get(&url, ANSWER_CAP, control).map_err(|e| e.replace(&url, &page))?;
     let html = String::from_utf8_lossy(&got.body);
     // It answers a robot with 202 and a puzzle.
     if got.status != 200 || html.contains("anomaly-modal") {
-        return Err(REFUSED.into());
+        return Err(format!("it refused ({})", got.status));
     }
     let hits = results(&html);
     if hits.is_empty() && !html.contains("no-result") {
-        return Err(UNREADABLE.into());
+        return Err("it gave nothing that is a list of results".into());
     }
     Ok(hits)
 }
@@ -77,7 +143,11 @@ pub fn told(hits: &[Hit]) -> String {
     let lines: Vec<String> = (hits.iter().enumerate())
         .map(|(i, hit)| {
             let Source { title, url } = &hit.source;
-            format!("{}. {title}\n   {url}\n   {}", i + 1, hit.text)
+            let day = match hit.day.as_str() {
+                "" => String::new(),
+                day => format!(" ({day})"),
+            };
+            format!("{}. {title}{day}\n   {url}\n   {}", i + 1, hit.text)
         })
         .collect();
     lines.join("\n")
@@ -103,7 +173,11 @@ fn results(html: &str) -> Vec<Hit> {
             .take_while(|l| !l.is("result__a"))
             .find(|l| l.is("result__snippet"))
             .map_or(String::new(), |l| line(&plain(l.inner), TEXT));
-        hits.push(Hit { source, text });
+        hits.push(Hit {
+            source,
+            day: String::new(),
+            text,
+        });
         if hits.len() == RESULTS {
             break;
         }

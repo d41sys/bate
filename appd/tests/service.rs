@@ -37427,6 +37427,7 @@ fn a_bot_on_a_model_server_searches_the_web_and_its_sources_are_kept_unless_its_
                 .env_remove("BATE_MODEL_API_KEY")
                 .env("BATE_MODEL_BASE_URL", &url)
                 .env("BATE_WEB_FETCH_ALLOW_LOCAL", "1")
+                .env("BATE_WEB_SEARCH_SERVICE_URL", &address)
                 .env("BATE_WEB_SEARCH_URL", &address);
         })
     };

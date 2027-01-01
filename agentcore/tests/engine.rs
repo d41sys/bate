@@ -4234,8 +4234,8 @@ fn a_400_to_a_request_with_web_search_is_asked_again_without_it_whatever_it_says
     assert_eq!(requests[0]["input"], requests[1]["input"]);
 }
 
-/// A search page and the pages it leads to. `answer` has its address and the first line of a
-/// request, which also comes out of the channel, and gives the status and the page.
+/// The services of a search and the pages it leads to. `answer` has its address and a request,
+/// the first line and the body, which also comes out of the channel, and gives the status and the page.
 fn web_standin(
     answer: impl Fn(&str, &str) -> (&'static str, String) + Send + 'static,
 ) -> (String, Receiver<String>) {
@@ -4249,9 +4249,18 @@ fn web_standin(
             let mut first = String::new();
             stream.read_line(&mut first).unwrap();
             let mut line = String::new();
+            let mut length = 0;
             while stream.read_line(&mut line).unwrap() > 2 {
+                if let Some(n) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = n.trim().parse().unwrap();
+                }
                 line.clear();
             }
+            stream
+                .by_ref()
+                .take(length)
+                .read_to_string(&mut first)
+                .unwrap();
             let (status, body) = answer(&at, &first);
             let _ = tell.send(first);
             let _ = write!(
@@ -4292,6 +4301,10 @@ fn outputs(events: &[Event]) -> Vec<(bool, &str)> {
 fn a_chat_server_has_a_web_search_and_its_reply_the_pages_it_rests_on() {
     let dir = workdir("engine-own-search");
     let (web, asked) = web_standin(|web, line| {
+        // The service asked first has had enough: the page is asked in its place.
+        if line.starts_with("POST /mcp") {
+            return ("429 Too Many Requests", "{}".into());
+        }
         if line.starts_with("GET /plums") {
             return (
                 "200 OK",
@@ -4360,6 +4373,7 @@ fn a_chat_server_has_a_web_search_and_its_reply_the_pages_it_rests_on() {
         &model,
         &[
             ("BATE_WEB_FETCH_ALLOW_LOCAL", "1"),
+            ("BATE_WEB_SEARCH_SERVICE_URL", &format!("{web}/mcp")),
             ("BATE_WEB_SEARCH_URL", &search),
         ],
     );
@@ -4390,11 +4404,11 @@ fn a_chat_server_has_a_web_search_and_its_reply_the_pages_it_rests_on() {
         "{outputs:?}"
     );
     assert!(
-        outputs[3].0 && outputs[3].1.contains("refused"),
+        outputs[3].0 && outputs[3].1.contains("No search service"),
         "{outputs:?}"
     );
     let asked: Vec<String> = asked.try_iter().collect();
-    assert_eq!(asked.len(), 3, "{asked:?}");
+    assert_eq!(asked.len(), 5, "{asked:?}");
     assert!(asked.iter().all(|line| !line.contains("sk-")), "{asked:?}");
 
     assert_eq!(ended(&events), &done());
@@ -4413,6 +4427,54 @@ fn a_chat_server_has_a_web_search_and_its_reply_the_pages_it_rests_on() {
 }
 
 #[test]
+fn the_search_service_answers_first_and_is_sent_the_query_alone() {
+    let dir = workdir("engine-search-service");
+    let (web, asked) = web_standin(|_, _| {
+        let found = "Title: Plums\nURL: https://plums.example/keep\nPublished: 2026-06-10T20:15:48.000Z\n\
+                     Author: N/A\nHighlights:\n# Plums\n\nThey keep.\n\n---\n\nTitle: Frost\n\
+                     URL: https://frost.example/\nPublished: N/A\nAuthor: N/A\nHighlights:\nCold.";
+        let answer = json!({"result": {"content": [{"type": "text", "text": found}]},
+            "jsonrpc": "2.0", "id": 1});
+        ("200 OK", format!("event: message\ndata: {answer}\n\n"))
+    });
+    let model = Model::serve(vec![
+        vec![call("c1", "web_search", json!({"query": "do plums keep"}))],
+        vec![text("They do: https://plums.example/keep")],
+    ]);
+    let mut engine = Engine::start_with(
+        &dir,
+        &model,
+        &[
+            ("BATE_WEB_FETCH_ALLOW_LOCAL", "1"),
+            ("BATE_WEB_SEARCH_SERVICE_URL", &format!("{web}/mcp")),
+            ("BATE_WEB_SEARCH_URL", &format!("{web}/html/")),
+        ],
+    );
+    engine.open_new();
+    engine.prompt_as("n1", "do plums keep?");
+    let events = engine.until(is_turn_end);
+    assert_eq!(
+        outputs(&events),
+        [(
+            false,
+            "1. Plums (2026-06-10)\n   https://plums.example/keep\n   # Plums They keep.\n\
+             2. Frost\n   https://frost.example/\n   Cold."
+        )]
+    );
+    assert_eq!(sources(&events), [("Plums", "https://plums.example/keep")]);
+
+    let asked: Vec<String> = asked.try_iter().collect();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    let (line, body) = asked[0].split_once("\r\n").unwrap();
+    assert!(line.starts_with("POST /mcp"), "{line}");
+    assert_eq!(
+        serde_json::from_str::<Value>(body).unwrap(),
+        json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+            "name": "web_search_exa", "arguments": {"query": "do plums keep", "numResults": 8}}})
+    );
+}
+
+#[test]
 fn a_bot_whose_web_search_is_off_is_not_offered_one_and_a_call_of_it_reaches_nothing() {
     let dir = workdir("engine-search-off");
     let (web, asked) = web_standin(|_, _| ("200 OK", String::new()));
@@ -4425,6 +4487,7 @@ fn a_bot_whose_web_search_is_off_is_not_offered_one_and_a_call_of_it_reaches_not
         &model,
         &[
             ("BATE_WEB_FETCH_ALLOW_LOCAL", "1"),
+            ("BATE_WEB_SEARCH_SERVICE_URL", &web),
             ("BATE_WEB_SEARCH_URL", &web),
         ],
     );
