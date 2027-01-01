@@ -1112,6 +1112,7 @@ fn check(file: BotFile, now: u64) -> Result<Checked, String> {
             precheck: None,
             watch: None,
             deliver_channel: None,
+            deliver_files: false,
             deliver_chat: None,
             output_schema: None,
             active_hours: r.active_hours,
@@ -1128,6 +1129,8 @@ fn check(file: BotFile, now: u64) -> Result<Checked, String> {
             after_miss: r.after_miss,
             miss: None,
             sleeps_after_min: None,
+            token_limit: None,
+            cost: None,
         };
         routine.after_miss = routine.after_miss.or_else(|| routine.default_after_miss());
         let shown = short(&routine.name);

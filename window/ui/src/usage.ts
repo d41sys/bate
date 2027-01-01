@@ -1,4 +1,4 @@
-import type { Spend, Tally, Tokens } from "./types.ts";
+import type { RoutineCost, Spend, Tally, Tokens } from "./types.ts";
 
 const number = new Intl.NumberFormat("en");
 
@@ -10,6 +10,22 @@ export function tokenCount(t: Tokens): string {
   const n = total(t);
   return `${number.format(n)} ${n === 1 ? "token" : "tokens"}`;
 }
+
+const tokensOf = (n: number) => tokenCount({ input: n, cached: 0, output: 0 });
+
+/** A price that is known and above nothing, rounded up to a cent: never "$0.00". */
+const withMoney = (tokens: string, micros?: number) => (micros ? `${tokens} · ≈ $${(Math.ceil(micros / 10_000) / 100).toFixed(2)}` : tokens);
+
+/** What a run used: the money only when every request of it had a price. */
+export const runUsed = (tokens: Tokens, costMicros?: number, unpriced?: boolean) => withMoney(tokenCount(tokens), unpriced ? undefined : costMicros);
+
+/** What a month of a routine comes to, or a run of one that starts on an event. */
+export function estimateText(cost: RoutineCost, scheduled: boolean): string | undefined {
+  if (cost.month) return withMoney(`About ${tokensOf(cost.month)} a month`, cost.monthMicros);
+  if (!scheduled && cost.perRun) return withMoney(`About ${tokensOf(cost.perRun)} a run`, cost.perRunMicros);
+}
+
+export const limitText = (cost: RoutineCost) => (cost.limit ? withMoney(`Token limit: ${tokensOf(cost.limit)} a day`, cost.limitMicros) : undefined);
 
 /** What a period shows: its count with what it is made of, or that it is not counted when the server said nothing of every request. */
 export function usedText(t: Tally): { value: string; hint: string } {

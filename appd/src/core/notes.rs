@@ -34,8 +34,8 @@ impl VaultCall {
     }
 }
 
-/// Where the answer of a `vault` call goes.
-pub enum VaultAsker {
+/// Where the answer of a `vault` or `send_file` call goes.
+pub enum CallAsker {
     Engine {
         generation: u64,
         request: String,
@@ -725,7 +725,7 @@ impl Core {
         &mut self,
         bot: &str,
         args: &serde_json::Map<String, Value>,
-        asker: VaultAsker,
+        asker: CallAsker,
     ) {
         let call = VaultCall::parse(args).and_then(|call| {
             let write = matches!(call, VaultCall::Propose(..));
@@ -791,7 +791,7 @@ impl Core {
         });
     }
 
-    pub(super) fn on_vault_answered(&mut self, bot: &str, asker: VaultAsker, found: VaultFound) {
+    pub(super) fn on_vault_answered(&mut self, bot: &str, asker: CallAsker, found: VaultFound) {
         let result = match found {
             VaultFound::Said(result) => result,
             VaultFound::Note(vault, look, content) => self
@@ -805,10 +805,10 @@ impl Core {
     }
 
     /// The conversation a `vault` call came from, while the bot runs.
-    fn conversation_asking(&self, bot: &str, asker: &VaultAsker) -> Option<String> {
+    fn conversation_asking(&self, bot: &str, asker: &CallAsker) -> Option<String> {
         match asker {
-            VaultAsker::Bridge { conversation, .. } => Some(conversation.clone()),
-            VaultAsker::Engine { .. } => self.engines.get(bot).map(|r| r.conversation.clone()),
+            CallAsker::Bridge { conversation, .. } => Some(conversation.clone()),
+            CallAsker::Engine { .. } => self.engines.get(bot).map(|r| r.conversation.clone()),
         }
     }
 
@@ -818,9 +818,9 @@ impl Core {
         p.job.note.base.is_some() && !matches!(self.store.study_handoff(&p.conversation), Ok(None))
     }
 
-    fn answer_vault(&mut self, bot: &str, asker: VaultAsker, result: Result<String, String>) {
+    fn answer_vault(&mut self, bot: &str, asker: CallAsker, result: Result<String, String>) {
         match asker {
-            VaultAsker::Engine {
+            CallAsker::Engine {
                 generation,
                 request,
             } => {
@@ -841,7 +841,7 @@ impl Core {
                     log!("bot {bot}: vault result not sent: {e}");
                 }
             }
-            VaultAsker::Bridge {
+            CallAsker::Bridge {
                 conversation,
                 call_id,
                 reply,

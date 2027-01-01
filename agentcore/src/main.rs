@@ -394,7 +394,7 @@ impl Engine {
     fn handle(&mut self, id: String, op: Op) {
         // What a `reply`, a `browser_result`, a `desktop_result`, an `apple_result` or a
         // `check_back_result` may answer: a message, or a browser, desktop, Apple app,
-        // `check_back` or `vault` request.
+        // `check_back`, `vault` or `send_file` request.
         let prefix = match op {
             Op::BrowserResult { .. } => "b",
             Op::DesktopResult { .. } => "d",
@@ -402,6 +402,7 @@ impl Engine {
             Op::VaultResult { .. } => "v",
             Op::CheckBackResult { .. } => "c",
             Op::ProposeRoutineResult { .. } => "r",
+            Op::SendFileResult { .. } => "f",
             _ => "m",
         };
         let saved = |e: io::Error| format!("cannot save the conversation: {e}");
@@ -447,12 +448,14 @@ impl Engine {
                 text,
                 check,
                 check_back,
+                routine,
                 mode,
                 ephemeral,
                 output_schema,
             } => match self.begin_turn(check, mode) {
                 Ok((mut turn, mut work)) => {
                     turn.check_back = check_back;
+                    turn.routine = routine;
                     turn.ephemeral = ephemeral;
                     turn.output_schema = output_schema;
                     // The response goes first: the service records the prompt before the turn's events.
@@ -781,6 +784,11 @@ impl Engine {
                 output: text,
                 error,
             }
+            | Op::SendFileResult {
+                request: message,
+                output: text,
+                error,
+            }
             | Op::VaultResult {
                 request: message,
                 output: text,
@@ -977,10 +985,12 @@ impl Engine {
             hydrated_tools: std::sync::Mutex::new(std::collections::HashSet::new()),
             context,
             check_back: false,
+            routine: false,
             ephemeral: false,
             output_schema: None,
             structured_output: std::sync::Mutex::new(None),
             called_silent: AtomicBool::new(false),
+            folder_opened: AtomicBool::new(false),
             connectors: self.connectors.clone(),
             peers: self.peers.0.clone(),
             leads: self.peers.1,

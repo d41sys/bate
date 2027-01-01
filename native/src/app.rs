@@ -284,6 +284,8 @@ pub struct App {
     pub call_pictures: crate::call_pictures::Pictures,
     /// The list a `/` in the message box calls up.
     pub slash: crate::slash::Page,
+    /// What goes on now, as it is said.
+    pub names: crate::steady::Names,
     pub projects: crate::projects::Page,
     /// The panel of a bot's or a project's pages.
     pub side: crate::panel::Panel,
@@ -427,6 +429,7 @@ impl App {
             filmstrip: Default::default(),
             call_pictures: Default::default(),
             slash: Default::default(),
+            names: Default::default(),
             projects: Default::default(),
             side: Default::default(),
             rooms: Default::default(),
@@ -611,6 +614,7 @@ impl App {
         crate::changes::after(self);
         crate::filmstrip::after_lines(self);
         crate::call_pictures::after_lines(self);
+        crate::steady::follow(self, act);
         crate::palette::after_lines(self);
         crate::newbot::after(self);
         if self.anew && !self.state.making() {

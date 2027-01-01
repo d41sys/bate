@@ -10,7 +10,7 @@ The checks are packs: `make pack-<name>` in the `Makefile`, one for each part (`
 
 Nothing runs every pack, also not a push to `main` or a release. A change in `proto/src` also runs `service` and `engine`, which ask it what is permitted, secret or a risk; a change of `Cargo.lock` runs the packs of the crates whose dependencies changed. What that leaves open: another change of one part that breaks the behaviour, not the types, of another part is found when that other part is next changed.
 
-Packs are not run on the laptop. A change is pushed on its branch and the result, the job `check`, is read from GitHub Actions. Locally, `cargo fmt --all` and `cargo build` are fine.
+Packs are not run on the laptop. Finished branches are put together in a batch, and its one result, the job `check`, is read from GitHub Actions. Locally, `cargo fmt --all` and `cargo build` are fine.
 
 `engine-linux` proves only that `agentcore` builds for Linux; it runs no test there.
 
@@ -28,7 +28,7 @@ Packs are not run on the laptop. A change is pushed on its branch and the result
 
 ## Every change
 
-The procedure is in `docs/agents/contract.md`: one worktree and one branch per issue, the smallest complete change, the gate on the pull request, and a diff that was read before the merge. Two things from the playbook sit on top of it:
+The procedure is in `docs/agents/contract.md`: one worktree and one branch per issue, the smallest complete change, the gate on a batch of finished branches, and a diff that was read before the merge. Two things from the playbook sit on top of it:
 
 - **Clean first.** Delete the dead code, stale API or outdated pattern in the area you touch before adding to it. A new `#[allow(...)]` is not a fix.
 - **A mistake made twice is promoted**, in this order: architecture, type, lint (with an error that names the fix), test, and only then a line in the contract.

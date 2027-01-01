@@ -1970,6 +1970,8 @@ mod tests {
             detail: None,
             by: None,
             tokens: None,
+            cost_micros: None,
+            unpriced: false,
             structured_output: None,
             missed_count: None,
             first_missed_at_ms: None,

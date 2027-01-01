@@ -15,7 +15,7 @@ A bot the person stopped until they resume it: its turn is stopped, its routines
 _Avoid_: disabled, muted, stopped
 
 **Token limit**:
-What a bot may use per day and per month, in tokens. It stops unattended work (routines, other bots' messages, channels) or everything. A bot may also have a limit per **Handover**.
+What a bot may use per day and per month, in tokens. It stops unattended work (routines, other bots' messages, channels) or everything. A bot may also have a limit per **Handover**, and a **Routine** one of its own per day, which stops that routine alone.
 _Avoid_: budget, quota
 
 **Spend limit**:

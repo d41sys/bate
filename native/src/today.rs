@@ -4,7 +4,7 @@
 
 use crate::activity;
 use crate::addons;
-use crate::app::{App, COMPOSER};
+use crate::app::{App, COMPOSER, Screen};
 use crate::ask;
 use crate::attention::{self, AttentionItem};
 use crate::bot_settings_usage::{Tally, cost_text, token_count};
@@ -97,6 +97,9 @@ struct Ran {
     /// None once the routine is removed.
     name: Option<String>,
     run: Run,
+    /// The routine's own token limit stopped the run and still holds.
+    #[serde(default, rename = "atLimit")]
+    at_limit: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -561,13 +564,17 @@ fn runs(app: &App, k: &Tokens, listed: &Listed) -> Vec<V> {
         }
         let routine = (ran.bot.as_str(), ran.routine.as_str());
         let newest = seen.insert(routine);
-        let again = newest && ran.name.is_some() && !running.contains(&routine);
-        out.push(run_row(app, k, i, ran, again));
+        let listed = newest && ran.name.is_some();
+        let again = listed && !running.contains(&routine);
+        let limit = listed && ran.at_limit;
+        out.push(run_row(app, k, i, ran, again, limit));
     }
     vec![forms::tile(k, vec![col().gap(SPACE_0).children(out)])]
 }
 
-fn run_row(app: &App, k: &Tokens, i: usize, ran: &Ran, again: bool) -> V {
+/// A run that the routine's own limit stopped offers to change the limit: running it again would
+/// be stopped the same way.
+fn run_row(app: &App, k: &Tokens, i: usize, ran: &Ran, again: bool, limit: bool) -> V {
     let run = &ran.run;
     let name = ran.name.as_deref().unwrap_or("A removed routine");
     let when = crate::times::day_time(&app.zone, run.at_ms, app.now);
@@ -607,7 +614,18 @@ fn run_row(app: &App, k: &Tokens, i: usize, ran: &Ran, again: bool) -> V {
             .map(|says| addons::small(k, &says)),
     );
     let mut button = None;
-    if again {
+    if limit {
+        let bot = ran.bot.clone();
+        let id = format!("today-limit-{bot}-{}", ran.routine);
+        button = Some(
+            forms::action(k, id, "Change limit", Kind::Fill, false, true).on_press(
+                move |app: &mut App| {
+                    app.open(&bot);
+                    app.go(Screen::Routines);
+                },
+            ),
+        );
+    } else if again {
         let (bot, routine) = (ran.bot.clone(), ran.routine.clone());
         let key = format!("today:again:{bot}:{routine}");
         let saves = &app.state.pages.saves;

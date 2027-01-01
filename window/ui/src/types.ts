@@ -57,8 +57,11 @@ export type Schedule = {
 /** What a model server said its requests used. `input` is all the input; `cached` is the part of it that came from the server's cache. */
 export type Tokens = { input: number; cached: number; output: number };
 
-/** `reason`: why a skipped run was not run (`paused`, `signed_out`, `backoff`, `limit`, `busy`, `rate`, `precheck`); `detail`: the connector, the token limit's words, or the first line the precheck printed; `by`: `user` for a run the person started, `after` for one that began when another bot's turn ended; `tokens`: what the run's requests used, when the server said. */
-export type RoutineRun = { atMs: number; outcome: "sent" | "done" | "failed" | "missed" | "limit" | "skipped" | "silent"; runId?: string; error?: string; reason?: string; detail?: string; by?: string; tokens?: Tokens };
+/** `reason`: why a skipped run was not run (`paused`, `signed_out`, `backoff`, `limit`, `busy`, `rate`, `precheck`); `detail`: the connector, the token limit's words, or the first line the precheck printed; `by`: `user` for a run the person started, `after` for one that began when another bot's turn ended; `tokens`: what the run's requests used, when the server said; `costMicros`: what they cost in millionths of a dollar, and `unpriced` when a price is not known. */
+export type RoutineRun = { atMs: number; outcome: "sent" | "done" | "failed" | "missed" | "limit" | "skipped" | "silent"; runId?: string; error?: string; reason?: string; detail?: string; by?: string; tokens?: Tokens; costMicros?: number; unpriced?: boolean };
+
+/** Output only: what a routine's runs use. `month` is the estimate for 30 days, `limit` the tokens a day that hold it now, and each `…Micros` is there only when the price is known. */
+export type RoutineCost = { perRun?: number; perRunMicros?: number; month?: number; monthMicros?: number; limit?: number; limitMicros?: number; today: number };
 
 /** Tokens used over a period, and how many of its requests the server said nothing of (`get_usage`). */
 export type Tally = Tokens & { unreported: number };
@@ -94,6 +97,8 @@ export type Routine = {
   watch?: Watch;
   deliverChannel?: string;
   deliverChat?: string;
+  /** It may send files to that chat without asking; only Bate's own window sets it. */
+  deliverFiles?: boolean;
   /** A run nobody started only reads (output only). */
   readOnly?: boolean;
   hookUrl?: string;
@@ -101,6 +106,9 @@ export type Routine = {
   lastRun?: RoutineRun;
   backoff?: Backoff;
   lastCheck?: Check;
+  /** The tokens a day this routine may use; missing is the default. */
+  tokenLimit?: number | "default" | "none";
+  cost?: RoutineCost;
 };
 
 export type Connector = {

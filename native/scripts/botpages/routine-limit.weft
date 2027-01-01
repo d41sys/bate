@@ -1,0 +1,20 @@
+# A routine's token limit in its dialog. Light, then dark.
+# Run it with `--scale 1 --bot-pages`. `wait` is this window's own line: the script goes on when the service has answered everything.
+size 900 760
+press bot-b1
+wait
+settle
+press panel-toggle
+settle
+wait
+settle
+press routine-r1-more
+settle
+press routine-r1-menu:0
+settle
+scroll routines-dialog-body 2000
+settle
+snapshot native-botpages-routine-limit-light
+dark on
+settle
+snapshot native-botpages-routine-limit-dark

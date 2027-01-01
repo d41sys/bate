@@ -12,7 +12,7 @@ use crate::sheet;
 use crate::tokens::*;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use weft::{Cx, El, MenuItem, Role, col};
+use weft::{Cx, El, MenuItem, Role, col, row};
 
 type V = El<App>;
 
@@ -136,6 +136,8 @@ pub struct Recipe {
     pub unable: Vec<String>,
     /// What is asked before it is installed: `url` or `question`.
     pub asks: Option<String>,
+    /// The tools of Bate it cannot do its job without.
+    pub needs: Vec<String>,
 }
 
 impl Recipe {
@@ -216,6 +218,116 @@ pub struct RecipesListed {
     pub recipes: Vec<Recipe>,
 }
 
+/// The choice that sends a card nowhere but the window.
+const IN_BATE: &str = "bate";
+
+fn chats_key(bot: &str) -> String {
+    format!("recipe:channels:{bot}")
+}
+
+/// Whether installing `recipe` on `bot` asks where its card goes: a job that ends in one, and
+/// that the bot does not have yet. A routine it has keeps its own choice.
+pub(crate) fn asks_chat(recipe: &Recipe, bot: &str) -> bool {
+    recipe.needs.iter().any(|t| t == "emit_brief_card")
+        && !recipe.installed.iter().any(|b| b == bot)
+}
+
+/// Reads the chats paired with `bot`, once.
+pub(crate) fn watch_chats(app: &mut App, bot: &str) {
+    let key = chats_key(bot);
+    if !bot.is_empty() && !app.state.pages.is_watched(&key) {
+        app.watch(Resource::new(
+            key,
+            "get_channels",
+            json!({"bot": bot}),
+            &["channels_changed"],
+        ));
+    }
+}
+
+/// Whether what `chat_choice` offers for `bot` is known, so that an install may be pressed.
+pub(crate) fn chats_known(app: &App, bot: &str) -> bool {
+    let key = chats_key(bot);
+    app.state.pages.get(&key).is_some() || app.state.pages.error(&key).is_some()
+}
+
+/// The chat that stands chosen under `field`: the only paired one until the person says else.
+fn chosen_chat<'a>(app: &'a App, field: &str, chats: &'a [(String, String)]) -> &'a str {
+    let default = match chats {
+        [(only, _)] => only.as_str(),
+        _ => IN_BATE,
+    };
+    let picked = app.forms.value(field, default);
+    match picked == IN_BATE || chats.iter().any(|(chat, _)| chat == picked) {
+        true => picked,
+        false => default,
+    }
+}
+
+/// Where the card of a job is sent: a paired chat of `bot`, or only Bate.
+pub(crate) fn chat_choice(app: &App, cx: &Cx, k: &Tokens, field: &str, bot: &str) -> V {
+    let key = chats_key(bot);
+    let said = |words: &str| addons::small(k, words);
+    let choice = col()
+        .gap(NAME_GAP)
+        .child(words("Send it to", SIZE_UI, LEADING, k.fg));
+    if let Some(why) = app.state.pages.error(&key) {
+        return choice.child(said(&format!(
+            "Only in Bate: this bot's chats could not be read. {why}"
+        )));
+    }
+    let Some(answer) = app.state.pages.get(&key) else {
+        return choice.child(said("Reading this bot's chats…"));
+    };
+    let chats = crate::routines::paired_chats(Some(answer));
+    if chats.is_empty() {
+        return choice.child(said(
+            "Only in Bate: this bot has no paired chat. To get it on your phone, pair one under the bot's Channels.",
+        ));
+    }
+    let mut options: Vec<(&str, &str)> = (chats.iter())
+        .map(|(chat, name)| (chat.as_str(), name.as_str()))
+        .collect();
+    options.push((IN_BATE, "Only in Bate"));
+    let chosen = chosen_chat(app, field, &chats);
+    let owned = field.to_owned();
+    let select = forms::select(
+        app,
+        cx,
+        field,
+        "Send it to",
+        &options,
+        chosen,
+        move |app, v| app.forms.set(&owned, v),
+    )
+    .w(CONTROL_W);
+    let choice = choice.child(row().child(select));
+    match chosen {
+        IN_BATE => choice,
+        _ => choice.child(said(
+            "The chat gets the card as text, without the replies it proposes.",
+        )),
+    }
+}
+
+/// Adds what stands chosen under `field` to an `install_recipe` for `bot`. Nothing when the
+/// chats were not read: the routine keeps what it has.
+pub(crate) fn add_chat(app: &App, field: &str, bot: &str, fields: &mut Value) {
+    let Some(answer) = app.state.pages.get(&chats_key(bot)) else {
+        return;
+    };
+    let chats = crate::routines::paired_chats(Some(answer));
+    let (to, chat) = chosen_chat(app, field, &chats)
+        .split_once(':')
+        .unwrap_or_default();
+    fields["deliverChannel"] = json!(to);
+    fields["deliverChat"] = json!(chat);
+}
+
+fn chat_field(recipe: &str) -> String {
+    format!("addons:recipe:chat:{recipe}")
+}
+
 /// Validates and builds the `preview_plugin` request payload.
 pub fn preview_plugin_fields(path: &str, sha256: &str) -> Result<Value, String> {
     let path = path.trim();
@@ -276,6 +388,8 @@ pub fn enter(app: &mut App) -> Vec<String> {
         ..Page::default()
     };
     watch_all(app);
+    let bot = effective_recipe_bot(app);
+    watch_chats(app, &bot);
     Vec::new()
 }
 
@@ -295,6 +409,10 @@ pub fn after_lines(app: &mut App) {
         && let Some(bot) = app.state.bots.first()
     {
         app.plugins.recipe_bot = bot.id.clone();
+    }
+    if app.state.pages.is_watched(RECIPES_KEY) {
+        let bot = effective_recipe_bot(app);
+        watch_chats(app, &bot);
     }
     if app.state.pages.saves.saved(INSTALL_PLUGIN_KEY) {
         let name = app
@@ -383,12 +501,21 @@ fn confirm_install(app: &mut App, path: &str, sha256: &str) {
     }
 }
 
-fn install_recipe(app: &mut App, recipe_id: &str, grant: &[String], asked: Option<&str>) {
+fn install_recipe(
+    app: &mut App,
+    recipe_id: &str,
+    grant: &[String],
+    asked: Option<&str>,
+    send: Option<&str>,
+) {
     let bot = effective_recipe_bot(app);
     match install_recipe_fields(&bot, recipe_id, grant) {
         Ok(mut fields) => {
             if let Some(field) = asked {
                 fields["answer"] = json!(app.forms.value(field, "").trim());
+            }
+            if let Some(field) = send {
+                add_chat(app, field, &bot, &mut fields);
             }
             if replaces(app, &bot, recipe_id) {
                 fields["replaceAnswer"] = json!(true);
@@ -788,6 +915,7 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
             &target_bot,
             |app, value| {
                 app.plugins.recipe_bot = value.to_owned();
+                watch_chats(app, value);
             },
         )
         .w(CONTROL_W_SHORT + SPACE_5)
@@ -860,6 +988,10 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
                             )
                     });
                     let asked = r.question().map(|_| field);
+                    let send = asks_chat(r, &target_bot).then(|| chat_field(&r.id));
+                    let choice =
+                        (send.as_deref()).map(|field| chat_choice(app, cx, k, field, &target_bot));
+                    let known = send.is_none() || chats_known(app, &target_bot);
                     let allows = r.allows();
                     if let Some(said) = &allows {
                         lines.push(addons::small(k, said));
@@ -882,18 +1014,19 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
                         can_install
                             && able
                             && filled
+                            && known
                             && off.is_empty()
                             && !app.state.pages.saves.busy(INSTALL_RECIPE_KEY),
                     )
                     .label(format!("{install} recipe {}", r.name))
                     .on_press(move |app: &mut App| {
-                        install_recipe(app, &rid, &grant, asked.as_deref())
+                        install_recipe(app, &rid, &grant, asked.as_deref(), send.as_deref())
                     });
                     addons::tile(
                         k,
                         format!("addons-recipe-{}", r.id),
                         addons::tile_line(addons::what(k, &r.name, lines), vec![btn]),
-                        question.into_iter().collect(),
+                        question.into_iter().chain(choice).collect(),
                     )
                 })
                 .collect();

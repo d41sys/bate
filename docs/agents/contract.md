@@ -33,9 +33,9 @@ What every change to this repo follows, whoever makes it. `PROTOCOL.md` says wha
 
 ## The gate
 
-The checks are packs, `make pack-<name>` in the `Makefile`: `page`, `proto`, `engine`, `engine-linux`, `service`, `helper`, `window`, and `build` (every crate compiles together). CI runs `pack-rules` for every change, and the packs that `ci/packs.py` picks for the files it touches: those of the part itself, and those of a part that leans on it for what is permitted or secret. Nothing runs them all, also not `main` or a release.
+The checks are packs, `make pack-<name>` in the `Makefile`: `page`, `proto`, `engine`, `engine-linux`, `service`, `helper`, `window`, and `build` (every crate compiles together). CI runs `pack-rules` for every change, and the packs that `ci/packs.py` picks for the files it touches: those of the part itself, and those of a part that leans on it for what is permitted or secret. Nothing runs them all, also not `main` or a release. A draft runs nothing. A merge runs the packs again only when `main` had moved on since the branch was checked.
 
-The job `check` is the result of the run. Packs are not run on the laptop: push the branch and read the result from GitHub Actions. Locally, `cargo fmt --all` (it rewrites the files), `cargo build` and the one test you work on are fine.
+The job `check` is the result of the run. Packs are not run on the laptop, but on GitHub Actions, once for a batch (below). Locally, `cargo fmt --all` (it rewrites the files), `cargo build` and the one test you work on are fine.
 
 A test that reads a file of another part needs a line in `RULES` of `ci/packs.py`, or a change of that file does not run it. A new check goes in the `Makefile`, never only in `.github/workflows/ci.yml`. `CODEBASE-FIRST.md` says which layer checks what, and what is still missing.
 
@@ -44,8 +44,18 @@ A test that reads a file of another part needs a line in `RULES` of `ci/packs.py
 - Three sections: **Summary** (ending `Closes #N.`), **Evidence** (what was run and seen; for UI, pictures in light and dark, wide and narrow, and whether they are of the real window), **Merge Danger** (what could break, what was not checked).
 - Pictures of the page: build it, then `npm run shots -- <folder> [screen ...]` in `window/ui` saves each screen (`window/ui/standin/screens.mjs`) in light and dark, 1200 and 390 wide, with Google Chrome headless; `npm run standin` serves the same page, each screen at `/<name>`. Both run the built page against the stand-in's made-up answers (`window/ui/standin/answers.mjs`), so such pictures are of a stand-in, not of the real window: say so in the pull request. A command the page learns to send needs its answer there, or `npm test` fails.
 - Pictures of the window: in `native`, `WEFT_UPDATE_SNAPSHOTS=1 cargo run -p native -- --script scripts/<name>.weft --scale 1` plays a script on made-up data and saves what it shows to `tests/snapshots`, which git ignores.
-- Rebased on `origin/main`, with `check` run again after the rebase.
-- Merged only when `check` has run and passed, and after its diff was read.
+- A draft until its batch is in, also when its work is finished: say so in a comment.
+
+## The batch
+
+CI runs once for several finished branches, not for each push of each of them. The runners with macOS are few, and every run waits for them.
+
+1. A branch `batch/<date>` from `origin/main` takes in the finished branches, one merge commit each, after the diff of each was read. Locally: `cargo fmt --all --check`, clippy over the workspace, and the tests that the branches name.
+2. Its pull request, not a draft, lists the pull requests in it with their `Closes #N`. Its one run of `check` is for all of them.
+3. A red pack: repair it on the batch, or leave the branch that broke it out and let the rest go.
+4. Merged, with a merge commit, only when `check` has run and passed on a head that holds the newest `origin/main`. GitHub then marks the pull requests in it as merged.
+
+What cannot wait is a batch of one.
 
 ## When a review finds the same thing twice
 
