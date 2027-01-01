@@ -891,14 +891,14 @@ fn a_nonce_reaches_the_engine_once_even_across_a_crash() {
     assert_eq!(prompts_received(&home, &bot, "n2"), 1);
 }
 
-/// The person's turn, one off the record, a routine's run and work for another bot: each is closed once, and nothing
-/// but Continue starts a turn.
+/// The person's turn, one off the record, a routine's run, one that only reads and work for
+/// another bot: each is closed once, and nothing but Continue starts a turn.
 #[test]
 fn a_turn_the_service_died_in_is_closed_once_and_goes_on_only_when_asked() {
     let home = home("interrupted");
-    let mut service = Service::start(&home);
+    let mut service = brief_service(&home);
     let mut w = Window::connect(&home);
-    let [bot, apart, timed, lead, worker] = [(); 5].map(|()| w.create_bot());
+    let [bot, apart, timed, reader, lead, worker] = [(); 6].map(|()| w.create_bot());
     let entries = |w: &mut Window, bot: &str, conversation: &str| -> Vec<Value> {
         let opened = w.ok(
             "open_bot",
@@ -940,6 +940,11 @@ fn a_turn_the_service_died_in_is_closed_once_and_goes_on_only_when_asked() {
     )["routine"]["id"]
         .clone();
     w.ok("run_routine", json!({"bot": timed, "routineId": routine}));
+    // Nobody starts this one: the end says that it only read, so that no window goes on with it.
+    let read = id(w.ok("open_bot", json!({"bot": reader})));
+    let recipe = install_markdown(&mut w, &reader, &reading_recipe("work", &[]));
+    let hook = hook_of(&mut w, &reader, &recipe["routine"]);
+    assert_eq!(post(&hook), 202);
     let mailed = id(w.ok("open_bot", json!({"bot": worker})));
     w.ok(
         "set_project",
@@ -953,6 +958,7 @@ fn a_turn_the_service_died_in_is_closed_once_and_goes_on_only_when_asked() {
         kinds(&entries(&mut w, &bot, &asked), "question").len() == 1
             && kinds(&entries(&mut w, &apart, &hidden), "turn_start").len() == 1
             && kinds(&entries(&mut w, &timed, &run), "turn_start").len() == 1
+            && kinds(&entries(&mut w, &reader, &read), "turn_start").len() == 1
             && kinds(&entries(&mut w, &worker, &mailed), "turn_start").len() == 1
     });
 
@@ -960,12 +966,13 @@ fn a_turn_the_service_died_in_is_closed_once_and_goes_on_only_when_asked() {
     for start in ["the first", "the second"] {
         drop(w);
         service.kill();
-        service = Service::start(&home);
+        service = brief_service(&home);
         w = Window::connect(&home);
         for (bot, conversation, mode) in [
             (&bot, &asked, "act"),
             (&apart, &hidden, "plan"),
             (&timed, &run, "act"),
+            (&reader, &read, "read_only"),
             (&worker, &mailed, "act"),
         ] {
             let entries = entries(&mut w, bot, conversation);
@@ -977,8 +984,8 @@ fn a_turn_the_service_died_in_is_closed_once_and_goes_on_only_when_asked() {
         let whole = kinds(&entries(&mut w, &bot, &ended), "turn_end");
         assert_eq!(whole, [json!({"type": "turn_end", "reason": "done"})]);
         assert_eq!(
-            [&bot, &apart, &timed, &worker].map(|b| sent(b)),
-            [2, 1, 1, 1]
+            [&bot, &apart, &timed, &reader, &worker].map(|b| sent(b)),
+            [2, 1, 1, 1, 1]
         );
     }
     let runs = w.ok(

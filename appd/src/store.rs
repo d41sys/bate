@@ -1277,10 +1277,9 @@ fn interrupted_turns(store: &Store) -> Result<()> {
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
         .collect::<Result<_>>()?;
     for (conversation, at, mode) in open {
-        let mode = mode.as_deref().and_then(proto::TurnMode::parse);
         let end = serde_json::json!({
             "type": "turn_end", "reason": "error", "error": CUT_OFF,
-            "interrupted": {"mode": mode.unwrap_or_default()},
+            "interrupted": {"mode": mode.as_deref().unwrap_or("act")},
         });
         store.append(&conversation, at, &end)?;
     }

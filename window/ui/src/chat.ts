@@ -36,7 +36,10 @@ export type Entry =
   // What a routine's run says to the service and to the routines that wait on it.
   | { type: "silent" | "structured_output" };
 
-export type Interrupted = { mode: "act" | "plan" };
+export type Interrupted = { mode: "act" | "plan" | "read_only" };
+
+/** Whether Continue is offered: a run that only read, since nobody started it, is not gone on with by a turn that may act. */
+export const goesOn = (interrupted?: Interrupted) => !interrupted || interrupted.mode === "act" || interrupted.mode === "plan";
 
 /** What Continue says to a bot whose turn was interrupted. */
 export const GO_ON = "Continue. You were interrupted: look first at what you have already done, and do not repeat an action that may have been done.";

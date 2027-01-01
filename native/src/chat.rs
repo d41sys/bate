@@ -199,8 +199,16 @@ pub struct PlanLimit {
 /// What the end of a turn says when the service stopped in the middle of it.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Interrupted {
-    /// The turn's mode: `act` or `plan`.
+    /// The turn's mode: `act`, `plan` or `read_only`.
     pub mode: String,
+}
+
+impl Interrupted {
+    /// Whether Continue is offered: a run that only read, since nobody started it, is not gone on
+    /// with by a turn that may act.
+    pub fn goes_on(&self) -> bool {
+        matches!(self.mode.as_str(), "act" | "plan")
+    }
 }
 
 /// One entry of the transcript. An entry of a type this version does not know is `Unknown`: it makes nothing in the conversation.

@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { inShell, listen, request, startDictation, type Failure } from "./service.ts";
-import { add, aim, build, canApproveChord, caused, changedFiles, checkText, dayStarts, describe, fold, fullness, fullnessText, given, GO_ON, isLong, lastOwn, mergeOpenQuestions, queuedWords, upsertQuestion, WORKING, type Entry, type Fullness, type Interrupted, type Item, type Part, type Question, type Row, type Shown } from "./chat.ts";
+import { add, aim, build, canApproveChord, caused, changedFiles, checkText, dayStarts, describe, fold, fullness, fullnessText, given, GO_ON, goesOn, isLong, lastOwn, mergeOpenQuestions, queuedWords, upsertQuestion, WORKING, type Entry, type Fullness, type Interrupted, type Item, type Part, type Question, type Row, type Shown } from "./chat.ts";
 import { Avatar } from "./Avatar.tsx";
 import { CarriedPrompt, useCarried } from "./Mail.tsx";
 import { KeychainNotice } from "./Keychain.tsx";
@@ -888,7 +888,7 @@ function Row({ item, busy, working, since, firstOfDay, chosen, setFold, fixed, r
         return (
           <p>
             {item.interrupted ? "This was interrupted." : `The turn stopped: ${item.error ?? "it reached its step limit"}.`}
-            {latest && <button className="small" disabled={busy} onClick={() => proceed(item.interrupted)}>Continue</button>}
+            {latest && goesOn(item.interrupted) && <button className="small" disabled={busy} onClick={() => proceed(item.interrupted)}>Continue</button>}
           </p>
         );
       }
