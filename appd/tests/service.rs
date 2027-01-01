@@ -36411,7 +36411,8 @@ touch "$dir/done"
         json!({"bot": bot, "question": question, "choice": "Approve"}),
     );
     eventually("the app to be asked", || home.join("started").exists());
-    w.ok("abort", json!({"bot": bot}));
+    // Not `ok`, which skips what comes before the answer: the end of the call may.
+    w.send("abort", json!({"bot": bot}));
     assert_refused(&call.join().unwrap(), "turn ended");
     fs::write(home.join("release"), "").unwrap();
     let ended = w.wait_for(|f| {
