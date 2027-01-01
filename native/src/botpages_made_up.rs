@@ -75,7 +75,12 @@ fn world() -> Held {
                 "schedule": {"frequency": "daily", "interval": 1, "time": "08:00"},
                 "nextRunMs": picture_now() + 14 * 3_600_000,
                 "lastRun": {"atMs": ago(600), "outcome": "done", "by": "schedule",
-                    "tokens": {"input": 18200, "cached": 12000, "output": 640}}}),
+                    "tokens": {"input": 18200, "cached": 12000, "output": 640},
+                    "costMicros": 38_000},
+                "tokenLimit": 200_000,
+                "cost": {"perRun": 18840, "perRunMicros": 38_000, "month": 570_000,
+                    "monthMicros": 1_200_000, "limit": 200_000, "limitMicros": 410_000,
+                    "today": 18840}}),
             json!({"id": "r2", "name": "Check Quill's work",
                 "prompt": "Read Quill's last answer and say what is missing.",
                 "enabled": true, "webhook": false, "chat": false,
@@ -93,11 +98,13 @@ fn world() -> Held {
     h.runs = vec![
         json!({"atMs": ago(600), "outcome": "done", "by": "schedule",
             "tokens": {"input": 18200, "cached": 12000, "output": 640},
+            "costMicros": 38_000,
             "structuredOutput": {"open": 3, "items": [{"title": "Fix the updater"}, {"title": "Check the manifest"}]},
             "diff": {"changes": [
                 {"path": "open", "before": "2", "after": "3"},
                 {"path": "items[1]", "after": "{\"title\":\"Check the manifest\"}"}]}}),
         json!({"atMs": ago(2040), "outcome": "done", "by": "user",
+            "tokens": {"input": 16900, "cached": 11000, "output": 580}, "unpriced": true,
             "structuredOutput": {"open": 2, "items": [{"title": "Fix the updater"}]}}),
         json!({"atMs": ago(3480), "outcome": "skipped", "reason": "busy"}),
     ];

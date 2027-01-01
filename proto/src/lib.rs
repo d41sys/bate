@@ -142,6 +142,9 @@ pub enum Op {
         check: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         check_back: bool,
+        /// The turn is a run of a routine.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        routine: bool,
         #[serde(default, skip_serializing_if = "TurnMode::is_act")]
         mode: TurnMode,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -759,6 +762,10 @@ pub enum Event {
         #[serde(default)]
         reason: String,
     },
+    /// What `note_for_next_run` keeps for the next run of the routine. Not part of the transcript.
+    RunNote {
+        note: String,
+    },
     /// Validated structured output emitted by `final_output` when `Op::Prompt` carries `output_schema`.
     StructuredOutput {
         value: Value,
@@ -1083,6 +1090,7 @@ mod tests {
                 text: "hello".into(),
                 check: false,
                 check_back: false,
+                routine: false,
                 mode: TurnMode::Act,
                 ephemeral: false,
                 output_schema: None,
@@ -1104,6 +1112,7 @@ mod tests {
                 text: "inspect".into(),
                 check: false,
                 check_back: false,
+                routine: false,
                 mode: TurnMode::Plan,
                 ephemeral: false,
                 output_schema: None,

@@ -437,6 +437,16 @@ pub struct NewMail<'a> {
     pub request: i64,
     /// It was asked in a room of chosen bots, or for work that was.
     pub in_room: bool,
+    /// The routine run its sender works for: see `RunOf`.
+    pub for_run: Option<&'a RunOf>,
+}
+
+/// A run of a routine: the bot that has the routine, its id and the run's.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunOf {
+    pub bot: String,
+    pub routine: String,
+    pub run: String,
 }
 
 /// A message from one bot to another, kept until it is answered and after.
@@ -687,6 +697,7 @@ CREATE TABLE IF NOT EXISTS token_limits(bot TEXT PRIMARY KEY REFERENCES bots(id)
 CREATE TABLE IF NOT EXISTS blocked_tools(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, tool TEXT NOT NULL, PRIMARY KEY(bot, tool));
 CREATE TABLE IF NOT EXISTS read_tools(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, tool TEXT NOT NULL, PRIMARY KEY(bot, tool));
 CREATE TABLE IF NOT EXISTS routines(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, id TEXT NOT NULL, routine TEXT NOT NULL, webhook_hmac_header TEXT, webhook_rate_limit INTEGER, PRIMARY KEY(bot, id));
+CREATE TABLE IF NOT EXISTS routine_usage(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, routine TEXT NOT NULL, day TEXT NOT NULL, tokens INTEGER NOT NULL DEFAULT 0, told INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(bot, routine, day));
 CREATE TABLE IF NOT EXISTS routine_miss(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, routine TEXT NOT NULL, miss TEXT NOT NULL, PRIMARY KEY(bot, routine));
 CREATE TABLE IF NOT EXISTS held_notices(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, kind TEXT NOT NULL, conversation TEXT NOT NULL, about TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(bot, kind, conversation, about));
 CREATE TABLE IF NOT EXISTS keep_awake(id INTEGER PRIMARY KEY CHECK (id = 1), enabled INTEGER NOT NULL, on_battery INTEGER NOT NULL);
@@ -728,7 +739,7 @@ CREATE TABLE IF NOT EXISTS chatgpt(id INTEGER PRIMARY KEY CHECK (id = 1), host_i
 CREATE TABLE IF NOT EXISTS chatgpt_suspect(id INTEGER PRIMARY KEY CHECK (id = 1), client_id TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS channels(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, kind TEXT NOT NULL, token TEXT NOT NULL, allow_groups INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(bot, kind));
 CREATE TABLE IF NOT EXISTS chats(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, kind TEXT NOT NULL, chat TEXT NOT NULL, name TEXT NOT NULL, sender TEXT NOT NULL DEFAULT '', PRIMARY KEY(bot, kind, chat));
-CREATE TABLE IF NOT EXISTS mail(seq INTEGER PRIMARY KEY AUTOINCREMENT, from_bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, to_bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, text TEXT NOT NULL, state TEXT NOT NULL, answer TEXT, error TEXT, at INTEGER NOT NULL, parent INTEGER, check_cmd TEXT, check_state TEXT, check_note TEXT NOT NULL DEFAULT '', check_out TEXT NOT NULL DEFAULT '', call TEXT, from_conversation TEXT, to_conversation TEXT, tokens INTEGER NOT NULL DEFAULT 0, unreported INTEGER NOT NULL DEFAULT 0, cap INTEGER, round INTEGER NOT NULL DEFAULT 0, cancelled INTEGER NOT NULL DEFAULT 0, untold INTEGER NOT NULL DEFAULT 0, request INTEGER NOT NULL DEFAULT 0, in_room INTEGER NOT NULL DEFAULT 0, why TEXT);
+CREATE TABLE IF NOT EXISTS mail(seq INTEGER PRIMARY KEY AUTOINCREMENT, from_bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, to_bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, text TEXT NOT NULL, state TEXT NOT NULL, answer TEXT, error TEXT, at INTEGER NOT NULL, parent INTEGER, check_cmd TEXT, check_state TEXT, check_note TEXT NOT NULL DEFAULT '', check_out TEXT NOT NULL DEFAULT '', call TEXT, from_conversation TEXT, to_conversation TEXT, tokens INTEGER NOT NULL DEFAULT 0, unreported INTEGER NOT NULL DEFAULT 0, cap INTEGER, round INTEGER NOT NULL DEFAULT 0, cancelled INTEGER NOT NULL DEFAULT 0, untold INTEGER NOT NULL DEFAULT 0, request INTEGER NOT NULL DEFAULT 0, in_room INTEGER NOT NULL DEFAULT 0, why TEXT, for_run TEXT);
 CREATE TABLE IF NOT EXISTS rooms(id TEXT PRIMARY KEY, name TEXT NOT NULL, bots TEXT NOT NULL, lead TEXT);
 CREATE TABLE IF NOT EXISTS room(seq INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT NOT NULL, author TEXT NOT NULL, to_bot TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS room_project ON room(project, seq);
@@ -853,6 +864,7 @@ const BOT_TABLES: &[&str] = &[
     "later",
     "bot_providers",
     "step_frames",
+    "routine_usage",
     "delivery_outbox",
     "memory_provenance",
     "memory_vectors",
@@ -1554,6 +1566,10 @@ fn migrate(conn: &Connection) -> Result<()> {
     if !has_column(&tx, "mail", "why")? {
         tx.execute("ALTER TABLE mail ADD COLUMN why TEXT", [])?;
     }
+    // And one before a message kept the routine run it was sent in.
+    if !has_column(&tx, "mail", "for_run")? {
+        tx.execute("ALTER TABLE mail ADD COLUMN for_run TEXT", [])?;
+    }
     // And one before a bot could say what it does to the others.
     if !has_column(&tx, "profiles", "about")? {
         tx.execute(
@@ -2197,6 +2213,9 @@ fn copy_old_projects(tx: &Connection) -> Result<()> {
 
 /// Past runs kept per routine.
 const MAX_RUNS: u32 = 50;
+/// The newest finished runs that stay however many came after them: a routine's estimate and
+/// default limit are worked out from them.
+const KEPT_FINISHED: u32 = 10;
 /// How long a webhook delivery ID is remembered for replay deduplication (24 hours).
 pub const WEBHOOK_DELIVERY_TTL_MS: u64 = 24 * 60 * 60 * 1000;
 /// Maximum stored webhook delivery IDs per routine (oldest evicted first).
@@ -3603,7 +3622,7 @@ impl Store {
 
     /// Takes out the notices that are held, oldest first: each is told at most once. `lost`: only
     /// the runs that ended with the service, else only the others.
-    pub fn take_held_notices(&self, lost: bool) -> Result<Vec<HeldNotice>> {
+    pub fn take_held_notices(&self, lost: bool) -> Result<Vec<(u64, HeldNotice)>> {
         let mut stmt = self.0.prepare_cached(
             "DELETE FROM held_notices WHERE (kind = 'lost') = ?1 \
              RETURNING at, bot, kind, conversation, about",
@@ -3620,7 +3639,7 @@ impl Store {
             })?
             .collect::<Result<Vec<_>>>()?;
         rows.sort_by_key(|(at, _)| *at);
-        Ok(rows.into_iter().map(|(_, held)| held).collect())
+        Ok(rows)
     }
 
     /// Fetches a single Brief Card by id for `bot`.
@@ -6059,8 +6078,8 @@ impl Store {
     /// Stores a message; its number. `parent` is the message its sender was working on, if any.
     pub fn put_mail(&self, mail: NewMail) -> Result<i64> {
         self.0.execute(
-            "INSERT INTO mail(from_bot, to_bot, text, state, at, parent, check_cmd, call, from_conversation, cap, round, request, in_room) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            "INSERT INTO mail(from_bot, to_bot, text, state, at, parent, check_cmd, call, from_conversation, cap, round, request, in_room, for_run) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
             params![
                 mail.from,
                 mail.to,
@@ -6074,7 +6093,8 @@ impl Store {
                 mail.limit,
                 mail.round,
                 mail.request,
-                mail.in_room
+                mail.in_room,
+                mail.for_run.map(json)
             ],
         )?;
         let seq = self.0.last_insert_rowid();
@@ -6083,6 +6103,63 @@ impl Store {
                 .execute("UPDATE mail SET request = seq WHERE seq = ?1", [seq])?;
         }
         Ok(seq)
+    }
+
+    /// The routine run the message `seq` was sent in, if it was sent in one.
+    pub fn mail_run(&self, seq: i64) -> Result<Option<RunOf>> {
+        let raw: Option<String> = self
+            .0
+            .query_row("SELECT for_run FROM mail WHERE seq = ?1", [seq], |r| {
+                r.get(0)
+            })
+            .optional()?
+            .flatten();
+        raw.map(parse).transpose()
+    }
+
+    /// Counts `tokens` into what the routine used on `day`, and forgets its earlier days.
+    pub fn add_routine_usage(
+        &self,
+        bot: &str,
+        routine: &str,
+        day: &str,
+        tokens: u64,
+    ) -> Result<()> {
+        self.0.execute(
+            "INSERT INTO routine_usage(bot, routine, day, tokens) VALUES (?1, ?2, ?3, ?4) \
+             ON CONFLICT(bot, routine, day) DO UPDATE SET tokens = tokens + ?4",
+            params![bot, routine, day, tokens],
+        )?;
+        self.0
+            .execute(
+                // Earlier days stay a month: a held notice is judged by the day it was held.
+                "DELETE FROM routine_usage WHERE bot = ?1 AND routine = ?2 AND day < date(?3, '-30 days')",
+                params![bot, routine, day],
+            )
+            .map(drop)
+    }
+
+    /// The tokens the routine used on `day`.
+    pub fn routine_used(&self, bot: &str, routine: &str, day: &str) -> Result<u64> {
+        let used = self
+            .0
+            .query_row(
+                "SELECT tokens FROM routine_usage WHERE bot = ?1 AND routine = ?2 AND day = ?3",
+                [bot, routine, day],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(used.unwrap_or(0))
+    }
+
+    /// Notes that the person is told of the routine's limit on `day`; `false`: they were before.
+    pub fn tell_routine_limit_once(&self, bot: &str, routine: &str, day: &str) -> Result<bool> {
+        let changed = self.0.execute(
+            "INSERT INTO routine_usage(bot, routine, day, told) VALUES (?1, ?2, ?3, 1) \
+             ON CONFLICT(bot, routine, day) DO UPDATE SET told = 1 WHERE told = 0",
+            [bot, routine, day],
+        )?;
+        Ok(changed > 0)
     }
 
     /// The conversation the message `seq` was given to its worker in.
@@ -6769,6 +6846,10 @@ impl Store {
         )?;
         self.delete_miss(bot, id)?;
         self.0.execute(
+            "DELETE FROM routine_usage WHERE bot = ?1 AND routine = ?2",
+            [bot, id],
+        )?;
+        self.0.execute(
             "DELETE FROM webhook_deliveries WHERE bot = ?1 AND routine = ?2",
             [bot, id],
         )?;
@@ -6931,7 +7012,8 @@ impl Store {
         tx.commit()
     }
 
-    /// Adds a run to a routine's history, which keeps the newest `MAX_RUNS`.
+    /// Adds a run to a routine's history, which keeps the newest `MAX_RUNS` and, older than
+    /// those, the newest `KEPT_FINISHED` that ended and used tokens.
     fn add_run(&self, bot: &str, routine: &str, run: &RoutineRun) -> Result<()> {
         self.0.execute(
             "INSERT INTO routine_runs(bot, routine, run) VALUES (?1, ?2, ?3)",
@@ -6940,8 +7022,12 @@ impl Store {
         self.0
             .execute(
                 "DELETE FROM routine_runs WHERE bot = ?1 AND routine = ?2 AND seq <=
-                 (SELECT seq FROM routine_runs WHERE bot = ?1 AND routine = ?2 ORDER BY seq DESC LIMIT 1 OFFSET ?3)",
-                params![bot, routine, MAX_RUNS],
+                 (SELECT seq FROM routine_runs WHERE bot = ?1 AND routine = ?2 ORDER BY seq DESC LIMIT 1 OFFSET ?3)
+                 AND seq NOT IN (SELECT seq FROM routine_runs WHERE bot = ?1 AND routine = ?2
+                     AND json_extract(run, '$.outcome') IN ('done', 'silent')
+                     AND COALESCE(json_extract(run, '$.tokens.input'), 0) + COALESCE(json_extract(run, '$.tokens.output'), 0) > 0
+                     ORDER BY seq DESC LIMIT ?4)",
+                params![bot, routine, MAX_RUNS, KEPT_FINISHED],
             )
             .map(drop)
     }
@@ -9419,6 +9505,8 @@ mod tests {
             detail: None,
             by: None,
             tokens: None,
+            cost_micros: None,
+            unpriced: false,
             structured_output: None,
             missed_count: None,
             first_missed_at_ms: None,
@@ -9529,6 +9617,61 @@ mod tests {
             .is_err()
         );
         assert!(db.execute("INSERT INTO mail(from_bot, to_bot, text, state, at) VALUES ('a', 'ghost', '', 'waiting', 1)", []).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_database_from_before_routine_limits_opens_and_counts() {
+        let dir = std::env::temp_dir().join(format!("appd-store-limits-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("app.db");
+        let store = Store::open(&path).unwrap();
+        store.create_bot("a", "a", 1).unwrap();
+        store
+            .0
+            .execute_batch("ALTER TABLE mail DROP COLUMN for_run; DROP TABLE routine_usage;")
+            .unwrap();
+        drop(store);
+        let store = Store::open(&path).unwrap();
+        assert!(has_column(&store.0, "mail", "for_run").unwrap());
+        store.add_routine_usage("a", "r1", "2026-01-01", 5).unwrap();
+        store.add_routine_usage("a", "r1", "2026-01-02", 7).unwrap();
+        // An earlier day stays readable for a while.
+        assert_eq!(store.routine_used("a", "r1", "2026-01-01").unwrap(), 5);
+        store.add_routine_usage("a", "r1", "2026-03-01", 1).unwrap();
+        assert_eq!(store.routine_used("a", "r1", "2026-01-01").unwrap(), 0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_newest_finished_runs_stay_however_many_skips_follow() {
+        let dir = std::env::temp_dir().join(format!("appd-store-kept-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("app.db")).unwrap();
+        store.create_bot("a", "a", 1).unwrap();
+        let add = |at: u64, outcome: &str, tokens: bool| {
+            let mut run = json!({"atMs": at, "outcome": outcome});
+            if tokens {
+                run["tokens"] = json!({"input": 10, "cached": 0, "output": 1});
+            }
+            let run: RoutineRun = serde_json::from_value(run).unwrap();
+            store.add_run("a", "r1", &run).unwrap();
+        };
+        for at in 1..=12 {
+            add(at, "done", true);
+        }
+        add(13, "done", false);
+        for at in 14..14 + u64::from(MAX_RUNS) + 5 {
+            add(at, "skipped", false);
+        }
+        let runs = store.runs("a", "r1").unwrap();
+        assert_eq!(runs.len(), (MAX_RUNS + KEPT_FINISHED) as usize);
+        let kept: Vec<u64> = (runs[MAX_RUNS as usize..].iter())
+            .map(|r| r.at_ms)
+            .collect();
+        assert_eq!(kept, [12, 11, 10, 9, 8, 7, 6, 5, 4, 3]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

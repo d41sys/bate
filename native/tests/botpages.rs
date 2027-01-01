@@ -643,4 +643,13 @@ fn another_bots_mail_replaces_the_first_bots_when_it_is_opened() {
     assert!(!said_part(&mut w, "Messages with other bots"));
 }
 
-// ---- The pictures ----
+#[test]
+fn a_routines_limit_is_changed_in_the_dialog() {
+    let mut w = routines();
+    press(&mut w, "routine-r1-more");
+    press(&mut w, "routine-r1-menu:0");
+    retype(&mut w, "routines:dialog:limit", "50,000");
+    press(&mut w, "routines-go");
+    let sent = w.service.wait_request(|r| r["type"] == "set_routine");
+    assert_eq!(sent["routine"]["tokenLimit"], 50_000, "{sent}");
+}

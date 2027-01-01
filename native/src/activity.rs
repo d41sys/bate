@@ -4,9 +4,11 @@
 use crate::app::{App, COMPOSER};
 use crate::attention::{self, AttentionItem, Section};
 use crate::brief;
+use crate::call_words;
 use crate::forms;
 use crate::helpers;
 use crate::resource::Resource;
+use crate::steady;
 use crate::tokens::*;
 use crate::view::avatar;
 use proto::brief::BriefCard;
@@ -156,11 +158,14 @@ fn line(cx: &Cx, app: &App, item: &AttentionItem, section: Section, k: &Tokens) 
         );
     }
     said.push(
-        text(attention::said(item))
-            .max_lines(2)
-            .font_size(SIZE_UI)
-            .line_height(LEADING)
-            .color(k.fg),
+        text(attention::said(item, |step| {
+            let newest = (call_words::now(step), 0);
+            app.names.at(&steady::card(item), newest).0
+        }))
+        .max_lines(2)
+        .font_size(SIZE_UI)
+        .line_height(LEADING)
+        .color(k.fg),
     );
     let label = forms::named(title_row, said).w(0.0).grow(1.0);
     let open = row()

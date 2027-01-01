@@ -183,13 +183,14 @@ pub fn format_action(call: &Call) -> String {
 
 #[cfg(feature = "gui")]
 mod ui {
-    use super::extract;
+    use super::{LiveStatus, extract};
     use crate::app::App;
     use crate::attention;
     use crate::controls::{self, Tip};
     use crate::forms::{self, Kind};
     use crate::helpers;
     use crate::state::Bot;
+    use crate::steady;
     use crate::tokens::*;
     use weft::{Align, Cursor, Cx, Edges, El, Role, col, row, text};
 
@@ -203,34 +204,30 @@ mod ui {
     pub const STOP: &str = "live-status-stop";
     pub const HELPERS: &str = "live-status-helpers";
 
+    /// What the open conversation of `bot` does now, while its turn runs.
+    pub fn status(app: &App, bot: &Bot) -> Option<LiveStatus> {
+        let open = app.state.open.as_ref().filter(|o| o.bot == bot.id)?;
+        if !app.state.loaded || !app.working() {
+            return None;
+        }
+        let busy = |cid: &str| (app.state.conversations.iter()).any(|c| c.id == cid && c.busy);
+        let running = app.state.running || open.conversation.as_deref().is_some_and(busy);
+        extract(running, &app.state.items)
+    }
+
     /// The strip directly above the composer while the bot executes tool steps in the open
     /// conversation: what it is doing, and, while it has helpers at work, a line for each.
     pub fn view(app: &App, cx: &Cx, bot: &Bot, k: &Tokens) -> Option<V> {
-        if !app.state.loaded
-            || !app.working()
-            || app.state.open.as_ref().is_none_or(|o| o.bot != bot.id)
-        {
-            return None;
-        }
-        let active_conv = app
-            .state
-            .open
-            .as_ref()
-            .and_then(|o| o.conversation.as_deref());
-        let conv_running = app.state.running
-            || active_conv.is_some_and(|cid| {
-                app.state
-                    .conversations
-                    .iter()
-                    .any(|c| c.id == cid && c.busy)
-            });
-        let status = extract(conv_running, &app.state.items)?;
+        let status = status(app, bot)?;
+        let conversation = (app.state.open.as_ref()).and_then(|o| o.conversation.as_deref());
+        let place = steady::strip(&bot.id, conversation);
+        let (summary, step) = app.names.at(&place, (status.summary, status.step));
         let at_work = app.at_work().filter(|i| !i.agents.is_empty());
         let says = at_work
             .and_then(|i| attention::at_work(i.agents.len()))
-            .unwrap_or(status.summary);
+            .unwrap_or(summary);
         let step_badge =
-            controls::tag(k, &format!("Step {}", status.step), weft_kit::Tone::Neutral).key(STEP);
+            controls::tag(k, &format!("Step {step}"), weft_kit::Tone::Neutral).key(STEP);
         let bot_id = bot.id.clone();
         let pause_btn = controls::small(k, PAUSE.to_owned(), "Pause", "Pause", bot.paused)
             .tip("Pause the bot")
@@ -322,4 +319,4 @@ mod ui {
 }
 
 #[cfg(feature = "gui")]
-pub use ui::{DOT, HELPERS, PAUSE, STEP, STOP, STRIP, TEXT, view};
+pub use ui::{DOT, HELPERS, PAUSE, STEP, STOP, STRIP, TEXT, status, view};

@@ -370,6 +370,7 @@ impl Engine {
             text: text.into(),
             check,
             check_back: false,
+            routine: false,
             mode,
             ephemeral: false,
             output_schema: None,
@@ -772,6 +773,7 @@ fn a_conversation_that_cannot_be_opened_leaves_none_open() {
         text: "hello".into(),
         check: false,
         check_back: false,
+        routine: false,
         mode: proto::TurnMode::Act,
         ephemeral: false,
         output_schema: None,
@@ -3146,7 +3148,7 @@ fn an_apple_app_tool_shows_the_exact_recipient_and_text_and_runs_only_what_was_a
         unreachable!()
     };
     assert_eq!(kind, &Some(Kind::AppleChange));
-    assert_eq!(title, "messages: send");
+    assert_eq!(title, "Messages: send");
     let target = target.as_deref().unwrap();
     assert!(target.contains("to: +49 151 0000"), "{target}");
     assert!(target.contains(&format!("text: {said}")), "{target}");
@@ -5567,6 +5569,7 @@ fn plan_mode_restricts_tools_and_blocks_mutating_calls_while_allowing_reads() {
         text: "Inspect README.md and propose a plan.".into(),
         check: false,
         check_back: true,
+        routine: false,
         mode: proto::TurnMode::Plan,
         ephemeral: false,
         output_schema: None,
@@ -5792,6 +5795,7 @@ fn ephemeral_prompt_blocks_memory_writes_edits_patches_symlinks_and_subagents() 
             text: "do off-the-record work".into(),
             check: false,
             check_back: false,
+            routine: false,
             mode: proto::TurnMode::Act,
             ephemeral: true,
             output_schema: None,
@@ -5853,6 +5857,7 @@ fn ephemeral_prompt_blocks_memory_writes_edits_patches_symlinks_and_subagents() 
             text: "save a note now".into(),
             check: false,
             check_back: false,
+            routine: false,
             mode: proto::TurnMode::Act,
             ephemeral: false,
             output_schema: None,
@@ -5919,6 +5924,7 @@ fn ephemeral_prompt_blocks_memory_write_when_work_equals_dir() {
             text: "try memory".into(),
             check: false,
             check_back: false,
+            routine: false,
             mode: proto::TurnMode::Act,
             ephemeral: true,
             output_schema: None,
@@ -5955,6 +5961,7 @@ fn output_schema_stops_cleanly_after_one_ignored_repair_nudge() {
         text: "produce status".into(),
         check: false,
         check_back: false,
+        routine: false,
         mode: proto::TurnMode::Act,
         ephemeral: false,
         output_schema: Some(schema),
@@ -8278,6 +8285,7 @@ fn a_turn_that_only_reads_is_offered_no_way_to_the_network_and_refused_one() {
         text: "go".into(),
         check: false,
         check_back: false,
+        routine: false,
         mode: proto::TurnMode::ReadOnly,
         ephemeral: false,
         output_schema: None,

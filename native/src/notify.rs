@@ -143,6 +143,7 @@ pub fn notice_for(bot: &str, q: &Question) -> Notice {
             actions: false,
         };
     }
+    let target = crate::ask::named(target);
     let flat = target.split_whitespace().collect::<Vec<_>>().join(" ");
     let cut = flat.chars().count() > TARGET;
     let shown_target = if cut {
@@ -426,7 +427,13 @@ fn told(app: &App, line: &str) -> bool {
         title: String,
         message: String,
     }
-    const KINDS: [&str; 4] = ["routine_failed", "routine_missed", "question", "several"];
+    const KINDS: [&str; 5] = [
+        "routine_failed",
+        "routine_missed",
+        "routine_limit",
+        "question",
+        "several",
+    ];
     let Ok(frame) = serde_json::from_str::<Frame>(line) else {
         return false;
     };

@@ -76,6 +76,7 @@ pub enum ChannelCommand {
     Compact,
     New,
     Stop,
+    StopAll,
     Btw(String),
 }
 
@@ -112,6 +113,7 @@ pub fn parse_channel_command(text: &str) -> Option<ChannelCommand> {
         "compact" if rest.is_empty() => Some(ChannelCommand::Compact),
         "new" if rest.is_empty() => Some(ChannelCommand::New),
         "stop" if rest.is_empty() => Some(ChannelCommand::Stop),
+        "stop" if rest.eq_ignore_ascii_case("all") => Some(ChannelCommand::StopAll),
         _ => None,
     }
 }
@@ -1964,6 +1966,42 @@ fn split_pieces(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// What ends a brief that was cut.
+const REST_IN_BATE: &str = "The rest is in Bate";
+
+/// `head` and then `tail` as one message. What is too long is cut out of `head` only, at the
+/// end of a section, or else between two items (a line and the indented lines under it).
+pub fn one_message(head: &str, tail: &str) -> String {
+    let joined = |parts: &[&str]| {
+        let said: Vec<&str> = parts.iter().copied().filter(|p| !p.is_empty()).collect();
+        said.join("\n\n")
+    };
+    let whole = joined(&[head, tail]);
+    if whole.chars().count() <= MAX_PIECE_CHARS {
+        return whole;
+    }
+    let end = joined(&[tail, REST_IN_BATE]);
+    let room = MAX_PIECE_CHARS.saturating_sub(end.chars().count() + 2);
+    // The last places that fit where a section and an item end.
+    let (mut section, mut item) = (0, 0);
+    let (mut at, mut chars) = (0, 0);
+    for line in head.split_inclusive('\n') {
+        if chars > room {
+            break;
+        }
+        if line.trim().is_empty() {
+            (section, item) = (at, at);
+        } else if !line.starts_with(char::is_whitespace) {
+            item = at;
+        }
+        at += line.len();
+        chars += line.chars().count();
+    }
+    // A section that ends far before what would fit says too little.
+    let cut = if section * 2 >= item { section } else { item };
+    joined(&[head[..cut].trim_end(), &end])
+}
+
 fn truncate_chars(text: &str, max_chars: usize) -> String {
     // Secrets go before the cut: one cut in two would not be found afterwards.
     let redacted;
@@ -3014,6 +3052,32 @@ mod tests {
             Message::Text(text) => serde_json::from_str(&text).unwrap(),
             other => panic!("expected text frame, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_message_too_long_is_cut_between_sections_or_items_and_says_so() {
+        let item = |n: usize| format!("- item {n} {}\n  more of it", "x".repeat(80));
+        let items: Vec<String> = (0..40).map(item).collect();
+        let head = format!("Title\n\n{}", items.join("\n"));
+        let cut = one_message(&head, "2 decisions wait in Bate.");
+        assert!(cut.chars().count() <= MAX_PIECE_CHARS, "{cut}");
+        let kept = cut
+            .strip_suffix("\n\n2 decisions wait in Bate.\n\nThe rest is in Bate")
+            .expect(&cut);
+        // Whole items only, each with its second line.
+        assert!(
+            head.starts_with(kept) && kept.ends_with("more of it"),
+            "{kept}"
+        );
+
+        let sections = format!(
+            "{}\n\n{}",
+            "a\n".repeat(600).trim(),
+            "b\n".repeat(600).trim()
+        );
+        let cut = one_message(&sections, "");
+        assert!(cut.ends_with("a\n\nThe rest is in Bate"), "{cut}");
+        assert_eq!(one_message("short", ""), "short");
     }
 
     #[test]
@@ -4239,6 +4303,10 @@ mod tests {
         );
         assert_eq!(parse_channel_command("/NEW"), Some(ChannelCommand::New));
         assert_eq!(parse_channel_command("/STOP"), Some(ChannelCommand::Stop));
+        assert_eq!(
+            parse_channel_command("/Stop@bate_bot ALL"),
+            Some(ChannelCommand::StopAll)
+        );
 
         // Telegram-style @bot_username suffix stripping.
         assert_eq!(
