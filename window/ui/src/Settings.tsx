@@ -63,6 +63,8 @@ export function Settings({ bot, onDeleted }: { bot: Bot; onDeleted: () => void }
   }, [bot.id, bot.project?.id, bot.agent]);
   // Whether bots run on the ChatGPT plan; only Bate's own window may read the sign-in, as in Model.
   const [onPlan, setOnPlan] = useState<boolean>();
+  const onServer = onPlan === false || bot.providerId !== undefined;
+  const picturesOff = bot.network !== null && !onServer;
   useEffect(() => {
     if (!inShell) return;
     const load = () => request<{ signedIn: boolean }>("get_chatgpt").then((c) => setOnPlan(c.signedIn), () => {});
@@ -348,6 +350,22 @@ export function Settings({ bot, onDeleted }: { bot: Bot; onDeleted: () => void }
           error={error("search")}
         >
           <input type="checkbox" role="switch" checked={bot.webSearch && bot.network === null} disabled={bot.network !== null} onChange={(e) => run("search", request("set_bot", { bot: bot.id, webSearch: e.target.checked }))} />
+        </Setting>
+        <Setting
+          id="bot-make-pictures"
+          inline
+          title="Make pictures"
+          hint={
+            onServer
+              ? "Made by the model server, with the picture model named in Settings on the Mac."
+              : picturesOff
+                ? "Off while commands reach only some hosts."
+                : "Made at ChatGPT. They count in your plan, not in this bot's limits."
+          }
+          saved={saved("pictures")}
+          error={error("pictures")}
+        >
+          <input type="checkbox" role="switch" checked={bot.makePictures && !picturesOff} disabled={picturesOff} onChange={(e) => run("pictures", request("set_bot", { bot: bot.id, makePictures: e.target.checked }))} />
         </Setting>
       </Group>
       {bot.browserTaken && (

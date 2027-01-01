@@ -24,6 +24,8 @@ export type Entry =
   | { type: "context"; used: number; size: number }
   // The pictures a call's result held, for the Mac's window.
   | { type: "tool_pictures"; call: string; frames: string[] }
+  // A picture the call made, kept at `path` in the bot's folder.
+  | { type: "picture"; call: string; path: string; width: number; height: number }
   // A sub-agent at work: its calls' ids begin with `calls`, and `call` is the one that started it.
   | { type: "agent_start"; agent: string; parent?: string; call: string; calls: string; task: string; model?: string; readOnly?: boolean }
   | { type: "agent_end"; agent: string; state: "done" | "failed" | "stopped"; tokens: number; rounds: number; error?: string }
@@ -50,6 +52,7 @@ export type Item = { id: number } & (
   | { kind: "thinking"; text: string }
   // `undo`: the id of the copy a write or edit kept, which Undo names; `undone`: the person used it.
   | { kind: "tool"; call: string; tool: string; args: unknown; output?: string; isError?: boolean; undo?: string; undone?: boolean }
+  | { kind: "picture"; path: string; width: number; height: number }
   | { kind: "ended"; reason: string; error?: string }
   // A message the user put into the running turn; the bot saw it at this point.
   | { kind: "steered"; text: string }
@@ -207,6 +210,9 @@ function put(items: Item[], { seq: id, at, entry }: Row) {
     case "routine_card":
       items.push({ id, kind: "notice", text: entry.status === "pending" ? "A routine was proposed. Create it on the Mac." : "A routine was proposed." });
       break;
+    case "picture":
+      items.push({ id, kind: "picture", path: entry.path, width: entry.width, height: entry.height });
+      break;
     case "rewind_lesson":
       items.push({ id, kind: "notice", text: `Lesson kept from the rewound messages: ${entry.lesson}` });
       break;
@@ -319,6 +325,7 @@ const SAY: Record<string, Say> = {
   browser: ["made", "making", "browser action", "browser actions"],
   // The provider's own search, shown as a call of ours (PROTOCOL.md, Web search).
   web_search: ["made", "making", "web search", "web searches"],
+  make_picture: ["made", "making", "picture", "pictures"],
   other: ["used", "using", "tool", "tools"],
 };
 // An installed agent names its kinds of tool its own way.

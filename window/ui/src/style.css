@@ -438,6 +438,7 @@ main:has(> .chat) > header { max-width: none; }
 .items > div { width: 100cqw; }
 .item { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-1); padding: var(--space-2) var(--gutter); user-select: text; -webkit-user-select: text; }
 .item > * { max-width: 100%; margin-block: 0; }
+.item > .made { height: auto; border-radius: var(--radius-l); background: var(--bg-soft); }
 /* A message of the person's starts a turn: more room above it. It is a bubble at the end edge, at most three quarters of the column, in a smaller size than what the bot says. */
 .item.user { align-items: flex-end; padding-top: var(--space-5); }
 .bubble { padding: var(--space-2) var(--space-4); border-radius: var(--radius-bubble); background: var(--bg-soft); min-width: 0; max-width: 75%; overflow-wrap: anywhere; font-size: var(--size-chat); line-height: var(--leading-chat); }
