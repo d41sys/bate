@@ -236,11 +236,12 @@ pub fn the_bot(cx: Ctx<'_>) -> V {
     if let Some(failure) = forms::failure(cx.app, k, &cx.key("look")) {
         buttons.push(failure);
     }
-    let rows = vec![
+    let mut rows = vec![
         row_of(cx, "Name").place(Place::Field).control(name),
         row_of(cx, "Instructions")
             .place(Place::Under)
             .control(instructions),
+        row().child(crate::bot_versions::open(cx)),
         row_of(cx, "What this bot does, shown to other bots")
             .hint("One line. Bots that may ask it read this to pick the right one; left empty, they are told only its name.")
             .place(Place::Under)
@@ -254,6 +255,9 @@ pub fn the_bot(cx: Ctx<'_>) -> V {
         row_of(cx, "Colour").control(colour(cx, &look.color)),
         forms::actions(buttons).pad_xy(0.0, SPACE_2),
     ];
+    if let Some(sheet) = crate::bot_versions::sheet_of(cx) {
+        rows.extend(sheet);
+    }
     forms::group(k, "bot", "The bot", rows)
 }
 

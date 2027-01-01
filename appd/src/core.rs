@@ -7338,6 +7338,7 @@ impl Core {
                     profile.about = t.to_owned();
                 }
                 let instructions = text("instructions").transpose()?;
+                let before = profile.instructions.clone();
                 if let Some(t) = instructions {
                     check_instructions(t).map_err(bad)?;
                     profile.instructions = t.to_owned();
@@ -7351,9 +7352,8 @@ impl Core {
                     profile.color = c.to_owned();
                 }
                 self.store.set_profile(&bot, &profile).map_err(internal)?;
-                if instructions.is_some() && self.engines.contains_key(&bot) {
-                    let text = self.instructions_of(&bot).map_err(internal)?;
-                    self.send_op(&bot, Op::Instructions { text }, Waiter::Quiet)?;
+                if instructions.is_some() {
+                    self.new_instructions(&bot, &before, &profile.instructions, false)?;
                 }
                 // The others are told its name and what it does.
                 if about.is_some() || text("name").is_some() {
@@ -7431,6 +7431,42 @@ impl Core {
                         self.stop_engine(&bot);
                     }
                 }
+                self.broadcast(&json!({"type": "bots_changed"}));
+                Ok(Some(json!({})))
+            }
+            "list_instruction_versions" => {
+                let bot = self.bot_of(f)?;
+                let now = self.store.profile(&bot).map_err(internal)?.instructions;
+                let now = self.without_secrets(&bot, &now);
+                let mut all = self.store.instruction_versions(&bot).map_err(internal)?;
+                // The newest is the one it has.
+                if all.first().is_some_and(|(_, _, text)| *text == now) {
+                    all.remove(0);
+                }
+                let versions: Vec<Value> = (all.into_iter())
+                    .map(|(id, at, text)| {
+                        let diff = crate::vault::diff(text.as_bytes(), now.as_bytes());
+                        json!({"version": id, "atMs": at, "text": text, "diff": diff})
+                    })
+                    .collect();
+                Ok(Some(json!({"versions": versions})))
+            }
+            "restore_instructions" => {
+                let bot = self.bot_of(f)?;
+                let version = f["version"]
+                    .as_i64()
+                    .ok_or_else(|| bad("`version` must be a whole number"))?;
+                let all = self.store.instruction_versions(&bot).map_err(internal)?;
+                let Some((_, _, text)) = all.into_iter().find(|(id, ..)| *id == version) else {
+                    return Err((
+                        "no_such_version",
+                        "this version of the instructions is no longer kept".into(),
+                    ));
+                };
+                let mut profile = self.store.profile(&bot).map_err(internal)?;
+                let before = std::mem::replace(&mut profile.instructions, text);
+                self.store.set_profile(&bot, &profile).map_err(internal)?;
+                self.new_instructions(&bot, &before, &profile.instructions, true)?;
                 self.broadcast(&json!({"type": "bots_changed"}));
                 Ok(Some(json!({})))
             }
@@ -11952,6 +11988,41 @@ impl Core {
                 Err(("invalid_bot_file", e))
             }
         }
+    }
+
+    /// `text` without the secrets Bate keeps for the bot.
+    fn without_secrets(&self, bot: &str, text: &str) -> String {
+        let kept = self.secret_cache.get(bot).into_iter().flatten();
+        let kept: Vec<(&str, &str)> = kept.map(|(n, v)| (n.as_str(), v.as_str())).collect();
+        match kept.is_empty() {
+            true => text.to_owned(),
+            false => proto::secrets::scrub(text, &kept),
+        }
+    }
+
+    /// The bot's instructions were `before` and are `now`: its engine gets them, and a change is
+    /// kept as a version.
+    fn new_instructions(
+        &mut self,
+        bot: &str,
+        before: &str,
+        now: &str,
+        brought: bool,
+    ) -> Result<(), Refusal> {
+        if before != now {
+            let texts = (
+                self.without_secrets(bot, before),
+                self.without_secrets(bot, now),
+            );
+            self.store
+                .keep_instructions(bot, (&texts.0, &texts.1), now_ms(), brought)
+                .map_err(internal)?;
+        }
+        if self.engines.contains_key(bot) {
+            let text = self.instructions_of(bot).map_err(internal)?;
+            self.send_op(bot, Op::Instructions { text }, Waiter::Quiet)?;
+        }
+        Ok(())
     }
 
     fn is_paused(&self, bot: &str) -> bool {

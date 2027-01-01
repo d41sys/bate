@@ -1742,6 +1742,8 @@ mod tests {
         "keep_reply",
         "list_kept",
         "list_week",
+        "list_instruction_versions",
+        "restore_instructions",
         // The notes vault is chosen, shared and written from a window on this Mac, and what a
         // proposal shows is the person's own notes.
         "get_vault",

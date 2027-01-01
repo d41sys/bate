@@ -728,6 +728,8 @@ CREATE TABLE IF NOT EXISTS workplace_archives(name TEXT PRIMARY KEY, sha256 TEXT
 CREATE TABLE IF NOT EXISTS connectors(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, name TEXT NOT NULL, connector TEXT NOT NULL, PRIMARY KEY(bot, name));
 CREATE TABLE IF NOT EXISTS skills_off(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, name TEXT NOT NULL, PRIMARY KEY(bot, name));
 CREATE TABLE IF NOT EXISTS profiles(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, instructions TEXT NOT NULL DEFAULT '', avatar TEXT NOT NULL DEFAULT '', color TEXT NOT NULL DEFAULT '', position INTEGER, about TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS instruction_versions(id INTEGER PRIMARY KEY AUTOINCREMENT, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, at INTEGER, text TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS instruction_versions_bot ON instruction_versions(bot, id);
 CREATE TABLE IF NOT EXISTS models(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, model TEXT NOT NULL, effort TEXT);
 CREATE TABLE IF NOT EXISTS fallback_models(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, model TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS fast_models(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, model TEXT NOT NULL DEFAULT '', auto_route INTEGER NOT NULL DEFAULT 0);
@@ -4933,6 +4935,59 @@ impl Store {
                 params![bot, p.instructions, p.avatar, p.color, p.about],
             )
             .map(drop)
+    }
+
+    /// Keeps the instructions `new` that the bot got at `now` as a version. `old`, what it had
+    /// before, is kept too when it was never written down. A save soon after the last one takes
+    /// its place, unless it brought an earlier version back (`brought`).
+    pub fn keep_instructions(
+        &self,
+        bot: &str,
+        (old, new): (&str, &str),
+        now: u64,
+        brought: bool,
+    ) -> Result<()> {
+        const KEPT: i64 = 30;
+        const SOON_MS: u64 = 2 * 60_000;
+        let tx = self.0.unchecked_transaction()?;
+        let last: Option<(i64, Option<u64>)> = tx
+            .query_row(
+                "SELECT id, at FROM instruction_versions WHERE bot = ?1 ORDER BY id DESC LIMIT 1",
+                [bot],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let add = "INSERT INTO instruction_versions(bot, at, text) VALUES (?1, ?2, ?3)";
+        if last.is_none() && !old.is_empty() {
+            tx.execute(add, params![bot, None::<u64>, old])?;
+        }
+        match last {
+            Some((id, Some(at))) if !brought && now.saturating_sub(at) < SOON_MS => {
+                tx.execute(
+                    "UPDATE instruction_versions SET at = ?2, text = ?3 WHERE id = ?1",
+                    params![id, now, new],
+                )?;
+            }
+            _ => {
+                tx.execute(add, params![bot, now, new])?;
+            }
+        }
+        tx.execute(
+            "DELETE FROM instruction_versions WHERE bot = ?1 AND id NOT IN \
+             (SELECT id FROM instruction_versions WHERE bot = ?1 ORDER BY id DESC LIMIT ?2)",
+            params![bot, KEPT],
+        )?;
+        tx.commit()
+    }
+
+    /// The versions of the bot's instructions, newest first: the id, when it was saved (none: from
+    /// before versions were kept) and the text.
+    pub fn instruction_versions(&self, bot: &str) -> Result<Vec<(i64, Option<u64>, String)>> {
+        let mut stmt = self.0.prepare_cached(
+            "SELECT id, at, text FROM instruction_versions WHERE bot = ?1 ORDER BY id DESC",
+        )?;
+        stmt.query_map([bot], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect()
     }
 
     /// Puts the bots in this order.
@@ -9610,6 +9665,47 @@ fn outbox_row_from(r: &rusqlite::Row<'_>) -> Result<OutboxRow> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn the_texts_a_bots_instructions_had_are_kept_and_go_with_the_bot() {
+        let dir = std::env::temp_dir().join(format!("appd-store-versions-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("app.db")).unwrap();
+        store.create_bot("b1", "Ada", 1).unwrap();
+        let minute = 60_000;
+        let kept = |store: &Store| -> Vec<(Option<u64>, String)> {
+            let all = store.instruction_versions("b1").unwrap();
+            all.into_iter().map(|(_, at, text)| (at, text)).collect()
+        };
+        let at = |n: u64, text: &str| (Some(n * minute), text.to_owned());
+        let save = |store: &Store, old: &str, new: &str, n: u64, brought: bool| {
+            store
+                .keep_instructions("b1", (old, new), n * minute, brought)
+                .unwrap();
+        };
+        save(&store, "first", "A", 10, false);
+        save(&store, "A", "B", 20, false);
+        // A save a minute later is the same change; bringing one back never takes a place.
+        save(&store, "B", "C", 21, false);
+        save(&store, "C", "A", 22, true);
+        assert_eq!(
+            kept(&store),
+            [
+                at(22, "A"),
+                at(21, "C"),
+                at(10, "A"),
+                (None, "first".into())
+            ]
+        );
+        for n in 0..40 {
+            save(&store, "x", &n.to_string(), 100 + n * 5, false);
+        }
+        let all = kept(&store);
+        assert_eq!((all.len(), &all[0].1), (30, &"39".to_owned()));
+        store.delete_bot("b1").unwrap();
+        assert!(kept(&store).is_empty());
+    }
 
     #[test]
     fn a_bot_on_the_old_claude_connection_is_moved_to_the_new_and_told_once() {
