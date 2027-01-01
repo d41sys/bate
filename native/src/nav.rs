@@ -224,6 +224,7 @@ pub fn profile_badge(profile: Option<&str>) -> Option<String> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Do {
     Today,
+    Kept,
     Project(String),
     Bot(String),
     BotPage(BotPage),
@@ -423,6 +424,7 @@ pub fn choices(bots: &[Bot], projects: &[Project], front: Front<'_>) -> Vec<Choi
         ));
     }
     all.push(Choice::new("Pages", "Today", Do::Today));
+    all.push(Choice::new("Pages", "Kept replies", Do::Kept));
     all.push(Choice::new("Pages", "App settings", Do::AppSettings).keys("⌘,"));
     all.push(Choice::new(
         "Pages",

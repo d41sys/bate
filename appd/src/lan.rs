@@ -1722,6 +1722,9 @@ mod tests {
         "dismiss_outbox",
         // Today is the Mac app's screen: the page reads none of it, so a device gets none of it.
         "list_today",
+        // A device sees which replies are kept (`open_bot`); keeping is for the person at this Mac.
+        "keep_reply",
+        "list_kept",
         // The notes vault is chosen, shared and written from a window on this Mac, and what a
         // proposal shows is the person's own notes.
         "get_vault",

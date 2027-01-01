@@ -1008,6 +1008,7 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> V {
             return s.child(crate::first_run::body(cx, app, k));
         }
         Screen::Today => return s.child(today::view(app, cx, k)),
+        Screen::Kept => return s.child(crate::kept::view(app, cx, k)),
         Screen::Settings => {
             let topic = app.settings.current.topic();
             return s
@@ -1579,7 +1580,7 @@ fn message(app: &App, cx: &Cx, i: usize) -> V {
             }
         }
         Shown::Item(Item::Reply { id, text }) => {
-            let actions = tray(vec![
+            let mut buttons = vec![
                 copy_button(
                     format!("copy-reply-{id}"),
                     "Copy the reply",
@@ -1587,8 +1588,11 @@ fn message(app: &App, cx: &Cx, i: usize) -> V {
                     &k,
                 ),
                 read_button(app, *id, text, &k),
-            ]);
-            inner = inner.child(reply(app, cx, *id, text));
+            ];
+            buttons.extend(crate::kept::button(app, *id, &k));
+            let actions = tray(buttons);
+            inner = (inner.child(reply(app, cx, *id, text)))
+                .children(crate::kept::ribbon(app, *id, &k));
             // The newest reply's actions are under it, to be seen. While it is still being
             // written the dots under it hold about that room. An older one's lie over its
             // end while it is pointed at, so that reading is not broken by a row of buttons.
