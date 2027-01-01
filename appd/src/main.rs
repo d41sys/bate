@@ -62,6 +62,7 @@ mod tokens;
 mod turn_files;
 mod undo;
 mod update;
+mod usage;
 mod vault;
 mod workplaces;
 

@@ -1464,6 +1464,7 @@ fn answer(shared: &Shared, request: &Value) -> (String, Vec<Value>) {
             items.extend(inner.data.more_attention.iter().cloned());
             json!({"items": items})
         }
+        "list_usage" => crate::usage::made_up(request, inner.clock),
         "list_today" => json!({"briefs": [], "runs": [], "spend": [], "missed": []}),
         "get_awake" => json!({"enabled": false, "onBattery": false, "holding": false}),
         "list_proposals" => json!({"vault": null, "proposals": []}),

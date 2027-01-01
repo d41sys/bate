@@ -715,8 +715,15 @@ fn spend(app: &App, k: &Tokens, listed: &Listed) -> Vec<V> {
         k,
         "An estimate from published prices. A plan and a model on this Mac charge nothing per use.",
     );
+    let more = forms::action(k, "today-usage", "Other days", Kind::Fill, true, true)
+        .label("Usage of other days")
+        .on_press(|app: &mut App| app.go(Screen::Usage));
     vec![forms::tile(
         k,
-        vec![col().gap(SPACE_2).children(content), note],
+        vec![
+            col().gap(SPACE_2).children(content),
+            note,
+            row().child(more),
+        ],
     )]
 }
