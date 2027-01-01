@@ -8,7 +8,7 @@
 //!    - Spend limit (`$2.00/day` default, editable).
 //!    - Site playbooks (`memory/sites/<host>.md`) + `forget_memory` with Undo versions.
 //!    - Notification policy (`approvals_only` default + `22:00-08:00` quiet hours).
-//!    - 1-click Recipe install (`morning-brief`, `page-watch`, `research-scout`).
+//!    - 1-click Recipe install (`daily-check-in`, `morning-brief`, `page-watch`, `research-scout`).
 //!    - Live `appd mcp --bot <id>` stdio MCP sidecar against the running daemon.
 
 #[path = "support/stand_ins.rs"]
@@ -496,7 +496,7 @@ fn daemon_lazy_boot_mcpb_hibernation_recipes_spend_cap_forget_and_mcp_sidecar() 
         "forgotten note must retain Undo version: {deleted}"
     );
 
-    // 7. Starter Recipes (`morning-brief`, `page-watch`, `research-scout`) 1-click install!
+    // 7. Starter Recipes (`daily-check-in`, `morning-brief`, `page-watch`, `research-scout`) 1-click install!
     let recipes = c.ok("list_recipes", json!({}));
     let ids: Vec<&str> = recipes["recipes"]
         .as_array()
@@ -504,6 +504,7 @@ fn daemon_lazy_boot_mcpb_hibernation_recipes_spend_cap_forget_and_mcp_sidecar() 
         .iter()
         .filter_map(|r| r["id"].as_str())
         .collect();
+    assert!(ids.contains(&"daily-check-in"), "{ids:?}");
     assert!(ids.contains(&"morning-brief"), "{ids:?}");
     assert!(ids.contains(&"page-watch"), "{ids:?}");
     assert!(ids.contains(&"research-scout"), "{ids:?}");

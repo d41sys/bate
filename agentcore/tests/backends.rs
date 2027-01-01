@@ -212,6 +212,8 @@ fn anthropic_native_tool_loop_and_headers() {
         mode: proto::TurnMode::Act,
         ephemeral: false,
         output_schema: None,
+        pictures: proto::pictures::Maker::Nobody,
+        search: proto::sources::Searcher::Nobody,
     });
 
     let mut final_text = String::new();
@@ -389,6 +391,8 @@ echo '{{"type":"result","is_error":false,"session_id":"sess-test-1","usage":{{"i
         mode: proto::TurnMode::Act,
         ephemeral: false,
         output_schema: None,
+        pictures: proto::pictures::Maker::Nobody,
+        search: proto::sources::Searcher::Nobody,
     });
     let mut got_text = String::new();
     let mut got_tool = false;
@@ -428,6 +432,8 @@ echo '{{"type":"result","is_error":false,"session_id":"sess-test-1","usage":{{"i
         mode: proto::TurnMode::Act,
         ephemeral: false,
         output_schema: None,
+        pictures: proto::pictures::Maker::Nobody,
+        search: proto::sources::Searcher::Nobody,
     });
     loop {
         match eng.next_event() {
@@ -490,6 +496,8 @@ echo '{"method":"turn/completed","params":{"threadId":"thread-77","turn":{"statu
         mode: proto::TurnMode::Act,
         ephemeral: false,
         output_schema: None,
+        pictures: proto::pictures::Maker::Nobody,
+        search: proto::sources::Searcher::Nobody,
     });
     let mut text = String::new();
     let (mut tool_ok, mut used) = (false, None);
@@ -527,6 +535,8 @@ echo '{"method":"turn/completed","params":{"threadId":"thread-77","turn":{"statu
         mode: proto::TurnMode::Act,
         ephemeral: false,
         output_schema: None,
+        pictures: proto::pictures::Maker::Nobody,
+        search: proto::sources::Searcher::Nobody,
     });
     loop {
         match eng.next_event() {
@@ -626,6 +636,8 @@ echo '{"type":"agent_settled"}'"#,
         mode: proto::TurnMode::Act,
         ephemeral: false,
         output_schema: None,
+        pictures: proto::pictures::Maker::Nobody,
+        search: proto::sources::Searcher::Nobody,
     });
     let mut got_thinking = String::new();
     let mut got_text = String::new();
@@ -684,6 +696,8 @@ echo '{"type":"agent_settled"}'"#,
         mode: proto::TurnMode::Act,
         ephemeral: false,
         output_schema: None,
+        pictures: proto::pictures::Maker::Nobody,
+        search: proto::sources::Searcher::Nobody,
     });
     loop {
         match eng.next_event() {
@@ -758,6 +772,8 @@ printf '%s\n' '{{"type":"message_end","message":{{"role":"assistant","usage":{{"
         mode: proto::TurnMode::Act,
         ephemeral: false,
         output_schema: None,
+        pictures: proto::pictures::Maker::Nobody,
+        search: proto::sources::Searcher::Nobody,
     });
 
     let mut got_thinking = String::new();
@@ -815,6 +831,8 @@ printf '%s\n' '{{"type":"message_end","message":{{"role":"assistant","usage":{{"
         mode: proto::TurnMode::Act,
         ephemeral: false,
         output_schema: None,
+        pictures: proto::pictures::Maker::Nobody,
+        search: proto::sources::Searcher::Nobody,
     });
     let mut saw_reopened = false;
     loop {
@@ -900,6 +918,8 @@ printf '%s\n' '{{"type":"step_finish","sessionID":"oc-sess-99","part":{{"tokens"
         mode: proto::TurnMode::Act,
         ephemeral: false,
         output_schema: None,
+        pictures: proto::pictures::Maker::Nobody,
+        search: proto::sources::Searcher::Nobody,
     });
     let mut got_text = String::new();
     let mut tool_starts = 0;
@@ -959,6 +979,8 @@ printf '%s\n' '{{"type":"step_finish","sessionID":"oc-sess-99","part":{{"tokens"
         mode: proto::TurnMode::Act,
         ephemeral: false,
         output_schema: None,
+        pictures: proto::pictures::Maker::Nobody,
+        search: proto::sources::Searcher::Nobody,
     });
     loop {
         match eng.next_event() {
@@ -1125,6 +1147,8 @@ printf '%s\n' '{{"type":"result","is_error":false,"session_id":"sess-hard-1","us
         mode: proto::TurnMode::Plan,
         ephemeral: false,
         output_schema: None,
+        pictures: proto::pictures::Maker::Nobody,
+        search: proto::sources::Searcher::Nobody,
     });
 
     let mut tool_output = None;
@@ -1223,6 +1247,8 @@ fn prompt_op(text: &str, nonce: &str) -> Op {
         mode: proto::TurnMode::Act,
         ephemeral: false,
         output_schema: None,
+        pictures: proto::pictures::Maker::Nobody,
+        search: proto::sources::Searcher::Nobody,
     }
 }
 

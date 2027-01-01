@@ -16,6 +16,7 @@ enum OpKind {
     StopAgent,
     Answer,
     SetModel,
+    InsteadModel,
     FallbackModel,
     FastModel,
     Rewind,
@@ -32,7 +33,6 @@ enum OpKind {
     SkillsOff,
     BlockedTools,
     StepLimit,
-    WebSearch,
     Peers,
     Reply,
     BrowserResult,
@@ -40,6 +40,7 @@ enum OpKind {
     CheckBackResult,
     ProposeRoutineResult,
     SendFileResult,
+    RecogniseResult,
     AppleResult,
     Vault,
     VaultResult,
@@ -59,6 +60,7 @@ impl OpKind {
         Self::StopAgent,
         Self::Answer,
         Self::SetModel,
+        Self::InsteadModel,
         Self::FallbackModel,
         Self::FastModel,
         Self::Rewind,
@@ -75,7 +77,6 @@ impl OpKind {
         Self::SkillsOff,
         Self::BlockedTools,
         Self::StepLimit,
-        Self::WebSearch,
         Self::Peers,
         Self::Reply,
         Self::BrowserResult,
@@ -83,6 +84,7 @@ impl OpKind {
         Self::CheckBackResult,
         Self::ProposeRoutineResult,
         Self::SendFileResult,
+        Self::RecogniseResult,
         Self::AppleResult,
         Self::Vault,
         Self::VaultResult,
@@ -108,6 +110,8 @@ impl OpKind {
                 mode: proto::TurnMode::Act,
                 ephemeral: false,
                 output_schema: None,
+                pictures: proto::pictures::Maker::Nobody,
+                search: proto::sources::Searcher::Nobody,
             },
             Self::Steer => Op::Steer {
                 text: String::new(),
@@ -121,6 +125,10 @@ impl OpKind {
                 choice: String::new(),
             },
             Self::SetModel => Op::SetModel {
+                model: String::new(),
+                effort: None,
+            },
+            Self::InsteadModel => Op::InsteadModel {
                 model: String::new(),
                 effort: None,
             },
@@ -168,7 +176,6 @@ impl OpKind {
             Self::SkillsOff => Op::SkillsOff { names: Vec::new() },
             Self::BlockedTools => Op::BlockedTools { names: Vec::new() },
             Self::StepLimit => Op::StepLimit { steps: 1 },
-            Self::WebSearch => Op::WebSearch { on: true },
             Self::Peers => Op::Peers {
                 peers: Vec::new(),
                 leads: false,
@@ -191,6 +198,11 @@ impl OpKind {
                 reading: None,
             },
             Self::ProposeRoutineResult => Op::ProposeRoutineResult {
+                request: String::new(),
+                output: None,
+                error: None,
+            },
+            Self::RecogniseResult => Op::RecogniseResult {
                 request: String::new(),
                 output: None,
                 error: None,
@@ -248,6 +260,7 @@ impl OpKind {
             Op::StopAgent { .. } => Self::StopAgent,
             Op::Answer { .. } => Self::Answer,
             Op::SetModel { .. } => Self::SetModel,
+            Op::InsteadModel { .. } => Self::InsteadModel,
             Op::FallbackModel { .. } => Self::FallbackModel,
             Op::FastModel { .. } => Self::FastModel,
             Op::Rewind { .. } => Self::Rewind,
@@ -264,7 +277,6 @@ impl OpKind {
             Op::SkillsOff { .. } => Self::SkillsOff,
             Op::BlockedTools { .. } => Self::BlockedTools,
             Op::StepLimit { .. } => Self::StepLimit,
-            Op::WebSearch { .. } => Self::WebSearch,
             Op::Peers { .. } => Self::Peers,
             Op::Reply { .. } => Self::Reply,
             Op::BrowserResult { .. } => Self::BrowserResult,
@@ -272,6 +284,7 @@ impl OpKind {
             Op::CheckBackResult { .. } => Self::CheckBackResult,
             Op::ProposeRoutineResult { .. } => Self::ProposeRoutineResult,
             Op::SendFileResult { .. } => Self::SendFileResult,
+            Op::RecogniseResult { .. } => Self::RecogniseResult,
             Op::AppleResult { .. } => Self::AppleResult,
             Op::Vault { .. } => Self::Vault,
             Op::VaultResult { .. } => Self::VaultResult,
@@ -294,6 +307,7 @@ enum EventKind {
     Thinking,
     ToolStart,
     ToolEnd,
+    Picture,
     BridgeReport,
     Keep,
     Changed,
@@ -308,6 +322,7 @@ enum EventKind {
     CheckBack,
     ProposeRoutine,
     SendFile,
+    Recognise,
     ConnectorLoaded,
     ConnectorHealth,
     CallOutput,
@@ -327,8 +342,10 @@ enum EventKind {
     Silent,
     RunNote,
     StructuredOutput,
+    Sources,
     TurnEnd,
     ModelLimit,
+    ModelGone,
 }
 
 impl EventKind {
@@ -342,6 +359,7 @@ impl EventKind {
         Self::Thinking,
         Self::ToolStart,
         Self::ToolEnd,
+        Self::Picture,
         Self::BridgeReport,
         Self::Keep,
         Self::Changed,
@@ -356,6 +374,7 @@ impl EventKind {
         Self::CheckBack,
         Self::ProposeRoutine,
         Self::SendFile,
+        Self::Recognise,
         Self::ConnectorLoaded,
         Self::ConnectorHealth,
         Self::CallOutput,
@@ -375,7 +394,9 @@ impl EventKind {
         Self::Silent,
         Self::RunNote,
         Self::ModelLimit,
+        Self::ModelGone,
         Self::StructuredOutput,
+        Self::Sources,
         Self::TurnEnd,
     ];
 
@@ -412,6 +433,14 @@ impl EventKind {
                 args: serde_json::Map::new(),
                 output: String::new(),
                 is_error: false,
+            },
+            Self::Picture => Event::Picture {
+                call: String::new(),
+                path: String::new(),
+                mime: String::new(),
+                width: 0,
+                height: 0,
+                bytes: 0,
             },
             Self::ToolEnd => Event::ToolEnd {
                 call: String::new(),
@@ -482,6 +511,10 @@ impl EventKind {
                 request: String::new(),
                 args: Map::new(),
             },
+            Self::Recognise => Event::Recognise {
+                request: String::new(),
+                path: String::new(),
+            },
             Self::SendFile => Event::SendFile {
                 request: String::new(),
                 args: Map::new(),
@@ -550,6 +583,8 @@ impl EventKind {
                 request: String::new(),
                 check: false,
                 side: false,
+                picture: false,
+                model: None,
             },
             Self::Retry => Event::Retry {
                 attempt: 1,
@@ -576,6 +611,9 @@ impl EventKind {
             Self::RewindLesson => Event::RewindLesson {
                 lesson: String::new(),
             },
+            Self::ModelGone => Event::ModelGone {
+                model: String::new(),
+            },
             Self::ModelLimit => Event::ModelLimit {
                 model: String::new(),
                 limit: proto::ModelLimit::Tools,
@@ -588,6 +626,9 @@ impl EventKind {
             },
             Self::StructuredOutput => Event::StructuredOutput {
                 value: serde_json::Value::Null,
+            },
+            Self::Sources => Event::Sources {
+                sources: Vec::new(),
             },
             Self::TurnEnd => Event::TurnEnd {
                 reason: TurnEnd::Done,
@@ -607,6 +648,7 @@ impl EventKind {
             Event::Thinking { .. } => Self::Thinking,
             Event::ToolStart { .. } => Self::ToolStart,
             Event::ToolEnd { .. } => Self::ToolEnd,
+            Event::Picture { .. } => Self::Picture,
             Event::BridgeReport { .. } => Self::BridgeReport,
             Event::Keep { .. } => Self::Keep,
             Event::Changed { .. } => Self::Changed,
@@ -621,6 +663,7 @@ impl EventKind {
             Event::CheckBack { .. } => Self::CheckBack,
             Event::ProposeRoutine { .. } => Self::ProposeRoutine,
             Event::SendFile { .. } => Self::SendFile,
+            Event::Recognise { .. } => Self::Recognise,
             Event::ConnectorLoaded { .. } => Self::ConnectorLoaded,
             Event::ConnectorHealth { .. } => Self::ConnectorHealth,
             Event::CallOutput { .. } => Self::CallOutput,
@@ -637,10 +680,12 @@ impl EventKind {
             Event::Checked { .. } => Self::Checked,
             Event::BriefCard { .. } => Self::BriefCard,
             Event::RewindLesson { .. } => Self::RewindLesson,
+            Event::ModelGone { .. } => Self::ModelGone,
             Event::ModelLimit { .. } => Self::ModelLimit,
             Event::Silent { .. } => Self::Silent,
             Event::RunNote { .. } => Self::RunNote,
             Event::StructuredOutput { .. } => Self::StructuredOutput,
+            Event::Sources { .. } => Self::Sources,
             Event::TurnEnd { .. } => Self::TurnEnd,
         }
     }

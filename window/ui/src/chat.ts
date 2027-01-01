@@ -13,17 +13,22 @@ export type Entry =
   | ({ type: "question" } & Question)
   | { type: "retry"; attempt: number; of: number; waitMs: number; error: string }
   | { type: "fallback"; from: string; to: string; error: string }
-  | { type: "turn_end"; reason: string; error?: string }
+  // `interrupted`: the service stopped in the middle of the turn, which ran in `mode`.
+  | { type: "turn_end"; reason: string; error?: string; interrupted?: Interrupted }
   | { type: "steered"; text: string }
   // Something the service says of the conversation, such as why a waiting prompt was not run.
   | { type: "notice"; text: string }
   // What the check of the bot's answer said; `note` is the check's own words.
   | { type: "checked"; result: CheckResult; note: string; by?: string }
+  // The pages the reply of a turn that used the web rests on.
+  | { type: "sources"; sources: Source[] }
   | { type: "fork"; nonce: string }
   // How full the model is: `used` tokens of the `size` it holds.
   | { type: "context"; used: number; size: number }
   // The pictures a call's result held, for the Mac's window.
   | { type: "tool_pictures"; call: string; frames: string[] }
+  // A picture the call made, kept at `path` in the bot's folder.
+  | { type: "picture"; call: string; path: string; width: number; height: number }
   // A sub-agent at work: its calls' ids begin with `calls`, and `call` is the one that started it.
   | { type: "agent_start"; agent: string; parent?: string; call: string; calls: string; task: string; model?: string; readOnly?: boolean }
   | { type: "agent_end"; agent: string; state: "done" | "failed" | "stopped"; tokens: number; rounds: number; error?: string }
@@ -35,8 +40,22 @@ export type Entry =
   // What a routine's run says to the service and to the routines that wait on it.
   | { type: "silent" | "structured_output" };
 
+export type Interrupted = { mode: "act" | "plan" | "read_only" };
+
+/** Whether Continue is offered: a run that only read, since nobody started it, is not gone on with by a turn that may act. */
+export const goesOn = (interrupted?: Interrupted) => !interrupted || interrupted.mode === "act" || interrupted.mode === "plan";
+
+/** What Continue says to a bot whose turn was interrupted. */
+export const GO_ON = "Continue. You were interrupted: look first at what you have already done, and do not repeat an action that may have been done.";
+
 /** `failed`: the bot goes on with the notes; `not_passed`: the last check allowed found something; `not_checked`: it could not be made. */
 export type CheckResult = "passed" | "failed" | "not_passed" | "not_checked";
+
+/** A page a reply rests on; `title` is empty when the page gave none. */
+export type Source = { title: string; url: string };
+
+/** The site of an address, as a person says it. */
+export const siteOf = (url: string) => url.replace(/^https?:\/\/(www\.)?/i, "").split(/[/?#\\]/)[0];
 
 /** An entry as the service numbers it; `at` is when it was written, in milliseconds. */
 export type Row = { seq: number; at?: number; entry: Entry };
@@ -50,11 +69,13 @@ export type Item = { id: number } & (
   | { kind: "thinking"; text: string }
   // `undo`: the id of the copy a write or edit kept, which Undo names; `undone`: the person used it.
   | { kind: "tool"; call: string; tool: string; args: unknown; output?: string; isError?: boolean; undo?: string; undone?: boolean }
-  | { kind: "ended"; reason: string; error?: string }
+  | { kind: "picture"; path: string; width: number; height: number }
+  | { kind: "ended"; reason: string; error?: string; interrupted?: Interrupted }
   // A message the user put into the running turn; the bot saw it at this point.
   | { kind: "steered"; text: string }
   | { kind: "notice"; text: string }
   | { kind: "checked"; result: CheckResult; note: string; by?: string }
+  | { kind: "sources"; sources: Source[] }
   | { kind: "retrying"; attempt: number; of: number; waitMs: number; error: string }
   | { kind: "fallback"; from: string; to: string; error: string }
   | { kind: "forked" }
@@ -135,6 +156,9 @@ function put(items: Item[], { seq: id, at, entry }: Row) {
     case "checked":
       items.push({ id, kind: "checked", result: entry.result, note: entry.note, by: entry.by });
       break;
+    case "sources":
+      items.push({ id, kind: "sources", sources: entry.sources });
+      break;
     case "text":
     case "thinking": {
       const kind = entry.type === "text" ? "reply" : "thinking";
@@ -189,7 +213,7 @@ function put(items: Item[], { seq: id, at, entry }: Row) {
       // The turn that ends is the newest one that began and has not ended.
       if (at !== undefined) mark(items, (said) => said.began !== undefined && said.took === undefined, (said) => ({ took: at - (said.began ?? at) }));
       // A turn that ended as it should needs no line of its own.
-      if (entry.reason !== "done") items.push({ id, kind: "ended", reason: entry.reason, error: entry.error });
+      if (entry.reason !== "done") items.push({ id, kind: "ended", reason: entry.reason, error: entry.error, ...(entry.interrupted && { interrupted: entry.interrupted }) });
       break;
     case "fork":
       // The bot went on from before the prompt `nonce`: that prompt and the later ones stay to read.
@@ -206,6 +230,9 @@ function put(items: Item[], { seq: id, at, entry }: Row) {
       break;
     case "routine_card":
       items.push({ id, kind: "notice", text: entry.status === "pending" ? "A routine was proposed. Create it on the Mac." : "A routine was proposed." });
+      break;
+    case "picture":
+      items.push({ id, kind: "picture", path: entry.path, width: entry.width, height: entry.height });
       break;
     case "rewind_lesson":
       items.push({ id, kind: "notice", text: `Lesson kept from the rewound messages: ${entry.lesson}` });
@@ -317,8 +344,9 @@ const SAY: Record<string, Say> = {
   search: ["made", "making", "search", "searches"],
   fetch: ["opened", "opening", "page", "pages"],
   browser: ["made", "making", "browser action", "browser actions"],
-  // The provider's own search, shown as a call of ours (PROTOCOL.md, Web search).
+  // The engine's, or the provider's own shown as a call of ours (PROTOCOL.md, Web search).
   web_search: ["made", "making", "web search", "web searches"],
+  make_picture: ["made", "making", "picture", "pictures"],
   other: ["used", "using", "tool", "tools"],
 };
 // An installed agent names its kinds of tool its own way.

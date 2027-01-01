@@ -160,6 +160,7 @@ pub fn format_action(call: &Call) -> String {
                     ("Fetching".to_owned(), target)
                 }
                 "agent" | "fan_out" => ("Asking helpers".to_owned(), None),
+                "make_picture" => ("Making a picture".to_owned(), None),
                 "web_search" => {
                     let target = first_str([a.get("query"), raw("query")]).map(str::to_owned);
                     ("Web search".to_owned(), target)

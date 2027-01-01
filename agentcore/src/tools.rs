@@ -77,6 +77,8 @@ pub struct Control {
     pub reading: Mutex<Option<u64>>,
     /// Files read or modified by `read`, `write`, `edit`, or `apply_patch` during the current call.
     pub touched: Mutex<Vec<PathBuf>>,
+    /// The page that `web_fetch` opened, for the turn to take as a source of its reply.
+    pub page: Mutex<Option<proto::sources::Source>>,
 }
 
 /// An image read from disk and base64-encoded for vision-capable models.
@@ -150,7 +152,7 @@ pub fn definitions() -> Value {
     json!([
         tool(
             "read",
-            "Read a text file (lines come numbered), read the text of a PDF, .docx, .xlsx or .pptx file (pages, sheets and slides are named), write down what is said in an audio or video recording such as .m4a, .mp3, .wav or .mp4 (each line starts with its time; a long one takes minutes), inspect an image (PNG/JPEG/GIF/WebP), or list a folder's entries. `offset` and `limit` count lines of the text.",
+            "Read a text file (lines come numbered), read the text of a PDF, .docx, .xlsx or .pptx file (pages, sheets and slides are named; the words of a scanned page are recognised), write down what is said in an audio or video recording such as .m4a, .mp3, .wav or .mp4 (each line starts with its time; a long one takes minutes), inspect an image (PNG/JPEG/GIF/WebP), or list a folder's entries. `offset` and `limit` count lines of the text.",
             json!({"path": path,
             "offset": {"type": "integer", "description": "First line, from 1"},
             "limit": {"type": "integer", "description": "Most lines to return (default 2000)"}}),
@@ -347,7 +349,7 @@ pub fn run(
             let first = number("offset").unwrap_or(1).max(1) as usize;
             let limit = number("limit").map_or(READ_LINES, |n| n as usize);
             if let Some(kind) = document::kind(&p, head) {
-                let text = document::read(file.into_inner(), kind, control)
+                let text = document::read(file.into_inner(), &p, kind, control)
                     .map_err(|why| format!("{}: {why}", p.display()))?;
                 // The line that says what the text is of stays first, whatever the range.
                 let (head, body) = text.split_once('\n').unwrap_or((&text, ""));
@@ -1322,8 +1324,8 @@ fn detect_image_mime(head: &[u8]) -> Option<&'static str> {
     }
 }
 
-/// Parse `(width, height)` from PNG/GIF/JPEG headers when available.
-fn image_dimensions(mime: &str, bytes: &[u8]) -> Option<(u32, u32)> {
+/// Parse `(width, height)` from PNG/GIF/JPEG/WebP headers when available.
+pub(crate) fn image_dimensions(mime: &str, bytes: &[u8]) -> Option<(u32, u32)> {
     match mime {
         "image/png" if bytes.len() >= 24 => {
             let w = u32::from_be_bytes(bytes[16..20].try_into().ok()?);
@@ -1334,6 +1336,23 @@ fn image_dimensions(mime: &str, bytes: &[u8]) -> Option<(u32, u32)> {
             let w = u16::from_le_bytes(bytes[6..8].try_into().ok()?) as u32;
             let h = u16::from_le_bytes(bytes[8..10].try_into().ok()?) as u32;
             Some((w, h))
+        }
+        "image/webp" if bytes.len() >= 30 => {
+            let two = |at: usize| u32::from(u16::from_le_bytes([bytes[at], bytes[at + 1]]));
+            match &bytes[12..16] {
+                // Each side less one, in 24 bits.
+                b"VP8X" => {
+                    let three = |at: usize| two(at) | u32::from(bytes[at + 2]) << 16;
+                    Some((three(24) + 1, three(27) + 1))
+                }
+                // Each side less one, in 14 bits, after the signature.
+                b"VP8L" => {
+                    let bits = two(21) | two(23) << 16;
+                    Some(((bits & 0x3fff) + 1, (bits >> 14 & 0x3fff) + 1))
+                }
+                b"VP8 " => Some((two(26) & 0x3fff, two(28) & 0x3fff)),
+                _ => None,
+            }
         }
         "image/jpeg" => {
             let mut i = 2usize;
@@ -1529,9 +1548,17 @@ pub fn page_text(args: &Map<String, Value>, control: &Control) -> Result<String,
     Ok(text)
 }
 
-/// Fetch an HTTP(S) URL with SSRF checks across redirects, HTML-to-text extraction, and spill-file
-/// support when content exceeds `max_bytes`.
-fn web_fetch(url: &str, max_bytes: usize, control: &Control) -> Result<String, String> {
+/// What an address answered, which may be a refusal (`status`).
+pub struct Got {
+    /// The address after the redirects.
+    url: String,
+    pub status: u16,
+    content_type: String,
+    pub body: Vec<u8>,
+}
+
+/// What asks an address of the web: it reaches public addresses only.
+fn web_agent() -> ureq::Agent {
     let config = ureq::Agent::config_builder()
         .http_status_as_error(false)
         .max_redirects(0)
@@ -1541,7 +1568,7 @@ fn web_fetch(url: &str, max_bytes: usize, control: &Control) -> Result<String, S
         .timeout_global(Some(Duration::from_secs(30)))
         .build();
     let allow_local = std::env::var("BATE_WEB_FETCH_ALLOW_LOCAL").as_deref() == Ok("1");
-    let agent = if allow_local {
+    if allow_local {
         ureq::Agent::new_with_config(config)
     } else {
         let resolver: PublicOnlyResolver = PublicOnlyResolver::default();
@@ -1550,7 +1577,28 @@ fn web_fetch(url: &str, max_bytes: usize, control: &Control) -> Result<String, S
             ureq::unversioned::transport::DefaultConnector::default(),
             resolver,
         )
-    };
+    }
+}
+
+/// Posts `body` to an HTTP(S) URL under the rules of `get`; a redirect is not followed.
+pub fn post_json(url: &str, body: &Value, cap: usize, control: &Control) -> Result<Got, String> {
+    check_fetch_url(url)?;
+    let resp = web_agent()
+        .post(url)
+        .config()
+        .timeout_global(Some(Duration::from_secs(15)))
+        .build()
+        .header("User-Agent", "bate-agentcore/0.1")
+        .header("Content-Type", "application/json")
+        .header("Accept", "application/json, text/event-stream")
+        .send(body.to_string())
+        .map_err(|e| format!("no answer from {url}: {e}"))?;
+    read_answer(resp, url.to_owned(), cap, control)
+}
+
+/// Gets at most `cap` bytes of an HTTP(S) URL with SSRF checks across redirects.
+fn get(url: &str, cap: usize, control: &Control) -> Result<Got, String> {
+    let agent = web_agent();
     let mut current = url.to_owned();
     let mut response = None;
     for _ in 0..6 {
@@ -1583,7 +1631,16 @@ fn web_fetch(url: &str, max_bytes: usize, control: &Control) -> Result<String, S
         response = Some(resp);
         break;
     }
-    let mut resp = response.ok_or_else(|| "too many redirects".to_owned())?;
+    let resp = response.ok_or_else(|| "too many redirects".to_owned())?;
+    read_answer(resp, current, cap, control)
+}
+
+fn read_answer(
+    mut resp: ureq::http::Response<ureq::Body>,
+    current: String,
+    cap: usize,
+    control: &Control,
+) -> Result<Got, String> {
     let status = resp.status().as_u16();
     let content_type = resp
         .headers()
@@ -1594,11 +1651,11 @@ fn web_fetch(url: &str, max_bytes: usize, control: &Control) -> Result<String, S
     let mut raw = Vec::new();
     let mut reader = resp.body_mut().as_reader();
     let mut buf = [0u8; 8192];
-    while raw.len() < SPILL_CAP {
+    while raw.len() < cap {
         if control.aborted() {
             return Err("aborted".into());
         }
-        let room = (SPILL_CAP - raw.len()).min(buf.len());
+        let room = (cap - raw.len()).min(buf.len());
         let n = reader
             .read(&mut buf[..room])
             .map_err(|e| format!("error reading response from {current}: {e}"))?;
@@ -1607,11 +1664,30 @@ fn web_fetch(url: &str, max_bytes: usize, control: &Control) -> Result<String, S
         }
         raw.extend_from_slice(&buf[..n]);
     }
+    Ok(Got {
+        url: current,
+        status,
+        content_type,
+        body: raw,
+    })
+}
+
+/// Fetch an HTTP(S) URL with HTML-to-text extraction and spill-file support when content exceeds
+/// `max_bytes`.
+fn web_fetch(url: &str, max_bytes: usize, control: &Control) -> Result<String, String> {
+    let Got {
+        url: current,
+        status,
+        content_type,
+        body: raw,
+    } = get(url, SPILL_CAP, control)?;
     let text = String::from_utf8_lossy(&raw);
+    let mut title = String::new();
     let body = if content_type.contains("text/html")
         || text.trim_start().starts_with("<!DOCTYPE")
         || text.trim_start().starts_with("<html")
     {
+        title = crate::web_search::title(&text);
         html_to_text(&text)
     } else {
         text.into_owned()
@@ -1620,6 +1696,7 @@ fn web_fetch(url: &str, max_bytes: usize, control: &Control) -> Result<String, S
         let end = body.floor_char_boundary(2048);
         return Err(format!("HTTP {status} from {current}:\n{}", &body[..end]));
     }
+    *lock(&control.page) = proto::sources::Source::new(&title, &current);
     if body.len() <= max_bytes {
         return Ok(body);
     }
@@ -1880,9 +1957,20 @@ struct FindWalker<'a> {
     /// Entries looked at before the walk stops.
     visit_cap: usize,
     stop: Option<Stop>,
+    /// Folders below the root that could not be read, and why the first could not.
+    unread: usize,
+    first_unread: String,
 }
 
 impl FindWalker<'_> {
+    fn not_read(&mut self, folder: &str, e: io::Error) {
+        if self.unread == 0 {
+            let end = folder.floor_char_boundary(MATCH_LINE);
+            self.first_unread = format!("{}: {e}", &folder[..end]);
+        }
+        self.unread += 1;
+    }
+
     fn walk(&mut self, current: &Path, prefix: &str, depth: usize) -> Result<(), String> {
         if self.control.aborted() {
             return Err("Aborted by the user".into());
@@ -1890,19 +1978,28 @@ impl FindWalker<'_> {
         if self.stop.is_some() {
             return Ok(());
         }
-        let Ok(read_dir) = fs::read_dir(current) else {
-            return Ok(());
+        let read_dir = match fs::read_dir(current) {
+            Ok(read_dir) => read_dir,
+            // A folder that cannot be read must not look like an empty one.
+            Err(e) if depth == 0 => return Err(at(current)(e)),
+            Err(e) => {
+                self.not_read(prefix, e);
+                return Ok(());
+            }
         };
         let mut entries: Vec<(String, PathBuf, fs::FileType)> = Vec::new();
         for entry in read_dir {
             if self.control.aborted() {
                 return Err("Aborted by the user".into());
             }
-            let Ok(entry) = entry else {
-                continue;
-            };
-            let Ok(ft) = entry.file_type() else {
-                continue;
+            let (entry, ft) = match entry.and_then(|e| e.file_type().map(|ft| (e, ft))) {
+                Ok(found) => found,
+                // It was deleted meanwhile.
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => {
+                    self.not_read(if prefix.is_empty() { "." } else { prefix }, e);
+                    break;
+                }
             };
             let name = entry.file_name().to_string_lossy().into_owned();
             entries.push((name, entry.path(), ft));
@@ -2011,24 +2108,35 @@ fn find_files(
         visited: 0,
         visit_cap,
         stop: None,
+        unread: 0,
+        first_unread: String::new(),
     };
     walker.walk(&root, "", 0)?;
     let visit_note =
         format!("[stopped after looking at {visit_cap} entries; narrow path or pattern]");
+    let unread_note = match walker.unread {
+        0 => String::new(),
+        n => format!(
+            "\n[this list is not complete; folders that could not be read: {n}, first {}]",
+            walker.first_unread
+        ),
+    };
     if walker.results.is_empty() {
         return Ok(if walker.stop == Some(Stop::Visits) {
-            visit_note
+            visit_note + &unread_note
         } else {
-            "no files found".into()
+            "no files found".to_owned() + &unread_note
         });
     }
     walker.results.sort();
     let limited = walker.stop == Some(Stop::Collected) || walker.results.len() > max_results;
     walker.results.truncate(max_results);
     // Room for the longest note that may follow.
-    let reserve = 1 + visit_note
-        .len()
-        .max(format!("[output cut at {max_results} files]").len());
+    let reserve = 1
+        + visit_note
+            .len()
+            .max(format!("[output cut at {max_results} files]").len())
+        + unread_note.len();
     let mut out = String::new();
     let mut shown = 0;
     for rel in &walker.results {
@@ -2049,11 +2157,11 @@ fn find_files(
     } else if limited {
         format!("[truncated at {max_results} files]")
     } else {
-        return Ok(out);
+        return Ok(out + &unread_note);
     };
     out.push('\n');
     out.push_str(&note);
-    Ok(out)
+    Ok(out + &unread_note)
 }
 
 enum PatchOp {
@@ -4204,6 +4312,37 @@ mod tests {
         assert_eq!(of("read", "notes/~/a.csv"), "notes/~/a.csv");
         // A connector's tool means its own by it.
         assert_eq!(of("files__read", "~/a.csv"), "~/a.csv");
+    }
+
+    #[test]
+    fn find_files_never_takes_a_folder_it_cannot_read_for_an_empty_one() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = dir("find-unreadable");
+        fs::create_dir_all(d.join("shut/deep")).unwrap();
+        fs::write(d.join("a.txt"), "").unwrap();
+        fs::write(d.join("shut/b.txt"), "").unwrap();
+        let mode = |bits| {
+            fs::set_permissions(d.join("shut"), fs::Permissions::from_mode(bits)).unwrap();
+        };
+        mode(0o000);
+        let root = call("find_files", json!({"path": "shut"}), &d);
+        let above = call("find_files", json!({}), &d);
+        let none = call("find_files", json!({"pattern": "*.pdf"}), &d);
+        let searched = call("search", json!({"pattern": "x", "path": "shut"}), &d);
+        let listed = call("read", json!({"path": "shut"}), &d);
+        mode(0o755);
+        assert!(root.as_ref().unwrap_err().contains("denied"), "{root:?}");
+        let above = above.unwrap();
+        assert!(
+            above.starts_with(
+                "a.txt\n[this list is not complete; folders that could not be read: 1, first shut"
+            ),
+            "{above}"
+        );
+        assert!(none.unwrap().contains("not complete"));
+        assert!(searched.is_err(), "{searched:?}");
+        assert!(listed.is_err(), "{listed:?}");
+        fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
