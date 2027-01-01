@@ -92,6 +92,8 @@ pub struct Data {
     pub queue_paused: HashMap<String, bool>,
     /// Saved unsent drafts keyed by conversation id (`get_draft` / `set_draft`).
     pub drafts: HashMap<String, String>,
+    /// The recorded meetings in the bots' folders (`list_recordings`).
+    pub recordings: Vec<String>,
     /// Captured step filmstrip frames keyed by bot id (`list_step_frames`).
     pub step_frames: HashMap<String, Vec<Value>>,
     /// Encoded thumbnail data keyed by frame id (`get_step_frame`).
@@ -1287,8 +1289,8 @@ fn answer(shared: &Shared, request: &Value) -> (String, Vec<Value>) {
                 json!({"queued": true})
             } else {
                 // A prompt makes an entry of its own, as the service writes one.
-                let entry =
-                    json!({"type": "prompt", "nonce": request["nonce"], "text": request["text"]});
+                let entry = json!({"type": "prompt", "nonce": request["nonce"], "text": request["text"],
+                        "own": true});
                 frames.push(record(&mut inner, bot_id, entry));
                 json!({})
             }
@@ -1479,6 +1481,9 @@ fn answer(shared: &Shared, request: &Value) -> (String, Vec<Value>) {
                 }
                 Some(name) if request["last"] == true => {
                     inner.uploads.remove(&id);
+                    if proto::recording::is_meeting(&name) {
+                        inner.data.recordings.push(name.clone());
+                    }
                     json!({"path": format!("/attachments/{name}")})
                 }
                 Some(_) => json!({"upload": id}),
@@ -1523,6 +1528,19 @@ fn answer(shared: &Shared, request: &Value) -> (String, Vec<Value>) {
         "get_import" => json!({"import": null}),
         "list_changes" => sample_changes(),
         "turn_files" => json!({"files": []}),
+        "list_recordings" => {
+            let all: Vec<Value> = (inner.data.recordings.iter())
+                .map(|name| json!({"name": name, "bytes": 24_431_000}))
+                .collect();
+            json!({"recordings": all})
+        }
+        "delete_recording" => {
+            inner.data.recordings.retain(|name| {
+                let of = request["name"].as_str().unwrap_or_default();
+                proto::recording::meeting_of(name) != proto::recording::meeting_of(of)
+            });
+            json!({})
+        }
         "read_change" => sample_change(request["path"].as_str().unwrap_or_default()),
         "preview_undo_turn" => {
             let turn_id = request["turnId"].as_str().unwrap_or_default();

@@ -70,6 +70,7 @@ pub fn prepare(rt: &mut Runtime<App>) {
         app.maybe_mark_seen();
     });
     rt.on_file_choice(|app: &mut App, _, choice| app.file_chosen(choice));
+    rt.on_quit(crate::meeting::may_quit);
     rt.set_shortcuts(shortcuts());
     rt.on_key_window(key);
 }
@@ -327,12 +328,17 @@ struct Asked {
     pictures: bool,
     /// A dictation that has already heard some words, to look at.
     voice: bool,
+    /// A made-up recorder, for a meeting.
+    meeting: bool,
     /// The same, with no way to reach a model: a chat says so.
     signed_out: bool,
     /// A person's first run: no bot, no project, and no way to reach a model.
     first_run: bool,
     /// The picture is Quick Ask's panel.
     quick: bool,
+    /// The picture is the sign of dictation into any app: `listening`, `transcribing`, `writing`, `left` or
+    /// `refused`.
+    sign: Option<String>,
     rest: Vec<String>,
 }
 
@@ -350,9 +356,11 @@ fn ask(args: impl IntoIterator<Item = String>) -> Result<Asked, String> {
         projects: false,
         shell: false,
         voice: false,
+        meeting: false,
         signed_out: false,
         first_run: false,
         quick: false,
+        sign: None,
         rest: Vec::new(),
     };
     let mut args = args.into_iter();
@@ -369,9 +377,11 @@ fn ask(args: impl IntoIterator<Item = String>) -> Result<Asked, String> {
             "--projects" => asked.projects = true,
             "--shell" => asked.shell = true,
             "--voice" => asked.voice = true,
+            "--meeting" => asked.meeting = true,
             "--signed-out" => asked.signed_out = true,
             "--first-run" => asked.first_run = true,
             "--quick" => asked.quick = true,
+            "--sign" => asked.sign = Some(args.next().ok_or("--sign needs what it says")?),
             "--messages" => {
                 let n = args.next().ok_or("--messages needs a number")?;
                 asked.messages = Some(
@@ -418,6 +428,7 @@ fn default_snapshots(script: &Path) -> PathBuf {
 /// - `--queue-paused`: the messages waiting behind Quill's turn are held;
 /// - `--bot-settings`: the made-up service answers what a bot's Settings reads and changes.
 /// - `--voice`: a dictation has heard some words by the time the microphone is open.
+/// - `--meeting`: a meeting can be recorded, by a recorder that hears nothing;
 /// - `--changes`: in the made-up world Maple wrote files that can be undone.
 /// - `--pictures`: Wren and Sedge made pictures, and Moss could not.
 /// - `--today`: the made-up service has a Brief, runs and spend for Today, and no bot is asked for,
@@ -475,6 +486,9 @@ pub fn main(args: impl IntoIterator<Item = String>) -> Result<(), String> {
                 service.answer("get_keychain", serde_json::json!({"refused": true}));
             }
         }
+        if asked.meeting {
+            crate::shell_made_up::reply_to_prompts(&service, crate::shell_made_up::NOTES);
+        }
         if asked.quick {
             crate::shell_made_up::reply_to_prompts(&service, crate::shell_made_up::REPLY);
         }
@@ -518,6 +532,9 @@ pub fn main(args: impl IntoIterator<Item = String>) -> Result<(), String> {
         });
     }
 
+    if let Some(says) = &asked.sign {
+        return sign_picture(says, &args);
+    }
     if !made_up {
         return real_picture(&args, size);
     }
@@ -532,6 +549,15 @@ pub fn main(args: impl IntoIterator<Item = String>) -> Result<(), String> {
         let heard = crate::voice::MockVoiceBackend::default();
         heard.set_heard("check the failing unit");
         app.set_voice_backend(Arc::new(heard));
+    }
+    if asked.meeting {
+        let home = service.socket().with_file_name("meeting");
+        let recorder = crate::meeting::MadeUp::default();
+        recorder.begins_with(&[
+            crate::meeting::Event::Started,
+            crate::meeting::Event::Time(754),
+        ]);
+        crate::meeting::install(&app, Some(Arc::new(recorder)), &home);
     }
     if asked.projects {
         app.projects
@@ -563,6 +589,37 @@ pub fn main(args: impl IntoIterator<Item = String>) -> Result<(), String> {
         run_script(&mut rt, &source, &options)?;
     }
     output(&mut rt, &args)
+}
+
+/// The script of `args`, over the sign of dictation into any app.
+fn sign_picture(says: &str, args: &Args) -> Result<(), String> {
+    use crate::dictate::Sign;
+    let sign = match says {
+        "listening" => Sign::Listening("the late blue plums keep their shape in the pan".into()),
+        "transcribing" => Sign::Transcribing,
+        "writing" => Sign::Writing,
+        "left" => Sign::Left {
+            words: "The late blue plums keep their shape in the pan.".into(),
+            why: "Notes is not in front any more: nothing was changed.".into(),
+        },
+        "refused" => Sign::Left {
+            words: String::new(),
+            why: "Bate does not dictate into a password field.".into(),
+        },
+        _ => return Err(format!("--sign knows no `{says}`")),
+    };
+    let path = args.script.as_ref().ok_or("--sign needs a --script")?;
+    let source = std::fs::read_to_string(path)
+        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let snapshots = args
+        .snapshots
+        .clone()
+        .unwrap_or_else(|| default_snapshots(path));
+    let options = Options::from_env(path.display().to_string(), snapshots);
+    let mut rt = crate::dictate::runtime(sign, args.scale, args.dark);
+    script::run(&mut rt, &source, &options)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 /// Runs a script of weft's. A line that is only `wait` is this window's own: the script cannot see

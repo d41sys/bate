@@ -325,7 +325,7 @@ pub struct Check {
     /// SHA-256 (hex) of the whole answer; empty until the first call was answered.
     #[serde(default)]
     pub hash: String,
-    /// The last answer, cut to 16 KiB.
+    /// The last answer: kept up to 64 KiB, and cut to 4 KiB for a window.
     #[serde(default)]
     pub last: String,
 }

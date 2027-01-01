@@ -960,6 +960,37 @@ fn cmd_enter_allows_a_question_only_while_the_chat_is_in_sight_and_written_in() 
     assert_eq!(shown.conversation.as_ref(), Some(&conversation));
     w.rt.update(|app, _| app.deleting = None);
     rest(&mut w.rt);
+    // Nor behind what is asked about a recording: before it, and before Bate quits meanwhile.
+    // Escape there shuts the box and denies nothing.
+    let home = w.service.socket().with_file_name("window");
+    let recorder = std::sync::Arc::new(native::meeting::MadeUp::default());
+    w.rt.update(|app, _| {
+        native::meeting::install(app, Some(recorder), &home);
+        native::meeting::ask(app);
+    });
+    rest(&mut w.rt);
+    for shut in [false, true] {
+        for key in [&chord, &KeyEvent::new("Escape")] {
+            assert!(native::meeting::asks(w.rt.state()));
+            w.rt.key_down(key);
+            w.rt.update(|app, _| {
+                if native::meeting::asks(app) {
+                    assert!(!app.approve(), "behind a box about a recording");
+                }
+            });
+            idle(&mut w);
+            rest(&mut w.rt);
+            assert!(answers(&w.service).is_empty(), "{key:?}");
+        }
+        assert!(!native::meeting::asks(w.rt.state()), "Escape shuts it");
+        if !shut {
+            w.rt.update(|app, _| native::meeting::ask(app));
+            rest(&mut w.rt);
+            press(&mut w, native::meeting::START);
+            assert!(!w.rt.quit_for(weft::QuitReason::User));
+            rest(&mut w.rt);
+        }
+    }
     assert!(w.rt.focus(COMPOSER));
     assert!(w.rt.key_down(&chord));
     w.service.wait_request(|r| r["type"] == "answer");

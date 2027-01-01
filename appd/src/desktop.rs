@@ -7,8 +7,8 @@ use crate::core::Msg;
 use crate::sys::{self, log, now_ms};
 use crate::{attach, filmstrip, paths};
 use proto::desktop::{
-    ActiveContext, Call, Denylist, Frame, MAX_CONTEXT_BYTES, MAX_FRAME, MAX_TREE_BYTES, Request,
-    SENSITIVE_APP_ERROR, truncate_utf8_bytes,
+    ActiveContext, Call, Denylist, Frame, MAX_CONTEXT_BYTES, MAX_FRAME, MAX_TREE_BYTES,
+    MAYBE_PUT_IN, Request, SENSITIVE_APP_ERROR, truncate_utf8_bytes,
 };
 use proto::{read_frame, write_frame};
 use serde_json::{Value, json};
@@ -29,6 +29,12 @@ use std::time::Duration;
 const START: Duration = Duration::from_secs(10);
 /// How long it may take over one call.
 const CALL: Duration = Duration::from_secs(30);
+/// How long a text to put in may wait for the helper to get to it: well within `CALL`, so that it
+/// never goes in after the person was told that it did not.
+const PUT_IN: Duration = Duration::from_secs(10);
+/// How long after the key went down the field at the cursor may still be looked for: a helper that
+/// has to start has the time, and a person who goes to another field of the same app seldom.
+const FIELD: Duration = Duration::from_secs(3);
 
 /// The helper program: `$APPD_HELPER`, else inside `Bate Helper.app` in `Bate.app`'s
 /// `Contents/Helpers` when the service runs from the app, else in the user's Applications folder.
@@ -294,6 +300,28 @@ impl Link {
         self.exchange(call, None).map(|answer| answer.text)
     }
 
+    /// The text selected in the app in front, and the number `put_in` takes while that text can
+    /// be replaced. Blocks: not for the core's thread.
+    pub fn selection(&self) -> Result<(String, Option<u64>), String> {
+        self.exchange(Call::Selection, None)
+            .map(|answer| (answer.text, answer.reading))
+    }
+
+    /// The number `put_in` takes for the field at whose cursor the person is in the app `pid`, if
+    /// text can be put there. Blocks: not for the core's thread.
+    pub fn field(&self, pid: i32) -> Result<Option<u64>, String> {
+        let until = now_ms() + FIELD.as_millis() as u64;
+        self.exchange(Call::Field { pid, until }, None)
+            .map(|answer| answer.reading)
+    }
+
+    /// Puts `text` into the field the helper keeps under `field`. Blocks: not for the core's thread.
+    pub fn put_in(&self, field: u64, text: String) -> Result<(), String> {
+        let until = now_ms() + PUT_IN.as_millis() as u64;
+        self.exchange(Call::PutIn { text, until }, Some(field))
+            .map(|_| ())
+    }
+
     /// A call of Quick Ask that gives a picture: it is saved in the bot's folder as a
     /// bot's screenshot is, and its path given. Blocks: not for the core's thread.
     pub fn picture(&self, bot: &str, call: Call, full_path: bool) -> Result<String, String> {
@@ -313,8 +341,15 @@ impl Link {
         let denylist = Denylist::load_local(&paths::home());
         check_call_allowed(&call, &denylist)?;
         let reply_kind = ReplyKind::of(&call);
-        // Quick Ask's own calls start the helper so that each permission is asked for when it is first needed.
-        let ask_when_used = matches!(call, Call::Selection | Call::Windows | Call::Screen { .. });
+        // The person's own calls start the helper so that each permission is asked for when it is first needed.
+        let ask_when_used = matches!(
+            call,
+            Call::Selection
+                | Call::Field { .. }
+                | Call::PutIn { .. }
+                | Call::Windows
+                | Call::Screen { .. }
+        );
         self.start_helper(ask_when_used)?;
         let (waiter, answer) = mpsc::channel();
         let (id, connection, mut writer) = {
@@ -342,6 +377,10 @@ impl Link {
             }
             return Err(format!("Bate Helper did not take the request: {e}"));
         }
+        let unseen = |why: String| match reply_kind {
+            ReplyKind::PutIn => format!("{why} {MAYBE_PUT_IN}"),
+            _ => why,
+        };
         match answer.recv_timeout(CALL) {
             Ok(Frame::Reply {
                 error: Some(error), ..
@@ -352,7 +391,10 @@ impl Link {
                 reading,
                 ..
             }) => {
+                let selected = matches!(reply_kind, ReplyKind::Selection).then(|| output.clone());
                 let text = sanitize_reply(reply_kind, output, &denylist)?;
+                // A secret was taken out of what is shown: to replace it all would lose the secret.
+                let reading = reading.filter(|_| selected.is_none_or(|whole| whole == text));
                 let png = match png {
                     None => None,
                     Some(png) => Some(
@@ -369,13 +411,13 @@ impl Link {
                 if state.connection == connection {
                     state.waiting.remove(&id);
                 }
-                Err(format!(
+                Err(unseen(format!(
                     "Bate Helper did not answer within {} s.",
                     CALL.as_secs()
-                ))
+                )))
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
-                Err("Bate Helper quit before it answered.".into())
+                Err(unseen("Bate Helper quit before it answered.".into()))
             }
         }
     }
@@ -413,7 +455,7 @@ pub struct Answer {
     pub text: String,
     /// The PNG of a picture.
     pub png: Option<Vec<u8>>,
-    /// The number of the reading a `look` made.
+    /// The number of the reading a `look` made, or of a field that text can be put into.
     pub reading: Option<u64>,
 }
 
@@ -474,6 +516,8 @@ enum ReplyKind {
     Look,
     ActiveContext,
     Windows,
+    Selection,
+    PutIn,
     Other,
 }
 
@@ -483,6 +527,8 @@ impl ReplyKind {
             Call::Look { .. } => ReplyKind::Look,
             Call::ActiveContext => ReplyKind::ActiveContext,
             Call::Windows => ReplyKind::Windows,
+            Call::Selection => ReplyKind::Selection,
+            Call::PutIn { .. } => ReplyKind::PutIn,
             _ => ReplyKind::Other,
         }
     }
@@ -516,6 +562,8 @@ fn check_call_allowed(call: &Call, denylist: &Denylist) -> Result<(), String> {
         | Call::ActiveContext
         | Call::Messages { .. }
         | Call::Selection
+        | Call::Field { .. }
+        | Call::PutIn { .. }
         | Call::Windows
         | Call::Screen { .. } => Ok(()),
     }
@@ -559,7 +607,7 @@ fn sanitize_reply(kind: ReplyKind, output: String, denylist: &Denylist) -> Resul
             }
             Ok(kept)
         }
-        ReplyKind::Other => Ok(output),
+        ReplyKind::Selection | ReplyKind::PutIn | ReplyKind::Other => Ok(output),
     }
 }
 

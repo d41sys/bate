@@ -1,0 +1,21 @@
+# Quick Ask with selected text: the ready-made requests, one of them filled in, and the answer as it
+# will stand in the place of the selected text, with Replace and Copy. Light, then dark. Run it with
+# `--quick --scale 1`.
+size 560 340
+press quick-shot-off
+settle
+snapshot native-quick-requests-light
+dark on
+settle
+snapshot native-quick-requests-dark
+dark off
+press quick-request-shorter
+settle
+snapshot native-quick-request-filled-light
+press quick-send
+wait
+settle
+snapshot native-quick-replace-light
+dark on
+settle
+snapshot native-quick-replace-dark

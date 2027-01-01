@@ -836,6 +836,8 @@ fn fuzz_desktop_call_and_history_parsers() {
     for forbidden in [
         json!({"action": "messages", "limit": 5}),
         json!({"action": "selection"}),
+        json!({"action": "field", "pid": 1, "until": 1}),
+        json!({"action": "put_in", "text": "hi", "until": 1}),
         json!({"action": "windows"}),
         json!({"action": "screen"}),
         json!({"action": "screen", "window": 1}),
@@ -856,6 +858,8 @@ fn fuzz_desktop_call_and_history_parsers() {
         "type",
         "messages",
         "selection",
+        "field",
+        "put_in",
         "windows",
         "screen",
         "bogus",
@@ -887,7 +891,12 @@ fn fuzz_desktop_call_and_history_parsers() {
             assert!(
                 !matches!(
                     call,
-                    Call::Messages { .. } | Call::Selection | Call::Windows | Call::Screen { .. }
+                    Call::Messages { .. }
+                        | Call::Selection
+                        | Call::Field { .. }
+                        | Call::PutIn { .. }
+                        | Call::Windows
+                        | Call::Screen { .. }
                 ),
                 "forbidden action slipped through Call::parse: {call:?}"
             );

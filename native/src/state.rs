@@ -2027,6 +2027,24 @@ impl State {
         }
     }
 
+    /// Whether the file `id` is still on its way to the service, in the list or not.
+    pub fn transferring(&self, id: u64) -> bool {
+        self.transfers.iter().any(|t| t.id == id)
+    }
+
+    /// Whether a message whose words pass `test` is sent and not yet in its conversation: on its
+    /// way, in the open one's queue, or about to be back in the message box.
+    pub fn has_sent(&self, test: impl Fn(&str) -> bool) -> bool {
+        self.queue.iter().any(|q| test(&q.text))
+            || self.sending.iter().any(|s| test(&s.text))
+            || (self.returned.iter().chain(&self.lost)).any(|m| test(&m.text))
+            || self.asked.values().any(|asked| match asked {
+                Asked::Rewind { follow } => test(&follow.message.text),
+                Asked::Prompt(message) | Asked::Send(message) => test(&message.text),
+                _ => false,
+            })
+    }
+
     /// The person takes a file out of the list.
     pub fn remove_file(&mut self, id: u64) {
         self.files.retain(|f| f.id != id);

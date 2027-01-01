@@ -26,6 +26,7 @@ What the code does today:
 - **Browser:** a bot drives a browser window with a profile of its own.
 - **Other apps:** a bot can use other apps on the Mac through Bate Helper, a separate program that holds the macOS permissions for it. Mail, Calendar and other Apple apps have tools of their own.
 - **Quick Ask:** a small panel, opened by a shortcut over any app, to ask a bot at once.
+- **Dictate into any app:** hold a key and speak; the words, recognized on this Mac, go where the cursor is. Off until you turn it on.
 - **Other ways in:** chat apps, and a page for other devices on the local network, which is off until you turn it on.
 - **Undo:** a bot's file change can be put back.
 - **Voice:** hold a key to talk instead of typing.

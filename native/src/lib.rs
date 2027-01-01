@@ -64,6 +64,8 @@ pub mod conversation_delete;
 #[cfg(feature = "gui")]
 pub mod dialog;
 #[cfg(feature = "gui")]
+pub mod dictate;
+#[cfg(feature = "gui")]
 pub mod dots;
 #[cfg(feature = "gui")]
 pub mod filmstrip;
@@ -84,6 +86,8 @@ pub mod lists;
 pub mod made_pictures;
 #[cfg(feature = "gui")]
 pub mod made_pictures_made_up;
+#[cfg(feature = "gui")]
+pub mod meeting;
 #[cfg(feature = "gui")]
 pub mod menus;
 #[cfg(feature = "gui")]

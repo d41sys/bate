@@ -79,9 +79,17 @@ fn edit(app: &App, strings: &Strings) -> Menu<App> {
 /// The item in the status bar: the mark, "Bate" as its hint, Open Bate, Quick Ask, New Window, Pause All Bots and Resume All Bots with what the last of the two did, and
 /// Quit.
 pub fn tray(app: &App) -> Tray<App> {
-    let mut tray = Tray::new()
-        .icon_png(ICON)
-        .tooltip(NAME)
+    let mut tray = Tray::new().icon_png(ICON).tooltip(NAME);
+    if let Some(time) = crate::meeting::running_time(app) {
+        tray = tray
+            .title(time)
+            .tooltip("Bate is recording a meeting")
+            .command(
+                Command::new("Stop Recording").action(|app: &mut App, _| crate::meeting::stop(app)),
+            )
+            .separator();
+    }
+    tray = tray
         .command(Command::new("Open Bate").action(|_, act| act.show_main_window()))
         .command(Command::new("Quick Ask…").action(crate::quick_ask::open))
         .command(Command::new("New Window").action(crate::window::new_window))
