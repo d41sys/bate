@@ -1,6 +1,7 @@
 //! Today: the first screen when bots exist. What waits for the person, what the bots are doing
-//! (`activity`), the day's Brief, the runs since last evening and what the day has cost, as the
-//! service says them (`list_attention`, `list_today`), and every past Brief.
+//! (`activity`), the next events of their calendar (`coming_up`), then, as the service says them
+//! (`list_attention`, `list_today`), the day's Brief, the runs since last evening and what the day
+//! has cost, and every past Brief.
 
 use crate::activity;
 use crate::addons;
@@ -158,6 +159,7 @@ pub fn enter(app: &mut App) -> Vec<String> {
     lines.extend(app.state.watch(notes::resource()));
     lines.extend(app.state.watch(crate::jobs::resource()));
     lines.extend(study::enter(app));
+    crate::coming_up::again(app);
     lines
 }
 
@@ -189,6 +191,7 @@ pub fn show(app: &mut App, tab: Tab) {
     } else {
         app.state.unwatch(activity::BRIEFS);
         app.today.briefs_of = None;
+        crate::coming_up::again(app);
     }
 }
 
@@ -346,7 +349,9 @@ fn sections(cx: &Cx, app: &App, k: &Tokens) -> V {
             col().gap(SPACE_2).children(waiting),
         ));
     }
-    page = page.children(activity::groups(cx, app, k));
+    page = page
+        .children(activity::groups(cx, app, k))
+        .children(crate::coming_up::view(app, cx, k));
     let at_work = |i: &attention::AttentionItem| i.busy;
     if app
         .state
@@ -389,7 +394,7 @@ fn sections(cx: &Cx, app: &App, k: &Tokens) -> V {
     if !nothing.is_empty() {
         page = page.child(col().key("today-quiet").gap(SPACE_1).children(nothing));
     }
-    page
+    page.children(crate::coming_up::offer(app, k))
 }
 
 fn missed(app: &App, k: &Tokens, listed: &Listed, main: &mut bool) -> Vec<V> {
@@ -417,7 +422,7 @@ fn missed(app: &App, k: &Tokens, listed: &Listed, main: &mut bool) -> Vec<V> {
         .collect()
 }
 
-fn quiet(k: &Tokens, says: &str) -> V {
+pub(crate) fn quiet(k: &Tokens, says: &str) -> V {
     words(says, SIZE_UI, LEADING, k.fg_muted)
 }
 

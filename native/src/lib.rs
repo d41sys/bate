@@ -52,6 +52,8 @@ pub mod changes;
 pub mod claude_key;
 pub mod claude_plan;
 #[cfg(feature = "gui")]
+pub mod coming_up;
+#[cfg(feature = "gui")]
 pub mod connectors;
 #[cfg(feature = "gui")]
 pub mod controls;

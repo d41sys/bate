@@ -18,8 +18,8 @@
 # What a bot reaches is made up: window/trial/server.py is the model server and Telegram, and says
 # how to make the model call a tool and how to write to a bot, and makes the Messages history;
 # window/trial/osascript is Mail, Calendar and the other Apple apps. Real are: installed agents (Claude
-# Code and the like), web sites, Discord, the files and commands a bot is allowed, and the `desktop` tool
-# and Quick Ask, which see and control the apps on this Mac once you allow it. macOS asks for that anew:
+# Code and the like), web sites, Discord, the calendar that Today shows once you turn that on, the
+# files and commands a bot is allowed, and the `desktop` tool and Quick Ask, which see and control the apps on this Mac once you allow it. macOS asks for that anew:
 # the trial's Bate Helper has an id of its own and nothing of what you gave the installed one.
 #
 # It is signed as window/bundle.sh signs. With a certificate the service takes connections only from

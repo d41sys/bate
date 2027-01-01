@@ -192,6 +192,7 @@ fn keep(app: &mut App) {
     app.changes.keep_in(home.join("comments"));
     app.palette.keep_in(home.join("palette-recent.json"));
     app.settings.keep_in(home.join("look"));
+    app.coming_up.keep_in(home.join("calendar"));
     app.palette.home = Some(home);
 }
 
@@ -311,6 +312,8 @@ struct Asked {
     today: bool,
     /// Today, with this many things that did not reach a chat.
     undelivered: usize,
+    /// Today, with these made-up calendars (`fixture::calendar`).
+    calendar: Option<String>,
     /// A made-up world in which a bot asks for a secret.
     secret: bool,
     /// A made-up world in which the messages waiting behind Quill's turn are held.
@@ -347,6 +350,7 @@ fn ask(args: impl IntoIterator<Item = String>) -> Result<Asked, String> {
         fixture: false,
         today: false,
         undelivered: 0,
+        calendar: None,
         secret: false,
         queue_paused: false,
         bot_settings: false,
@@ -371,6 +375,10 @@ fn ask(args: impl IntoIterator<Item = String>) -> Result<Asked, String> {
                 let n = args.next().ok_or("--undelivered needs a number")?;
                 asked.undelivered =
                     (n.parse()).map_err(|_| format!("--undelivered wants a number, got `{n}`"))?;
+                asked.today = true;
+            }
+            "--calendar" => {
+                asked.calendar = Some(args.next().ok_or("--calendar needs a name")?);
                 asked.today = true;
             }
             "--secret" => asked.secret = true,
@@ -437,6 +445,8 @@ fn default_snapshots(script: &Path) -> PathBuf {
 /// - `--today`: the made-up service has a Brief, runs and spend for Today, and no bot is asked for,
 ///   so the window is on its first screen.
 /// - `--undelivered N`: `--today` with N things that did not reach a chat.
+/// - `--calendar off`: `--today` with made-up calendars: `off` (events, once they are shown),
+///   `events`, `refused`, `none`, `no-account` or `asking`.
 /// - `--projects`: a project's room, bots, settings and surfaces are answered, and change;
 /// - `--colours zinc`: a set of colours of `palettes`, until one is read or chosen in Settings;
 /// - `--glass sidebar`: how much of the window lets the desktop through (`glass`), likewise.
@@ -561,6 +571,9 @@ pub fn main(args: impl IntoIterator<Item = String>) -> Result<(), String> {
             crate::meeting::Event::Time(754),
         ]);
         crate::meeting::install(&app, Some(Arc::new(recorder)), &home);
+    }
+    if let Some(name) = &asked.calendar {
+        crate::fixture::calendar(&mut app.coming_up, name)?;
     }
     if asked.projects {
         app.projects

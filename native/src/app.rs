@@ -247,6 +247,8 @@ pub struct App {
     pub(crate) land: bool,
     /// The local day Today asked about.
     pub today: crate::today::Page,
+    /// The next events of the calendars of this Mac, on Today.
+    pub coming_up: crate::coming_up::Page,
     /// The Brief actions whose editor is open.
     pub brief_editors: crate::brief::Editors,
     /// The Brief card of Today whose Start Study is open.
@@ -420,6 +422,7 @@ impl App {
             screen: Screen::Chat,
             land: want.is_none(),
             today: Default::default(),
+            coming_up: Default::default(),
             brief_editors: Default::default(),
             study: None,
             editing: None,
@@ -498,6 +501,7 @@ impl App {
             app.projects.pane.view_with(viewer);
         }
         app.windows = self.windows.clone();
+        app.coming_up.share(&self.coming_up);
         app.shell.talk.show(self.shell.talk.shown());
         app.shell.anywhere.key.show(self.shell.anywhere.key.shown());
         app.meeting.shared = self.meeting.shared.clone();
@@ -803,6 +807,7 @@ impl App {
             self.now = system_ms();
         }
         crate::today::follow(self);
+        crate::coming_up::again(self);
     }
 
     /// The screen wants `resource` kept as the service says it is (`State::watch`).
@@ -1148,6 +1153,18 @@ impl App {
         self.leave_for_chat();
         let requests = self.state.new_conversation();
         self.start_anew(requests);
+    }
+
+    /// A new conversation with `bot` with `words` in its box, not sent; what was written in
+    /// another stays its draft. Nothing, and false, while the service is not there.
+    pub fn new_conversation_with(&mut self, bot: &str, words: &str) -> bool {
+        if !self.connected() {
+            return false;
+        }
+        self.open(bot);
+        self.new_conversation();
+        self.type_composer(&one_after_other(&self.text, words));
+        true
     }
 
     /// Starts a new temporary (ephemeral) off-the-record conversation with the open bot.
