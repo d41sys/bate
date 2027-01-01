@@ -113,6 +113,54 @@ fn a_skill_of_the_catalog_is_installed_by_the_archive_that_was_shown() {
     assert!(shows(&mut w.rt, "frost-watch"));
 }
 
+#[test]
+fn a_skill_from_a_link_is_chosen_read_and_installed_as_the_one_that_was_shown() {
+    let mut w = on_page("Skills");
+    press(&mut w, "skills-link");
+    type_into(&mut w, "skills:link", "https://github.com/orchard/tools");
+    press(&mut w, "sheet-go");
+    quiet(&mut w);
+    press(&mut w, "skill-link-choice-3");
+    quiet(&mut w);
+    assert!(sheet_is_open(&mut w));
+    // The file the bot reads is open, and what hides in a warning is marked.
+    assert!(shows(&mut w.rt, "Never open a valve yourself."));
+    assert!(shows(&mut w.rt, "with[U+200B]out asking"));
+    assert_eq!(count(&mut w, "install_skill_link"), 0);
+    press(&mut w, "sheet-who-b2");
+    confirm(&mut w);
+    let i = requests_of(&w.service, "install_skill_link").remove(0);
+    assert_eq!(i["bot"], "b2");
+    assert_eq!(i["repository"], "orchard/tools");
+    assert_eq!(i["folder"], "skills/watering-plan");
+    assert_eq!(i["commit"].as_str().map(str::len), Some(40));
+    assert_eq!(i["sha256"], "c".repeat(64));
+    assert!(!sheet_is_open(&mut w));
+    assert!(shows(
+        &mut w.rt,
+        "From github.com/orchard/tools, folder skills/watering-plan, commit 4f1d0c6"
+    ));
+}
+
+#[test]
+fn a_skill_chosen_from_someone_elses_copy_is_not_said_to_be_the_repositorys() {
+    for (link, theirs) in [
+        ("https://github.com/orchard/tools/tree/4f1d0c6", true),
+        ("https://github.com/orchard/tools", false),
+    ] {
+        let mut w = on_page("Skills");
+        press(&mut w, "skills-link");
+        type_into(&mut w, "skills:link", link);
+        press(&mut w, "sheet-go");
+        quiet(&mut w);
+        press(&mut w, "skill-link-choice-3");
+        quiet(&mut w);
+        let warned = shows(&mut w.rt, "It may come from someone else's copy");
+        let vouched = shows(&mut w.rt, "Whoever may change orchard/tools");
+        assert_eq!((warned, vouched), (theirs, !theirs), "{link}");
+    }
+}
+
 // ---- Workplaces -------------------------------------------------------------------------
 
 #[test]

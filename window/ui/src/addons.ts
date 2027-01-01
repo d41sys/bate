@@ -1,4 +1,5 @@
-import type { Connector, ConnectorListed } from "./types.ts";
+import { reveal } from "./reveal.ts";
+import type { Connector, ConnectorListed, InstalledSkill } from "./types.ts";
 
 /** Who made an add-on, as far as Bate can say, shown before it is installed. */
 export const madeBy = {
@@ -14,6 +15,19 @@ export const madeBy = {
 
 /** Who the file of an add-on says made it: shown as the claim it is, never as a fact. Nothing when there is none. */
 export const byLine = (author?: string) => (author ? `By ${author} (not checked)` : undefined);
+
+/** Where the bots' copies of a skill are from, a line for each link; when not all are from there, it says whose is. */
+export function origins(users: { bot: string; item: InstalledSkill }[], names: (ids: string[]) => string): string[] {
+  const places = new Map<string, string[]>();
+  for (const { bot, item } of users) {
+    if (!item.source) continue;
+    const { repository, folder, commit } = item.source;
+    const marked = reveal(folder).map((p) => (p.hidden ? `[${p.text}]` : p.text)).join("");
+    const line = `From github.com/${repository}${marked && `, folder ${marked}`}, commit ${commit.slice(0, 7)}`;
+    places.set(line, [...(places.get(line) ?? []), bot]);
+  }
+  return [...places].map(([line, bots]) => (bots.length === users.length ? line : `${names(bots)}: ${line}`));
+}
 
 /** One add-on and the bots that have it, each with its own copy's data. */
 export type Placed<T> = { name: string; users: { bot: string; item: T }[] };

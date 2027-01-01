@@ -67,8 +67,8 @@ use crate::{
     oauth, project_server, surfaces, workplaces,
 };
 use crate::{
-    limit, listen, login_path, memory, paths, precheck, roles, schedule, skills, store, undo,
-    update,
+    limit, listen, login_path, memory, paths, precheck, roles, schedule, skill_link, skills, store,
+    undo, update,
 };
 
 mod awake;
@@ -83,6 +83,7 @@ use missed::often;
 mod notes;
 mod pictures;
 mod routine_cards;
+mod skill_links;
 mod spend;
 mod study;
 mod told;
@@ -178,7 +179,16 @@ pub enum Msg {
         id: Value,
         command: &'static str,
         bot: String,
+        /// The link it came from first, when it is another bot's copy.
+        source: Option<skill_link::Source>,
         result: Result<proto::skills::Skill, Refusal>,
+    },
+    /// A skill from a link is downloaded and the one that was shown, or why not.
+    SkillReady {
+        client: u64,
+        id: Value,
+        bot: String,
+        result: Result<Box<skill_link::Ready>, Refusal>,
     },
     /// A workplace's files were re-fingerprinted off `Core::run` for `approve_workplace`.
     WorkplaceApproved {
@@ -550,6 +560,7 @@ impl Msg {
             Msg::PlanModel { .. } => "PlanModel".into(),
             Msg::ProviderChecked { .. } => "ProviderChecked".into(),
             Msg::SkillInstalled { .. } => "SkillInstalled".into(),
+            Msg::SkillReady { .. } => "SkillReady".into(),
             Msg::WorkplaceApproved { .. } => "WorkplaceApproved".into(),
             Msg::VaultChecked { .. } => "VaultChecked".into(),
             Msg::VaultAnswered { .. } => "VaultAnswered".into(),
@@ -3360,6 +3371,7 @@ impl Core {
                 id,
                 command,
                 bot,
+                source,
                 result,
             } => {
                 let result = result.and_then(|skill| {
@@ -3372,10 +3384,22 @@ impl Core {
                     }
                     // Installing a skill puts it on, also in place of one that was off.
                     (self.store.set_skill_off(&bot, &skill.name, false)).map_err(internal)?;
+                    (self.store)
+                        .set_skill_source(&bot, &skill.name, source.as_ref())
+                        .map_err(internal)?;
                     self.skills_changed(&bot);
                     Ok(json!({"skill": skill}))
                 });
                 self.reply(client, &id, command, result);
+            }
+            Msg::SkillReady {
+                client,
+                id,
+                bot,
+                result,
+            } => {
+                let result = result.and_then(|ready| self.skill_ready(&bot, &ready));
+                self.reply(client, &id, "install_skill_link", result);
             }
             Msg::WorkplaceApproved {
                 client,
@@ -5436,9 +5460,42 @@ impl Core {
                         id,
                         command: "install_skill_catalog",
                         bot,
+                        source: None,
                         result,
                     });
                 });
+                Ok(None)
+            }
+            "preview_skill_link" => {
+                if f.get("link").is_some() {
+                    let link = str_field(f, "link")?.to_owned();
+                    self.reply_later(client, id, "preview_skill_link", move || {
+                        skill_link::look(&link)
+                    });
+                } else {
+                    let source = skill_link::Source::new(
+                        str_field(f, "repository")?,
+                        str_field(f, "folder")?,
+                        str_field(f, "commit")?,
+                    )
+                    .map_err(bad)?;
+                    self.reply_later(client, id, "preview_skill_link", move || {
+                        skill_link::look_at(source)
+                    });
+                }
+                Ok(None)
+            }
+            "install_skill_link" => {
+                let bot = self.bot_of(f)?;
+                let source = skill_link::Source::new(
+                    str_field(f, "repository")?,
+                    str_field(f, "folder")?,
+                    str_field(f, "commit")?,
+                )
+                .map_err(bad)?;
+                // The hash of the files the person was shown: what is installed is those.
+                let shown = str_field(f, "sha256")?.to_owned();
+                self.install_skill_link(client, id, bot, source, shown);
                 Ok(None)
             }
             "preview_catalog" => {
@@ -5700,11 +5757,14 @@ impl Core {
                     .collect();
                 let path_env = login_path::current_nonblocking();
                 let listed = skills::list(&bot).map_err(|e| ("internal", e.to_string()))?;
-                let listed: Vec<Value> = listed
+                let listed = listed
                     .iter()
                     .map(|s| {
                         let mut shown = json!(s);
                         shown["enabled"] = json!(!off.contains(&s.name));
+                        if let Some(source) = self.store.skill_source(&bot, &s.name)? {
+                            shown["source"] = json!(source);
+                        }
                         let missing = skills::missing_requirements(
                             &s.requires,
                             Some(path_env.as_os_str()),
@@ -5713,9 +5773,10 @@ impl Core {
                         if !missing.is_empty() {
                             shown["missingRequirements"] = json!(missing);
                         }
-                        shown
+                        Ok(shown)
                     })
-                    .collect();
+                    .collect::<store::Result<Vec<Value>>>()
+                    .map_err(internal)?;
                 Ok(Some(json!({"skills": listed})))
             }
             "discover_skills" => {
@@ -5745,6 +5806,16 @@ impl Core {
             "install_skill" => {
                 let bot = self.bot_of(f)?;
                 let source = self.skill_source(f)?;
+                let came = match (f.get("fromBot"), f.get("name")) {
+                    (Some(from), Some(name)) => self
+                        .store
+                        .skill_source(
+                            from.as_str().unwrap_or_default(),
+                            name.as_str().unwrap_or_default(),
+                        )
+                        .map_err(internal)?,
+                    _ => None,
+                };
                 let (tx, id) = (self.tx.clone(), id.clone());
                 thread::spawn(move || {
                     let result = skills::install(&bot, &source).map_err(|e| ("invalid_skill", e));
@@ -5753,6 +5824,7 @@ impl Core {
                         id,
                         command: "install_skill",
                         bot,
+                        source: came,
                         result,
                     });
                 });
@@ -5775,6 +5847,9 @@ impl Core {
                 }
                 self.store
                     .set_skill_off(&bot, name, false)
+                    .map_err(internal)?;
+                self.store
+                    .set_skill_source(&bot, name, None)
                     .map_err(internal)?;
                 self.skills_changed(&bot);
                 Ok(Some(json!({})))
@@ -6214,6 +6289,9 @@ impl Core {
                     skills::install_markdown(&bot, markdown).map_err(|e| ("invalid_skill", e))?;
                 self.store
                     .set_skill_off(&bot, &skill.name, false)
+                    .map_err(internal)?;
+                self.store
+                    .set_skill_source(&bot, &skill.name, None)
                     .map_err(internal)?;
                 self.skills_changed(&bot);
                 Ok(Some(json!({"skill": skill})))

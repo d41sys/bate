@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { byLine, each, madeBy, onFor, placed } from "./addons.ts";
+import { byLine, each, madeBy, onFor, origins, placed } from "./addons.ts";
 import { Catalog } from "./Catalog.tsx";
 import { Choose } from "./ProjectDialog.tsx";
 import { RowMenu } from "./RowMenu.tsx";
@@ -92,6 +92,7 @@ export function Skills({ bots }: { bots: Bot[] }) {
               <strong>{r.name}</strong>
               <small>{r.users[0].item.description}</small>
               {r.users[0].item.author && <small>{byLine(r.users[0].item.author)}</small>}
+              {origins(r.users, names).map((line) => <small key={line}>{line}</small>)}
             </div>
             <div className="actions">
               <RowMenu

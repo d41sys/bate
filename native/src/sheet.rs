@@ -217,6 +217,9 @@ fn select_all(app: &mut App) {
 
 /// The action is pressed: the steps for the ticked ids begin.
 pub fn go(app: &mut App) {
+    if crate::skill_link::go(app) {
+        return;
+    }
     let Some(open) = &app.addons.sheet else {
         return;
     };
@@ -350,7 +353,7 @@ fn finish(app: &mut App, failed: Vec<(String, String)>) {
 // ---- Drawing ----
 
 /// The width of a sheet's panel at most, and what its title and its text are set in.
-fn h3(k: &Tokens, s: &str) -> V {
+pub(crate) fn h3(k: &Tokens, s: &str) -> V {
     words(s, SIZE_UI, LEADING, k.fg)
         .weight(WEIGHT_STRONG)
         .role(Role::Heading)

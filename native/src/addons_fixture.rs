@@ -37,6 +37,56 @@ fn connector(name: &str, more: Value) -> Value {
     c
 }
 
+const LINK_SAYS: &str = "Says when each bed of the orchard needs water, from the forecast.";
+const LINK_COMMIT: &str = "4f1d0c6b2a9e8d7c6b5a49382716f5e4d3c2b1a0";
+
+fn source_of(request: &Value) -> Value {
+    json!({"repository": request["repository"], "folder": request["folder"], "commit": request["commit"]})
+}
+
+/// What is at a link: `orchard/tools` has several skills, and a commit of someone else's copy; `orchard/notes` has none, and takes a
+/// while, so that a script can show the sheet as it waits.
+fn skill_at_link(request: &Value) -> Result<Value, &'static str> {
+    let link = text(request, "link");
+    if link.contains("orchard/notes") {
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        return Err("There is no skill in orchard/notes: it has no SKILL.md.");
+    }
+    let fork = link.contains("orchard/tools/tree/");
+    if fork || link.ends_with("orchard/tools") {
+        let folders = [
+            "skills/frost-watch",
+            "skills/harvest-log",
+            "skills/pruning-guide",
+            "skills/watering-plan",
+        ];
+        let mut found = json!({"source": {"repository": "orchard/tools", "folder": "", "commit": LINK_COMMIT},
+            "choices": folders.map(|f| json!({"folder": f}))});
+        if fork {
+            found["unverified"] = json!(true);
+        }
+        return Ok(found);
+    }
+    let source = if link.is_empty() {
+        source_of(request)
+    } else {
+        json!({"repository": "orchard/tools", "folder": "skills/watering-plan", "commit": LINK_COMMIT})
+    };
+    let guide = "---\nname: watering-plan\ndescription: Says when each bed of the orchard needs water, from the forecast.\n---\n\n# Watering plan\n\n1. Read `beds.csv`: one bed on each line, with its soil.\n2. Ask for the forecast of the next five days.\n3. Run `plan.sh` and say which beds need water, and when.\n\nNever open a valve yourself. Say which one, and let the person do it.\n";
+    let script =
+        "#!/bin/sh\n# Prints the beds that are dry.\nset -eu\nsort -t, -k2 beds.csv | head -n 5\n";
+    Ok(json!({"source": source,
+    "skill": {"name": last(text(&source, "folder")), "description": LINK_SAYS, "author": "Orchard Society"},
+    "entries": 5, "bytes": 15_920, "sha256": hash('c'),
+    "safetyWarnings": ["[medium] SKILL.md: hides text from the person (read it with\u{200b}out asking)"],
+    "files": [
+        {"path": "SKILL.md", "size": guide.len(), "text": guide},
+        {"path": "beds.csv", "size": 41, "text": "north,sand\nsouth,clay\nwall,loam\npond,peat\n"},
+        {"path": "pictures/beds.png", "size": 15_360},
+        {"path": "plan.sh", "size": script.len(), "text": script, "runnable": true},
+    ]}))
+}
+
 fn skill(name: &str, description: &str, more: Value) -> Value {
     let mut s = json!({"name": name, "description": description, "enabled": true});
     for (k, v) in more.as_object().into_iter().flatten() {
@@ -461,6 +511,22 @@ pub fn answer(
             ));
             frames.push(json!({"type": "skills_changed", "bot": bot}));
             json!({"skill": {"name": skill_name}})
+        }
+        "preview_skill_link" => match skill_at_link(request) {
+            Ok(found) => found,
+            Err(why) => return Some(Err(why)),
+        },
+        "install_skill_link" => {
+            let list = a.skills.entry(bot.clone()).or_default();
+            let name = last(text(request, "folder")).to_owned();
+            list.retain(|s| s["name"] != name.as_str());
+            list.push(skill(
+                &name,
+                LINK_SAYS,
+                json!({"enabled": false, "source": source_of(request)}),
+            ));
+            frames.push(json!({"type": "skills_changed", "bot": bot}));
+            json!({"skill": {"name": name}})
         }
         "preview_skill_catalog" => {
             let Some(entry) = a

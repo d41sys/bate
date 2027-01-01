@@ -7,6 +7,7 @@ use crate::catalog::{self, Action};
 use crate::forms::{self, Kind};
 use crate::resource::Resource;
 use crate::sheet::{self, Content, Item, Step, Who};
+use crate::skill_link::{self, Origin};
 use crate::tokens::*;
 use serde_json::{Value, json};
 use weft::{Cx, El, MenuItem};
@@ -38,6 +39,8 @@ pub struct Page {
     serial: u64,
     /// The bot whose Discard was pressed once: the next press throws the recording away.
     pub(crate) discarding: Option<String>,
+    /// The sheet of "From a link…".
+    pub(crate) link: crate::skill_link::Page,
 }
 
 impl Page {
@@ -74,6 +77,8 @@ pub struct Skill {
     pub description: String,
     pub author: Option<String>,
     pub enabled: bool,
+    /// Where it is from, when it came from a link.
+    pub source: Option<Origin>,
 }
 
 impl Skill {
@@ -83,6 +88,7 @@ impl Skill {
             description: v["description"].as_str().unwrap_or_default().to_owned(),
             author: v["author"].as_str().map(str::to_owned),
             enabled: v["enabled"].as_bool().unwrap_or(false),
+            source: Origin::from_value(&v["source"]),
         })
     }
 }
@@ -125,6 +131,8 @@ pub enum Ask {
         source: Source,
         maker: String,
     },
+    /// "From a link…": what it shows is kept in [`Page::link`].
+    Link,
     Remove {
         name: String,
     },
@@ -267,6 +275,7 @@ pub fn chosen(app: &mut App, folder: &std::path::Path) {
 
 /// A preview or stopped recording that was asked for has come, or was refused.
 pub fn opened(app: &mut App) {
+    skill_link::arrived(app);
     // A recording that ended another way takes the armed Discard with it.
     if let Some(bot) = &app.skills.discarding
         && !app.state.bots.iter().any(|b| &b.id == bot && b.recording)
@@ -337,7 +346,6 @@ pub fn sheet(cx: &Cx, app: &App, k: &Tokens, ask: &Ask) -> Option<Content> {
             source,
             maker,
         } => {
-            let having = has(app, &preview.name);
             let source = source.clone();
             Content {
                 title: format!("Install {}", preview.name),
@@ -365,20 +373,7 @@ pub fn sheet(cx: &Cx, app: &App, k: &Tokens, ask: &Ask) -> Option<Content> {
                 fields: Vec::new(),
                 who: Some(Who {
                     legend: "Install for",
-                    items: app
-                        .state
-                        .bots
-                        .iter()
-                        .map(|b| Item {
-                            id: b.id.clone(),
-                            bot: Some(b.clone()),
-                            label: b.name.clone(),
-                            note: having
-                                .contains(&b.id)
-                                .then(|| "Has it already: this replaces it".to_owned()),
-                            off: false,
-                        })
-                        .collect(),
+                    items: bots_for(app, &preview.name),
                     ticked: Vec::new(),
                     optional: false,
                 }),
@@ -412,6 +407,7 @@ pub fn sheet(cx: &Cx, app: &App, k: &Tokens, ask: &Ask) -> Option<Content> {
                 }),
             }
         }
+        Ask::Link => skill_link::content(app, cx, k, |name| bots_for(app, name)),
         Ask::Remove { name } => {
             let having = has(app, name);
             let name = name.clone();
@@ -561,6 +557,16 @@ fn bots(app: &App) -> Vec<Item> {
         .collect()
 }
 
+/// Every bot, as the sheet that installs the skill `name` lists them.
+fn bots_for(app: &App, name: &str) -> Vec<Item> {
+    let having = has(app, name);
+    let mut items = bots(app);
+    for item in items.iter_mut().filter(|i| having.contains(&i.id)) {
+        item.note = Some("Has it already: this replaces it".to_owned());
+    }
+    items
+}
+
 /// The sheet that starts a recording in `bot`'s browser, without its title and words.
 fn recording(app: &App, cx: &Cx, k: &Tokens, bot: &str) -> Content {
     let url = app.forms.value(RECORD_URL, "").trim().to_owned();
@@ -666,6 +672,10 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
             },
         ),
     );
+    head_buttons.push(
+        forms::action(k, "skills-link", "From a link…", Kind::Fill, true, true)
+            .on_press(skill_link::open),
+    );
     addons::head(&mut flow, k, "Installed", head_buttons);
     if rows_of.is_empty() {
         flow.p(addons::note(
@@ -673,7 +683,7 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
             if raw.loading {
                 "Loading…"
             } else {
-                "No skills yet. Choose a folder with a SKILL.md in it."
+                "No skills yet. Choose a folder with a SKILL.md in it, or paste a link."
             },
         ));
     }
@@ -683,6 +693,9 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
         let mut lines = vec![addons::small(k, &first.description)];
         if let Some(author) = &first.author {
             lines.push(addons::small(k, &by_line(author)));
+        }
+        for line in skill_link::origins(app, &r.users) {
+            lines.push(addons::small(k, &line));
         }
         let (bot, name) = (first_bot.clone(), r.name.clone());
         let remove_name = r.name.clone();

@@ -30,7 +30,7 @@ pub struct Limits {
     pub what: &'static str,
 }
 
-const SKILL: Limits = Limits {
+pub const SKILL: Limits = Limits {
     files: 500,
     bytes: 20 * 1024 * 1024,
     depth: 12,
@@ -370,17 +370,22 @@ pub fn install(bot: &str, source: &Path) -> Result<Skill, String> {
     let (from, skill) = open(source)?;
     let failed = |e: io::Error| format!("cannot install the skill: {e}");
     let staged = staging().map_err(failed)?;
-    let installed = copy(&from, &staged, &SKILL, 0, &mut (0, 0)).and_then(|()| {
-        let dir = made(bot, DIR).map_err(failed)?;
-        let out = staging().map_err(failed)?;
-        let had = swap(&dir, &staged, &skill.name, &out).map_err(failed)?;
-        discard(had.then_some(out));
-        Ok(())
-    });
+    let installed = copy(&from, &staged, &SKILL, 0, &mut (0, 0))
+        .and_then(|()| place(bot, &staged, &skill.name).map_err(failed));
     if installed.is_err() {
         discard(Some(staged));
     }
     installed.map(|()| skill)
+}
+
+/// Moves the checked folder `staged`, which is in the service's own staging folder, into the bot's
+/// skills as `name`, in place of one of the same name.
+pub fn place(bot: &str, staged: &Path, name: &str) -> io::Result<()> {
+    let dir = made(bot, DIR)?;
+    let out = staging()?;
+    let had = swap(&dir, staged, name, &out)?;
+    discard(had.then_some(out));
+    Ok(())
 }
 
 /// Moves `staged` in as `name`, in place of what is there, which goes to `out` (true if there
@@ -422,11 +427,7 @@ pub fn install_texts(bot: &str, name: &str, files: &[(&str, &str, bool)]) -> Res
     let staged = staging().map_err(failed)?;
     let installed = (|| {
         stage_texts(&staged, files)?;
-        let dir = made(bot, DIR)?;
-        let out = staging()?;
-        let had = swap(&dir, &staged, name, &out)?;
-        discard(had.then_some(out));
-        Ok(())
+        place(bot, &staged, name)
     })();
     if installed.is_err() {
         discard(Some(staged));
@@ -445,10 +446,10 @@ pub fn install_markdown(bot: &str, markdown: &str) -> Result<Skill, String> {
 }
 
 /// Private `0700` staging directory that cleans itself up on drop.
-struct StageDir(PathBuf);
+pub struct StageDir(PathBuf);
 
 impl StageDir {
-    fn new(bot_dir: Option<&Path>) -> io::Result<Self> {
+    pub fn new(bot_dir: Option<&Path>) -> io::Result<Self> {
         let path = match bot_dir {
             Some(dir) if !dir.starts_with(paths::home()) => {
                 let parent = dir
@@ -465,7 +466,7 @@ impl StageDir {
         Ok(Self(path))
     }
 
-    fn path(&self) -> &Path {
+    pub fn path(&self) -> &Path {
         &self.0
     }
 }
