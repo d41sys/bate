@@ -343,9 +343,7 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> Option<[V; 2]> {
                 .child(words(line, SIZE_UI, LEADING, k.fg).w(0.0).grow(1.0)),
         );
     }
-    if let Some(error) = forms::failure(app, k, IMPORT) {
-        body = body.child(error.key("newbot-import-failed").pad_xy(0.0, SPACE_2));
-    }
+    let error = forms::failure(app, k, IMPORT).map(|why| why.key("newbot-import-failed"));
     let go = if busy {
         controls::busy(k, "newbot-import-go", "Import", false)
     } else {
@@ -371,6 +369,7 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> Option<[V; 2]> {
         key: "newbot-import-panel".to_owned(),
         title: format!("Import {}", preview.name),
         body,
+        error,
         actions,
         focus: None,
     };

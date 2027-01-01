@@ -688,14 +688,12 @@ fn adapter_rows(cx: Ctx<'_>, label: &str, adapter: &Adapter, own: Option<&str>) 
                 LEADING,
                 k.fg,
             ));
-            if let Some(why) = failure {
-                flow.p(why);
-            }
             out.extend(sheet(
                 cx,
                 cx.key("adapter-sheet"),
                 &title,
                 flow,
+                failure,
                 forms::actions(vec![cancel, go]),
                 None,
                 dismiss,
@@ -757,14 +755,12 @@ fn adapter_rows(cx: Ctx<'_>, label: &str, adapter: &Adapter, own: Option<&str>) 
             if let Some(why) = &blocked {
                 flow.p(forms::error(k, why));
             }
-            if let Some(why) = failure {
-                flow.p(why);
-            }
             out.extend(sheet(
                 cx,
                 cx.key("adapter-sheet"),
                 &title,
                 flow,
+                failure,
                 forms::actions(vec![cancel, go]),
                 None,
                 dismiss,
