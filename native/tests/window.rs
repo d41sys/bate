@@ -940,7 +940,26 @@ fn cmd_enter_allows_a_question_only_while_the_chat_is_in_sight_and_written_in() 
         native::rooms::ask(app, None);
         assert!(!app.approve(), "behind a dialog");
         app.rooms.dialog = None;
+        app.drawer = true;
+        assert!(!app.approve(), "behind the sidebar of a narrow window");
+        app.drawer = false;
     });
+    // Nor behind the question before a delete, where the chord may be meant for its button.
+    let open = w.rt.state().state.open.as_ref().unwrap();
+    let conversation = open.conversation.clone().unwrap();
+    press(&mut w, "conversation-chip");
+    press(&mut w, &format!("talk-more-{conversation}"));
+    press(&mut w, &format!("talk-delete-{conversation}"));
+    rest(&mut w.rt);
+    assert!(has_key(&mut w.rt, "conversation-delete-go"));
+    w.rt.key_down(&chord);
+    w.rt.key_down(&KeyEvent::new("2").cmd());
+    idle(&mut w);
+    assert!(answers(&w.service).is_empty(), "behind a question");
+    let shown = w.rt.state().state.open.as_ref().unwrap();
+    assert_eq!(shown.conversation.as_ref(), Some(&conversation));
+    w.rt.update(|app, _| app.deleting = None);
+    rest(&mut w.rt);
     assert!(w.rt.focus(COMPOSER));
     assert!(w.rt.key_down(&chord));
     w.service.wait_request(|r| r["type"] == "answer");
