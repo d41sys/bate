@@ -57,6 +57,8 @@ pub mod connectors;
 pub mod controls;
 /// The frame every dialog is asked in.
 #[cfg(feature = "gui")]
+pub mod conversation_delete;
+#[cfg(feature = "gui")]
 pub mod dialog;
 #[cfg(feature = "gui")]
 pub mod dictate;

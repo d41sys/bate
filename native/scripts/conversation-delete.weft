@@ -1,0 +1,14 @@
+# The question before a conversation is deleted, light, then dark. Run it with `--scale 1`.
+size 900 720
+settle
+press conversation-chip
+settle
+press talk-more-c-b1-plums
+settle
+snapshot native-conversation-actions-light
+press talk-delete-c-b1-plums
+settle
+snapshot native-conversation-delete-light
+dark on
+settle
+snapshot native-conversation-delete-dark

@@ -161,7 +161,7 @@ fn look(file: &Changed, rights: &Rights) -> Result<Found, &'static str> {
     };
     if !file.left.contains(&sum) {
         // By anyone, or by this bot in a conversation whose records are gone.
-        return Err("It is not as in the last change Bate has on record.");
+        return Err("It was changed since the last version Bate has on record.");
     }
     Ok(Found {
         bytes,

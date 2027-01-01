@@ -522,9 +522,8 @@ pub fn view(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
     if let Some(why) = &c.blocked {
         flow.p(addons::error_line(k, why).key("sheet-blocked"));
     }
-    if !open.error.is_empty() {
-        flow.p(addons::error_line(k, &open.error).key("sheet-error"));
-    }
+    let error =
+        (!open.error.is_empty()).then(|| addons::error_line(k, &open.error).key("sheet-error"));
 
     let enabled = !running && can_go(&c, ticked);
     let actions = row()
@@ -550,6 +549,7 @@ pub fn view(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
         key: "sheet-panel".to_owned(),
         title: c.title.clone(),
         body: flow.col(),
+        error,
         actions,
         focus: None,
     };

@@ -298,6 +298,8 @@ pub struct App {
     pub side: crate::panel::Panel,
     /// The rooms of chosen bots, and the dialog that makes one.
     pub rooms: crate::rooms::Page,
+    /// The conversation the person is asked about before it is deleted.
+    pub deleting: Option<crate::conversation_delete::Asked>,
     pub talk: crate::talk::Page,
     pub later: crate::later::Page,
     pub routines: crate::routines::Page,
@@ -452,6 +454,7 @@ impl App {
             projects: Default::default(),
             side: Default::default(),
             rooms: Default::default(),
+            deleting: None,
             talk: Default::default(),
             later: Default::default(),
             routines: Default::default(),
@@ -667,6 +670,16 @@ impl App {
         crate::steady::follow(self, act);
         crate::palette::after_lines(self);
         crate::newbot::after(self);
+        crate::conversation_delete::follow(self);
+        if let Some((bot, current)) = self.state.gone.take()
+            && self.state.open.as_ref().is_some_and(|o| o.bot == bot)
+        {
+            // What was being written there goes with it: nothing is left to save it to.
+            self.editing = None;
+            self.saved.clone_from(&self.text);
+            self.dropped = false;
+            self.switch(&bot, &current);
+        }
         if self.anew && !self.state.making() {
             if std::mem::take(&mut self.state.made) {
                 self.anew = false;
@@ -2156,11 +2169,22 @@ impl App {
         self.screen.of_bot() && !crate::panel::over_chat(self)
     }
 
+    /// A dialog is open over the window: nothing under it takes a key. Every dialog that `view`
+    /// draws over the chat is named here, and only here; one of a page in the panel goes with it.
+    pub fn modal(&self) -> bool {
+        self.addons.sheet.is_some()
+            || self.rooms.dialog.is_some()
+            || self.deleting.is_some()
+            || crate::call_pictures::is_large(self)
+            || crate::meeting::asks(self)
+    }
+
     /// ⌘Enter allows the question that waits once: a chord, so that a stray Enter cannot approve.
     /// It allows only what is in sight. True when there was one to allow.
     pub fn approve(&mut self) -> bool {
-        let asked = self.routines.ask.is_some() || self.rooms.dialog.is_some();
-        if !self.chat_in_sight() || asked || crate::palette::covered(self) {
+        // The sidebar of a narrow window lies over the chat too.
+        let over = self.drawer || self.routines.ask.is_some() || crate::palette::covered(self);
+        if !self.chat_in_sight() || over {
             return false;
         }
         let Some(question) = self.state.questions.first() else {
