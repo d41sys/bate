@@ -191,6 +191,77 @@ fn an_export_is_looked_at_brought_in_once_found_and_gone_on_with() {
     );
 }
 
+/// Nothing was under way in what came in, nor in a fork of it, so the next start ends no turn
+/// there; one the bot then began is ended, and goes on without the import a second time.
+#[test]
+fn a_restart_ends_only_a_turn_that_began_after_the_import() {
+    let home = home("import-restart");
+    let mut service = brief_service(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let path = home.join("conversations.json");
+    let said = [
+        "When do I prune the mirabelle?",
+        "In August.",
+        "And the fig?",
+    ];
+    let export = json!([
+        claude("c-answered", "Plums", 4, &said[..2]),
+        claude("c-asked", "Figs", 5, &said)
+    ]);
+    fs::write(&path, export.to_string()).unwrap();
+    let preview = w.ok("preview_conversations", json!({"path": path}));
+    let ended = import(&mut w, &path, &preview, json!({"bot": bot}));
+    assert_eq!(ended["added"], 2, "{ended}");
+    let hits = w.ok("search", json!({"text": "mirabelle"}))["hits"].clone();
+    let came: Vec<Value> = (hits.as_array().unwrap().iter())
+        .map(|hit| hit["conversation"].clone())
+        .collect();
+    assert_eq!(came.len(), 2, "{hits}");
+    let ends = |w: &mut Window, conversation: &Value| -> Vec<Value> {
+        let entries = open(w, &bot, conversation);
+        (entries.into_iter())
+            .filter(|e| e["type"] == "turn_end")
+            .collect()
+    };
+
+    let restart = |service: &mut Service, w: Window| {
+        drop(w);
+        service.kill();
+        *service = brief_service(&home);
+        Window::connect(&home)
+    };
+    w = restart(&mut service, w);
+    assert_eq!(attention(&mut w), Vec::<Value>::new());
+    for conversation in &came {
+        assert_eq!(ends(&mut w, conversation), Vec::<Value>::new());
+    }
+
+    // The bot had begun to answer when the service died.
+    let ask = |w: &mut Window, nonce: &str, text: &str| {
+        let prompt = json!({"bot": bot, "conversation": came[0], "nonce": nonce, "text": text});
+        w.ok("prompt", prompt);
+    };
+    ask(&mut w, "n1", "work");
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["delta"] == "working");
+    w = restart(&mut service, w);
+    let closed = ends(&mut w, &came[0]);
+    assert_eq!(closed.len(), 1, "{closed:?}");
+    assert_eq!(closed[0]["interrupted"], json!({"mode": "act"}));
+    assert_eq!(ends(&mut w, &came[1]), Vec::<Value>::new());
+    ask(&mut w, "n2", "nothing");
+    turn_ended(&mut w);
+    let log = home.join("bots").join(&bot).join("prompts.log");
+    let sent = complete_lines(&log);
+    let told = sent.iter().filter(|line| line.contains("In August."));
+    assert_eq!((sent.len(), told.count()), (2, 1), "{sent:?}");
+
+    let fork = json!({"bot": bot, "conversation": came[0], "entry": "n1", "fork": true});
+    let fork = w.ok("rewind", fork)["conversation"].clone();
+    w = restart(&mut service, w);
+    assert_eq!(ends(&mut w, &fork), Vec::<Value>::new());
+}
+
 #[test]
 fn a_bare_file_comes_in_as_a_new_bots_and_what_it_says_is_kept_without_the_bots_secrets() {
     let home = home("import-new-bot");

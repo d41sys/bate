@@ -20157,6 +20157,16 @@ impl Core {
             self.broadcast(&json!({"type": "mail_changed"}));
         }
         let r = self.engines.get_mut(bot).expect("checked by generation");
+        // Bate's own engine has the prompt on disk before it asks the model, so what answers it
+        // says that the import need not go again, also when the turn never ends.
+        if matches!(ev, Event::Text { .. } | Event::ToolStart { .. })
+            && r.telling_imported.is_some()
+            && matches!(self.store.agent(bot), Ok(None))
+            && let Some(nonce) = r.telling_imported.take()
+            && let Err(e) = self.store.set_imported_told(&r.conversation, &nonce)
+        {
+            log!("bot {bot}: what was imported not marked as told: {e}");
+        }
         match (&ev, &mut r.call) {
             (Event::Text { delta }, Some(call)) => call.reply.push_str(delta),
             (Event::ToolStart { .. }, Some(call)) => call.reply.clear(),

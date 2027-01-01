@@ -381,7 +381,7 @@ while IFS= read -r line; do
         *'"text":"ask"'*)
           echo "$ok"; echo "{\"type\":\"turn_start\",\"nonce\":\"$nonce\"}"
           echo '{"type":"question","question":"q1","title":"Write file?","options":["Approve","Deny"]}' ;;
-        *'"text":"work"'*)
+        *'"text":"work"'*|*'\n\nwork"'*)
           echo "$ok"; echo "{\"type\":\"turn_start\",\"nonce\":\"$nonce\"}"
           echo '{"type":"text","delta":"working"}' ;;
         *)

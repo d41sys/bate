@@ -1441,7 +1441,7 @@ fn stopped_while_sending(conn: &Connection, bot: Option<&str>) -> Result<()> {
 
 /// The turn a conversation was in when the service stopped has no one left to end it: it is
 /// closed here, at the time of the last thing it did. Only the newest turn: what follows an
-/// older one in the chat says that it is over.
+/// older one in the chat says that it is over. A prompt that came in with an import started no turn.
 fn interrupted_turns(store: &Store) -> Result<()> {
     let newest = |kinds: &str| {
         format!(
@@ -1455,9 +1455,12 @@ fn interrupted_turns(store: &Store) -> Result<()> {
              (SELECT at FROM transcript WHERE conversation = c.id ORDER BY seq DESC LIMIT 1), \
              (SELECT json_extract(entry, '$.mode') FROM transcript WHERE seq = {}) \
              FROM conversations c JOIN transcript t ON t.seq = {} \
-             WHERE json_extract(t.entry, '$.type') != 'turn_end'",
+             WHERE json_extract(t.entry, '$.type') != 'turn_end' \
+             AND NOT (json_extract(t.entry, '$.type') = 'prompt' \
+             AND ifnull(json_extract(t.entry, '$.nonce'), '') GLOB '{}*')",
             newest("'prompt'"),
             newest("'prompt', 'turn_start', 'turn_end'"),
+            imported::NONCE,
         ))?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
         .collect::<Result<_>>()?;
