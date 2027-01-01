@@ -96,6 +96,7 @@ pub mod settings;
 #[cfg(feature = "gui")]
 pub mod settings_about;
 #[cfg(feature = "gui")]
+pub mod settings_backup;
 pub mod settings_devices;
 pub mod settings_general;
 #[cfg(feature = "gui")]

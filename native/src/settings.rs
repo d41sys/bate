@@ -16,6 +16,7 @@ use crate::icons::Glyph;
 use crate::notify::{self, Policy as NotificationPolicy};
 use crate::palettes;
 use crate::resource::{Failure, Resource};
+use crate::settings_backup as backup;
 use crate::settings_devices as devices;
 use crate::settings_helper as helper;
 use crate::settings_quick as quick;
@@ -53,6 +54,8 @@ pub const QUICK: &str = "settings:quick";
 pub const SHORTCUTS: &str = "settings:shortcuts";
 pub const UPDATE: &str = "settings:update";
 pub const NOTIFICATIONS: &str = "settings:notifications";
+/// How the last restore of a backup went.
+pub const RESTORED: &str = "settings:restored";
 
 /// The key a change is run under, where its "Saved" and its error are kept: `settings:run:<what>`.
 pub fn run_key(what: &str) -> String {
@@ -103,6 +106,7 @@ pub enum Section {
     Vault,
     General,
     Updates,
+    Backup,
     Notifications,
     Report,
 }
@@ -199,7 +203,7 @@ impl Topic {
             Topic::Quick => &[Section::Quick, Section::Voice],
             Topic::Apps => &[Section::Shortcuts, Section::Vault],
             Topic::Devices => &[Section::Devices, Section::Helper],
-            Topic::Help => &[Section::Updates, Section::Report],
+            Topic::Help => &[Section::Updates, Section::Backup, Section::Report],
         }
     }
 
@@ -227,6 +231,7 @@ impl Section {
         Section::Devices,
         Section::Helper,
         Section::Updates,
+        Section::Backup,
         Section::Report,
     ];
 
@@ -243,7 +248,7 @@ impl Section {
             Section::Quick | Section::Voice => Topic::Quick,
             Section::Shortcuts | Section::Vault => Topic::Apps,
             Section::Devices | Section::Helper => Topic::Devices,
-            Section::Updates | Section::Report => Topic::Help,
+            Section::Updates | Section::Backup | Section::Report => Topic::Help,
         }
     }
 
@@ -265,6 +270,7 @@ impl Section {
             Section::Shortcuts => "shortcuts",
             Section::Vault => "vault",
             Section::Updates => "updates",
+            Section::Backup => "backup",
             Section::Notifications => "notifications",
             Section::Report => "report",
         }
@@ -287,6 +293,7 @@ impl Section {
             Section::Shortcuts => "Shortcuts app",
             Section::Vault => "Notes vault",
             Section::Updates => "Updates",
+            Section::Backup => "Backup",
             Section::Notifications => "Notifications",
             Section::Report => "Bug report",
         }
@@ -373,6 +380,8 @@ pub struct Page {
     pub prompts: crate::settings_prompts::Page,
     /// Masked API key buffer for the inline profile form; wiped on submit, cancel, leave, and drop.
     pub profile_api_key: String,
+    /// The sheet of a backup, and its passwords.
+    pub backup: backup::Backup,
     /// How often the other devices are asked again while the screen is shown; none for a window
     /// that is not a person's (a picture, a test).
     every: Option<Duration>,
@@ -394,6 +403,7 @@ impl Default for Page {
             profile_form: None,
             prompts: Default::default(),
             profile_api_key: String::new(),
+            backup: backup::Backup::default(),
             every: None,
         }
     }
@@ -485,6 +495,7 @@ pub fn enter(app: &mut App) -> Vec<String> {
     app.settings.profile_form = None;
     app.settings.prompts = Default::default();
     forms::wipe_string(&mut app.settings.profile_api_key);
+    app.settings.backup.shut();
     watch(
         app,
         CHATGPT,
@@ -523,6 +534,7 @@ pub fn enter(app: &mut App) -> Vec<String> {
     );
     watch(app, vault::VAULT, "get_vault", &["vault_changed"]);
     watch(app, UPDATE, "get_update", &["update_changed"]);
+    watch(app, RESTORED, "get_restored", &[]);
     watch(
         app,
         NOTIFICATIONS,
@@ -590,6 +602,7 @@ pub fn after_lines(app: &mut App) {
     crate::settings_about::forget_when_saved(app);
     crate::settings_prompts::close_when_saved(app);
     vault::forget_when_saved(app);
+    backup::after_lines(app);
     let saves = &app.state.pages.saves;
     if saves.saved(SAVE) || saves.saved(REMOVE) {
         app.forms.forget(URL);
@@ -711,7 +724,8 @@ pub fn screen(app: &App, cx: &Cx, k: &Tokens) -> V {
         .key(format!("settings-{}", topic.id()))
         .grow(1.0)
         .h(0.0)
-        .child(page);
+        .child(page)
+        .children(backup::sheet(app, cx, k).into_iter().flatten());
     match app.settings.every {
         Some(every) => shown.on_interval(every.as_secs_f32(), poll),
         None => shown,
@@ -736,6 +750,7 @@ fn section(app: &App, cx: &Cx, k: &Tokens, section: Section) -> V {
         Section::Shortcuts => shortcuts::group(cx, app, k),
         Section::Vault => vault::group(app, k),
         Section::Updates => updates::group(app, k),
+        Section::Backup => backup::group(app, k),
         Section::Notifications => notifications(app, cx, k),
         Section::Report => report(app, k),
     }

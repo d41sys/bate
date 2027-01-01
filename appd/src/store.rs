@@ -788,7 +788,7 @@ CREATE TABLE IF NOT EXISTS study_handoffs(conversation TEXT PRIMARY KEY REFERENC
 /// belong to a conversation, 3 once `ledger` records a SHA-256 `text_hash` per prompt nonce, 4
 /// once Brief actions have outcomes and revisions, 5 once the search indexes hold text without
 /// its marks.
-const SCHEMA_VERSION: i64 = 5;
+pub const SCHEMA_VERSION: i64 = 5;
 
 /// What the search indexes hold is the text `proto::fold` makes of a row, which SQL alone cannot
 /// make. So the triggers that fill them are each connection's own: one stored in the database
@@ -2924,8 +2924,29 @@ fn secret(account: &str, legacy: String) -> Result<String> {
 /// only then blanked in the database: a secret the Keychain refuses stays where it was (and in
 /// use, see `secret`) and is tried again at the next start.
 fn move_secrets(db: &Connection) -> Result<()> {
-    // (account, secret, statement that blanks it, its parameters)
-    let mut found: Vec<(String, String, &str, Vec<String>)> = Vec::new();
+    let found = secrets_in(db)?;
+    let moved = !found.is_empty();
+    for (account, secret, blank, params) in found {
+        let kept = keychain::put(&account, &secret).and_then(|()| keychain::get(&account));
+        if !matches!(kept, Ok(Some(back)) if back == secret) {
+            log!("{account} stays in app.db: the Keychain did not keep it");
+            continue;
+        }
+        db.execute(blank, rusqlite::params_from_iter(params))?;
+    }
+    if moved {
+        // The old pages must not linger in the write-ahead log.
+        db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+    }
+    Ok(())
+}
+
+/// A secret in `app.db`: its account in the Keychain, itself, the statement that blanks it, and
+/// that statement's parameters.
+type Found = (String, String, &'static str, Vec<String>);
+
+fn secrets_in(db: &Connection) -> Result<Vec<Found>> {
+    let mut found: Vec<Found> = Vec::new();
     let key: Option<String> = db
         .query_row("SELECT key FROM providers WHERE id = 1", [], |r| r.get(0))
         .optional()?
@@ -3006,18 +3027,96 @@ fn move_secrets(db: &Connection) -> Result<()> {
         ));
     }
     found.retain(|(_, secret, ..)| !secret.is_empty());
-    let moved = !found.is_empty();
-    for (account, secret, blank, params) in found {
-        let kept = keychain::put(&account, &secret).and_then(|()| keychain::get(&account));
-        if !matches!(kept, Ok(Some(back)) if back == secret) {
-            log!("{account} stays in app.db: the Keychain did not keep it");
-            continue;
-        }
-        db.execute(blank, rusqlite::params_from_iter(params))?;
+    Ok(found)
+}
+
+/// Writes a copy of the database `from` to the new file `to`, with no secret in it: how many bots
+/// and conversations it has. The service goes on writing to `from` meanwhile.
+pub fn copy_without_secrets(from: &Path, to: &Path) -> Result<(u64, u64)> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let failed = |e: String| rusqlite::Error::ToSqlConversionFailure(e.into());
+    // `VACUUM INTO` writes into an empty file, so it can be made private first.
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(to)
+        .map_err(|e| failed(e.to_string()))?;
+    let target = to
+        .to_str()
+        .ok_or_else(|| failed("the path is not text".into()))?;
+    Store::open_readonly(from)?
+        .0
+        .execute("VACUUM INTO ?1", [target])?;
+    let copy = Connection::open(to)?;
+    copy.pragma_update(None, "secure_delete", true)?;
+    for (_, _, blank, params) in secrets_in(&copy)? {
+        copy.execute(blank, rusqlite::params_from_iter(params))?;
     }
-    if moved {
-        // The old pages must not linger in the write-ahead log.
-        db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+    let count = |what| copy.query_row(what, [], |r| r.get(0));
+    Ok((
+        count("SELECT count(*) FROM bots")?,
+        count("SELECT count(*) FROM conversations")?,
+    ))
+}
+
+/// Makes the database of a backup, at `path`, ready to be this Mac's: in the form of this
+/// version, every bot paused, and nothing that waited to be sent is sent a second time. A folder
+/// that Bate made for a project was in `old_home` and is in `home` now.
+pub fn make_restored(path: &Path, old_home: &Path, home: &Path) -> Result<()> {
+    let store = Store::open(path)?;
+    let db = &store.0;
+    let sound: String = db.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
+    if sound != "ok" {
+        return Err(rusqlite::Error::ToSqlConversionFailure(sound.into()));
+    }
+    let tx = db.unchecked_transaction()?;
+    // As Pause all does, so that Resume all is enough; one that was paused before stays so.
+    tx.execute(
+        "INSERT OR IGNORE INTO paused(bot, by_all) SELECT id, 1 FROM bots",
+        [],
+    )?;
+    tx.execute(
+        "UPDATE delivery_outbox SET dead_lettered = 1, last_error = 'not sent: this came back from a backup' WHERE dead_lettered = 0",
+        [],
+    )?;
+    let projects: Vec<(String, String)> = tx
+        .prepare("SELECT id, project FROM projects")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_>>()?;
+    for (id, text) in projects {
+        let Ok(mut project) = serde_json::from_str::<serde_json::Value>(&text) else {
+            continue;
+        };
+        let moved = (project["folder"].as_str())
+            .and_then(|folder| Path::new(folder).strip_prefix(old_home).ok())
+            .map(|rest| home.join(rest));
+        if let Some(moved) = moved {
+            project["folder"] = moved.to_string_lossy().into();
+            tx.execute(
+                "UPDATE projects SET project = ?2 WHERE id = ?1",
+                params![id, project.to_string()],
+            )?;
+        }
+    }
+    tx.commit()?;
+    // All of it in the one file, which is what changes places.
+    db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+    drop(store);
+    // `open` kept one of a database in an older form.
+    let dir = path
+        .parent()
+        .into_iter()
+        .flat_map(std::fs::read_dir)
+        .flatten();
+    for file in dir.flatten() {
+        if file
+            .file_name()
+            .to_string_lossy()
+            .starts_with("app.db.before-")
+        {
+            let _ = std::fs::remove_file(file.path());
+        }
     }
     Ok(())
 }

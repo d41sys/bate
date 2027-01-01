@@ -1644,6 +1644,11 @@ mod tests {
         "save_recorded_skill",
         "preview_bot_file",
         "import_bot",
+        // All there is, written to or read from this Mac, and put in the place of what is here.
+        "make_backup",
+        "check_backup",
+        "restore_backup",
+        "get_restored",
         "preview_workplace",
         "install_workplace",
         "list_catalog",
