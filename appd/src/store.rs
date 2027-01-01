@@ -1182,15 +1182,16 @@ fn forget(tx: &Connection, bot: &str, conversation: &str, notes: &[String]) -> R
         cards.extend(of.into_iter().map(|card| (table, kind, card)));
     }
     tx.execute("DELETE FROM conversations WHERE id = ?1", [conversation])?;
-    // One reading of the transcripts for all the cards: each takes long in a large database.
+    // One reading of the bot's transcripts for all its cards: each takes long in a large database.
     let shown: HashSet<(String, String)> = match cards.is_empty() {
         true => HashSet::new(),
         false => (tx.prepare(
             "SELECT json_extract(entry, '$.type'), json_extract(entry, '$.id') FROM transcript \
-             WHERE json_extract(entry, '$.type') IN ('routine_card', 'brief_card') \
+             WHERE conversation IN (SELECT id FROM conversations WHERE bot = ?1) \
+             AND json_extract(entry, '$.type') IN ('routine_card', 'brief_card') \
              AND json_extract(entry, '$.id') IS NOT NULL",
         )?)
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .query_map([bot], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<Result<_>>()?,
     };
     for (table, kind, card) in cards {
