@@ -85,6 +85,75 @@ fn ephemeral_conversation_shows_banner_and_promote_clears_it() {
 }
 
 #[test]
+fn a_conversation_is_deleted_only_when_the_question_is_answered_with_delete() {
+    let mut w = opened("b1");
+    let open = |w: &World| {
+        let open = w.rt.state().state.open.as_ref().unwrap();
+        open.conversation.clone().unwrap()
+    };
+    let first = open(&w);
+    let ask = |w: &mut World| {
+        press(w, "conversation-chip");
+        press(w, &format!("talk-more-{first}"));
+        press(w, &format!("talk-delete-{first}"));
+        native::window::rest(&mut w.rt);
+        assert!(has_key(&mut w.rt, "conversation-delete-go"));
+    };
+    // A stray Enter closes the question and deletes nothing.
+    ask(&mut w);
+    assert!(w.rt.key_down(&KeyEvent::new("Enter")));
+    native::window::rest(&mut w.rt);
+    assert!(!has_key(&mut w.rt, "conversation-delete-go"));
+    assert!(requests_of(&w.service, "delete_conversation").is_empty());
+
+    ask(&mut w);
+    press(&mut w, "conversation-delete-go");
+    let sent = w
+        .service
+        .wait_request(|r| r["type"] == "delete_conversation");
+    assert_eq!(
+        (&sent["bot"], &sent["conversation"]),
+        (&"b1".into(), &first.as_str().into())
+    );
+    // The window goes to one that is there, and the question is over.
+    let gone = first.clone();
+    settle(&mut w.rt, move |a| {
+        a.state.idle()
+            && a.deleting.is_none()
+            && (a.state.open.as_ref()).is_some_and(|o| o.conversation.as_ref() != Some(&gone))
+    });
+    let now = open(&w);
+    assert!(w.rt.state().state.conversations.iter().any(|c| c.id == now));
+}
+
+#[test]
+fn a_delete_that_left_something_says_so_and_cannot_be_asked_for_again() {
+    let mut w = opened("b1");
+    w.service.refuse(
+        "delete_conversation",
+        "not_all_deleted",
+        "/Users/sam/Library/Application Support/Bate/bots/b1/.agentcore/sessions/3f2a9c51.jsonl was not removed: Permission denied (os error 13)",
+    );
+    w.service.hold("delete_conversation");
+    press(&mut w, "conversation-chip");
+    press(&mut w, "talk-more-c-b1-plums");
+    press(&mut w, "talk-delete-c-b1-plums");
+    press(&mut w, "conversation-delete-go");
+    native::window::rest(&mut w.rt);
+    // It is on its way: a second press asks for nothing.
+    assert!(shows(&mut w.rt, "Deleting…") && !shows(&mut w.rt, "Cancel"));
+    w.rt.press_key("conversation-delete-go");
+    w.service.release("delete_conversation");
+    settle(&mut w.rt, |a| a.state.idle());
+    native::window::rest(&mut w.rt);
+    assert!(shows(&mut w.rt, "The conversation is deleted") && shows(&mut w.rt, "Close"));
+    assert!(!has_key(&mut w.rt, "conversation-delete-go"));
+    assert_eq!(requests_of(&w.service, "delete_conversation").len(), 1);
+    press(&mut w, "conversation-delete-cancel");
+    assert!(w.rt.state().deleting.is_none());
+}
+
+#[test]
 fn turn_batch_undo_previews_files_and_supports_normal_and_forced_undo() {
     let mut w = world_with(Data::with_changes(), "b1");
 

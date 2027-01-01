@@ -153,19 +153,23 @@ fn shrink(work: &Path, ext: &str, bytes: &[u8], most: usize, edges: &[u32]) -> O
     })
 }
 
-/// Removes staged or evicted frame files from `<bot_dir>/filmstrip/`.
-pub fn remove_files(bot_dir: &Path, filenames: &[String]) {
-    let Ok(root) = proto::dir::Dir::open(bot_dir) else {
-        return;
-    };
-    let Ok(dir) = root.subdir(DIR, false) else {
-        return;
-    };
-    for name in filenames {
-        if check_filename(name).is_ok() {
-            let _ = dir.remove(name);
-        }
+/// Removes staged or evicted frame files from `<bot_dir>/filmstrip/`; says which are still there.
+pub fn remove_files(bot_dir: &Path, filenames: &[String]) -> Vec<String> {
+    if filenames.is_empty() {
+        return Vec::new();
     }
+    let dir = match proto::dir::Dir::open(bot_dir).and_then(|root| root.subdir(DIR, false)) {
+        Ok(dir) => dir,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(e) => return vec![format!("the step pictures were not removed: {e}")],
+    };
+    (filenames.iter())
+        .filter(|name| check_filename(name).is_ok())
+        .filter_map(|name| {
+            let e = dir.remove(name).err()?;
+            Some(format!("the step picture {name} was not removed: {e}"))
+        })
+        .collect()
 }
 
 /// Stores the row of a staged frame and drops the oldest rows of `bot` until at most
