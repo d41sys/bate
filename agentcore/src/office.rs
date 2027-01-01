@@ -93,6 +93,17 @@ fn allowed(c: char) -> bool {
     matches!(c, '\t' | '\n' | ' '..='\u{d7ff}' | '\u{e000}'..='\u{fffd}' | '\u{10000}'..)
 }
 
+/// The places in `text` of a workbook where a letter is written by its number, as in `_x0028_` for `(`.
+/// Excel reads the letter.
+pub fn numbered(text: &str) -> impl Iterator<Item = usize> {
+    (text.match_indices('_').map(|(at, _)| at)).filter(|at| {
+        let after = text.as_bytes()[at + 1..].first_chunk::<6>();
+        after.is_some_and(|[x, hex @ .., end]| {
+            matches!(x, b'x' | b'X') && *end == b'_' && hex.iter().all(u8::is_ascii_hexdigit)
+        })
+    })
+}
+
 /// `text` inside an element or an attribute, without what a file cannot hold.
 fn escaped(text: &str) -> Cow<'_, str> {
     if text.chars().all(allowed) {
@@ -328,7 +339,7 @@ mod tests {
                 {"name": "Costs", "formats": [null, null, "#,##0 ₫", "0.0%"], "rows": [
                     ["Item", "When", "Cost", "Part"],
                     [ODD, "2026-03-05", 1200000, 0.25],
-                    ["two", "2026-03-05 14:30", "1500", "12.5%"],
+                    ["ma_x0041_x0042_b", "2026-03-05 14:30", "1500", "12.5%"],
                     ["three", null, true, "'=no"],
                     ["00123", "1,200", -1.5, "1E5"],
                     ["Sum", null, "=SUM(C2:C3)", "=IFS(C2>1, \"a, b\", TRUE, 2)"],
@@ -337,7 +348,7 @@ mod tests {
             ]}),
         );
         let wanted = format!(
-            "[sheet: Costs]\nrow 1: Item\tWhen\tCost\tPart\nrow 2: {ODD}\t2026-03-05\t1200000\t0.25\nrow 3: two\t2026-03-05 14:30\t1500\t0.125\nrow 4: three\t\tTRUE\t=no\nrow 5: 00123\t1200\t-1.5\t1E5\nrow 6: Sum\t\t=SUM(C2:C3)\t=IFS(C2>1, \"a, b\", TRUE, 2)\n[sheet: It's two]\nrow 1: ='Costs'!C6*2\t='It''s two'!A1\n"
+            "[sheet: Costs]\nrow 1: Item\tWhen\tCost\tPart\nrow 2: {ODD}\t2026-03-05\t1200000\t0.25\nrow 3: ma_x0041_x0042_b\t2026-03-05 14:30\t1500\t0.125\nrow 4: three\t\tTRUE\t=no\nrow 5: 00123\t1200\t-1.5\t1E5\nrow 6: Sum\t\t=SUM(C2:C3)\t=IFS(C2>1, \"a, b\", TRUE, 2)\n[sheet: It's two]\nrow 1: ='Costs'!C6*2\t='It''s two'!A1\n"
         );
         assert_eq!(read, wanted);
     }
@@ -355,6 +366,16 @@ mod tests {
             ("=WEBSERVICE  (\"https://x.example\")", "WEBSERVICE"),
             ("=WEBSERVICE\n\u{a0} (\"https://x.example\")", "WEBSERVICE"),
             ("=_xlfn.WEBSERVICE\u{1}(\"https://x.example\")", "cannot be"),
+            (
+                "=_xlfn.WEBSERVICE_x0028_\"https://x.example\"_x0029_",
+                "written as itself",
+            ),
+            (
+                "=\"_x0022_&_xlfn.WEBSERVICE(B2)&_x0022_\"",
+                "written as itself",
+            ),
+            ("=SUM\u{200b}(A1:A2)", "no meaning"),
+            ("=A1\u{ff0b}A2", "no meaning"),
             ("=WEBSERVICE\u{fffe}(\"https://x.example\")", "cannot be"),
             ("=\"a\u{1}\"&A1", "cannot be"),
             ("=A1:(A2)", "no place after"),
@@ -398,7 +419,7 @@ mod tests {
         let made = made(
             "a.xlsx",
             json!({"sheets": [
-                {"name": "2025", "rows": [["x"], [1234567890123456789i64, 123456789012i64, "123456789012"]]},
+                {"name": "2025", "rows": [["ma_x0041_b"], [1234567890123456789i64, 123456789012i64, "123456789012"]]},
                 {"name": "Q1", "formats": ["#,##0 \"AED\""], "rows": [["x"], [
                     "=2025!B2+Q1!A1", "=SUM(IF(A2:A9=\"x\",B2:B9))", "=_xlfn.T.INV.2T(0.1,2)", "=SUM(A2:A9)",
                     "=SUM(1/COUNTIF(A2:A9,A2:A9))", "=SUM(LEN(A2:A9))", "=SUM  (A2:A9,\u{a0}1)",
@@ -416,6 +437,7 @@ mod tests {
         assert!(part("xl/workbook.xml").contains("<bookViews><workbookView/></bookViews><sheets>"));
         let first = part("xl/worksheets/sheet1.xml");
         assert!(first.contains(">1234567890123456789</t>"), "{first}");
+        assert!(first.contains(">ma_x005F_x0041_b</t>"), "{first}");
         assert_eq!(first.matches("<v>123456789012</v>").count(), 2, "{first}");
         let second = part("xl/worksheets/sheet2.xml").replace("&apos;", "'");
         for formula in [

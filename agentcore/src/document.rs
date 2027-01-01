@@ -946,7 +946,10 @@ fn sheets(parts: &mut Parts, out: &mut Text) -> Result<(), Stop> {
         let Some((_, _, sheet)) = relations.iter().find(|r| r.0 == *id) else {
             return Err(broken());
         };
-        out.push(&format!("[sheet: {}]\n", name.replace(['\n', '\r'], " ")))?;
+        out.push(&format!(
+            "[sheet: {}]\n",
+            unnumbered(name).replace(['\n', '\r'], " ")
+        ))?;
         let start = out.0.len();
         rows(parts, sheet, &strings, &dates, from_1904, out)?;
         if out.0.len() == start {
@@ -961,6 +964,23 @@ fn sheets(parts: &mut Parts, out: &mut Text) -> Result<(), Stop> {
         ));
     }
     Ok(())
+}
+
+/// A workbook's text with the letters in it that are written by their number, as `_x000D_`.
+fn unnumbered(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut from = 0;
+    for at in crate::office::numbered(text) {
+        let letter = u32::from_str_radix(&text[at + 2..at + 6], 16);
+        // One `_` can end a letter and not begin the next as well.
+        if let Some(letter) = letter.ok().and_then(char::from_u32).filter(|_| at >= from) {
+            out.push_str(&text[from..at]);
+            out.push(letter);
+            from = at + 7;
+        }
+    }
+    out.push_str(&text[from..]);
+    out
 }
 
 /// The workbook's table of texts, which its cells name by number.
@@ -978,7 +998,10 @@ fn shared_strings(parts: &mut Parts) -> Result<Vec<String>, Stop> {
             Node::Open("rPh", _) => phonetic = true,
             Node::Close("rPh") => phonetic = false,
             Node::Text(text) if in_text && !phonetic => current.push_str(text),
-            Node::Close("si") => all.push(std::mem::take(&mut current)),
+            Node::Close("si") => {
+                all.push(unnumbered(&current));
+                current.clear();
+            }
             _ => {}
         }
         Ok(())
@@ -1187,7 +1210,7 @@ fn rows(
                             _ => None,
                         })
                         .unwrap_or_else(|| value.clone()),
-                    _ => value.clone(),
+                    _ => unnumbered(&value),
                 };
                 if !shown.is_empty() {
                     while written < at && line.len() < MAX_TEXT {
