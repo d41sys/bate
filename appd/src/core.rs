@@ -23842,7 +23842,7 @@ impl Core {
         let both = before.whole && r.last_check.as_ref().is_some_and(|now| now.whole);
         let mut shown = match both {
             true => changed_lines(&before.last, &kept),
-            false => "Which lines went and came is not known: an answer was too long to be kept whole.\n\nThe answer now:\n".to_owned(),
+            false => "Which lines went and came is not known.\n\nThe answer now:\n".to_owned(),
         };
         shown.push_str(&cap_utf8(&answer, MAX_WATCHED));
         if answer.len() > MAX_WATCHED {
