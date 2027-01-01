@@ -510,7 +510,8 @@ fn recording() -> Result<String, String> {
     Err("Bate listens to recordings only on a Mac".to_owned())
 }
 
-/// Ends this process when the engine that started it is gone: nothing else would stop it then.
+/// Ends this process, and first what it started, when the engine that started it is gone: nothing
+/// else would stop it then.
 fn leave_with_the_engine() {
     // SAFETY: a plain syscall that cannot fail.
     let engine = unsafe { libc::getppid() };
@@ -518,6 +519,7 @@ fn leave_with_the_engine() {
         loop {
             // SAFETY: as above; `_exit` ends the process without running anything of it.
             if engine == 1 || unsafe { libc::getppid() } != engine {
+                crate::processes::end_ours(&[]);
                 // SAFETY: as above.
                 unsafe { libc::_exit(2) };
             }

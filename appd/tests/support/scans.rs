@@ -94,8 +94,12 @@ fn a_bot_in_its_folder_reads_the_picture_in_a_pdf_and_keeps_the_text_of_the_othe
     let said = result(&requests);
     assert!(said.contains("Real words, kestrel 4471"), "{said}");
     assert!(said.contains("[page 3: empty]"), "{said}");
-    // A Mac with no neural engine (a virtual one) recognises nothing, and says so.
+    // A virtual Mac has no neural engine: it may recognise nothing, and then says so.
+    let virtual_mac = std::process::Command::new("/usr/sbin/sysctl")
+        .args(["-n", "kern.hv_vmm_present"])
+        .output()
+        .is_ok_and(|said| said.stdout == b"1\n");
     let recognised = said.contains("[page 2: read from a picture") && said.contains("HILL");
     let refused = said.contains("the text recognition of macOS did not work");
-    assert!(recognised || refused, "{said}");
+    assert!(recognised || (virtual_mac && refused), "{said}");
 }

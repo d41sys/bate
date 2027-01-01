@@ -12,7 +12,7 @@ use crate::document::HEAD;
 use crate::tools::{Control, lock};
 use proto::Event;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
@@ -58,6 +58,9 @@ fn line(page: Option<usize>, text: &str) -> String {
 /// What the line of a page without text says of it.
 const PICTURE: &str = ": no text; it may be a picture of a page]";
 const EMPTY: &str = ": empty]";
+const WHITE: &str = ": its picture shows nothing when drawn; it is blank, or damaged]";
+/// What `empty` prints after the number of a page that holds a picture all the same.
+const HOLDS_PICTURE: &str = " picture";
 
 /// What stands for a page without text.
 pub fn picture(page: usize) -> String {
@@ -79,10 +82,15 @@ pub fn has_pictures(text: &str) -> bool {
     text.lines().any(|line| picture_page(line).is_some())
 }
 
-/// The text of a PDF that says which of its pages are `empty`: their numbers, one a line. `Err`
-/// when all are.
+/// The text of a PDF that says which of its pages show nothing, as [`empty`] prints them. `Err`
+/// when none shows anything.
 pub fn with_empty(text: String, empty: &str) -> Result<String, String> {
-    let empty: BTreeSet<usize> = empty.lines().filter_map(|n| n.parse().ok()).collect();
+    let empty: BTreeMap<usize, &str> = (empty.lines())
+        .filter_map(|line| match line.strip_suffix(HOLDS_PICTURE) {
+            Some(page) => Some((page.parse().ok()?, WHITE)),
+            None => Some((line.parse().ok()?, EMPTY)),
+        })
+        .collect();
     if empty.is_empty() {
         return Ok(text);
     }
@@ -90,18 +98,22 @@ pub fn with_empty(text: String, empty: &str) -> Result<String, String> {
     let mut out = format!("{head}\n");
     let mut nothing = true;
     for line in body.split_inclusive('\n') {
-        match picture_page(line).filter(|page| empty.contains(page)) {
-            Some(page) => out.push_str(&format!("[page {page}{EMPTY}\n")),
+        match picture_page(line).and_then(|page| Some((page, empty.get(&page)?))) {
+            Some((page, what)) => out.push_str(&format!("[page {page}{what}\n")),
             None => {
                 nothing = false;
                 out.push_str(line);
             }
         }
     }
-    match nothing {
-        true => Err("the PDF has only empty pages".to_owned()),
-        false => Ok(out),
+    if !nothing {
+        return Ok(out);
     }
+    Err(match empty.values().any(|what| *what == WHITE) {
+        true => "no page of the PDF shows anything when drawn, though there are pictures in it: they are blank, or the file is damaged",
+        false => "the PDF has only empty pages",
+    }
+    .to_owned())
 }
 
 /// The text of a PDF with the words `found` in its pictures, or why there are none, put where
@@ -124,9 +136,9 @@ pub fn with_pictures(text: &str, found: Result<&str, &str>) -> Result<String, St
     let (head, body) = text.split_once('\n').unwrap_or((text, ""));
     let recognised = pages.values().any(|words| !words.is_empty());
     let no_text = |line| {
-        picture_page(line)
-            .or_else(|| page_that(line, EMPTY))
-            .is_some()
+        [PICTURE, EMPTY, WHITE]
+            .iter()
+            .any(|what| page_that(line, what).is_some())
     };
     if !recognised && body.lines().all(no_text) {
         let why = match (found, rest) {
@@ -266,8 +278,9 @@ pub fn confine() -> Result<(), String> {
     crate::document::confine_to(&mac::profile()?, false)
 }
 
-/// Prints the number of each page that has no text and, drawn small, shows nothing: no picture, no
-/// line. Each is out before the next page is drawn, so that it counts when the process is stopped.
+/// Prints the number of each page that has no text and, drawn small, shows nothing, and whether it
+/// holds a picture, which macOS then may not have been able to draw. Each is out before the next
+/// page is drawn, so that it counts when the process is stopped.
 #[cfg(target_os = "macos")]
 pub fn empty(bytes: &[u8]) -> Result<(), String> {
     mac::empty(bytes)
@@ -280,7 +293,7 @@ pub fn empty(_bytes: &[u8]) -> Result<(), String> {
 
 #[cfg(target_os = "macos")]
 mod mac {
-    use super::{MAX_FOUND, MAX_PICTURES, PAGES, left, line};
+    use super::{HOLDS_PICTURE, MAX_FOUND, MAX_PICTURES, PAGES, left, line};
     use crate::document::{MAX_PAGES, PROFILE};
     use objc2::AllocAnyThread;
     use objc2::rc::{Retained, autoreleasepool};
@@ -288,12 +301,13 @@ mod mac {
     use objc2_core_graphics::{
         CGBitmapContextCreate, CGBitmapContextCreateImage, CGBitmapContextGetBytesPerRow,
         CGBitmapContextGetData, CGBitmapContextGetHeight, CGBitmapContextGetWidth, CGColorSpace,
-        CGContext, CGImageAlphaInfo,
+        CGContext, CGImageAlphaInfo, CGPDFContentStream, CGPDFOperatorTable, CGPDFScanner,
+        CGPDFScannerRef,
     };
     use objc2_foundation::{NSArray, NSData, NSDictionary, NSString};
     use objc2_pdf_kit::{PDFDisplayBox, PDFDocument, PDFPage};
     use objc2_vision::{VNImageRequestHandler, VNRecognizeTextRequest, VNRequest};
-    use std::ffi::CString;
+    use std::ffi::{CString, c_void};
     use std::io::{self, Write};
     use std::time::Instant;
 
@@ -356,10 +370,14 @@ mod mac {
     fn recognise(canvas: &CGContext) -> Result<String, String> {
         let image = CGBitmapContextCreateImage(Some(canvas)).ok_or(FAILED)?;
         let request = VNRecognizeTextRequest::new();
-        request.setRecognitionLanguages(&NSArray::from_retained_slice(&[
-            NSString::from_str("vi-VT"),
-            NSString::from_str("en-US"),
-        ]));
+        // An older macOS does not know Vietnamese, and may refuse a request that names it.
+        // SAFETY: a plain question to a live object.
+        let known = unsafe { request.supportedRecognitionLanguagesAndReturnError() };
+        let known = known.map_err(|_| FAILED)?;
+        let languages: Vec<_> = (["vi-VT", "en-US"].into_iter().map(NSString::from_str))
+            .filter(|language| known.containsObject(language))
+            .collect();
+        request.setRecognitionLanguages(&NSArray::from_retained_slice(&languages));
         // SAFETY: a new object; the options are empty, so none has a wrong type.
         let handler = unsafe {
             VNImageRequestHandler::initWithCGImage_options(
@@ -518,10 +536,47 @@ mod mac {
             .map_err(|e| format!("what was found could not be handed over: {e}"))
     }
 
+    /// Whether the page's content draws a picture, or cannot be gone through to its end. What is
+    /// wrong with a picture that cannot be drawn is not said anywhere.
+    fn holds_picture(page: &PDFPage) -> bool {
+        unsafe extern "C-unwind" fn seen(_: CGPDFScannerRef, found: *mut c_void) {
+            // SAFETY: `found` is the flag below, which outlives the scan.
+            unsafe { *found.cast::<bool>() = true };
+        }
+        // SAFETY: a plain reader of a live page.
+        let Some(page) = (unsafe { page.pageRef() }) else {
+            return true;
+        };
+        let content = CGPDFContentStream::create_with_page(&page);
+        if content.is_null() {
+            return false;
+        }
+        let mut found = false;
+        // SAFETY: each object is made here, used while it lives and let go once; the names end in
+        // a NUL. `Do` draws a picture (or a group of things) by its name, `EI` ends one that
+        // stands in the content itself.
+        unsafe {
+            let table = CGPDFOperatorTable::create();
+            CGPDFOperatorTable::set_callback(table, c"Do".as_ptr(), Some(seen));
+            CGPDFOperatorTable::set_callback(table, c"EI".as_ptr(), Some(seen));
+            let scanner = CGPDFScanner::create(content, table, (&raw mut found).cast());
+            let whole = CGPDFScanner::scan(scanner);
+            CGPDFScanner::release(scanner);
+            CGPDFOperatorTable::release(table);
+            CGPDFContentStream::release(content);
+            found || !whole
+        }
+    }
+
     pub fn empty(bytes: &[u8]) -> Result<(), String> {
         without_text(bytes, |number, page| {
             if drawn(page, GLANCE)?.is_some_and(|canvas| blank(&canvas)) {
-                say(&number.to_string())?;
+                let but = if holds_picture(page) {
+                    HOLDS_PICTURE
+                } else {
+                    ""
+                };
+                say(&format!("{number}{but}"))?;
             }
             Ok(true)
         })
@@ -604,6 +659,8 @@ mod tests {
         assert!(!has_pictures(&some) && some.contains("words\n[page 2: empty]\n"));
         let pages = format!("{HEAD}PDF.]\n{}{}", picture(1), picture(2));
         assert!(with_empty(pages.clone(), "1\n2\n").is_err());
+        let damaged = with_empty(pages.clone(), "1\n2 picture\n").unwrap_err();
+        assert!(damaged.contains("damaged"), "{damaged}");
         let one = with_empty(pages, "1\n").unwrap();
         assert!(has_pictures(&one) && with_pictures(&one, Err("no service")).is_err());
         // Without the recognition the text of the file is still given.

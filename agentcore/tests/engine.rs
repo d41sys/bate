@@ -8652,16 +8652,22 @@ fn read_gives_a_documents_text_as_untrusted_data_and_a_hostile_one_does_not_stop
          trailer << /Root 1 0 R >>\n%%EOF\n",
     )
     .unwrap();
-    // A page of text and an empty one: nobody is asked to recognise anything.
+    // A page of text, an empty one and one with a broken picture: nobody is asked to recognise
+    // anything, and the last one is not called empty.
     fs::write(
         dir.join("back.pdf"),
         "%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
-         2 0 obj << /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >> endobj\n\
+         2 0 obj << /Type /Pages /Kids [3 0 R 4 0 R 7 0 R] /Count 3 >> endobj\n\
          3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 5 0 R \
          /Resources << /Font << /F 6 0 R >> >> >> endobj\n\
          4 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] >> endobj\n\
          5 0 obj << /Length 44 >> stream\nBT /F 14 Tf 60 700 Td (Water the fern) Tj ET\nendstream endobj\n\
          6 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n\
+         7 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 8 0 R \
+         /Resources << /XObject << /P 9 0 R >> >> >> endobj\n\
+         8 0 obj << /Length 24 >> stream\n595 0 0 842 0 0 cm /P Do\nendstream endobj\n\
+         9 0 obj << /Type /XObject /Subtype /Image /Width 9 /Height 9 /BitsPerComponent 8 \
+         /ColorSpace /DeviceGray /Filter /DCTDecode /Length 4 >> stream\noops\nendstream endobj\n\
          trailer << /Root 1 0 R >>\n%%EOF\n",
     )
     .unwrap();
@@ -8712,6 +8718,10 @@ fn read_gives_a_documents_text_as_untrusted_data_and_a_hostile_one_does_not_stop
         let (back, failed) = &outputs[3];
         assert!(!failed && back.contains("Water the fern"), "{back}");
         assert!(back.contains("[page 2: empty]"), "{back}");
+        assert!(
+            back.contains("[page 3: its picture shows nothing"),
+            "{back}"
+        );
     }
 
     let requests = model.requests();
@@ -8755,6 +8765,43 @@ fn a_reader_whose_engine_is_gone_ends() {
     }
     drop(input);
     assert!(!outlived, "the reader outlived the engine");
+}
+
+/// The looking process is held here, so it cannot see that its parent is gone, as one that a PDF
+/// has taken over would not look.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_process_that_looks_at_a_scan_ends_with_the_one_that_watches_it() {
+    let mut shell = std::process::Command::new("/bin/sh")
+        .args([
+            "-c",
+            "exec 3<&0; \"$0\" __scan <&3 >/dev/null & \
+             until looks=$(/usr/bin/pgrep -P $!); do sleep 0.05; done; \
+             kill -STOP $looks; echo $looks",
+        ])
+        .arg(env!("CARGO_BIN_EXE_agentcore"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let input = shell.stdin.take().unwrap();
+    let mut said = String::new();
+    std::io::Read::read_to_string(&mut shell.stdout.take().unwrap(), &mut said).unwrap();
+    shell.wait().unwrap();
+    let pid: i32 = said.trim().parse().unwrap();
+    // SAFETY: signal 0 only asks whether the process is there.
+    let there = || unsafe { libc::kill(pid, 0) } == 0;
+    let started = Instant::now();
+    while there() && started.elapsed() < Duration::from_secs(10) {
+        std::thread::yield_now();
+    }
+    let outlived = there();
+    if outlived {
+        // SAFETY: it is the process this test had started.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+    }
+    drop(input);
+    assert!(!outlived, "the looking process outlived its watcher");
 }
 
 #[test]
