@@ -1,7 +1,9 @@
 //! Files for the bot (`upload.ts`): a file goes to the service in parts of base64 (PROTOCOL.md,
 //! `attach`), one request at a time, each answered before the next is sent.
 
+use crate::reveal;
 use serde_json::{Value, json};
+use std::path::Path;
 
 /// Bytes per part: as base64 they stay well under the service's 1 MiB line.
 pub const PART: usize = 512 * 1024;
@@ -15,6 +17,34 @@ pub fn most(name: &str) -> u64 {
     } else {
         MAX
     }
+}
+
+/// The name the file at `path` is attached under.
+pub fn name_of(path: &Path) -> String {
+    path.file_name()
+        .map_or_else(|| "file".to_owned(), |n| n.to_string_lossy().into_owned())
+}
+
+/// Whether the file at `path` can be attached under `name`, or why not. Nothing of it is read.
+pub fn check(path: &Path, name: &str) -> Result<(), String> {
+    let about = std::fs::metadata(path).map_err(|e| e.to_string())?;
+    if about.is_dir() {
+        return Err("a folder cannot be attached, only files".to_owned());
+    }
+    if !about.is_file() {
+        return Err("this is not a file".to_owned());
+    }
+    if about.len() > most(name) {
+        return Err(format!("a file may be at most {} MiB", most(name) >> 20));
+    }
+    Ok(())
+}
+
+/// The name of a file as it is shown: on one line, with the characters marked that cannot be seen
+/// or change the reading order.
+pub fn shown(name: &str) -> String {
+    let line = name.replace(['\n', '\r', '\t'], " ");
+    reveal::mark_unseen(&line).unwrap_or(line)
 }
 
 /// Standard base64, padded.

@@ -199,6 +199,8 @@ pub mod rooms;
 #[cfg(feature = "gui")]
 pub mod routine_card;
 pub mod routines;
+#[cfg(all(feature = "gui", target_os = "macos"))]
+pub mod services;
 #[cfg(feature = "gui")]
 pub mod shell;
 #[cfg(feature = "gui")]

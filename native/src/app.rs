@@ -1737,37 +1737,39 @@ impl App {
     /// Files are attached to the next message: each is read off this thread, then sent one at a
     /// time. One that is too big, or is not a file, says so in the list.
     pub fn attach(&mut self, paths: Vec<PathBuf>) {
-        let Some(proxy) = self.proxy.get().cloned() else {
-            return;
-        };
-        if self.state.open.is_none() {
+        if self.proxy.get().is_none() || self.state.open.is_none() {
             return;
         }
-        // Read one after the other on a thread of their own, so that they go up in the order they
-        // were attached in.
-        let mut reading = Vec::new();
+        let good = self.list_files(paths);
+        self.read_files(good);
+    }
+
+    /// Puts each file in the list of what is attached. Gives those that can go; the others say in
+    /// the list why not.
+    pub(crate) fn list_files(&mut self, paths: Vec<PathBuf>) -> Vec<(u64, PathBuf)> {
+        let mut good = Vec::new();
         for path in paths {
-            let name = path
-                .file_name()
-                .map_or_else(|| "file".to_owned(), |n| n.to_string_lossy().into_owned());
+            let name = attach::name_of(&path);
             let id = self.state.add_file(&name);
-            match std::fs::metadata(&path) {
-                Ok(m) if !m.is_file() => self.state.fail_file(id, "this is not a file"),
-                Ok(m) if m.len() > attach::most(&name) => {
-                    let most = attach::most(&name) >> 20;
-                    self.state
-                        .fail_file(id, &format!("a file may be at most {most} MiB"));
-                }
-                Err(e) => self.state.fail_file(id, &e.to_string()),
-                Ok(_) => reading.push((id, path)),
+            match attach::check(&path, &name) {
+                Ok(()) => good.push((id, path)),
+                Err(why) => self.state.fail_file(id, &why),
             }
         }
-        if reading.is_empty() {
+        good
+    }
+
+    /// Reads the files one after the other on a thread of their own, so that they go up in the
+    /// order they were attached in.
+    pub(crate) fn read_files(&self, files: Vec<(u64, PathBuf)>) {
+        let Some(proxy) = self.proxy.get().cloned().filter(|_| !files.is_empty()) else {
             return;
-        }
+        };
         std::thread::spawn(move || {
-            for (id, path) in reading {
-                let bytes = std::fs::read(&path).map_err(|e| e.to_string());
+            for (id, path) in files {
+                // Since it was listed it may have grown, or gone.
+                let bytes = attach::check(&path, &attach::name_of(&path))
+                    .and_then(|()| std::fs::read(&path).map_err(|e| e.to_string()));
                 proxy.send(move |app: &mut App, _| app.file_read(id, bytes));
             }
         });
@@ -1781,6 +1783,7 @@ impl App {
             }
             Err(e) => self.state.fail_file(id, &e),
         }
+        crate::quick_ask::go_on(self);
     }
 
     // ---- Read aloud ----

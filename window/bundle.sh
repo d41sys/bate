@@ -146,6 +146,8 @@ if [ -n "$trial" ]; then
     plutil -replace CFBundleIdentifier -string "$trial_id" "$app/Contents/Info.plist"
     plutil -replace CFBundleName -string "Bate Trial" "$app/Contents/Info.plist"
     plutil -replace CFBundleDisplayName -string "Bate Trial" "$app/Contents/Info.plist"
+    plutil -replace NSServices.0.NSPortName -string "Bate Trial" "$app/Contents/Info.plist"
+    plutil -replace NSServices.0.NSMenuItem.default -string "Ask Bate Trial" "$app/Contents/Info.plist"
     plutil -insert LSEnvironment -dictionary "$app/Contents/Info.plist"
     plutil -insert LSEnvironment.APPD_HOME -string "$trial" "$app/Contents/Info.plist"
 fi
