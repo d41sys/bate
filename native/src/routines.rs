@@ -644,11 +644,12 @@ fn connectors_of(app: &App, bot: &str) -> Vec<Connector> {
         .unwrap_or_default()
 }
 
-fn channel_label(kind: &str) -> &str {
+pub(crate) fn channel_label(kind: &str) -> &str {
     match kind {
         "telegram" => "Telegram",
         "discord" => "Discord",
         "slack" => "Slack",
+        "imessage" => "iMessage",
         other => other,
     }
 }
@@ -2367,7 +2368,7 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
 // ---- The dialog (`Sheet.tsx` with fields as its children) ----
 
 /// A checkbox and its words, powered by [`weft_kit::Checkbox`].
-fn check(
+pub(crate) fn check(
     k: &Tokens,
     key: &str,
     label: &str,

@@ -3,7 +3,7 @@ import path from "node:path";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { checkFields, checkValue } from "./check.ts";
-import { add, aim, build, canApproveChord, changedFiles, checkText, dayStarts, describe, fold, fullness, fullnessText, effortToSend, given, isLong, mergeOpenQuestions, planSteps, upsertQuestion, carriedCard, caused, hitBy, lastOwn, queuedWords, type Carried, type Entry, type Part, type Question } from "./chat.ts";
+import { add, aim, build, canApproveChord, changedFiles, checkText, dayStarts, describe, fold, fullness, fullnessText, effortToSend, given, goesOn, isLong, mergeOpenQuestions, planSteps, upsertQuestion, carriedCard, caused, hitBy, lastOwn, queuedWords, type Carried, type Entry, type Part, type Question } from "./chat.ts";
 
 test("a transcript becomes the chat the user reads", () => {
   const entries: Entry[] = [
@@ -178,6 +178,14 @@ test("a retry and a turn that hit its step limit each get a line", () => {
     { id: 3, kind: "reply", text: "ok" },
     { id: 4, kind: "ended", reason: "limit", error: "stopped after 100 tool rounds" },
   ]);
+});
+
+test("a run that only read is not gone on with after an interruption", () => {
+  const end = (mode: "act" | "plan" | "read_only") => build([{ seq: 1, entry: { type: "turn_end", reason: "error", error: "x", interrupted: { mode } } }])[0];
+  assert.deepEqual((["act", "plan", "read_only"] as const).map((mode) => {
+    const item = end(mode);
+    return item.kind === "ended" && goesOn(item.interrupted);
+  }), [true, true, false]);
 });
 
 test("a fallback switch gets its own line in the conversation", () => {

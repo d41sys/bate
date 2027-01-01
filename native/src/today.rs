@@ -18,6 +18,7 @@ use crate::routines::{self, Run};
 use crate::study;
 use crate::times::Calendar;
 use crate::tokens::*;
+use crate::undelivered::{self, Undelivered};
 use crate::view::avatar;
 use proto::brief::{ActionStatus, BriefCard};
 use proto::risk::RiskCategory;
@@ -30,7 +31,7 @@ use weft::{Align, Cx, Edges, El, Justify, col, row};
 type V = El<App>;
 
 /// Kept on every screen: the sidebar and the Dock count what waits.
-const LISTED: &str = "day:list";
+pub const LISTED: &str = "day:list";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Tab {
@@ -73,11 +74,15 @@ struct Listed {
     spend: Vec<Spend>,
     #[serde(default)]
     missed: Vec<Missed>,
+    #[serde(default)]
+    undelivered: Vec<Undelivered>,
 }
 
 impl Listed {
     fn waits(&self) -> usize {
-        self.briefs.iter().filter(|c| undecided(c)).count() + self.missed.len()
+        self.briefs.iter().filter(|c| undecided(c)).count()
+            + self.missed.len()
+            + undelivered::cards(&self.undelivered).len()
     }
 }
 
@@ -134,7 +139,12 @@ fn resource(day: Day) -> Resource {
         LISTED,
         "list_today",
         json!({"sinceMs": day.since, "dayStartMs": day.day_start}),
-        &["brief_changed", "routines_changed", "bots_changed"],
+        &[
+            "brief_changed",
+            "routines_changed",
+            "bots_changed",
+            "outbox_changed",
+        ],
     )
 }
 
@@ -448,7 +458,7 @@ fn bot_name<'a>(app: &'a App, id: &'a str) -> &'a str {
 }
 
 /// The bot's avatar and name, then `says`.
-fn whose(app: &App, k: &Tokens, id: &str, says: &str) -> V {
+pub(crate) fn whose(app: &App, k: &Tokens, id: &str, says: &str) -> V {
     let mut line = row().gap(SPACE_2).align(Align::Center);
     if let Some(bot) = app.state.bots.iter().find(|b| b.id == id) {
         line = line.child(avatar(bot, AVATAR, k));
@@ -463,7 +473,7 @@ fn whose(app: &App, k: &Tokens, id: &str, says: &str) -> V {
 }
 
 /// What waits for the person, in one list: the approvals turns wait for, the cards with a decision
-/// to make, the changes of notes, and the runs that did not happen. Only the first thing to decide
+/// to make, the changes of notes, what did not reach a chat, and the runs that did not happen. Only the first thing to decide
 /// has the main button, so that the page says what is next.
 fn needs_you(cx: &Cx, app: &App, k: &Tokens, listed: Option<&Listed>) -> Vec<V> {
     let mut out = Vec::new();
@@ -483,6 +493,7 @@ fn needs_you(cx: &Cx, app: &App, k: &Tokens, listed: Option<&Listed>) -> Vec<V> 
             .map(|c| study::offer(cx, app, k, c, std::mem::take(&mut main))),
     );
     out.extend(notes::waiting(app, k, app.today.day.day_start, &mut main));
+    out.extend(undelivered::view(app, k, &listed.undelivered, &mut main));
     out.extend(missed(app, k, listed, &mut main));
     out
 }

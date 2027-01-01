@@ -334,7 +334,7 @@ def run_trial(
                     # The engine changes a file only once the service has kept what was there.
                     # Nothing is undone here, so nothing is stored.
                     send({"type": "keep_result", "operation": ev["operation"]})
-                elif et in ("browser", "desktop", "apple", "vault", "check_back", "propose_routine"):
+                elif et in ("browser", "desktop", "apple", "vault", "check_back", "propose_routine", "recognise"):
                     send(
                         {
                             "type": f"{et}_result",

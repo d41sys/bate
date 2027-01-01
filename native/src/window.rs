@@ -309,6 +309,8 @@ struct Asked {
     /// The made-up service, though nothing else asks for it.
     fixture: bool,
     today: bool,
+    /// Today, with this many things that did not reach a chat.
+    undelivered: usize,
     /// A made-up world in which a bot asks for a secret.
     secret: bool,
     /// A made-up world in which the messages waiting behind Quill's turn are held.
@@ -344,6 +346,7 @@ fn ask(args: impl IntoIterator<Item = String>) -> Result<Asked, String> {
         messages: None,
         fixture: false,
         today: false,
+        undelivered: 0,
         secret: false,
         queue_paused: false,
         bot_settings: false,
@@ -364,6 +367,12 @@ fn ask(args: impl IntoIterator<Item = String>) -> Result<Asked, String> {
         match arg.as_str() {
             "--fixture" => asked.fixture = true,
             "--today" => asked.today = true,
+            "--undelivered" => {
+                let n = args.next().ok_or("--undelivered needs a number")?;
+                asked.undelivered =
+                    (n.parse()).map_err(|_| format!("--undelivered wants a number, got `{n}`"))?;
+                asked.today = true;
+            }
             "--secret" => asked.secret = true,
             "--queue-paused" => asked.queue_paused = true,
             "--bot-settings" => asked.bot_settings = true,
@@ -427,6 +436,7 @@ fn default_snapshots(script: &Path) -> PathBuf {
 /// - `--changes`: in the made-up world Maple wrote files that can be undone.
 /// - `--today`: the made-up service has a Brief, runs and spend for Today, and no bot is asked for,
 ///   so the window is on its first screen.
+/// - `--undelivered N`: `--today` with N things that did not reach a chat.
 /// - `--projects`: a project's room, bots, settings and surfaces are answered, and change;
 /// - `--colours zinc`: a set of colours of `palettes`, until one is read or chosen in Settings;
 /// - `--glass sidebar`: how much of the window lets the desktop through (`glass`), likewise.
@@ -459,7 +469,9 @@ pub fn main(args: impl IntoIterator<Item = String>) -> Result<(), String> {
     let start = |asked: &Asked| {
         let service = Fixture::start(data(asked));
         if asked.today {
-            service.answer("list_today", crate::fixture::filled_today());
+            let mut today = crate::fixture::filled_today();
+            today["undelivered"] = crate::fixture::undelivered(asked.undelivered);
+            service.answer("list_today", today);
         }
         if asked.bot_settings {
             crate::bot_settings_made_up::install(&service);

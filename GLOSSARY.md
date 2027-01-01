@@ -103,6 +103,10 @@ _Avoid_: job, automation, cron
 A time at which a routine was to run, did not and will not by itself: the Mac was asleep, Bate was not running, the bot was busy, paused or at a limit, among others. The person is told once for a routine, until they run it or dismiss it; a routine that runs by minutes or hours is also caught up by its next run.
 _Avoid_: skipped job, failed run
 
+**Not delivered**:
+A routine's reply, a brief, a later turn's answer or a file that Bate gave up sending to a chat app, after eight tries or at once when no try can help. It stays on Today until a try the person asks for sends it, or they dismiss it.
+_Avoid_: dead letter, outbox (in the window)
+
 **Recipe**:
 A routine to install: its prompt, what starts it, the bundles it needs and which Apple apps it may read without asking.
 _Avoid_: template, workflow
@@ -114,6 +118,10 @@ _Avoid_: reminder, timer, scheduled message
 **Continuation**:
 A later turn that finishes what the limit of the person's plan stopped, once that limit starts over. Bate sets it when the provider says when that is; otherwise the person picks the time.
 _Avoid_: resume, auto-retry
+
+**Interrupted turn**:
+A turn that was under way when the service ended. It is closed at the next start; the person decides whether the bot goes on.
+_Avoid_: crashed turn, lost turn
 
 **Precheck**:
 A command a routine runs before the bot, with no model, under the bot's own limits. If it ends well, the bot runs with its output; if not, the run is skipped. Saving the routine is the person's approval of that exact command.
