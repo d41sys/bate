@@ -126,6 +126,8 @@ pub mod steady;
 #[cfg(feature = "gui")]
 pub mod talk;
 #[cfg(feature = "gui")]
+pub mod text_size;
+#[cfg(feature = "gui")]
 pub mod tokens;
 #[cfg(feature = "gui")]
 pub mod turn_files;

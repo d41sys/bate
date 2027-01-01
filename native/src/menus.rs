@@ -29,8 +29,8 @@ fn item(app: &App, title: &str, shortcut: &str) -> MenuEntry<App> {
 }
 
 /// The menu bar: Bate (About, Settings…, Services, Hide, Hide Others, Show All, Quit), File (New
-/// Bot, New Window, Close Window), Edit (the field's edits, Find…), View (Command Palette…, Enter
-/// Full Screen) and Window (Minimise, Zoom). An item that shows a chord goes to the window that has
+/// Bot, New Window, Close Window), Edit (the field's edits, Find…), View (Command Palette…, Bigger
+/// Text, Smaller Text, Usual Size, Enter Full Screen) and Window (Minimise, Zoom). An item that shows a chord goes to the window that has
 /// the keys when that window has a shortcut for the chord (a second window of the app), else to the
 /// first window (Quick Ask's panel has none).
 pub fn bar(app: &App) -> MenuBar<App> {
@@ -51,7 +51,13 @@ pub fn bar(app: &App) -> MenuBar<App> {
         )
         .menu(Menu::view(
             &strings,
-            [item(app, "Command Palette…", "palette")],
+            [
+                item(app, "Command Palette…", "palette"),
+                MenuEntry::Separator,
+                item(app, "Bigger Text", "bigger-text"),
+                item(app, "Smaller Text", "smaller-text"),
+                item(app, "Usual Size", "usual-text"),
+            ],
         ))
         .menu(
             Menu::new("Window")
