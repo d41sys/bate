@@ -8,7 +8,7 @@ How this repository keeps a change correct without relying on whoever (or whatev
 
 The checks are packs: `make pack-<name>` in the `Makefile`, one for each part (`page`, `proto`, `engine`, `engine-linux`, `service`, `helper`, `window`) and `build`, clippy over the whole workspace. `ci/packs.py` picks the packs a change needs from the files it touches, and CI runs those, each in a job of its own. `pack-rules` (rustfmt, the invariants of the repository, `PROTOCOL.md` against `proto`) runs for every change.
 
-Nothing runs every pack, also not a push to `main` or a release. What that leaves open: a change of one part that breaks the behaviour, not the types, of another part is found when that other part is next changed.
+Nothing runs every pack, also not a push to `main` or a release. A change in `proto/src` also runs `service` and `engine`, which ask it what is permitted, secret or a risk; a change of `Cargo.lock` runs the packs of the crates whose dependencies changed. What that leaves open: another change of one part that breaks the behaviour, not the types, of another part is found when that other part is next changed.
 
 Packs are not run on the laptop. A change is pushed on its branch and the result, the job `check`, is read from GitHub Actions. Locally, `cargo fmt --all` and `cargo build` are fine.
 
