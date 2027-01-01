@@ -635,10 +635,12 @@ fn split<T>(part: Option<Result<T, String>>) -> (Option<T>, Option<String>) {
 /// Longest piece of engine stderr logged as one line.
 const MAX_STDERR_LINE: u64 = 64 << 10;
 const MAX_ROUTINES: usize = 50;
-/// Most bytes of a watch's answer that are kept and put in front of the prompt.
+/// Most bytes of a watch's answer that are put in front of the prompt and shown to a window.
 const MAX_WATCHED: usize = 4096;
-/// Most bytes kept of a watch's answer, so that the next one can be told apart line by line.
-const KEPT_ANSWER: usize = 16 << 10;
+/// Most bytes kept of a watch's answer, so that the next one can be told apart line by line. The
+/// engine cuts an answer at as many and puts a line in it that says so: one that is longer than
+/// this is not whole.
+const KEPT_ANSWER: usize = 64 << 10;
 /// Most bytes of precheck output returned by `test_routine`.
 const MAX_DRY_RUN_PRECHECK: usize = 4096;
 /// Most bytes of rendered prompt returned by `test_routine`.
@@ -22257,6 +22259,9 @@ impl Core {
     /// The fields of a routine that are output only.
     fn decorate(&self, bot: &str, r: &mut Routine) {
         self.set_hook_url(r);
+        if let Some(check) = &mut r.last_check {
+            cut(&mut check.last, MAX_WATCHED);
+        }
         r.cost = self.routine_cost(bot, r);
         r.backoff = self.backoff_of(bot, r);
         let id = r.id.as_deref().unwrap_or_default();
@@ -23558,10 +23563,9 @@ impl Core {
             Ok(answer) => answer,
             Err(why) => return self.watch_failed(bot, r, why, true),
         };
-        // The whole answer, as the engine gives it (it caps it at 64 KiB), is what is compared; only
-        // the copy kept and shown to the bot is cut.
-        let hash =
-            crate::download::hex(digest::digest(&digest::SHA256, answer.as_bytes()).as_ref());
+        // The answer as the engine gives it is what is compared; only the copies kept and shown to
+        // the bot are cut.
+        let hash = answer_hash(&answer);
         let kept = cap_utf8(&answer, KEPT_ANSWER);
         let history = r.dedupe_history.unwrap_or(1) as usize;
         let before = r.last_check.take().unwrap_or_default();
@@ -23595,7 +23599,10 @@ impl Core {
             return self.store_routine(bot, &r);
         }
         // The start records its run with the routine as it is here, so the new answer is kept with it.
-        let mut shown = changed_lines(&before.last, &kept);
+        let mut shown = changed_lines(
+            (&before.last, answer_hash(&before.last) == before.hash),
+            (&kept, kept.len() == answer.len()),
+        );
         shown.push_str(&cap_utf8(&answer, MAX_WATCHED));
         if answer.len() > MAX_WATCHED {
             shown.push_str("\n[The answer is longer: it was cut here.]");
@@ -23914,8 +23921,7 @@ impl Core {
                 return;
             }
         };
-        let hash =
-            crate::download::hex(digest::digest(&digest::SHA256, answer.as_bytes()).as_ref());
+        let hash = answer_hash(&answer);
         let cut = answer.len() > MAX_WATCHED;
         let seen = cap_utf8(&answer, MAX_WATCHED);
         let seen = seen.as_str();
@@ -25215,28 +25221,47 @@ fn routine_text(
     text
 }
 
+fn answer_hash(answer: &str) -> String {
+    crate::download::hex(digest::digest(&digest::SHA256, answer.as_bytes()).as_ref())
+}
+
 /// The lines of a watch's answer that went and that came, in front of the answer: in a long one
-/// the bot would have to guess what changed, having never seen the one before.
-fn changed_lines(before: &str, now: &str) -> String {
+/// the bot would have to guess what changed, having never seen the one before. Each answer comes
+/// with whether it is whole. What is not in a cut one may have been behind the cut, so nothing is
+/// said to have gone from it or to be new beside it.
+fn changed_lines(before: (&str, bool), now: (&str, bool)) -> String {
     const MOST: usize = 2048;
-    let lines =
-        |text| -> std::collections::HashSet<&str> { str::lines(text).map(str::trim).collect() };
-    let (old, new) = (lines(before), lines(now));
-    let only = |text: &str, other: &std::collections::HashSet<&str>| {
+    fn lines(text: &str) -> std::collections::HashSet<&str> {
+        text.lines().map(str::trim).collect()
+    }
+    let only = |text: &str, other: &str| {
+        let other = lines(other);
         let mut found = String::new();
         for line in text.lines().map(str::trim) {
-            if !line.is_empty() && !other.contains(line) && found.len() < MOST {
-                found.push_str(&cap_utf8(line, MOST / 4));
-                found.push('\n');
+            if line.is_empty() || other.contains(line) {
+                continue;
             }
+            if found.len() >= MOST {
+                found.push_str("[There are more.]\n");
+                break;
+            }
+            found.push_str(&cap_utf8(line, MOST / 4));
+            found.push('\n');
         }
         found
     };
     let mut text = String::new();
-    for (head, found) in [
-        ("Lines that are gone", only(before, &new)),
-        ("Lines that are new", only(now, &old)),
+    for (head, of, beside) in [
+        ("Lines that are gone", before, now),
+        ("Lines that are new", now, before),
     ] {
+        if !beside.1 {
+            text.push_str(&format!(
+                "{head}: not known, an answer was too long to be kept whole.\n\n"
+            ));
+            continue;
+        }
+        let found = only(of.0, beside.0);
         if !found.is_empty() {
             text.push_str(&format!("{head}:\n{found}\n"));
         }

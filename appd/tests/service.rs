@@ -102,7 +102,7 @@ while IFS= read -r line; do
     *'"type":"call_tool"'*)
       printf '%s\n' "$line" >> calls.log
       if [ -e call-error ]; then echo "{\"type\":\"response\",\"id\":\"$id\",\"error\":\"$(cat call-error)\"}"
-      else echo "{\"type\":\"call_output\",\"request\":\"$id\",\"output\":\"$(cat answer)\"}"; echo "$ok"; fi ;;
+      else printf '{"type":"call_output","request":"%s","output":"%s"}\n' "$id" "$(cat answer)"; echo "$ok"; fi ;;
     *'"type":"start"'*)
       if [ -e refuse-start ]; then echo "{\"type\":\"response\",\"id\":\"$id\",\"error\":\"cannot start$(cat refuse-start)\"}"; continue; fi
       echo new >> starts.log; printf 'bad \377 byte\n' >&2; echo "engine says hi" >&2; echo "$ok"
@@ -17785,12 +17785,69 @@ fn a_watch_starts_its_routine_once_per_change_and_an_error_never_does() {
     fs::write(folder.join("answer"), long("tail-b")).unwrap();
     let row = look_again(&home, &mut service, &mut w, &bot, &id, 0);
     assert_eq!(row["lastCheck"]["changed"], true);
-    assert_eq!(row["lastCheck"]["last"].as_str().unwrap().len(), 16 << 10);
+    assert_eq!(row["lastCheck"]["last"].as_str().unwrap().len(), 4096);
     eventually("the tail's prompt", || prompt_count(&home, &bot) == 3);
     turns_ended(&mut w, &bot, "done", 3);
     let row = look_again(&home, &mut service, &mut w, &bot, &id, 0);
     assert_eq!(row["lastCheck"]["changed"], false);
     assert_eq!(prompt_count(&home, &bot), 3);
+}
+
+/// A line put at the top of a long list pushes the last ones out of what the bot is shown, and
+/// of what is kept of a very long one: none of them is said to have gone.
+#[test]
+fn nothing_is_said_to_be_gone_from_a_long_answer_that_only_grew() {
+    let home = home("watch-long");
+    let mut service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let (bot, folder) = watching_bot(&home, &mut w);
+    let issues = |from: usize, to: usize| -> String {
+        // The fake engine puts the file into its JSON as it is.
+        let line = |n: usize| format!("#{n} {}\\n", "the pears are late ".repeat(5));
+        (to..=from).rev().map(line).collect()
+    };
+    fs::write(folder.join("answer"), issues(400, 101)).unwrap();
+    let made = w.ok(
+        "set_routine",
+        json!({"bot": bot, "routine": watching("Look")}),
+    );
+    let id = made["routine"]["id"].as_str().unwrap().to_owned();
+    eventually("the first check", || {
+        !routine_row(&mut w, &bot, &id)["lastCheck"].is_null()
+    });
+    let mut told = |answer: String, nth: usize| {
+        fs::write(folder.join("answer"), answer).unwrap();
+        look_again(&home, &mut service, &mut w, &bot, &id, 0);
+        eventually("the prompt", || prompt_count(&home, &bot) == nth);
+        turns_ended(&mut w, &bot, "done", nth);
+        let sent = prompts_log(&home, &bot);
+        let last = sent.lines().last().unwrap();
+        last[..last.find("The whole answer now").unwrap()].to_owned()
+    };
+    let said = told(issues(401, 101), 1);
+    assert!(
+        said.contains("new:\\n#401 the") && !said.contains("gone"),
+        "{said}"
+    );
+    assert!(!said.contains("#400 ") && !said.contains("#101 "), "{said}");
+    let said = told(issues(401, 102), 2);
+    assert!(
+        said.contains("gone:\\n#101 the") && !said.contains("new"),
+        "{said}"
+    );
+
+    // Longer than what is kept: what may have been behind the cut is not guessed at.
+    let said = told(issues(1400, 102), 3);
+    assert!(
+        said.contains("gone: not known") && said.contains("new:\\n#1400 "),
+        "{said}"
+    );
+    let said = told(issues(1401, 102), 4);
+    assert!(
+        said.contains("gone: not known") && said.contains("new: not known"),
+        "{said}"
+    );
+    assert!(!said.contains('#'), "{said}");
 }
 
 /// A new Mac has no add-on, and the ready-made jobs are offered on it.
