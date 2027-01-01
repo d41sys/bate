@@ -6,11 +6,12 @@ use proto::connectors::{Connector, Transport};
 use proto::deadlines;
 use proto::pipe::{retire, set_nonblocking, write_bounded};
 use serde_json::{Map, Value, json};
-use std::io::{self, BufRead, BufReader, Read};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const VERSION: &str = "2025-11-25";
@@ -62,6 +63,50 @@ pub struct ToolAnnotations {
     #[allow(dead_code)]
     pub idempotent: bool,
     pub open_world: bool,
+}
+
+const STOPPED: &str = "the server stopped";
+/// Held while a connector's program is started. macOS makes a pipe first and marks it as not
+/// inherited after that: a program started in between keeps the other's stdin open, which then
+/// never ends, so the other is killed where it was to end by itself.
+static STARTING: Mutex<()> = Mutex::new(());
+
+/// The end of what a connector's program writes on stderr, which also goes on to this engine's.
+struct LastWords {
+    tail: Arc<Mutex<Vec<u8>>>,
+    closed: Receiver<()>,
+}
+
+impl LastWords {
+    const KEPT: usize = 2 << 10;
+
+    fn of(mut stderr: std::process::ChildStderr) -> LastWords {
+        let tail = Arc::new(Mutex::new(Vec::new()));
+        let (open, closed) = mpsc::channel();
+        let kept = tail.clone();
+        std::thread::spawn(move || {
+            let _open = open;
+            let mut buf = [0; 4096];
+            while let Ok(n @ 1..) = stderr.read(&mut buf) {
+                let _ = io::stderr().write_all(&buf[..n]);
+                let mut kept = lock(&kept);
+                kept.extend_from_slice(&buf[..n]);
+                let extra = kept.len().saturating_sub(Self::KEPT);
+                kept.drain(..extra);
+            }
+        });
+        LastWords { tail, closed }
+    }
+
+    /// The last line of a program that has ended.
+    fn line(self) -> Option<String> {
+        // What it left running may hold stderr open: what came until then is enough.
+        let _ = self.closed.recv_timeout(Duration::from_millis(300));
+        let tail = lock(&self.tail);
+        let text = String::from_utf8_lossy(&tail);
+        let line = text.lines().rev().find(|l| !l.trim().is_empty())?.trim();
+        Some(line[..line.floor_char_boundary(300)].to_owned())
+    }
 }
 
 /// Per-connector circuit breaker state machine, parameterized by `now_ms` (Unix epoch ms).
@@ -389,9 +434,7 @@ impl Servers {
                     let cap_changed = server.capabilities_changed;
                     entry.server = None;
                     if !cap_changed {
-                        entry
-                            .circuit
-                            .record_failure(now_ms, "the server stopped".into());
+                        entry.circuit.record_failure(now_ms, STOPPED.into());
                         self.health_events
                             .push(entry.circuit.health_event(&entry.connector.name));
                     }
@@ -628,6 +671,15 @@ impl Servers {
             .map(|(_, t)| &t.annotations)
     }
 
+    /// The connectors that are on and have no server now, by name.
+    pub fn missing(&self) -> Vec<&str> {
+        self.entries
+            .iter()
+            .filter(|entry| entry.connector.enabled && entry.server.is_none())
+            .map(|entry| entry.connector.name.as_str())
+            .collect()
+    }
+
     /// Combined `initialize.instructions` from all loaded connectors, each wrapped in a
     /// `<connector_instructions>` block and bounded overall by `MAX_TOTAL_INSTRUCTIONS`.
     pub fn instructions(&self) -> String {
@@ -833,21 +885,26 @@ impl Server {
     }
 
     fn connect(connector: &Connector, dir: &Path, control: &Control) -> Result<Server, String> {
+        let mut said = None;
         let link = match &connector.transport {
             Transport::Stdio { command, args, env } => {
                 let mut cmd = Command::new(command);
                 proto::safety::apply_child_env(&mut cmd, &proto::safety::PROXY_ENV);
+                let starting = lock(&STARTING);
                 let mut child = cmd
                     .args(args)
                     .envs(env)
                     .current_dir(dir)
                     .stdin(Stdio::piped())
                     .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
                     .process_group(0)
                     .spawn()
                     .map_err(|e| format!("cannot start `{command}`: {e}"))?;
+                drop(starting);
                 let stdin = child.stdin.take().expect("stdin is piped");
                 set_nonblocking(&stdin).map_err(|e| format!("cannot start `{command}`: {e}"))?;
+                said = Some(LastWords::of(child.stderr.take().expect("stderr is piped")));
                 let mut stdout = BufReader::new(child.stdout.take().expect("stdout is piped"));
                 // Bounded: a server that floods its output waits for us instead of filling memory.
                 let (tx, messages) = mpsc::sync_channel(256);
@@ -909,15 +966,29 @@ impl Server {
             capabilities_changed: false,
             instructions: None,
         };
-        let init = server
+        if let Err(e) = server.begin(connector, control) {
+            // A program that ends at once says why on stderr: a key that is missing, a file it
+            // may not read. "The server stopped" alone leaves the person nothing to go by.
+            let why = (said.filter(|_| e != ABORTED && !server.alive())).and_then(LastWords::line);
+            return Err(match why {
+                Some(why) => format!("{STOPPED}: {why}"),
+                None => e,
+            });
+        }
+        Ok(server)
+    }
+
+    /// Greets the server and lists its tools.
+    fn begin(&mut self, connector: &Connector, control: &Control) -> Result<(), String> {
+        let init = self
             .initialize_typed(control)
             .map_err(CallError::into_message)?;
-        server.instructions = init["instructions"]
+        self.instructions = init["instructions"]
             .as_str()
             .and_then(sanitize_server_instructions);
-        server.capabilities = capabilities(&init);
-        server.tools = server.fetch_tools(connector, control)?;
-        Ok(server)
+        self.capabilities = capabilities(&init);
+        self.tools = self.fetch_tools(connector, control)?;
+        Ok(())
     }
 
     /// Re-fetches `tools/list` in place without killing the running process or HTTP session.
@@ -1294,7 +1365,7 @@ impl Server {
                     }
                 }
                 Err(RecvTimeoutError::Disconnected) => {
-                    return Err(WaitError::Other("the server stopped".into()));
+                    return Err(WaitError::Other(STOPPED.into()));
                 }
                 Err(RecvTimeoutError::Timeout) => {}
             }

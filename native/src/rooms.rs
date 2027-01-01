@@ -277,9 +277,7 @@ pub fn dialog(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
         .child(note(k, SEEN))
         .child(note(k, HANDS))
         .child(note(k, "Each bot keeps its own permissions and folder."));
-    if !d.error.is_empty() {
-        body = body.child(forms::error(k, &d.error));
-    }
+    let error = (!d.error.is_empty()).then(|| forms::error(k, &d.error));
     let mut actions = row().gap(SPACE_2);
     if d.id.is_some() {
         actions = actions.child(
@@ -315,6 +313,7 @@ pub fn dialog(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
             "New room".to_owned()
         },
         body,
+        error,
         actions,
         focus: Some(NAME.to_owned()),
     };

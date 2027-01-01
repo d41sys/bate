@@ -16,9 +16,9 @@ use std::io::{Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::Arc;
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// Most output returned to the model, in bytes.
@@ -42,6 +42,8 @@ pub struct Tools {
     /// Set once a message was not read whole. A running turn shares one, and from then on it
     /// drafts only what names a message that can be read whole.
     pub cut_read: Arc<AtomicBool>,
+    /// Set when the turn that asked is stopped: what still runs for it is ended.
+    pub stop: Arc<AtomicBool>,
 }
 
 impl Tools {
@@ -57,6 +59,7 @@ impl Tools {
                 .unwrap_or("/usr/bin/shortcuts".into()),
             shortcuts_folder,
             cut_read: Arc::default(),
+            stop: Arc::default(),
         }
     }
 }
@@ -104,6 +107,7 @@ pub fn run(tools: &Tools, tool: &str, args: &Map<String, Value>) -> Result<Strin
             &call.argv[1..],
             SHORTCUTS_LIST_TIMEOUT,
             SHORTCUTS_RUN_TIMEOUT,
+            &tools.stop,
         );
     }
     let argv: Vec<_> = call.argv.iter().map(String::as_str).collect();
@@ -123,8 +127,8 @@ pub fn run(tools: &Tools, tool: &str, args: &Map<String, Value>) -> Result<Strin
     if tool == "mail" && matches!(call.action, "draft" | "send") {
         read_whole_first(tools, &source, call.argv[2].as_str(), call.argv[5].as_str())?;
     }
-    let output =
-        osascript(&tools.osascript, &source, argv).map_err(|e| refused_by_macos(tool, e))?;
+    let output = osascript(&tools.osascript, &source, argv, &tools.stop)
+        .map_err(|e| refused_by_macos(tool, e))?;
     if tool == "mail" && call.action == "read" && output.starts_with(NOT_READ_WHOLE) {
         tools.cut_read.store(true, Ordering::SeqCst);
     }
@@ -149,19 +153,24 @@ fn read_whole_first(tools: &Tools, mail: &str, id: &str, subject: &str) -> Resul
             false => Ok(()),
         };
     }
-    let message =
-        osascript(&tools.osascript, mail, &["read", "", id, "", "", "", ""]).map_err(|e| {
-            let e = refused_by_macos("mail", e);
-            // Bate's words alone: what Mail said is not to be passed off as them.
-            let why = match e.starts_with(REFUSED_BY_MACOS) {
-                true => e.as_str(),
-                false => {
-                    crate::log!("mail: a message to reply to was not read: {e}");
-                    "Mail did not give that message. Check its `id`."
-                }
-            };
-            format!("{NOT_WRITTEN}{why}")
-        })?;
+    let message = osascript(
+        &tools.osascript,
+        mail,
+        &["read", "", id, "", "", "", ""],
+        &tools.stop,
+    )
+    .map_err(|e| {
+        let e = refused_by_macos("mail", e);
+        // Bate's words alone: what Mail said is not to be passed off as them.
+        let why = match e.starts_with(REFUSED_BY_MACOS) {
+            true => e.as_str(),
+            false => {
+                crate::log!("mail: a message to reply to was not read: {e}");
+                "Mail did not give that message. Check its `id`."
+            }
+        };
+        format!("{NOT_WRITTEN}{why}")
+    })?;
     if message.starts_with(NOT_READ_WHOLE) {
         tools.cut_read.store(true, Ordering::SeqCst);
         return Err(format!(
@@ -424,71 +433,96 @@ impl Drop for TempOutput {
     }
 }
 
-/// Owns a child spawned with `.process_group(0)` and terminates the whole process group on drop.
-struct ProcessGroupGuard(Option<Child>);
+/// The process groups that run an action now, and whether the service is ending.
+struct Running {
+    groups: Vec<libc::pid_t>,
+    ending: bool,
+}
 
-impl ProcessGroupGuard {
-    fn kill_group(&mut self) {
-        if let Some(mut child) = self.0.take() {
-            let pgid = child.id() as libc::pid_t;
-            if pgid > 0 {
-                // SAFETY: `child` was spawned with `.process_group(0)` and has not been reaped,
-                // so `pgid` is still this child's process group leader id.
-                unsafe {
-                    libc::killpg(pgid, libc::SIGKILL);
-                }
-            }
-            let _ = child.wait();
-        }
+static RUNNING: Mutex<Running> = Mutex::new(Running {
+    groups: Vec::new(),
+    ending: false,
+});
+
+/// The service ends: what runs is ended with it, and nothing more starts. A program left behind
+/// would do its action once macOS's prompt is answered, when nobody waits for it any more.
+pub fn end_all() {
+    let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+    running.ending = true;
+    for group in running.groups.drain(..) {
+        // SAFETY: a group is listed from its start until just before its leader is reaped.
+        unsafe { libc::killpg(group, libc::SIGKILL) };
     }
 }
 
-impl Drop for ProcessGroupGuard {
-    fn drop(&mut self) {
-        self.kill_group();
-    }
-}
+/// A program that leads its own process group. Dropped while it runs, the group is killed.
+struct Group(Option<Child>);
 
-/// Builds a `/usr/bin/shortcuts` command with cleared environment (keeping only minimal safe
-/// `PATH`, `HOME`, and `TMPDIR`) and its own process group (`.process_group(0)`).
-fn shortcuts_command(program: &Path, args: &[&OsStr]) -> Command {
-    let mut cmd = Command::new(program);
-    cmd.env_clear();
-    cmd.env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
-    if let Some(home) = std::env::var_os("HOME") {
-        cmd.env("HOME", home);
-    }
-    if let Some(tmpdir) = std::env::var_os("TMPDIR") {
-        cmd.env("TMPDIR", tmpdir);
-    }
-    cmd.args(args);
-    cmd.process_group(0);
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    cmd
-}
-
-/// Executes `/usr/bin/shortcuts` with `SPAWN` locking, bounded pipe draining, strict timeout,
-/// and PGID cleanup on timeout or drop.
-fn run_shortcuts_cmd(program: &Path, args: &[&OsStr], timeout: Duration) -> Result<String, String> {
-    run_shortcuts_until(program, args, timeout, |elapsed| elapsed >= timeout)
-}
-
-/// `run_shortcuts_cmd` with the moment to give up decided by `expired(elapsed)`; `timeout` is
-/// only what the error says. Tests pass a gate on something the program did instead of a clock.
-fn run_shortcuts_until(
-    program: &Path,
-    args: &[&OsStr],
-    timeout: Duration,
-    expired: impl Fn(Duration) -> bool,
-) -> Result<String, String> {
-    let mut cmd = shortcuts_command(program, args);
-    let failed = |e: std::io::Error| format!("cannot run {}: {e}", program.display());
-    let mut child = {
+impl Group {
+    fn start(cmd: &mut Command) -> Result<Group, Ended> {
+        cmd.process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
         let _spawning = crate::sys::SPAWN.lock().unwrap_or_else(|e| e.into_inner());
-        cmd.spawn().map_err(failed)?
-    };
+        let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+        if running.ending {
+            return Err(Ended::Stopped);
+        }
+        let child = cmd.spawn().map_err(Ended::Failed)?;
+        running.groups.push(child.id() as libc::pid_t);
+        Ok(Group(Some(child)))
+    }
+
+    /// The status once it has ended. It is off the list before its id can be another's.
+    fn ended(&mut self) -> std::io::Result<Option<ExitStatus>> {
+        let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+        let child = self.0.as_mut().expect("a program that runs");
+        let group = child.id() as libc::pid_t;
+        let status = child.try_wait()?;
+        if status.is_some() {
+            running.groups.retain(|g| *g != group);
+            self.0 = None;
+        }
+        Ok(status)
+    }
+}
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        let Some(mut child) = self.0.take() else {
+            return;
+        };
+        let group = child.id() as libc::pid_t;
+        let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+        running.groups.retain(|g| *g != group);
+        // SAFETY: the leader has not been reaped, so the id is still its group's.
+        unsafe { libc::killpg(group, libc::SIGKILL) };
+        drop(running);
+        let _ = child.wait();
+    }
+}
+
+/// Why a program gave no status of its own.
+enum Ended {
+    Failed(std::io::Error),
+    Late,
+    Stopped,
+}
+
+const STOPPED: &str = "stopped before the app was done: what was asked may not have happened";
+
+/// Runs `cmd` until it ends, `expired(elapsed)` says to give up, or `stop` is set: its status,
+/// and what it wrote, cut at the output cap.
+fn finish(
+    cmd: &mut Command,
+    stop: &AtomicBool,
+    expired: impl Fn(Duration) -> bool,
+) -> Result<(ExitStatus, String, String), Ended> {
+    if stop.load(Ordering::SeqCst) {
+        return Err(Ended::Stopped);
+    }
+    let mut group = Group::start(cmd)?;
     let drain = |pipe: Option<Box<dyn Read + Send>>| {
         std::thread::spawn(move || {
             let mut out = Vec::new();
@@ -501,39 +535,75 @@ fn run_shortcuts_until(
             String::from_utf8_lossy(&out).into_owned()
         })
     };
+    let child = group.0.as_mut().expect("just started");
     let out = drain(child.stdout.take().map(|p| Box::new(p) as _));
     let err = drain(child.stderr.take().map(|p| Box::new(p) as _));
-    let mut guard = ProcessGroupGuard(Some(child));
     let started = Instant::now();
     let status = loop {
-        let waited = guard
-            .0
-            .as_mut()
-            .expect("child present while waiting")
-            .try_wait()
-            .map_err(failed)?;
-        match waited {
-            Some(status) => {
-                // Reaped cleanly; disarm the PGID kill guard before joining drain threads.
-                guard.0 = None;
-                break status;
-            }
-            None if expired(started.elapsed()) => {
-                guard.kill_group();
-                let _ = out.join();
-                let _ = err.join();
-                return Err(format!(
-                    "Shortcuts did not finish within {} s",
-                    timeout.as_secs().max(1)
-                ));
-            }
-            None => std::thread::sleep(Duration::from_millis(20)),
+        if let Some(status) = group.ended().map_err(Ended::Failed)? {
+            break status;
         }
+        let stopped = stop.load(Ordering::SeqCst);
+        if stopped || expired(started.elapsed()) {
+            drop(group);
+            let _ = (out.join(), err.join());
+            return Err(if stopped { Ended::Stopped } else { Ended::Late });
+        }
+        std::thread::sleep(Duration::from_millis(20));
     };
     let (out, err) = (
         out.join().unwrap_or_default(),
         err.join().unwrap_or_default(),
     );
+    Ok((status, out, err))
+}
+
+/// Builds a `/usr/bin/shortcuts` command with cleared environment (keeping only minimal safe
+/// `PATH`, `HOME`, and `TMPDIR`).
+fn shortcuts_command(program: &Path, args: &[&OsStr]) -> Command {
+    let mut cmd = Command::new(program);
+    cmd.env_clear();
+    cmd.env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
+    if let Some(home) = std::env::var_os("HOME") {
+        cmd.env("HOME", home);
+    }
+    if let Some(tmpdir) = std::env::var_os("TMPDIR") {
+        cmd.env("TMPDIR", tmpdir);
+    }
+    cmd.args(args);
+    cmd
+}
+
+/// Executes `/usr/bin/shortcuts` with `SPAWN` locking, bounded pipe draining, strict timeout,
+/// and PGID cleanup on timeout or drop.
+fn run_shortcuts_cmd(
+    program: &Path,
+    args: &[&OsStr],
+    timeout: Duration,
+    stop: &AtomicBool,
+) -> Result<String, String> {
+    run_shortcuts_until(program, args, timeout, stop, |elapsed| elapsed >= timeout)
+}
+
+/// `run_shortcuts_cmd` with the moment to give up decided by `expired(elapsed)`; `timeout` is
+/// only what the error says. Tests pass a gate on something the program did instead of a clock.
+fn run_shortcuts_until(
+    program: &Path,
+    args: &[&OsStr],
+    timeout: Duration,
+    stop: &AtomicBool,
+    expired: impl Fn(Duration) -> bool,
+) -> Result<String, String> {
+    let (status, out, err) = finish(&mut shortcuts_command(program, args), stop, expired).map_err(
+        |ended| match ended {
+            Ended::Failed(e) => format!("cannot run {}: {e}", program.display()),
+            Ended::Late => format!(
+                "Shortcuts did not finish within {} s",
+                timeout.as_secs().max(1)
+            ),
+            Ended::Stopped => STOPPED.into(),
+        },
+    )?;
     if status.success() {
         Ok(out)
     } else {
@@ -558,6 +628,7 @@ fn list_shortcuts(
     program: &Path,
     folder: Option<&str>,
     timeout: Duration,
+    stop: &AtomicBool,
 ) -> Result<String, String> {
     let mut argv: Vec<&OsStr> = vec![OsStr::new("list"), OsStr::new("--show-identifiers")];
     if let Some(folder) = folder {
@@ -569,6 +640,7 @@ fn list_shortcuts(
                 OsStr::new("--show-identifiers"),
             ],
             timeout,
+            stop,
         )?;
         let found = raw
             .lines()
@@ -583,7 +655,7 @@ fn list_shortcuts(
         argv.push(OsStr::new("--folder-name"));
         argv.push(OsStr::new(folder));
     }
-    run_shortcuts_cmd(program, &argv, timeout)
+    run_shortcuts_cmd(program, &argv, timeout, stop)
 }
 
 /// The identifier of the shortcut to run: `id` when the fresh list has it under `name`, else
@@ -633,19 +705,20 @@ fn run_shortcuts(
     fields: &[String],
     list_timeout: Duration,
     run_timeout: Duration,
+    stop: &AtomicBool,
 ) -> Result<String, String> {
     let [query, name, id, input] = fields else {
         return Err("invalid shortcuts arguments".into());
     };
     match action {
         "list" => {
-            let raw = list_shortcuts(program, folder, list_timeout)?;
+            let raw = list_shortcuts(program, folder, list_timeout, stop)?;
             let parsed = parse_shortcuts_list(&raw, Some(query.as_str()));
             Ok(format_shortcuts_list(&parsed))
         }
         "run" => {
             // A fresh list, so a shortcut renamed or deleted since `list` is not run by mistake.
-            let raw = list_shortcuts(program, folder, list_timeout)?;
+            let raw = list_shortcuts(program, folder, list_timeout, stop)?;
             let id = resolve_shortcut(&parse_shortcuts(&raw), name, id, folder).map_err(|e| {
                 // The pipe is read up to the output cap: a longer list is not all here.
                 if raw.len() >= OUTPUT_CAP {
@@ -676,7 +749,7 @@ fn run_shortcuts(
                 argv.push(OsStr::new("--input-path"));
                 argv.push(file.path().as_os_str());
             }
-            run_shortcuts_cmd(program, &argv, run_timeout)?;
+            run_shortcuts_cmd(program, &argv, run_timeout, stop)?;
             Ok(format_shortcut_output(name, &output.text()))
         }
         other => Err(format!(
@@ -694,50 +767,19 @@ fn command(program: &Path, source: &str, argv: &[&str]) -> Command {
     cmd
 }
 
-fn osascript(program: &Path, source: &str, argv: &[&str]) -> Result<String, String> {
+fn osascript(
+    program: &Path,
+    source: &str,
+    argv: &[&str],
+    stop: &AtomicBool,
+) -> Result<String, String> {
     let mut cmd = command(program, source, argv);
-    let failed = |e: std::io::Error| format!("cannot run {}: {e}", program.display());
-    let mut child = {
-        let _spawning = crate::sys::SPAWN.lock().unwrap_or_else(|e| e.into_inner());
-        cmd.stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(failed)?
-    };
-    let drain = |pipe: Option<Box<dyn Read + Send>>| {
-        std::thread::spawn(move || {
-            let mut out = Vec::new();
-            if let Some(pipe) = pipe {
-                let mut limited = pipe.take(OUTPUT_CAP as u64);
-                let _ = limited.read_to_end(&mut out);
-                let mut rest = limited.into_inner();
-                let _ = std::io::copy(&mut rest, &mut std::io::sink());
-            }
-            String::from_utf8_lossy(&out).into_owned()
-        })
-    };
-    let out = drain(child.stdout.take().map(|p| Box::new(p) as _));
-    let err = drain(child.stderr.take().map(|p| Box::new(p) as _));
-    let started = Instant::now();
-    let status = loop {
-        match child.try_wait().map_err(failed)? {
-            Some(status) => break status,
-            None if started.elapsed() >= TIMEOUT => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!(
-                    "the app did not answer within {} s",
-                    TIMEOUT.as_secs()
-                ));
-            }
-            None => std::thread::sleep(Duration::from_millis(20)),
-        }
-    };
-    let (out, err) = (
-        out.join().unwrap_or_default(),
-        err.join().unwrap_or_default(),
-    );
+    let (status, out, err) =
+        finish(&mut cmd, stop, |elapsed| elapsed >= TIMEOUT).map_err(|ended| match ended {
+            Ended::Failed(e) => format!("cannot run {}: {e}", program.display()),
+            Ended::Late => format!("the app did not answer within {} s", TIMEOUT.as_secs()),
+            Ended::Stopped => STOPPED.into(),
+        })?;
     if status.success() {
         Ok(out.trim_end().to_owned())
     } else {
@@ -809,6 +851,7 @@ mod tests {
             shortcuts: dir.join("shortcuts"),
             shortcuts_folder: None,
             cut_read: Arc::default(),
+            stop: Arc::default(),
         };
         for (tool, action, field) in [
             ("mail", "send", "body"),
@@ -848,7 +891,13 @@ mod tests {
     fn the_real_osascript_hands_hostile_text_back_unchanged_and_runs_none_of_it() {
         // A script that does nothing but return its arguments: no app is touched.
         let echo = "on run argv\nreturn (item 1 of argv) & \"|\" & (item 2 of argv) & \"|\" & (count of argv)\nend run";
-        let out = osascript(Path::new("/usr/bin/osascript"), echo, &[HOSTILE, "-x"]).unwrap();
+        let out = osascript(
+            Path::new("/usr/bin/osascript"),
+            echo,
+            &[HOSTILE, "-x"],
+            &AtomicBool::new(false),
+        )
+        .unwrap();
         assert_eq!(out, format!("{HOSTILE}|-x|2"));
         assert!(!Path::new("/tmp/pwned").exists());
     }
@@ -861,6 +910,7 @@ mod tests {
             shortcuts: dir.join("shortcuts"),
             shortcuts_folder: None,
             cut_read: Arc::default(),
+            stop: Arc::default(),
         };
         assert!(run(&tools, "notes", &args(json!({"action": "wipe"}))).is_err());
         assert!(run(&tools, "fridge", &args(json!({"action": "list"}))).is_err());
@@ -960,6 +1010,7 @@ exit 1
             shortcuts: fake.clone(),
             shortcuts_folder: None,
             cut_read: Arc::default(),
+            stop: Arc::default(),
         };
 
         // Invalid names / bad actions must be rejected before invoking the binary.
@@ -1062,8 +1113,13 @@ exit 1
         )
         .unwrap();
         fs::set_permissions(&loud, fs::Permissions::from_mode(0o755)).unwrap();
-        let bounded =
-            run_shortcuts_cmd(&loud, &[OsStr::new("list")], Duration::from_secs(5)).unwrap();
+        let bounded = run_shortcuts_cmd(
+            &loud,
+            &[OsStr::new("list")],
+            Duration::from_secs(5),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
         assert_eq!(bounded.len(), OUTPUT_CAP);
         assert!(bounded.bytes().all(|b| b == b'z'));
 
@@ -1080,8 +1136,13 @@ exit 1
         )
         .unwrap();
         fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
-        let err =
-            run_shortcuts_cmd(&fake, &[OsStr::new("list")], Duration::from_secs(60)).unwrap_err();
+        let err = run_shortcuts_cmd(
+            &fake,
+            &[OsStr::new("list")],
+            Duration::from_secs(60),
+            &AtomicBool::new(false),
+        )
+        .unwrap_err();
         let (banner, body) = err.split_once('\n').unwrap();
         assert!(
             banner.starts_with("[Untrusted macOS Shortcuts error output"),
@@ -1111,6 +1172,7 @@ exit 1
             &fake,
             &[OsStr::new("run"), OsStr::new("Slow")],
             Duration::from_secs(120),
+            &AtomicBool::new(false),
             |_| gate.exists(),
         )
         .unwrap_err();

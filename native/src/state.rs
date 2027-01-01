@@ -265,6 +265,9 @@ pub struct State {
     pub compose: Option<String>,
     /// The bot and conversation a fork made, to be opened. The window takes it once.
     pub forked: Option<(String, String)>,
+    /// The open conversation is no longer there: its bot, and the conversation to show instead.
+    /// The window takes it once.
+    pub gone: Option<(String, String)>,
     /// The new conversation that was asked for last is made, and open.
     pub made: bool,
     /// What the message box of each conversation was last known to hold.
@@ -836,6 +839,9 @@ struct Listed {
     projects: Vec<Project>,
     #[serde(default)]
     conversations: Vec<Conversation>,
+    /// With `conversations`: the bot's current one.
+    #[serde(default)]
+    current: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -919,6 +925,7 @@ impl State {
             compacted: false,
             compose: None,
             forked: None,
+            gone: None,
             made: false,
             drafts: HashMap::new(),
             unsaved: BTreeSet::new(),
@@ -2434,6 +2441,12 @@ impl State {
                     && let Some(listed) = self.read::<Listed>("list_conversations", data)
                 {
                     if here {
+                        let open = self.open.as_ref().and_then(|o| o.conversation.as_ref());
+                        if let (Some(open), Some(current)) = (open, listed.current)
+                            && !listed.conversations.iter().any(|c| c.id == *open)
+                        {
+                            self.gone = Some((bot, current));
+                        }
                         self.conversations = listed.conversations;
                     } else {
                         self.listed_of.insert(bot, listed.conversations);

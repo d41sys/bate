@@ -82,25 +82,16 @@ pub fn answer(recipe: &Recipe, routine: &mut Routine, answer: &str) -> Result<()
     let answer = answer.trim();
     match recipe.asks {
         None => Ok(()),
-        Some(Asks::Url) => {
-            let host = (answer.strip_prefix("https://"))
-                .or_else(|| answer.strip_prefix("http://"))
-                .unwrap_or_default();
-            let whole = !host.is_empty()
-                && !host.starts_with('/')
-                && !answer.contains(|c: char| c.is_whitespace() || c.is_control())
-                && answer.len() <= 2000;
-            match (&mut routine.watch, whole) {
-                (Some(watch), true) => {
-                    watch.arguments.insert("url".into(), answer.into());
-                    Ok(())
-                }
-                _ => Err(format!(
-                    "`{}` needs the web page to watch, as an address that starts with https://",
-                    recipe.name
-                )),
+        Some(Asks::Url) => match (&mut routine.watch, proto::routines::whole_address(answer)) {
+            (Some(watch), true) => {
+                watch.arguments.insert("url".into(), answer.into());
+                Ok(())
             }
-        }
+            _ => Err(format!(
+                "`{}` needs the web page to watch, as an address that starts with https://",
+                recipe.name
+            )),
+        },
         Some(Asks::Question) => {
             if answer.is_empty() || answer.chars().count() > 2000 {
                 return Err(format!("`{}` needs your question", recipe.name));
