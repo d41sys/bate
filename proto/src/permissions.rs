@@ -11,8 +11,22 @@ pub const DENY: &str = "Deny";
 pub const ALWAYS: &str = "Always";
 pub const CONVERSATION: &str = "Conversation";
 
-/// The permission target for the bot's built-in browser tool (`Kind::Connector`).
-pub const BROWSER_TARGET: &str = "browser";
+/// What a bot is asked about as when it wants a folder outside its own (`Kind::HardStop`):
+/// `write` to change files there too.
+pub fn folder_target(path: &str, write: bool) -> String {
+    let may = if write { "write" } else { "read" };
+    format!("folder:{may}:{path}")
+}
+
+/// The path and `write` of a [`folder_target`].
+pub fn asked_folder(target: &str) -> Option<(&str, bool)> {
+    let (may, path) = target.strip_prefix("folder:")?.split_once(':')?;
+    match may {
+        "read" => Some((path, false)),
+        "write" => Some((path, true)),
+        _ => None,
+    }
+}
 
 /// A kind of action. An engine names it in the `question` it asks before acting.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1301,5 +1315,18 @@ mod tests {
         }
         assert!(!grant.matches(Kind::AppleChange, "mail:send"));
         assert!(!GrantScope::App.valid_target("disk"));
+    }
+
+    #[test]
+    fn a_folder_target_is_read_back_as_it_was_written() {
+        for (path, write) in [("/Users/mai/Documents", false), ("/Users/mai/a:b", true)] {
+            assert_eq!(
+                asked_folder(&folder_target(path, write)),
+                Some((path, write))
+            );
+        }
+        for other in ["/Users/mai", "folder:/Users/mai", "site:folder:read:/x"] {
+            assert_eq!(asked_folder(other), None);
+        }
     }
 }

@@ -775,6 +775,7 @@ fn sandbox_command_with_extra(
         .envs(std::env::vars_os().filter(|(name, _)| name.to_str().is_some_and(allowed_env)))
         // Programs keep their settings, caches and temporary files where they may write.
         .env("HOME", &folder)
+        .envs(user_home.map(|home| (proto::paths::PERSON_HOME, home)))
         .env("TMPDIR", &tmp)
         .env(WORK, &work)
         .current_dir(&folder);

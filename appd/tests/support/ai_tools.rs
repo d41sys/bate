@@ -619,10 +619,12 @@ fn every_ai_is_told_of_bates_tools_in_the_same_words() {
         "fan_out",
         "check_back",
         "load_tool_schema",
+        // Opens the folder by starting Bate's own engine again, in the middle of a conversation.
+        "ask_for_folder",
     ];
     // These an agent needs and the engine does not: it reads the notes and the Surfaces as
     // its own files and prompt. `vault` is offered by the engine only to a bot given the
-    // notes vault.
+    // notes vault, and `note_for_next_run` only in a routine's run.
     let bridge_only = [
         "memory_list",
         "memory_read",
@@ -632,6 +634,7 @@ fn every_ai_is_told_of_bates_tools_in_the_same_words() {
         "read_surface",
         "list_peers",
         "vault",
+        "note_for_next_run",
     ];
     let shared: Vec<&(String, String, Value)> = engine
         .iter()

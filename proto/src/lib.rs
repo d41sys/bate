@@ -742,6 +742,10 @@ pub enum Event {
         #[serde(default)]
         reason: String,
     },
+    /// What `note_for_next_run` keeps for the next run of the routine. Not part of the transcript.
+    RunNote {
+        note: String,
+    },
     /// Validated structured output emitted by `final_output` when `Op::Prompt` carries `output_schema`.
     StructuredOutput {
         value: Value,

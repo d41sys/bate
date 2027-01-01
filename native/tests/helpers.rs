@@ -138,6 +138,52 @@ fn picture(w: &mut World, name: &str) {
     std::fs::write(path, weft_gfx::encode_png(&image)).expect("written");
 }
 
+/// The card of a question the bot of the open chat asks.
+fn asked(dark: bool, question: Value) -> World {
+    let mut w = window((1180.0, 760.0), dark);
+    say(&mut w, question);
+    settle(&mut w.rt, |a| a.state.questions.len() == 1);
+    rest(&mut w.rt);
+    w
+}
+
+#[test]
+fn a_card_names_a_folder_and_what_is_clicked_in_the_persons_words() {
+    for dark in [false, true] {
+        let look = if dark { "dark" } else { "light" };
+        let mut w = asked(
+            dark,
+            json!({"type": "question", "question": "q-f", "title": "Read and change the files in this folder",
+                "options": ["Approve", "Deny"], "kind": "hard_stop",
+                "target": "folder:write:/Users/mai/Documents"}),
+        );
+        picture(&mut w, &format!("ask-folder-{look}"));
+        for words in [
+            "/Users/mai/Documents",
+            "The bot keeps this folder until you remove it in its Settings.",
+            "Allow",
+        ] {
+            assert!(shows(&mut w.rt, words), "no `{words}`");
+        }
+        // It is kept, so it is not allowed once.
+        assert!(!shows(&mut w.rt, "Allow once"));
+        assert!(!shows(&mut w.rt, "folder:"));
+
+        let mut w = asked(
+            dark,
+            json!({"type": "question", "question": "q-c", "title": "Browser: click this",
+                "options": ["Approve", "Conversation", "Always", "Deny"], "kind": "browser_act",
+                "target": "browser_act:click",
+                "detail": "link \"Releases\"\nhttps://example.com/"}),
+        );
+        picture(&mut w, &format!("ask-click-{look}"));
+        for words in ["link \"Releases\"", "Always allow clicks on any page"] {
+            assert!(shows(&mut w.rt, words), "no `{words}`");
+        }
+        assert!(!shows(&mut w.rt, "browser_act"));
+    }
+}
+
 #[test]
 fn each_helper_has_a_line_with_its_task_and_its_own_step_and_is_stopped_alone() {
     let mut w = working((1180.0, 760.0), false);

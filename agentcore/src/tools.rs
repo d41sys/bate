@@ -188,7 +188,7 @@ pub fn definitions() -> Value {
         tool(
             "find_files",
             "Find files recursively by optional glob pattern (*, ?, **). Skips .git, node_modules, target, .venv, __pycache__, dist.",
-            json!({"path": {"type": "string", "description": "Folder to search, relative to the working folder (default: .)"},
+            json!({"path": {"type": "string", "description": "Folder to search, relative to the working folder, or a full path (default: .)"},
             "pattern": {"type": "string", "description": "Optional glob pattern supporting *, ?, ** (e.g. \"*.rs\", \"src/**/*.ts\"). Patterns without '/' match the filename; patterns with '/' match the relative path."},
             "maxResults": {"type": "integer", "description": "Maximum files to return (default 200, at most 200)"}}),
             &[]
@@ -458,6 +458,29 @@ pub fn run(
             web_fetch(url, max, control)
         }
         _ => Err(format!("there is no tool `{tool}`")),
+    }
+}
+
+/// The person's home folder. A confined engine's own `HOME` is the bot's folder.
+pub fn person_home() -> Option<PathBuf> {
+    [proto::paths::PERSON_HOME, "HOME"]
+        .into_iter()
+        .find_map(|name| std::env::var_os(name).filter(|home| !home.is_empty()))
+        .map(PathBuf::from)
+}
+
+/// Writes out the `~` of a built-in tool's `path`: what the model and the person call
+/// `~/Documents` is in the person's home, wherever the engine's own `HOME` is.
+pub fn expand_home(tool: &str, args: &mut Map<String, Value>, home: Option<&Path>) {
+    if schema(tool).is_none() {
+        return;
+    }
+    if let Some(Value::String(path)) = args.get_mut("path")
+        && let Some(rest) = path.strip_prefix("~/")
+        && let Some(full) = home.map(|home| home.join(rest))
+        && let Ok(full) = full.into_os_string().into_string()
+    {
+        *path = full;
     }
 }
 
@@ -1881,6 +1904,13 @@ fn find_files(
 ) -> Result<String, String> {
     let home = fs::canonicalize(dir).map_err(at(dir))?;
     let root = fs::canonicalize(dir.join(rel_root)).map_err(at(&dir.join(rel_root)))?;
+    // A full path is a folder somebody named; what leads out of the working folder from inside
+    // it (`..`, a link) is not.
+    let home = if Path::new(rel_root).is_absolute() && !root.starts_with(&home) {
+        root.clone()
+    } else {
+        home
+    };
     if !root.starts_with(&home) {
         return Err(format!(
             "{rel_root}: outside the working folder; find_files looks only inside it"
@@ -4231,6 +4261,24 @@ mod tests {
     }
 
     #[test]
+    fn a_tilde_is_the_persons_home_in_a_built_in_tools_path() {
+        let home = Some(Path::new("/Users/mai"));
+        let of = |tool: &str, path: &str| {
+            let mut args = json!({"path": path}).as_object().unwrap().clone();
+            expand_home(tool, &mut args, home);
+            args["path"].as_str().unwrap().to_owned()
+        };
+        assert_eq!(
+            of("read", "~/Documents/a.csv"),
+            "/Users/mai/Documents/a.csv"
+        );
+        assert_eq!(of("read", "~other/a.csv"), "~other/a.csv");
+        assert_eq!(of("read", "notes/~/a.csv"), "notes/~/a.csv");
+        // A connector's tool means its own by it.
+        assert_eq!(of("files__read", "~/a.csv"), "~/a.csv");
+    }
+
+    #[test]
     fn find_files_stays_in_the_working_folder_and_bounds_output_bytes() {
         let d = dir("find-confined");
         let outside = dir("find-outside").canonicalize().unwrap();
@@ -4239,9 +4287,14 @@ mod tests {
         std::os::unix::fs::symlink(&outside, d.join("external")).unwrap();
         std::os::unix::fs::symlink(outside.join("outside.txt"), d.join("external.txt")).unwrap();
         std::os::unix::fs::symlink(d.join("inside.txt"), d.join("internal.txt")).unwrap();
-        for root in [outside.to_str().unwrap(), "external", ".."] {
+        for root in ["external", ".."] {
             assert!(call("find_files", json!({"path": root}), &d).is_err());
         }
+        // A folder named in full is looked through, as `search` does.
+        assert_eq!(
+            call("find_files", json!({"path": outside}), &d).unwrap(),
+            "outside.txt"
+        );
         assert_eq!(
             call("find_files", json!({}), &d).unwrap(),
             "inside.txt\ninternal.txt"

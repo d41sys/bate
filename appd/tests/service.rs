@@ -8519,7 +8519,7 @@ fn a_bot_browses_in_its_own_chrome_and_waits_while_the_user_has_it() {
     let bot = w.create_bot();
     w.ok(
         "set_permission",
-        json!({"bot": bot, "kind": "connector", "level": "always"}),
+        json!({"bot": bot, "kind": "browser_act", "level": "always"}),
     );
     let (site, seen) = web_site();
     let log = home.join("bots").join(&bot).join("browser.log");
@@ -8576,7 +8576,11 @@ fn a_bot_browses_in_its_own_chrome_and_waits_while_the_user_has_it() {
         output.contains("[3] password field \"pw\"") && !output.contains("hunter2x"),
         "{output}"
     );
-    let page = browse(&mut w, "n4", "type 2 tea go");
+    // A form is sent only with the person's yes, whatever the bot may do.
+    let refused = browse(&mut w, "n3c", "type 2 tea go");
+    assert_eq!(refused["error"], "not approved by user or bot permissions");
+    browse(&mut w, "n3d", "type 2 tea");
+    let page = browse(&mut w, "n4", "press Enter 2");
     assert!(
         page["output"]
             .as_str()
@@ -24912,7 +24916,7 @@ while True:
     let bot = w.create_bot();
     w.ok(
         "set_permission",
-        json!({"bot": bot, "kind": "connector", "level": "always"}),
+        json!({"bot": bot, "kind": "browser_act", "level": "always"}),
     );
     // A secret for the site 127.0.0.1, with a value made up now.
     w.ok(
@@ -27362,29 +27366,39 @@ fn unapproved_browser_events_are_refused_without_launching_chrome() {
     let mut w = Window::connect(&home);
     let bot = w.create_bot();
 
-    // Default `connector` level is `ask`: a bare `browser` event without approval is refused.
-    let result = browse(&mut w, &home, &bot, "n1", "open https://example.com/");
-    assert_eq!(
-        result["error"], "not approved by user or bot permissions",
-        "{result}"
+    // Clicking is asked about: a bare `click` nobody was asked about is refused.
+    let refused = |result: Value| {
+        assert_eq!(
+            result["error"], "not approved by user or bot permissions",
+            "{result}"
+        );
+        assert!(result.get("output").is_none(), "{result}");
+    };
+    refused(browse(&mut w, &home, &bot, "n1", "click 1"));
+    w.wait_for(|f| f["entry"]["type"] == "turn_end");
+
+    // So is a page where the bot may open none.
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "browser_read", "level": "never"}),
     );
-    assert!(result.get("output").is_none(), "{result}");
+    refused(browse(
+        &mut w,
+        &home,
+        &bot,
+        "n2",
+        "open https://example.com/",
+    ));
     w.wait_for(|f| f["entry"]["type"] == "turn_end");
     assert!(!home.join("chrome.ran").exists());
 
-    // Under `never`, a bare `browser` event is likewise refused without launching Chrome.
+    // With what a new bot may do, a page opens without a question.
     w.ok(
         "set_permission",
-        json!({"bot": bot, "kind": "connector", "level": "never"}),
+        json!({"bot": bot, "kind": "browser_read", "level": "always"}),
     );
-    let result = browse(&mut w, &home, &bot, "n2", "look");
-    assert_eq!(
-        result["error"], "not approved by user or bot permissions",
-        "{result}"
-    );
-    assert!(result.get("output").is_none(), "{result}");
-    w.wait_for(|f| f["entry"]["type"] == "turn_end");
-    assert!(!home.join("chrome.ran").exists());
+    browse(&mut w, &home, &bot, "n3", "open https://example.com/");
+    assert!(home.join("chrome.ran").exists());
 }
 
 #[test]
@@ -37597,6 +37611,154 @@ fn tool_call_chunk(id: &str, tool: &str, args: Value) -> Value {
     json!({"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": id, "type": "function",
         "function": {"name": tool, "arguments": args.to_string()}}]}}],
         "usage": {"prompt_tokens": 100, "completion_tokens": 10, "total_tokens": 110}})
+}
+
+/// The engine and the service each know what a browser action is asked about as: here they are
+/// both the real ones, and the bot has what a new bot may do.
+#[test]
+fn a_new_bot_opens_a_page_with_no_question() {
+    let home = home("own-browser");
+    let chrome = home.join("fake-chrome");
+    fs::write(
+        &chrome,
+        "#!/bin/sh\ntouch \"$(dirname \"$0\")/chrome.ran\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&chrome, fs::Permissions::from_mode(0o755)).unwrap();
+    build_engine();
+    let open = json!({"action": "open", "url": "https://example.com/"});
+    let (url, requests) = scripted_model(vec![
+        tool_call_chunk("c1", "browser", open),
+        json!({"choices": [{"index": 0, "delta": {"content": "Done."}}]}),
+    ]);
+    std::thread::spawn(move || requests.iter().count());
+    let _service = Service::start_with(&home, |c| {
+        c.env_remove("APPD_ENGINE")
+            .env_remove("BATE_MODEL_API_KEY")
+            .env("BATE_MODEL_BASE_URL", &url)
+            .env("APPD_CHROME", &chrome);
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok("set_model", json!({"bot": bot, "model": "m1"}));
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "n1", "text": "Open example.com"}),
+    );
+    let ended =
+        w.wait_for(|f| matches!(f["entry"]["type"].as_str(), Some("question" | "tool_end")));
+    assert_eq!(ended["entry"]["type"], "tool_end", "{ended}");
+    assert!(home.join("chrome.ran").exists(), "{ended}");
+}
+
+/// Nobody is there when a routine runs: what one run tells the next asks nothing.
+#[test]
+fn a_run_keeps_a_note_that_the_next_run_starts_with() {
+    let home = home("own-run-note");
+    let done = json!({"choices": [{"index": 0, "delta": {"content": "Done."}}]});
+    let keep = json!({"note": "Newest seen: Rust 1.101.0"});
+    let (_service, mut w, bot, requests) = own_engine(
+        &home,
+        vec![
+            tool_call_chunk("c1", "note_for_next_run", keep),
+            done.clone(),
+            done.clone(),
+            done,
+        ],
+    );
+    let routine = json!({"name": "Blog", "prompt": "Anything new?", "enabled": true,
+        "schedule": {"frequency": "daily", "time": "09:00", "timezone": "UTC"}});
+    let saved = w.ok("set_routine", json!({"bot": bot, "routine": routine}));
+    for _ in 0..2 {
+        w.ok(
+            "run_routine",
+            json!({"bot": bot, "routineId": saved["routine"]["id"]}),
+        );
+        let ended =
+            w.wait_for(|f| matches!(f["entry"]["type"].as_str(), Some("question" | "turn_end")));
+        assert_eq!(ended["entry"]["reason"], "done", "{ended}");
+    }
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "n1", "text": "Hello"}),
+    );
+    let asked: Vec<Value> = (0..4)
+        .map(|_| requests.recv_timeout(TIMEOUT).unwrap())
+        .collect();
+    let said = |request: &Value| {
+        let messages = request["messages"].as_array().unwrap();
+        messages.last().unwrap()["content"].to_string()
+    };
+    assert!(!said(&asked[0]).contains("1.101.0"), "{}", said(&asked[0]));
+    assert!(said(&asked[2]).contains("1.101.0"), "{}", said(&asked[2]));
+    // A chat is no run: it is not offered the tool.
+    let offered = |request: &Value| {
+        let tools = request["tools"].as_array().unwrap();
+        (tools.iter()).any(|t| t["function"]["name"] == "note_for_next_run")
+    };
+    assert!(offered(&asked[2]) && !offered(&asked[3]));
+}
+
+/// The person names a file outside the bot's folder: the bot asks for its folder, and goes on by
+/// itself once they allow it.
+#[test]
+#[cfg(target_os = "macos")]
+fn a_bot_asks_for_the_folder_of_a_file_it_cannot_read_and_goes_on_by_itself() {
+    let (home, outside) = (home("own-folder"), home("own-folder-outside"));
+    let outside = outside.canonicalize().unwrap();
+    let file = outside.join("spent.csv");
+    fs::write(&file, "food,42\n").unwrap();
+    let read = |id: &str| tool_call_chunk(id, "read", json!({"path": file}));
+    let ask = |id: &str, path: &Path| tool_call_chunk(id, "ask_for_folder", json!({"path": path}));
+    let (_service, mut w, bot, requests) = own_engine(
+        &home,
+        vec![
+            read("c1"),
+            // Bate's own data is never given: the service says why, and asks nobody.
+            ask("c2", &home.join("app.db")),
+            ask("c3", &file),
+            read("c4"),
+            json!({"choices": [{"index": 0, "delta": {"content": "Food: 42."}}]}),
+        ],
+    );
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "n1", "text": "What did I spend?"}),
+    );
+    let card = w.wait_for(|f| f["entry"]["type"] == "question")["entry"].clone();
+    assert_eq!(card["kind"], "hard_stop", "{card}");
+    assert_eq!(
+        card["target"],
+        format!("folder:read:{}", outside.display()),
+        "{card}"
+    );
+    assert_eq!(card["options"], json!(["Approve", "Deny"]), "{card}");
+    let question = card["question"].as_str().unwrap();
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": question, "choice": "Approve"}),
+    );
+    w.wait_for(|f| f["entry"]["type"] == "text");
+    w.wait_for(|f| f["entry"]["type"] == "turn_end");
+    let folders = w.ok("list_bots", json!({}))["bots"][0]["extraFolders"].clone();
+    assert_eq!(folders[0]["path"], json!(outside), "{folders}");
+    assert_eq!(folders[0]["readOnly"], true, "{folders}");
+
+    // What the model was shown, a request at a time.
+    let last = |request: Value| {
+        let messages = request["messages"].as_array().unwrap().clone();
+        messages.last().unwrap()["content"].to_string()
+    };
+    let asked: Vec<Value> = (0..5)
+        .map(|_| requests.recv_timeout(TIMEOUT).unwrap())
+        .collect();
+    let system = asked[0]["messages"][0]["content"].to_string();
+    assert!(system.contains("the model `m1`"), "{system}");
+    let shown: Vec<String> = asked.into_iter().map(last).collect();
+    assert!(shown[1].contains("call `ask_for_folder`"), "{}", shown[1]);
+    assert!(shown[2].contains("Bate's own data"), "{}", shown[2]);
+    assert!(shown[3].contains("let you into the folder"), "{}", shown[3]);
+    assert!(shown[4].contains("food,42"), "{}", shown[4]);
 }
 
 /// A service with Bate's own engine, the probe plugin and one bot whose turns propose `cards`,
@@ -52548,7 +52710,7 @@ fn browser_service_with(
     let bot = w.create_bot();
     w.ok(
         "set_permission",
-        json!({"bot": bot, "kind": "connector", "level": "always"}),
+        json!({"bot": bot, "kind": "browser_act", "level": "always"}),
     );
     (home, service, w, bot)
 }

@@ -20,7 +20,8 @@ use proto::brief::{ActionStatus, BriefAction, BriefCard, Risk};
 use proto::connectors::{Connector, Transport};
 use proto::deadlines;
 use proto::permissions::{
-    ALWAYS, APPROVE, BROWSER_TARGET, CONVERSATION, DENY, Grant, GrantScope, Kind, Level,
+    ALWAYS, APPROVE, CONVERSATION, DENY, Grant, GrantScope, Kind, Level, asked_folder,
+    folder_target,
 };
 use proto::projects::{Peer, Project, ProjectConnector, Room};
 use proto::risk::{BrowserContext, DesktopContext, RiskSummary};
@@ -654,6 +655,7 @@ const LATER_CHAIN: u32 = 3;
 const RESUME_CHAIN: u32 = 6;
 const RESUME_AFTER_MS: u64 = 60_000;
 /// What the windows show of the turn that goes on.
+const FOLDER_NOTE: &str = "Goes on with the folder you opened.";
 const RESUME_NOTE: &str = "Goes on by itself after the plan's limit.";
 /// A routine started by another bot's turn can start no further such routine beyond this
 /// depth, and starts at most this often in an hour.
@@ -1676,6 +1678,9 @@ struct AtWork {
     step: Option<(String, Value)>,
 }
 
+/// The notepad key of what a run keeps for the next one with `note_for_next_run`.
+const RUN_NOTE: &str = "note";
+
 /// One run of a routine whose prompt was sent: what its end is recorded on.
 #[derive(Clone)]
 struct RunRef {
@@ -1758,6 +1763,9 @@ struct Running {
     /// bot's own notes it follows in a row (0 when the person wrote it). `check_back` is
     /// offered while it is under `LATER_CHAIN`; a turn begun from a note is unattended work.
     later: Option<u32>,
+    /// The person opened a folder for the bot in this turn: an engine takes its folders when it
+    /// starts, so the turn goes on in a new one.
+    folder_opened: bool,
     /// How many starts after another bot's turn led to the running turn.
     depth: u32,
     /// What the bot said since its last tool call: at the turn's end, its last words.
@@ -4168,6 +4176,24 @@ impl Core {
                         (kind, target, scope)
                     });
                 let by = self.answerer(client);
+                // Kept before the engine hears of it: it is told of a folder it will have.
+                if let Some((Kind::HardStop, target)) = &approved
+                    && let Some((path, write)) = asked_folder(target)
+                {
+                    let (folder, folders) = self
+                        .folder_to_open(&bot, path, write)
+                        .map_err(|why| ("conflict", why))?;
+                    if folder != Path::new(path) {
+                        return Err(("conflict", "that folder is another one now".into()));
+                    }
+                    self.store
+                        .set_extra_folders(&bot, &folders)
+                        .map_err(internal)?;
+                    if let Some(r) = self.engines.get_mut(&bot) {
+                        r.folder_opened = true;
+                    }
+                    self.broadcast(&json!({"type": "bots_changed"}));
+                }
                 let op = Op::Answer {
                     question: question.into(),
                     choice: if saves { APPROVE } else { choice }.into(),
@@ -4724,7 +4750,7 @@ impl Core {
                 if due < now + LATER_MIN_MS || due > now + LATER_MAX_MS {
                     return Err(bad("`atMs` must be from 1 minute to 90 days from now"));
                 }
-                self.resume_at(&bot, &conversation, due, mode, 1)?;
+                self.resume_at(&bot, &conversation, due, RESUME_NOTE, mode, 1)?;
                 Ok(Some(json!({})))
             }
             "cancel_later" => {
@@ -9579,6 +9605,7 @@ impl Core {
                 checking: HashMap::new(),
                 used: None,
                 later: None,
+                folder_opened: false,
                 depth: 0,
                 said: String::new(),
                 telling: Vec::new(),
@@ -14974,49 +15001,18 @@ impl Core {
             "propose_routine" => Ok((Kind::Read, "routine".into(), "Propose a routine".into())),
             "browser" => {
                 let parsed = browser::Action::parse(arguments)?;
-                let action = arg_str("action").unwrap_or("act");
-                let is_read = matches!(
-                    action,
-                    "open"
-                        | "look"
-                        | "back"
-                        | "forward"
-                        | "reload"
-                        | "scroll"
-                        | "wait"
-                        | "wait_for"
-                        | "screenshot"
-                        | "tabs"
-                        | "page_watch_hash"
-                        | "page_tools"
-                );
-                let submit = arguments
-                    .get("submit")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
                 let opened = match &parsed {
                     browser::Action::Open(url)
                     | browser::Action::OpenTab(url)
                     | browser::Action::PageWatchHash { url, .. } => Some(url),
                     _ => None,
                 };
-                let (kind, target) = if let Some(url) = opened {
-                    (Kind::BrowserRead, site_target(url))
-                } else if is_read {
-                    (Kind::BrowserRead, format!("browser_read:{action}"))
-                } else if let browser::Action::CallPageTool { name, .. } = &parsed {
-                    let page = self.browser_ctx.get(bot).map(|c| c.url.as_str());
-                    (
-                        Kind::BrowserAct,
-                        proto::browser::call_page_tool_target(page, name),
-                    )
-                } else if submit {
-                    (
-                        Kind::BrowserAct,
-                        format!("browser_act:submit:true:{action}"),
-                    )
-                } else {
-                    (Kind::BrowserAct, format!("browser_act:{action}"))
+                let (kind, target) = match opened {
+                    Some(url) => (Kind::BrowserRead, site_target(url)),
+                    None => {
+                        let page = self.browser_ctx.get(bot).map(|c| c.url.as_str());
+                        proto::browser::permission_target(arguments, page)?
+                    }
                 };
                 Ok((kind, target, parsed.describe()))
             }
@@ -15098,7 +15094,7 @@ impl Core {
             }
             "list_peers" => Ok((Kind::Connector, "peers".into(), "List project peers".into())),
             "approve" => classify_approve(arguments),
-            "nothing_to_report" | "emit_brief_card" => {
+            "nothing_to_report" | "note_for_next_run" | "emit_brief_card" => {
                 Ok((Kind::Read, tool.to_owned(), tool.to_owned()))
             }
             "message_bot" => {
@@ -15359,6 +15355,7 @@ impl Core {
                     | "list_peers"
                     | "emit_brief_card"
                     | "nothing_to_report"
+                    | "note_for_next_run"
             )
         {
             return Some(DENY);
@@ -15369,7 +15366,12 @@ impl Core {
         // The names of the project's bots are in the bot's own instructions already.
         if matches!(
             tool,
-            "nothing_to_report" | "emit_brief_card" | "propose_routine" | "vault" | "list_peers"
+            "nothing_to_report"
+                | "note_for_next_run"
+                | "emit_brief_card"
+                | "propose_routine"
+                | "vault"
+                | "list_peers"
         ) {
             return Some(APPROVE);
         }
@@ -15476,7 +15478,7 @@ impl Core {
         if reply.turn().is_none()
             && matches!(
                 tool.as_str(),
-                "request_secret" | "nothing_to_report" | "emit_brief_card"
+                "request_secret" | "nothing_to_report" | "note_for_next_run" | "emit_brief_card"
             )
         {
             let why = Err(format!("`{tool}` is only for a bot's own turn"));
@@ -16237,6 +16239,17 @@ impl Core {
                     .peers_of(bot)
                     .map(|(peers, _)| serde_json::to_string(&peers).unwrap_or_else(|_| "[]".into()))
                     .map_err(|e| e.to_string());
+                self.finish_mcp_bridge(bot, conversation, call_id, res, reply);
+            }
+            "note_for_next_run" => {
+                let res = if self.engines.get(bot).is_some_and(|r| r.routine.is_some()) {
+                    proto::tooldefs::run_note(&arguments).map(|note| {
+                        self.on_event(bot, Event::RunNote { note });
+                        proto::tooldefs::RUN_NOTE_KEPT.to_owned()
+                    })
+                } else {
+                    Err("This is not a run of a routine.".to_owned())
+                };
                 self.finish_mcp_bridge(bot, conversation, call_id, res, reply);
             }
             "nothing_to_report" => {
@@ -17489,15 +17502,11 @@ impl Core {
             .get("profile")
             .and_then(Value::as_str)
             .filter(|p| !p.is_empty());
-        let prepared = self
-            .authorize_privileged(bot, Kind::Connector, BROWSER_TARGET)
+        let page = self.browser_ctx.get(bot).map(|c| c.url.clone());
+        let prepared = proto::browser::permission_target(action, page.as_deref())
+            .and_then(|(kind, target)| self.authorize_privileged(bot, kind, &target))
             .and_then(|()| browser::Action::parse(action))
             .and_then(|mut parsed| {
-                if let browser::Action::CallPageTool { name, .. } = &parsed {
-                    let page = self.browser_ctx.get(bot).map(|c| c.url.as_str());
-                    let target = proto::browser::call_page_tool_target(page, name);
-                    self.authorize_privileged(bot, Kind::BrowserAct, &target)?;
-                }
                 let mut confirmed = false;
                 if let Some(summary) =
                     proto::risk::classify_browser_action(action, self.browser_ctx.get(bot))
@@ -19202,6 +19211,37 @@ impl Core {
         if let Event::Question {
             question,
             title,
+            kind: Some(Kind::HardStop),
+            target: Some(target),
+            ..
+        } = &mut ev
+            && let Some((path, write)) = asked_folder(target)
+        {
+            match self.folder_to_open(bot, path, write) {
+                // The card names the folder that is opened, whatever link or file led to it.
+                Ok((folder, _)) => {
+                    *title = match write {
+                        true => "Read and change the files in this folder",
+                        false => "Read the files in this folder",
+                    }
+                    .into();
+                    *target = folder_target(&folder.to_string_lossy(), write);
+                }
+                Err(why) => {
+                    let op = Op::Asked {
+                        question: question.clone(),
+                        error: Some(why),
+                    };
+                    if let Err((_, e)) = self.send_op(bot, op, Waiter::Quiet) {
+                        log!("bot {bot}: refusal of a folder not sent: {e}");
+                    }
+                    return;
+                }
+            }
+        }
+        if let Event::Question {
+            question,
+            title,
             options,
             kind: Some(kind),
             target,
@@ -19912,6 +19952,19 @@ impl Core {
             Event::Silent { reason } => {
                 r.silent = Some(reason.clone());
             }
+            Event::RunNote { note } => {
+                let Some(routine) = r.routine.as_ref().map(|at| at.routine.clone()) else {
+                    return;
+                };
+                let note = self.scrub_for(bot, note);
+                let note = Some(note.as_str()).filter(|note| !note.is_empty());
+                if let Err(e) =
+                    (self.store).set_routine_notepad(bot, &routine, RUN_NOTE, note, now_ms())
+                {
+                    log!("bot {bot}: a run's note for the next one was not kept: {e:?}");
+                }
+                return;
+            }
             Event::StructuredOutput { value } => {
                 r.structured_output = Some(value.clone());
             }
@@ -20167,6 +20220,7 @@ impl Core {
             }
             if let Some(chain) = own {
                 self.settle_resume(bot, &conversation, *reason, stop, chain);
+                self.settle_folder(bot, &conversation, *reason, chain);
             }
             if matches!(reason, proto::TurnEnd::Aborted)
                 && !cancel
@@ -23745,9 +23799,74 @@ impl Core {
         if due > now + LATER_MAX_MS {
             return;
         }
-        if let Err((_, e)) = self.resume_at(bot, conversation, due, mode, chain + 1) {
+        if let Err((_, e)) = self.resume_at(bot, conversation, due, RESUME_NOTE, mode, chain + 1) {
             log!("bot {bot}: the stopped turn does not go on by itself: {e}");
         }
+    }
+
+    /// The turn in which the person opened a folder ended: it goes on at once, in an engine that
+    /// has the folder.
+    fn settle_folder(&mut self, bot: &str, conversation: &str, reason: proto::TurnEnd, chain: u32) {
+        if !(self.engines.get(bot)).is_some_and(|r| r.folder_opened) {
+            return;
+        }
+        self.stop_engine(bot);
+        if reason != proto::TurnEnd::Done {
+            return;
+        }
+        let (now, mode) = (now_ms(), TurnMode::Act);
+        if let Err((_, e)) = self.resume_at(bot, conversation, now, FOLDER_NOTE, mode, chain) {
+            log!("bot {bot}: it does not go on by itself with its new folder: {e}");
+        }
+    }
+
+    /// The folder a bot asks for, as it would be added, and the list with it; or why it cannot
+    /// have it, in words for the model.
+    fn folder_to_open(
+        &self,
+        bot: &str,
+        path: &str,
+        write: bool,
+    ) -> Result<(PathBuf, Vec<limit::ExtraFolder>), String> {
+        // Offered in the person's own turn only: nobody else may widen what the bot reaches.
+        if (self.engines.get(bot)).is_none_or(|r| r.later.is_none())
+            || self.turn_denies(bot, Kind::HardStop, "", "")
+        {
+            return Err("A folder can only be asked for in the user's own conversation.".into());
+        }
+        const SYSTEM: &str = "Bate lets you in there already: macOS refused. The user can allow \
+             it in System Settings › Privacy & Security › Files and Folders, for Bate.";
+        if self.store.whole_disk(bot).map_err(|e| e.to_string())? {
+            return Err(SYSTEM.into());
+        }
+        let asked = Path::new(path);
+        let folder = match asked.is_dir() {
+            true => asked,
+            false => asked.parent().unwrap_or(asked),
+        };
+        let other = "Ask the user to drop the file onto this chat instead, which gives you a copy.";
+        let folder = folder.to_str().ok_or("that path is not text")?;
+        let folder = limit::resolve_extra_folder(folder).map_err(|e| format!("{e}. {other}"))?;
+        let mut folders = self.store.extra_folders(bot).map_err(|e| e.to_string())?;
+        if (folders.iter()).any(|f| folder.starts_with(&f.path) && !(write && f.read_only)) {
+            return Err(SYSTEM.into());
+        }
+        if let Some(f) = folders.iter_mut().find(|f| f.path == folder) {
+            f.read_only = false;
+        } else if folders.len() >= limit::MAX_EXTRA_FOLDERS {
+            return Err(format!(
+                "You have {} extra folders, which is the most. The user can take one off in your Settings. {other}",
+                limit::MAX_EXTRA_FOLDERS
+            ));
+        } else {
+            folders.push(limit::ExtraFolder {
+                path: folder.clone(),
+                read_only: !write,
+            });
+        }
+        self.vault_refuses_folders(bot, &folders)
+            .map_err(|(_, e)| e)?;
+        Ok((folder, folders))
     }
 
     /// What a plan's limit stopped in `conversation` goes on at `due`, and no earlier or later
@@ -23757,11 +23876,12 @@ impl Core {
         bot: &str,
         conversation: &str,
         due: u64,
+        note: &str,
         mode: TurnMode,
         chain: u32,
     ) -> Result<(), Refusal> {
         self.store
-            .set_resume(bot, conversation, due, RESUME_NOTE, chain, mode.as_str())
+            .set_resume(bot, conversation, due, note, chain, mode.as_str())
             .map_err(internal)?;
         self.later_due = self.later_due.min(due);
         self.broadcast(&json!({"type": "later_changed", "bot": bot, "conversation": conversation}));
@@ -24013,6 +24133,7 @@ impl Core {
         let prompt = Outgoing {
             nonce,
             text: match row.resume {
+                Some(_) if row.note == FOLDER_NOTE => FOLDER_TEXT.to_owned(),
                 Some(_) => RESUME_TEXT.to_owned(),
                 None => later_text(&row.note),
             },
@@ -24715,6 +24836,7 @@ fn retry_text(sender: &str, command: &str, how: &str, output: &str) -> String {
 
 /// The prompt of a turn that goes on after a plan's limit. What came before it is in the
 /// conversation, the messages the limit kept from being answered too.
+const FOLDER_TEXT: &str = "[Bate: the person let you into the folder you asked for, and it is open now. The person did not write this message.]\nGo on with what they asked for.";
 const RESUME_TEXT: &str = "[Bate: the limit of the person's plan stopped your last turn in this conversation before it was over, and it has started over since. The person did not write this message.]\nLook first at what you have already done here, and do not do it a second time. Then finish what the person asked for and did not get.";
 
 /// A later turn's prompt: the note, marked as the bot's own.

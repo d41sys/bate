@@ -4,6 +4,8 @@
 //! cookies, local storage, and sign-ins isolated in separate directories under the service's
 //! `browsers/` folder.
 
+use crate::permissions::Kind;
+
 /// The default profile name, mapped to the bot's legacy `<APPD_HOME>/browsers/<bot>` folder.
 pub const DEFAULT_PROFILE: &str = "default";
 
@@ -118,6 +120,49 @@ pub fn call_page_tool_target(page_url: Option<&str>, name: &str) -> String {
         .and_then(page_origin)
         .unwrap_or_else(|| UNKNOWN_ORIGIN.to_owned());
     format!("{PAGE_TOOL_TARGET_PREFIX}{origin} {name}")
+}
+
+/// The actions that only look at pages.
+const READS: [&str; 12] = [
+    "open",
+    "look",
+    "back",
+    "forward",
+    "reload",
+    "scroll",
+    "wait",
+    "wait_for",
+    "screenshot",
+    "tabs",
+    "page_watch_hash",
+    "page_tools",
+];
+
+/// What `action` is asked about as: its kind and target. The engine asks for this and the
+/// service does the action only when this was allowed, so both take it from here.
+/// `page_url` is the address of the page last read.
+pub fn permission_target(
+    action: &serde_json::Map<String, serde_json::Value>,
+    page_url: Option<&str>,
+) -> Result<(Kind, String), String> {
+    let text = |key: &str| {
+        action
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+    };
+    let name = text("action");
+    if READS.contains(&name) {
+        return Ok((Kind::BrowserRead, format!("browser_read:{name}")));
+    }
+    let target = if name == "call_page_tool" {
+        call_page_tool_target(page_url, &validate_page_tool_name(text("name"))?)
+    } else if action.get("submit").and_then(serde_json::Value::as_bool) == Some(true) {
+        format!("browser_act:submit:true:{name}")
+    } else {
+        format!("browser_act:{name}")
+    };
+    Ok((Kind::BrowserAct, target))
 }
 
 /// What a page says about one of its tools. These are claims by the page, not facts: a claim can

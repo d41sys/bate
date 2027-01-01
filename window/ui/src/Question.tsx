@@ -15,8 +15,15 @@ const COVERS: Record<string, string> = {
   connector: "this connector tool, whatever it is given",
 };
 
-/** A permission's target as shown: a site by its host alone. */
-export const named = (target: string) => target.replace(/^site:/, "");
+/** The action of a click or a key on a web page; a page's own tool is named with its site. */
+const PAGE_ACTION = /^browser_act:(?:submit:true:)?([^:]+)$/;
+const DOING: Record<string, string> = { click: "clicks", click_at: "clicks", type: "typing", press: "key presses" };
+
+/** A permission's target as the person knows it: a site by its host, a folder by its path. */
+export const named = (target: string) =>
+  target
+    .replace(PAGE_ACTION, (_, action: string) => `${DOING[action] ?? action} on any page`)
+    .replace(/^(site:|folder:(read|write):|browser_act:call_page_tool:)/, "");
 
 /**
  * What a bot asks, with the choices the service offered: no "Always" where it did not offer one. `keys`
@@ -36,7 +43,7 @@ export function QuestionCard({ q, keys, pending = false, answer }: { q: Question
   return (
     <div className="question" role="group" aria-label={q.title} aria-busy={pending || undefined}>
       <p><Revealed text={q.title} /></p>
-      {q.target && <pre><Revealed text={named(q.target)} /></pre>}
+      {q.target && !PAGE_ACTION.test(q.target) && <pre><Revealed text={named(q.target)} /></pre>}
       {q.detail && <pre><Revealed text={q.detail} /></pre>}
       {hasHidden(q.title, q.target, q.detail, q.folder, ...(q.askedBy ?? [])) && <p className="warning">Some characters here cannot be seen or change the order of the text. They are marked, like <mark className="hidden-char">U+200B</mark>. Check what you allow.</p>}
       {q.folder && <p className="note">In <code><Revealed text={q.folder} /></code></p>}
@@ -51,7 +58,7 @@ export function QuestionCard({ q, keys, pending = false, answer }: { q: Question
             disabled={pending}
             onClick={() => answer(choice)}
           >
-            {choice === "Always" ? <>Always allow <code>{q.target ? <Revealed text={shortTarget(q.target.replace(/^site:/, ""))} /> : "this action"}</code></> : CHOICES[choice] ?? choice}
+            {choice === "Always" ? <>Always allow <code>{q.target ? <Revealed text={shortTarget(named(q.target))} /> : "this action"}</code></> : CHOICES[choice] ?? choice}
           </button>
         ))}
       </div>

@@ -154,6 +154,9 @@ pub struct Turn {
     pub structured_output: Mutex<Option<Value>>,
     /// Set once the top-level turn calls `nothing_to_report` (skips any `final_output` repair nudge).
     pub called_silent: AtomicBool,
+    /// The person let the bot into a folder: the turn ends, and the service goes on with an
+    /// engine that has it.
+    pub folder_opened: AtomicBool,
     /// The bot's MCP servers as last sent by the service.
     pub connectors: Vec<Connector>,
     pub control: Arc<Control>,
@@ -574,7 +577,7 @@ const HELPER_STOPPED: &str = "The user stopped this sub-agent before it finished
 
 /// The tool that messages another bot.
 const MESSAGE: &str = "message_bot";
-const BROWSER: &str = proto::permissions::BROWSER_TARGET;
+const BROWSER: &str = "browser";
 /// Selector-targeted blind autofill using opaque `vault:<name>` references.
 const BROWSER_VAULT_FILL: &str = "browser_vault_fill";
 /// The tool that sees and controls other apps through the helper app.
@@ -589,6 +592,11 @@ const ROUTINE_SYSTEM: &str = "\n\nWhen the user asks for something to happen on 
 const REQUEST_SECRET: &str = "request_secret";
 /// The tool that sets the bot a later turn in this conversation; the service stores it.
 const CHECK_BACK: &str = "check_back";
+const ASK_FOR_FOLDER: &str = "ask_for_folder";
+/// What the system says of a path outside the folders a confined bot has.
+const NOT_PERMITTED: &str = "Operation not permitted";
+/// Said after it, where the bot may ask.
+const ASK_FOR_IT: &str = "\n[Bate keeps you to your own folders, and this is outside them. If the user's task needs it, call `ask_for_folder` with its path.]";
 /// The person's notes, which the service reads and, after they approve, writes.
 const VAULT: &str = "vault";
 /// Deferred MCP tool-schema loader: keeps only 1-line tool summaries in prompt until needed.
@@ -599,6 +607,8 @@ const FAN_OUT: &str = "fan_out";
 const EMIT_BRIEF_CARD: &str = "emit_brief_card";
 /// Explicitly exits a proactive routine/watch silently when there is nothing worth reporting.
 const NOTHING_TO_REPORT: &str = "nothing_to_report";
+/// Keeps a note for the next run of the routine this turn is a run of.
+const NOTE_FOR_NEXT_RUN: &str = "note_for_next_run";
 /// Built-in structured output tool offered only when `Op::Prompt` carries `output_schema`.
 const FINAL_OUTPUT: &str = "final_output";
 /// Maximum serialized JSON byte length accepted by `final_output`.
@@ -633,8 +643,10 @@ fn only_reads_tool(tool: &str) -> bool {
     matches!(
         tool,
         "read" | "search" | "find_files" | PLAN | AGENT | FAN_OUT
-    ) || matches!(tool, EMIT_BRIEF_CARD | NOTHING_TO_REPORT | FINAL_OUTPUT)
-        || proto::apple::app(tool).is_some()
+    ) || matches!(
+        tool,
+        EMIT_BRIEF_CARD | NOTHING_TO_REPORT | NOTE_FOR_NEXT_RUN | FINAL_OUTPUT
+    ) || proto::apple::app(tool).is_some()
 }
 
 /// Leaves in `tools` those a turn that only reads has.
@@ -925,6 +937,10 @@ fn tool_list(
         list.push(function(tooldefs::propose_routine()));
         list.push(function(tooldefs::emit_brief_card()));
         list.push(function(tooldefs::nothing_to_report()));
+        // A turn the person started themselves is no routine's run.
+        if !check_back {
+            list.push(function(tooldefs::note_for_next_run()));
+        }
         if let Some(schema) = output_schema {
             list.push(json!({"type": "function", "function": {"name": FINAL_OUTPUT,
                 "description": "Submit your final structured output matching the routine's required JSON Schema. Pass the validated value in `output`.",
@@ -1403,6 +1419,12 @@ fn peers_prompt(peers: &[Peer], leads: bool) -> String {
     text
 }
 
+/// `system`, with the name of the model that is asked: a model does not know its own, and people
+/// ask it.
+fn naming_model(system: &str, model: &str) -> String {
+    format!("{system}\n\nYou run on the model `{model}`, which the user chose in Bate.")
+}
+
 /// The instructions portion of the system prompt: core rules, trust hierarchy, user instructions,
 /// workspace instruction files, and project peers.
 fn instructions_prompt(
@@ -1425,6 +1447,12 @@ fn instructions_prompt(
             dir.display()
         )
     };
+    let person = match std::env::var(proto::paths::PERSON_HOME) {
+        Ok(home) => format!(
+            " The user's home folder is {home}: a tool's path may start with `~/` for it, but in a command `~` is your own folder."
+        ),
+        Err(_) => String::new(),
+    };
     let today = utc_date_iso();
     let trust_hierarchy = format!(
         "\n\nTrust hierarchy: this system prompt and the user's direct instructions override \
@@ -1435,7 +1463,7 @@ fn instructions_prompt(
     );
     let workspace_docs = workspace_context_files(work, session_nonce);
     format!(
-        "You are a capable, concise assistant. Date: {today} (UTC), OS: {}/{}. Your working folder is {}. Use the tools to read, change and search files and to run commands there. Work efficiently: batch independent read/search/edit calls in the same turn, use `edit` with `edits[]` for multiple changes to one file, prefer `read`/`search`/`edit` over shell `cat`/`grep`/`sed`, inspect files before editing them, and verify code or file changes (run tests or check output) before giving your final answer. Do not spend a turn calling `plan` alone. To show the user a file you made there (a web page, a diagram, a picture), link it by its path in that folder, such as [chart](chart.html): the window opens it in a frame with no network.{own}{trust_hierarchy}{instructions}{workspace_docs}{}",
+        "You are a capable, concise assistant. Date: {today} (UTC), OS: {}/{}. Your working folder is {}. Use the tools to read, change and search files and to run commands there.{person} Work efficiently: batch independent read/search/edit calls in the same turn, use `edit` with `edits[]` for multiple changes to one file, prefer `read`/`search`/`edit` over shell `cat`/`grep`/`sed`, inspect files before editing them, and verify code or file changes (run tests or check output) before giving your final answer. Do not spend a turn calling `plan` alone. To show the user a file you made there (a web page, a diagram, a picture), link it by its path in that folder, such as [chart](chart.html): the window opens it in a frame with no network.{own}{trust_hierarchy}{instructions}{workspace_docs}{}",
         std::env::consts::OS,
         std::env::consts::ARCH,
         work.display(),
@@ -1917,6 +1945,7 @@ impl Run<'_> {
             let fast_reply = if route_fast
                 && let Some(fast_model) = self.fast_model.as_deref().filter(|m| !m.is_empty())
             {
+                let system = naming_model(&system, fast_model);
                 let mut fast_ask = self.ask_model(
                     fast_model,
                     &system,
@@ -1965,6 +1994,7 @@ impl Run<'_> {
             let reply = if let Some(reply) = fast_reply {
                 reply
             } else {
+                let system = naming_model(&system, &model);
                 let mut ask = self.ask_model(
                     &model,
                     &system,
@@ -2162,6 +2192,9 @@ impl Run<'_> {
             })?;
             if !calls.is_empty() {
                 self.refresh_context_snapshot(session, mcp, holds);
+            }
+            if self.folder_opened.load(Ordering::SeqCst) && !self.control.aborted() {
+                return Ok((TurnEnd::Done, None));
             }
             if let Some(reason) = loop_break {
                 let note = loop_wrap_up(&reason);
@@ -2402,7 +2435,10 @@ impl Run<'_> {
     /// Shows that `call` began: its id in the events, and its arguments.
     fn begin(&self, call: &Call) -> (String, Result<Map<String, Value>, String>) {
         let args = match serde_json::from_str::<Value>(&call.arguments) {
-            Ok(Value::Object(args)) => Ok(args),
+            Ok(Value::Object(mut args)) => {
+                tools::expand_home(&call.name, &mut args, tools::person_home().as_deref());
+                Ok(args)
+            }
             _ => Err(format!(
                 "the arguments are not a JSON object: {}",
                 call.arguments
@@ -2445,12 +2481,18 @@ impl Run<'_> {
             is_error,
             undo,
         });
-        let content = if is_untrusted_tool(mcp, &call.name) || is_document_text(&call.name, &output)
-        {
-            wrap_untrusted(&call.name, &self.session_nonce, &output)
-        } else {
-            output
-        };
+        let closed = output.contains(NOT_PERMITTED)
+            && tools::schema(&call.name).is_some()
+            && self.may_ask_for_folder();
+        let mut content =
+            if is_untrusted_tool(mcp, &call.name) || is_document_text(&call.name, &output) {
+                wrap_untrusted(&call.name, &self.session_nonce, &output)
+            } else {
+                output
+            };
+        if closed {
+            content.push_str(ASK_FOR_IT);
+        }
         let mut msg = json!({"role": "tool", "tool_call_id": call.id, "content": content});
         if let Some(img) = image {
             msg["images"] = json!([{"mime": img.mime, "data": img.data}]);
@@ -2972,6 +3014,11 @@ impl Run<'_> {
                 output_schema,
             )
         };
+        if self.may_ask_for_folder()
+            && let Value::Array(list) = &mut tools
+        {
+            list.push(function(tooldefs::ask_for_folder()));
+        }
         if self.mode == TurnMode::ReadOnly {
             retain_reading(&mut tools);
         }
@@ -3040,13 +3087,20 @@ impl Run<'_> {
         } else {
             ""
         };
+        // Or the bot says it cannot, and the person does not learn what to do about it.
+        let alone = match self.mode == TurnMode::Act && self.peers.is_empty() {
+            true => {
+                "\n\nYou can message no other bot: a bot reaches only the bots of its own project or room. If the user asks you to pass something to another bot, say so, and that the + above the sidebar makes a room of you both (New room\u{2026})."
+            }
+            false => "",
+        };
         let peers: &[Peer] = if self.mode != TurnMode::Act {
             &[]
         } else {
             &self.peers
         };
         format!(
-            "{}{}{}{project}{ephemeral_note}",
+            "{}{}{}{project}{ephemeral_note}{alone}",
             instructions_prompt(
                 &self.dir,
                 &self.work,
@@ -3509,6 +3563,11 @@ impl Run<'_> {
             }
             return self.nothing_to_report(args);
         }
+        if tool == NOTE_FOR_NEXT_RUN && !self.check_back {
+            let note = tooldefs::run_note(args)?;
+            self.out.send(&Event::RunNote { note });
+            return Ok(tooldefs::RUN_NOTE_KEPT.into());
+        }
         if tool == FINAL_OUTPUT && depth == 0 && self.output_schema.is_some() {
             return self.final_output(args);
         }
@@ -3540,6 +3599,9 @@ impl Run<'_> {
         }
         if tool == CHECK_BACK && self.check_back {
             return self.set_later(args);
+        }
+        if tool == ASK_FOR_FOLDER && self.may_ask_for_folder() {
+            return self.ask_for_folder(args);
         }
         // Nothing to ask about: a plan changes nothing.
         if tool == PLAN {
@@ -3706,27 +3768,26 @@ impl Run<'_> {
             })
         };
         let action_name = arg("action");
-        let is_read = matches!(
-            action_name.as_str(),
-            "open"
-                | "look"
-                | "back"
-                | "forward"
-                | "reload"
-                | "scroll"
-                | "wait"
-                | "wait_for"
-                | "screenshot"
-                | "tabs"
-                | "page_watch_hash"
-                | "page_tools"
-        );
+        // A number says nothing to the person: the card shows what it stands for, and where.
+        let what = args
+            .get("element")
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok())
+            .and_then(|n| {
+                let ctx = lock(&self.browser_ctx);
+                let page = ctx.as_ref()?;
+                Some(format!("{}\n{}", page.element_desc(n)?, page.url))
+            });
+        let element = match &what {
+            Some(_) => "this".to_owned(),
+            None => format!("element {}", arg("element")),
+        };
         // What the card says is all of what the page will be given: nothing is cut.
         let title = match action_name.as_str() {
             "open" => format!("Browser: open {}", arg("url")),
             "look" => "Browser: look at the page".to_owned(),
             "screenshot" => "Browser: take a screenshot".to_owned(),
-            "click" => format!("Browser: click element {}", arg("element")),
+            "click" => format!("Browser: click {element}"),
             "click_at" => {
                 let button = args.get("button").and_then(Value::as_str).unwrap_or("left");
                 let kind = if args.get("clickCount").and_then(Value::as_u64) == Some(2) {
@@ -3747,16 +3808,8 @@ impl Run<'_> {
                 )
             }
             "type" => match args.get("secret") {
-                Some(_) => format!(
-                    "Browser: type the secret {} into element {}",
-                    arg("secret"),
-                    arg("element")
-                ),
-                None => format!(
-                    "Browser: type into element {}: {}",
-                    arg("element"),
-                    arg("text")
-                ),
+                Some(_) => format!("Browser: type the secret {} into {element}", arg("secret")),
+                None => format!("Browser: type into {element}: {}", arg("text")),
             },
             "vault_fill" => {
                 let secret_ref = args
@@ -3785,25 +3838,17 @@ impl Run<'_> {
             "reload" => "Browser: reload the page".to_owned(),
             "scroll" => format!("Browser: scroll {}", arg("direction")),
             "press" => match args.get("element").filter(|v| !v.is_null()) {
-                Some(_) => format!(
-                    "Browser: press {} on element {}",
-                    arg("key"),
-                    arg("element")
-                ),
+                Some(_) => format!("Browser: press {} on {element}", arg("key")),
                 None => format!("Browser: press {}", arg("key")),
             },
-            "select" => format!(
-                "Browser: choose {} in element {}",
-                arg("option"),
-                arg("element")
-            ),
+            "select" => format!("Browser: choose {} in {element}", arg("option")),
             "wait" => format!("Browser: wait {} seconds", arg("seconds")),
             "wait_for" => format!("Browser: wait for {}", arg("selector")),
             "tabs" => "Browser: list tabs".to_owned(),
             "open_tab" => format!("Browser: open tab {}", arg("url")),
             "switch_tab" => format!("Browser: switch to tab {}", arg("tab")),
             "close_tab" => format!("Browser: close tab {}", arg("tab")),
-            "hover" => format!("Browser: hover element {}", arg("element")),
+            "hover" => format!("Browser: hover over {element}"),
             "page_watch_hash" => format!("Browser: watch hash {}", arg("url")),
             "page_tools" => "Browser: list page tools".to_owned(),
             "call_page_tool" => {
@@ -3820,31 +3865,13 @@ impl Run<'_> {
             }
         };
         validate_args(BROWSER, browser_schema(), args)?;
-        let submit = args.get("submit").and_then(Value::as_bool).unwrap_or(false);
-        let (kind, target) = if is_read {
-            (Kind::BrowserRead, format!("browser_read:{action_name}"))
-        } else if action_name == "call_page_tool" {
-            let name = proto::browser::validate_page_tool_name(
-                args.get("name").and_then(Value::as_str).unwrap_or(""),
-            )?;
-            let page = lock(&self.browser_ctx).as_ref().map(|c| c.url.clone());
-            (
-                Kind::BrowserAct,
-                proto::browser::call_page_tool_target(page.as_deref(), &name),
-            )
-        } else if submit {
-            (
-                Kind::BrowserAct,
-                format!("browser_act:submit:true:{action_name}"),
-            )
-        } else {
-            (Kind::BrowserAct, format!("browser_act:{action_name}"))
-        };
+        let page = lock(&self.browser_ctx).as_ref().map(|c| c.url.clone());
+        let (kind, target) = proto::browser::permission_target(args, page.as_deref())?;
         let risk = {
             let ctx = lock(&self.browser_ctx);
             proto::risk::classify_browser_action(args, ctx.as_ref())
         };
-        self.allowed_with_risk(kind, target, title, risk)?;
+        self.ask_person(kind, target, title, what, risk)?;
         let wait = self.wait_on("b");
         self.out.send(&Event::Browser {
             request: wait.id.clone(),
@@ -4151,6 +4178,48 @@ impl Run<'_> {
             Some(Ok(choice)) if choice == APPROVE => Ok(proto::secrets::saved_note(&wanted)),
             Some(Err(why)) => Err(unsaved(&why)),
             Some(Ok(_)) => Err(proto::secrets::REFUSED.into()),
+            None => Err("Aborted by the user".into()),
+        }
+    }
+
+    /// Whether this is the person's own turn, in which the bot may ask for a folder.
+    fn may_ask_for_folder(&self) -> bool {
+        self.check_back && self.mode == TurnMode::Act && self.depth() == 0
+    }
+
+    /// Asks the person to let the bot into a folder. The service checks it, and answers with
+    /// why where it cannot be given.
+    fn ask_for_folder(&self, args: &Map<String, Value>) -> Result<String, String> {
+        let raw = args.get("path").and_then(Value::as_str).unwrap_or("");
+        let path = match (raw.strip_prefix("~/"), tools::person_home()) {
+            (Some(rest), Some(home)) => home.join(rest),
+            _ => PathBuf::from(raw),
+        };
+        if !path.is_absolute() {
+            return Err("`path` must be a full path, or start with `~/`".into());
+        }
+        let write = args.get("write").and_then(Value::as_bool) == Some(true);
+        let path = path.to_string_lossy();
+        let wait = self.wait_on("q");
+        self.out.send(&Event::Question {
+            question: wait.id.clone(),
+            title: format!("Use the folder {path}"),
+            options: OPTIONS.map(String::from).to_vec(),
+            kind: Some(Kind::HardStop),
+            target: Some(proto::permissions::folder_target(&path, write)),
+            detail: None,
+            secret: None,
+            risk: None,
+            agent: None,
+        });
+        match self.reply_of(&wait) {
+            Some(Ok(choice)) if choice == APPROVE => {
+                self.folder_opened.store(true, Ordering::SeqCst);
+                Ok("The user let you in. The folder opens with the next turn, which starts by itself.".into())
+            }
+            Some(Ok(_)) => Err("The user denied this folder.".into()),
+            // The service does not ask for a folder it cannot give, and says why.
+            Some(Err(why)) => Err(why),
             None => Err("Aborted by the user".into()),
         }
     }

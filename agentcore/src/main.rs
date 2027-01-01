@@ -981,6 +981,7 @@ impl Engine {
             output_schema: None,
             structured_output: std::sync::Mutex::new(None),
             called_silent: AtomicBool::new(false),
+            folder_opened: AtomicBool::new(false),
             connectors: self.connectors.clone(),
             peers: self.peers.0.clone(),
             leads: self.peers.1,

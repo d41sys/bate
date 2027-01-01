@@ -143,6 +143,7 @@ pub fn notice_for(bot: &str, q: &Question) -> Notice {
             actions: false,
         };
     }
+    let target = crate::ask::named(target);
     let flat = target.split_whitespace().collect::<Vec<_>>().join(" ");
     let cut = flat.chars().count() > TARGET;
     let shown_target = if cut {
