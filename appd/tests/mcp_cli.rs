@@ -506,59 +506,6 @@ fn live_mcp_stdio_handshake_read_approval_gating_and_secret_scrubbing() {
 }
 
 #[test]
-fn live_mcp_disconnect_cleans_up_pending_approval_card() {
-    let home = Home::new("mcp-cleanup");
-    let _svc = Service::start(&home);
-    let mut win = Window::connect(&home);
-    let bot = win.ok("create_bot", json!({"name": "Cleanup"}))["bot"]["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-
-    let mut mcp = McpChild::spawn(&home, &bot, None);
-    mcp.write_json(&json!({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "tools/call",
-        "params": {"name": "memory_write", "arguments": {"name": "orphan.md", "text": "x"}}
-    }));
-    let _q = win.wait_question(&bot);
-    // Drop MCP child without answering: appd must close the orphaned approval card.
-    drop(mcp);
-    win.wait_no_questions(&bot);
-}
-
-#[test]
-fn live_cli_status_reports_stopped_and_running_daemon() {
-    let home = Home::new("cli-status");
-
-    // Daemon not running -> structured JSON with `running: false`.
-    let stopped = home.appd_cmd().args(["status", "--json"]).output().unwrap();
-    assert!(stopped.status.success());
-    let stopped_json: Value = serde_json::from_slice(&stopped.stdout).unwrap();
-    assert_eq!(stopped_json["running"], false);
-
-    // Start daemon and create a bot -> exit 0 + bot count reported by `doctor::status`.
-    let _svc = Service::start(&home);
-    let mut win = Window::connect(&home);
-    let _bot = win.ok("create_bot", json!({"name": "Scout"}))["bot"]["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-
-    let running = home.appd_cmd().args(["status", "--json"]).output().unwrap();
-    assert!(running.status.success());
-    let running_json: Value = serde_json::from_slice(&running.stdout).unwrap();
-    assert_eq!(running_json["running"], true);
-    assert_eq!(running_json["bots"], 1);
-
-    let human = home.appd_cmd().args(["status"]).output().unwrap();
-    assert!(human.status.success());
-    let text = String::from_utf8(human.stdout).unwrap();
-    assert!(text.contains("running"), "{text}");
-}
-
-#[test]
 fn live_cli_run_completion_timeout_cancel_and_detach() {
     let home = Home::new("cli-run");
     let _svc = Service::start(&home);

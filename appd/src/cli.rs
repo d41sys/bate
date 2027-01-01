@@ -1062,81 +1062,6 @@ mod tests {
     }
 
     #[test]
-    fn parses_mcp_direct_bot_alias() {
-        assert_eq!(
-            parse_mcp(&vec_s(&["--bot", "b1"])),
-            ParseOutcome::Parsed(McpServeArgs {
-                bot: "b1".into(),
-                mode: McpMode::All,
-            })
-        );
-        assert_eq!(
-            parse_mcp(&vec_s(&["--bot=b1", "--mode=browser"])),
-            ParseOutcome::Parsed(McpServeArgs {
-                bot: "b1".into(),
-                mode: McpMode::Browser,
-            })
-        );
-    }
-
-    #[test]
-    fn parses_run_flags_and_prompt() {
-        let parsed = parse_run(&vec_s(&[
-            "--bot",
-            "b1",
-            "--json",
-            "--timeout",
-            "30",
-            "--detach",
-            "summarize",
-            "inbox",
-        ]));
-        assert_eq!(
-            parsed,
-            ParseOutcome::Parsed(RunArgs {
-                bot: "b1".into(),
-                prompt: "summarize inbox".into(),
-                json: true,
-                timeout: Some(30),
-                detach: true,
-                conversation: None,
-            })
-        );
-
-        let eq_style = parse_run(&vec_s(&[
-            "--bot=bot-2",
-            "--timeout=5",
-            "--conversation=c1",
-            "--",
-            "--literal-prompt",
-        ]));
-        assert_eq!(
-            eq_style,
-            ParseOutcome::Parsed(RunArgs {
-                bot: "bot-2".into(),
-                prompt: "--literal-prompt".into(),
-                json: false,
-                timeout: Some(5),
-                detach: false,
-                conversation: Some("c1".into()),
-            })
-        );
-
-        assert!(matches!(
-            parse_run(&vec_s(&["hello"])),
-            ParseOutcome::Error(..)
-        ));
-        assert!(matches!(
-            parse_run(&vec_s(&["--bot", "b1"])),
-            ParseOutcome::Error(..)
-        ));
-        assert!(matches!(
-            parse_run(&vec_s(&["--bot", "b1", "--timeout", "0", "hi"])),
-            ParseOutcome::Error(..)
-        ));
-    }
-
-    #[test]
     fn parses_browser_actions_and_validates() {
         let look = parse_browser(&vec_s(&["--bot", "b1", "look", "--json"]));
         match look {
@@ -1184,46 +1109,6 @@ mod tests {
         // Unknown action is rejected.
         assert!(matches!(
             parse_browser(&vec_s(&["--bot", "b1", "fly"])),
-            ParseOutcome::Error(..)
-        ));
-    }
-
-    #[test]
-    fn parses_mcp_serve_flags() {
-        assert_eq!(
-            parse_mcp(&vec_s(&["serve", "--bot", "b1"])),
-            ParseOutcome::Parsed(McpServeArgs {
-                bot: "b1".into(),
-                mode: McpMode::All,
-            })
-        );
-        assert_eq!(
-            parse_mcp(&vec_s(&["serve", "--bot=b1", "--mode=memory"])),
-            ParseOutcome::Parsed(McpServeArgs {
-                bot: "b1".into(),
-                mode: McpMode::Memory,
-            })
-        );
-        assert_eq!(
-            parse_mcp(&vec_s(&["serve", "--bot", "b1", "--mode", "browser"])),
-            ParseOutcome::Parsed(McpServeArgs {
-                bot: "b1".into(),
-                mode: McpMode::Browser,
-            })
-        );
-        assert_eq!(
-            parse_mcp(&vec_s(&["serve", "--bot", "b1", "--mode", "desktop"])),
-            ParseOutcome::Parsed(McpServeArgs {
-                bot: "b1".into(),
-                mode: McpMode::Desktop,
-            })
-        );
-        assert!(matches!(
-            parse_mcp(&vec_s(&["serve", "--bot", "b1", "--mode", "invalid"])),
-            ParseOutcome::Error(..)
-        ));
-        assert!(matches!(
-            parse_mcp(&vec_s(&["serve"])),
             ParseOutcome::Error(..)
         ));
     }

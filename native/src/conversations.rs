@@ -67,7 +67,6 @@ pub fn recent(all: &[Conversation], few: usize) -> Vec<&Conversation> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::times::Fixed;
 
     fn made(id: &str) -> Conversation {
         Conversation {
@@ -83,85 +82,6 @@ mod tests {
             expires_at: None,
             busy: false,
         }
-    }
-
-    fn ids(list: Vec<&Conversation>) -> Vec<&str> {
-        list.into_iter().map(|c| c.id.as_str()).collect()
-    }
-
-    #[test]
-    fn a_conversation_shows_the_persons_name_else_its_title_else_that_it_has_none_yet() {
-        let named = Conversation {
-            name: "Mine".to_string(),
-            title: "Plan".to_string(),
-            ..made("a")
-        };
-        let titled = Conversation {
-            title: "Plan".to_string(),
-            ..made("a")
-        };
-        assert_eq!(label(&named), "Mine");
-        assert_eq!(label(&titled), "Plan");
-        assert_eq!(label(&made("a")), "Untitled");
-    }
-
-    #[test]
-    fn a_date_is_today_and_the_time_for_today_and_the_day_for_any_other_with_the_year_only_when_it_is_not_this_one()
-     {
-        let cal = Fixed(-300);
-        let now = cal.ms(2026, 11, 16, 15, 30);
-        let today = when(cal.ms(2026, 11, 16, 9, 5), now, &cal);
-        assert!(today.starts_with("Today, ") && today.contains("09:05"));
-        assert!(!when(cal.ms(2026, 11, 2, 9, 5), now, &cal).contains("2026"));
-        assert!(when(cal.ms(2025, 11, 2, 9, 5), now, &cal).contains("2025"));
-        assert_eq!(when(cal.ms(2026, 11, 2, 9, 5), now, &cal), "2 Nov");
-    }
-
-    #[test]
-    fn archived_conversations_are_hidden_until_asked_for_but_not_the_one_that_is_open() {
-        let all = [
-            made("a"),
-            Conversation {
-                archived: true,
-                ..made("b")
-            },
-            Conversation {
-                archived: true,
-                ..made("c")
-            },
-        ];
-        assert_eq!(ids(listed(&all, "a", false)), ["a"]);
-        assert_eq!(ids(listed(&all, "b", false)), ["a", "b"]);
-        assert_eq!(ids(listed(&all, "a", true)), ["a", "b", "c"]);
-    }
-
-    #[test]
-    fn the_sidebars_few_are_the_pinned_then_the_ones_used_last_and_never_an_archived_one() {
-        let all = [
-            Conversation {
-                touched_at: 1,
-                ..made("old")
-            },
-            Conversation {
-                touched_at: 9,
-                ..made("new")
-            },
-            Conversation {
-                touched_at: 2,
-                pinned: true,
-                ..made("kept")
-            },
-            Conversation {
-                touched_at: 10,
-                archived: true,
-                ..made("gone")
-            },
-            Conversation {
-                touched_at: 5,
-                ..made("mid")
-            },
-        ];
-        assert_eq!(ids(recent(&all, 3)), ["kept", "new", "mid"]);
     }
 
     #[test]

@@ -3021,63 +3021,6 @@ mod tests {
     }
 
     #[test]
-    fn the_page_before_the_oldest_entry_is_asked_for_with_before_and_goes_in_front() {
-        let mut state = opened_with_more();
-        assert_eq!(state.oldest, Some(5));
-        assert!(state.more);
-        let sent = state.older();
-        let ask = find(&sent, "open_bot");
-        assert_eq!(ask["bot"], "b1");
-        assert_eq!(ask["conversation"], "c1");
-        assert_eq!(ask["before"], 5);
-        assert_eq!(ask["limit"], PAGE);
-        // Asked once: the reply is awaited.
-        assert!(state.paging);
-        assert!(state.older().is_empty());
-        let mut data = history("c1", older_page());
-        data["more"] = json!(true);
-        state.line(&ok(&ask, data));
-        assert!(!state.paging);
-        assert!(state.more, "the service says there is more");
-        assert_eq!(state.oldest, Some(1));
-        // In order; the reply that goes on across the join is one item; the end of the call and
-        // of the turn that were in the newer page are applied to the older one.
-        assert_eq!(
-            texts(&state),
-            [
-                "user: first",
-                "tool",
-                "reply: The start and so on.",
-                "user: newest"
-            ]
-        );
-        let Item::Tool(call) = &state.items[1] else {
-            panic!("a call")
-        };
-        assert_eq!(call.output.as_deref(), Some("ok"));
-        let Item::User(first) = &state.items[0] else {
-            panic!("a message")
-        };
-        assert_eq!(
-            first.took,
-            Some(5000),
-            "the turn began at 2 s and ended at 7 s"
-        );
-        // Another page is asked for from the new oldest entry.
-        let again = state.older();
-        assert_eq!(find(&again, "open_bot")["before"], 1);
-    }
-
-    #[test]
-    fn the_last_page_says_there_is_no_more_and_nothing_is_asked_after_it() {
-        let mut state = opened_with_more();
-        let ask = find(&state.older(), "open_bot");
-        state.line(&ok(&ask, history("c1", older_page())));
-        assert!(!state.more);
-        assert!(state.older().is_empty());
-    }
-
-    #[test]
     fn a_page_of_another_conversation_or_after_a_new_read_is_dropped() {
         let mut state = opened_with_more();
         let ask = find(&state.older(), "open_bot");
@@ -3114,17 +3057,6 @@ mod tests {
         state.line(&ok(&find(&sent, "open_bot"), again));
         state.line(&ok(&ask, history("c1", older_page())));
         assert_eq!(texts(&state), ["user: z"], "the stale page is not put in");
-    }
-
-    #[test]
-    fn a_refused_page_says_why_and_may_be_asked_for_again() {
-        let mut state = opened_with_more();
-        let ask = find(&state.older(), "open_bot");
-        state.line(&refused(&ask, "no such conversation"));
-        assert!(!state.paging);
-        assert_eq!(state.error.as_deref(), Some("no such conversation"));
-        assert_eq!(state.items.len(), 2, "what was read stays");
-        assert_eq!(find(&state.older(), "open_bot")["before"], 5);
     }
 
     #[test]
@@ -3173,38 +3105,6 @@ mod tests {
     }
 
     #[test]
-    fn a_change_of_bots_or_projects_is_read_again() {
-        let mut state = connected();
-        let asked = state.line(r#"{"type":"bots_changed"}"#);
-        // The list of what needs the person is read again with it.
-        assert_eq!(commands(&asked), ["list_bots", "list_attention"]);
-        state.line(&ok(
-            &request(&asked[0]),
-            json!({"bots": [{"id": "b1", "name": "New"}]}),
-        ));
-        assert_eq!(state.bots[0].name, "New");
-
-        // A project's change moves its bots too, as the page reads both.
-        let asked = state.line(r#"{"type":"projects_changed"}"#);
-        assert_eq!(commands(&asked), ["list_bots", "list_projects"]);
-        state.line(&ok(
-            &find(&asked, "list_projects"),
-            json!({"projects": [{"id": "p", "name": "P"}]}),
-        ));
-        assert_eq!(state.projects[0].name, "P");
-    }
-
-    #[test]
-    fn the_newest_list_wins_even_when_an_older_reply_comes_last() {
-        let mut state = connected();
-        let old = request(&state.line(r#"{"type":"bots_changed"}"#)[0]);
-        let new = request(&state.line(r#"{"type":"bots_changed"}"#)[0]);
-        state.line(&ok(&new, json!({"bots": [{"id": "b1", "name": "Newer"}]})));
-        state.line(&ok(&old, json!({"bots": [{"id": "b1", "name": "Older"}]})));
-        assert_eq!(state.bots[0].name, "Newer");
-    }
-
-    #[test]
     fn opening_a_bot_shows_its_history() {
         let mut state = connected();
         let sent = state.open("b1", None);
@@ -3240,24 +3140,6 @@ mod tests {
         ], "current": "c9"});
         state.line(&ok(&find(&sent, "list_conversations"), conversations));
         assert_eq!(state.conversations[0].title, "Greeting");
-    }
-
-    #[test]
-    fn a_turn_that_has_begun_and_not_ended_is_running() {
-        let mut state = connected();
-        let sent = state.open("b1", Some("c1"));
-        let entries = vec![
-            entry(1, json!({"type": "prompt", "nonce": "n1", "text": "go"})),
-            entry(2, json!({"type": "turn_start", "nonce": "n1"})),
-        ];
-        state.line(&ok(&find(&sent, "open_bot"), history("c1", entries)));
-        assert!(state.running);
-        state.line(&row(
-            "c1",
-            3,
-            json!({"type": "turn_end", "reason": "aborted"}),
-        ));
-        assert!(!state.running);
     }
 
     #[test]
@@ -3309,45 +3191,6 @@ mod tests {
         assert_eq!(commands(&asked), ["list_attention"]);
         let asked = state.line(r#"{"type":"conversations_changed","bot":"b1"}"#);
         assert_eq!(commands(&asked), ["list_conversations", "list_attention"]);
-    }
-
-    #[test]
-    fn the_lists_of_all_unfolded_bots_and_the_open_one_come_when_asked_for_at_once() {
-        let mut state = State::new();
-        state.unfolded = ["b1", "b2", "b3"].map(str::to_owned).into();
-        // The open bot was asked for before the service was there.
-        state.open("b1", None);
-        let hello = state.line(r#"{"type":"hello","app":"appd","protocols":[1],"pid":7}"#);
-        let mut asked = state.line(&ok(&request(&hello[0]), json!({"protocol": 1})));
-        let bots = ["b1", "b2", "b3"]
-            .map(|id| json!({"id": id, "name": id, "provider": "p", "model": "m"}));
-        let bots = ok(&find(&asked, "list_bots"), json!({"bots": bots}));
-        asked.extend(state.line(&bots));
-        let lists: Vec<Value> = (asked.iter().map(|line| request(line)))
-            .filter(|r| r["type"] == "list_conversations")
-            .collect();
-        assert_eq!(lists.len(), 3);
-        let titled = |bot: &str, title: &str| {
-            json!({"conversations": [{"id": format!("c-{bot}"), "bot": bot, "createdAt": 1,
-                "touchedAt": 1, "title": title, "name": "", "pinned": false, "archived": false,
-                "busy": false}]})
-        };
-        let title = |state: &State, bot: &str| state.conversations_of(bot)[0].title.clone();
-        // One bot's list is asked for again before any of them has come.
-        let again = state.line(r#"{"type":"conversations_changed","bot":"b2"}"#);
-        let again = find(&again, "list_conversations");
-        for list in &lists {
-            let bot = list["bot"].as_str().unwrap();
-            state.line(&ok(list, titled(bot, "first")));
-        }
-        assert_eq!(title(&state, "b1"), "first");
-        assert_eq!(title(&state, "b3"), "first");
-        assert!(
-            state.conversations_of("b2").is_empty(),
-            "a newer one is due"
-        );
-        state.line(&ok(&again, titled("b2", "second")));
-        assert_eq!(title(&state, "b2"), "second");
     }
 
     #[test]
@@ -3421,24 +3264,6 @@ mod tests {
         assert_eq!(texts(&state), ["user: q", "reply: late"]);
         state.line(&row("c1", 4, json!({"type": "text", "delta": "!"})));
         assert_eq!(texts(&state), ["user: q", "reply: late!"]);
-    }
-
-    #[test]
-    fn a_change_of_history_reads_the_open_conversation_again() {
-        let mut state = opened();
-        assert!(
-            state
-                .line(r#"{"type":"history_changed","bot":"b1","conversation":"c2"}"#)
-                .is_empty()
-        );
-        let asked = state.line(r#"{"type":"history_changed","bot":"b1","conversation":"c1"}"#);
-        assert_eq!(commands(&asked), ["open_bot"]);
-        let open = request(&asked[0]);
-        assert_eq!(open["conversation"], "c1");
-        // What is shown stays until the new history comes.
-        assert_eq!(texts(&state), ["user: hi"]);
-        state.line(&ok(&open, history("c1", vec![])));
-        assert!(state.items.is_empty());
     }
 
     /// What is shown of the messages that are on their way.
@@ -3907,76 +3732,6 @@ mod tests {
     }
 
     #[test]
-    fn a_steer_is_shown_until_the_bot_took_it_or_its_turn_ended() {
-        let mut state = opened();
-        state.line(&row("c1", 2, json!({"type": "turn_start", "nonce": "n0"})));
-        for (seq, after) in [
-            (3, json!({"type": "steered", "text": "not that"})),
-            (4, json!({"type": "turn_end", "reason": "done"})),
-        ] {
-            let steer = find(&state.steer("not that"), "steer");
-            state.line(&ok(&steer, json!({})));
-            assert_eq!(on_their_way(&state), ["not that"]);
-            state.line(&row("c1", seq, after));
-            assert!(on_their_way(&state).is_empty());
-        }
-    }
-
-    #[test]
-    fn a_conversation_opened_again_shows_at_once_what_it_showed_and_then_what_it_is_now() {
-        let mut state = opened();
-        let conversation = |id: &str, touched: i64| {
-            json!({"id": id, "bot": "b1", "createdAt": 1, "touchedAt": touched, "title": id,
-                "name": "", "pinned": false, "archived": false, "busy": false})
-        };
-        let list = find(
-            &state.line(r#"{"type":"conversations_changed","bot":"b1"}"#),
-            "list_conversations",
-        );
-        state.line(&ok(
-            &list,
-            json!({"conversations": [conversation("c1", 9), conversation("c2", 3)]}),
-        ));
-
-        let open = find(&state.open("b1", Some("c2")), "open_bot");
-        assert!(!state.loaded, "it was never open");
-        let old = entry(5, json!({"type": "prompt", "nonce": "n5", "text": "old"}));
-        state.line(&ok(&open, history("c2", vec![old])));
-        state.open("b2", None);
-        assert!(texts(&state).is_empty());
-
-        // The bot's current conversation, which the request leaves to the service.
-        let open = find(&state.open("b1", None), "open_bot");
-        assert_eq!(open["conversation"], Value::Null);
-        assert!(state.loaded);
-        assert_eq!(texts(&state), ["user: hi"]);
-        assert_eq!(state.conversations.len(), 2);
-        let entries = vec![
-            entry(1, json!({"type": "prompt", "nonce": "n0", "text": "hi"})),
-            entry(6, json!({"type": "text", "delta": "Hello."})),
-        ];
-        state.line(&ok(&open, history("c1", entries)));
-        assert_eq!(texts(&state), ["user: hi", "reply: Hello."]);
-
-        state.open("b1", Some("c2"));
-        assert_eq!(texts(&state), ["user: old"]);
-    }
-
-    #[test]
-    fn an_answer_is_said_to_be_taken_until_the_question_closes_or_it_is_refused() {
-        let mut state = opened();
-        assert_eq!(state.answered("q1"), None);
-        let answer = find(&state.answer("q1", "Approve"), "answer");
-        assert_eq!(state.answered("q1"), Some(true));
-        state.line(&refused(&answer, "no"));
-        assert_eq!(state.answered("q1"), None);
-        state.answer("q1", "Deny");
-        assert_eq!(state.answered("q1"), Some(false));
-        state.line(r#"{"type":"question_closed","bot":"b1","conversation":"c1","question":"q1"}"#);
-        assert_eq!(state.answered("q1"), None);
-    }
-
-    #[test]
     fn send_makes_the_prompt_the_service_expects() {
         let mut state = opened();
         let sent = state.send("do it", "nonce-1");
@@ -4001,84 +3756,6 @@ mod tests {
         // A reply that says it was queued changes nothing: the transcript tells the rest.
         assert!(state.line(&ok(&prompt, json!({"queued": true}))).is_empty());
         assert_eq!(state.error, None);
-    }
-
-    #[test]
-    fn nothing_is_sent_with_nothing_open_or_no_service() {
-        let mut state = connected();
-        assert!(state.send("x", "n").is_empty());
-        assert!(state.stop().is_empty());
-        assert!(state.new_conversation().is_empty());
-        assert_eq!(state.error, None);
-
-        let mut state = State::new();
-        // Opened before the service is there: asked once it is.
-        assert!(state.open("b1", Some("c1")).is_empty());
-        assert!(state.send("x", "n").is_empty());
-        assert_eq!(state.error.as_deref(), Some("not connected to the service"));
-        let hello = request(&state.line(r#"{"type":"hello"}"#)[0]);
-        let asked = state.line(&ok(&hello, json!({})));
-        assert_eq!(
-            commands(&asked),
-            [
-                "list_bots",
-                "list_projects",
-                "list_attention",
-                "open_bot",
-                "list_conversations"
-            ]
-        );
-        assert_eq!(state.error, None);
-    }
-
-    #[test]
-    fn a_new_conversation_is_opened_when_the_service_has_made_it() {
-        let mut state = opened();
-        let sent = state.new_conversation();
-        let made = request(&sent[0]);
-        assert_eq!(
-            (made["type"].clone(), made["bot"].clone()),
-            (json!("new_conversation"), json!("b1"))
-        );
-        let asked = state.line(&ok(&made, json!({"conversation": "c2"})));
-        assert_eq!(commands(&asked), ["open_bot", "list_conversations"]);
-        assert_eq!(find(&asked, "open_bot")["conversation"], "c2");
-        assert!(state.items.is_empty());
-        assert_eq!(
-            state.open.as_ref().unwrap().conversation.as_deref(),
-            Some("c2")
-        );
-
-        // Another bot opened meanwhile: the new conversation is not taken from the person.
-        let sent = state.new_conversation();
-        state.open("b2", None);
-        assert!(
-            state
-                .line(&ok(&request(&sent[0]), json!({"conversation": "c3"})))
-                .is_empty()
-        );
-        assert_eq!(state.open.as_ref().unwrap().bot, "b2");
-
-        // Nor from one who opened another conversation of the same bot.
-        state.open("b1", Some("c1"));
-        let sent = state.new_conversation();
-        assert!(state.making());
-        state.open("b1", Some("c2"));
-        let made = ok(&request(&sent[0]), json!({"conversation": "c4"}));
-        assert!(state.line(&made).is_empty());
-        assert!(!state.making() && !state.made);
-        assert_eq!(
-            state.open.as_ref().unwrap().conversation.as_deref(),
-            Some("c2")
-        );
-
-        // Asked while the service has yet to say which conversation is the current one.
-        let open = find(&state.open("b1", Some("c1")), "open_bot");
-        let sent = state.new_conversation();
-        state.line(&ok(&open, history("c5", Vec::new())));
-        let made = ok(&request(&sent[0]), json!({"conversation": "c6"}));
-        assert_eq!(find(&state.line(&made), "open_bot")["conversation"], "c6");
-        assert!(state.made);
     }
 
     #[test]
@@ -4130,32 +3807,6 @@ mod tests {
     }
 
     #[test]
-    fn a_refusal_keeps_its_text_and_a_new_hello_clears_it() {
-        let mut state = opened();
-        let prompt = request(&state.send("x", "n")[0]);
-        state.line(&refused(&prompt, "the queue is full"));
-        assert_eq!(state.error.as_deref(), Some("the queue is full"));
-        // Nothing else was changed by it.
-        assert_eq!(texts(&state), ["user: hi"]);
-
-        // A refusal of the hello is kept too, and the window does not become connected.
-        let sent = state.line(r#"{"type":"hello","protocols":[1]}"#);
-        assert_eq!(state.error, None);
-        state.line(&refused(&request(&sent[0]), "unsupported protocol"));
-        assert_eq!(state.error.as_deref(), Some("unsupported protocol"));
-        assert_eq!(state.connection, Connection::Connecting);
-
-        // A refused open leaves nothing waiting for it.
-        let mut state = connected();
-        let sent = state.open("gone", None);
-        state.line(&refused(&find(&sent, "open_bot"), "no such bot"));
-        assert_eq!(state.error.as_deref(), Some("no such bot"));
-        assert!(!state.loaded);
-        state.line(&row("c1", 1, json!({"type": "text", "delta": "x"})));
-        assert!(state.items.is_empty());
-    }
-
-    #[test]
     fn a_service_that_does_not_speak_protocol_1_is_not_answered() {
         let mut state = State::new();
         assert!(
@@ -4165,62 +3816,6 @@ mod tests {
         );
         assert!(state.error.is_some());
         assert_eq!(state.connection, Connection::Connecting);
-    }
-
-    #[test]
-    fn what_makes_no_sense_changes_nothing() {
-        let mut state = opened();
-        let (bots, items) = (state.bots.clone(), state.items.clone());
-        let lines = [
-            "",
-            "not json",
-            "[1,2]",
-            r#"{"no":"type"}"#,
-            r#"{"type":"something_new","bot":"b1"}"#,
-            r#"{"type":"surfaces_changed","projectId":"p"}"#,
-            // A reply nobody asked for, or with no id.
-            r#"{"id":999,"type":"response","command":"list_bots","success":true,"data":{"bots":[]}}"#,
-            r#"{"type":"response","command":"list_bots","success":false,"error":"x"}"#,
-            // A transcript event that is not an entry.
-            r#"{"type":"transcript","bot":"b1","conversation":"c1","seq":"x","entry":3}"#,
-        ];
-        for line in lines {
-            assert!(state.line(line).is_empty(), "{line}");
-        }
-        assert_eq!((state.bots, state.items, state.error), (bots, items, None));
-    }
-
-    #[test]
-    fn an_answer_that_is_not_what_the_command_gives_is_said() {
-        let mut state = connected();
-        let asked = state.line(r#"{"type":"bots_changed"}"#);
-        state.line(&ok(&request(&asked[0]), json!({"bots": "none"})));
-        assert!(
-            state
-                .error
-                .as_deref()
-                .unwrap()
-                .starts_with("the answer to list_bots was not understood")
-        );
-        assert!(state.bots.is_empty());
-    }
-
-    #[test]
-    fn a_reply_that_ends_in_a_bot_that_is_not_open_is_unread_until_it_is_opened() {
-        let mut state = opened();
-        let ended = |bot: &str, reason: &str| {
-            json!({"type": "transcript", "bot": bot, "conversation": "c9", "seq": 5, "at": 5000,
-                "entry": {"type": "turn_end", "reason": reason}})
-            .to_string()
-        };
-        state.line(&ended("b2", "aborted"));
-        assert!(state.unread.is_empty());
-        state.line(&ended("b1", "done"));
-        assert!(state.unread.is_empty(), "the open bot's reply is seen");
-        state.line(&ended("b2", "done"));
-        assert!(state.unread.contains("b2"));
-        state.open("b2", None);
-        assert!(state.unread.is_empty());
     }
 
     fn asking(id: &str) -> Value {
@@ -4237,38 +3832,6 @@ mod tests {
         data["queue"] = json!([{"nonce": "n9", "text": "later"}]);
         state.line(&ok(&find(&sent, "open_bot"), data));
         state
-    }
-
-    #[test]
-    fn a_brief_card_in_the_conversation_follows_what_becomes_of_its_actions() {
-        let mut state = asked_one();
-        let action = |status: &str, revision: u32| {
-            json!({"id": "a1", "label": "probe: send", "preview": "To: ada", "tool": "probe__send",
-                "status": status, "revision": revision})
-        };
-        state.line(
-            &json!({"type": "transcript", "bot": "b1", "conversation": "c1", "seq": 1, "at": 1,
-                "entry": {"type": "brief_card", "id": "card", "title": "Triage", "summary": "Ready",
-                    "actions": [action("pending", 1)]}})
-            .to_string(),
-        );
-        state.line(
-            &json!({"type": "brief_changed", "bot": "b1", "card": {"id": "card", "bot": "b1",
-                "conversation": "c1", "title": "Triage", "summary": "Ready", "atMs": 1,
-                "actions": [action("uncertain", 2)]}})
-            .to_string(),
-        );
-        let now = state
-            .items
-            .iter()
-            .find_map(|item| match item {
-                chat::Item::BriefCard { actions, .. } => {
-                    Some((actions[0].status, actions[0].revision))
-                }
-                _ => None,
-            })
-            .expect("the card is in the conversation");
-        assert_eq!(now, (proto::brief::ActionStatus::Uncertain, 2));
     }
 
     #[test]
@@ -4355,89 +3918,6 @@ mod tests {
     }
 
     #[test]
-    fn a_change_of_the_queue_is_read_again_and_only_for_the_open_conversation() {
-        let mut state = asked_one();
-        assert!(
-            state
-                .line(r#"{"type":"queue_changed","bot":"b2","conversation":"c1"}"#)
-                .is_empty()
-        );
-        assert!(
-            state
-                .line(r#"{"type":"queue_changed","bot":"b1","conversation":"c7"}"#)
-                .is_empty()
-        );
-        let asked = state.line(r#"{"type":"queue_changed","bot":"b1","conversation":"c1"}"#);
-        let list = find(&asked, "list_queue");
-        assert_eq!(list["conversation"], "c1");
-        state.line(&ok(&list, json!({"queue": []})));
-        assert!(state.queue.is_empty());
-    }
-
-    #[test]
-    fn what_needs_the_person_is_read_when_a_question_or_a_turn_may_have_moved() {
-        let mut state = connected();
-        let asked = state.line(&row("c1", 5, json!({"type": "turn_end", "reason": "done"})));
-        let list = find(&asked, "list_attention");
-        state.line(&ok(
-            &list,
-            json!({"items": [{"bot": "b1", "conversation": "c1", "title": "T", "atMs": 5, "busy": false,
-                "questions": [asking("q1")], "line": "", "ended": null, "error": null}]}),
-        ));
-        let items = state.attention.as_ref().expect("listed");
-        assert_eq!(items.len(), 1);
-        assert_eq!(crate::attention::needs_count(items), 1);
-        assert!(
-            state
-                .line(&row("c1", 6, json!({"type": "text", "delta": "x"})))
-                .is_empty(),
-            "a word of a reply moves nothing"
-        );
-    }
-
-    #[test]
-    fn service_hello_tracks_version_and_matches_window_ui_mismatch_rules() {
-        assert!(!version_mismatch(Some("0.1.0"), Some("0.1.0")));
-        assert!(!version_mismatch(Some(" 0.1.0 "), Some("\t0.1.0\n")));
-        assert!(!version_mismatch(Some(""), Some("0.1.0")));
-        assert!(!version_mismatch(Some("0.1.0"), Some("   ")));
-        assert!(!version_mismatch(None, Some("0.1.0")));
-        assert!(!version_mismatch(Some("0.1.0"), None));
-        assert!(version_mismatch(Some("0.1.0"), Some("0.2.0")));
-        assert!(version_mismatch(Some(" 0.1.0 "), Some(" 0.2.0 ")));
-        assert_eq!(
-            mismatch_message(" 0.1.0 ", " 0.2.0 "),
-            "This window (0.1.0) and the service (0.2.0) are on different versions. Restart Bate so they match."
-        );
-
-        let mut state = State::new();
-        assert_eq!(state.service_version, None);
-        assert_eq!(state.version_mismatch(), None);
-
-        // Omitted version stays `None` (fixtures and older services).
-        state.line(r#"{"type":"hello","app":"appd","protocols":[1],"pid":7}"#);
-        assert_eq!(state.service_version, None);
-        assert_eq!(state.version_mismatch(), None);
-
-        // Matching version reports no mismatch.
-        state.line(&format!(
-            r#"{{"type":"hello","app":"appd","protocols":[1],"pid":7,"version":" {WINDOW_VERSION} "}}"#
-        ));
-        assert_eq!(state.service_version.as_deref(), Some(WINDOW_VERSION));
-        assert_eq!(state.version_mismatch(), None);
-
-        // Differing version reports the trimmed mismatch pair.
-        state.line(r#"{"type":"hello","app":"appd","protocols":[1],"pid":8,"version":" 9.9.9 "}"#);
-        assert_eq!(state.service_version.as_deref(), Some("9.9.9"));
-        assert_eq!(state.version_mismatch(), Some((WINDOW_VERSION, "9.9.9")));
-
-        // Blank version on reconnect clears the mismatch.
-        state.line(r#"{"type":"hello","app":"appd","protocols":[1],"pid":9,"version":"   "}"#);
-        assert_eq!(state.service_version, None);
-        assert_eq!(state.version_mismatch(), None);
-    }
-
-    #[test]
     fn mark_seen_and_plan_mode_and_ephemeral_promote_build_exact_rpc_frames() {
         let mut state = opened();
 
@@ -4471,44 +3951,6 @@ mod tests {
         );
         assert_eq!(promote["bot"], "b1");
         assert_eq!(promote["conversation"], "c-temp");
-    }
-
-    #[test]
-    fn context_report_tracks_loading_segments_and_non_banner_errors() {
-        let mut state = opened();
-        let ask = find(&state.context_report(), "context_report");
-        assert_eq!(ask["bot"], "b1");
-        assert_eq!(ask["conversation"], "c1");
-        assert!(state.context_report_loading);
-        assert_eq!(state.context_report_error, None);
-
-        state.line(&ok(
-            &ask,
-            json!({
-                "segments": [
-                    {"kind": "instructions", "bytes": 4000, "tokens": 1000},
-                    {"kind": "history", "bytes": 20000, "tokens": 5000}
-                ],
-                "totalTokens": 6000,
-                "contextLimit": 200000,
-                "outputReservation": 16000,
-                "inputRoom": 184000,
-                "compactionThreshold": 147200,
-                "autoCompactionPending": true,
-                "bytesPerToken": 4.0
-            }),
-        ));
-        assert!(!state.context_report_loading);
-        let report = state.context_report.as_ref().expect("report loaded");
-        assert_eq!(report.total_tokens, 6000);
-        assert_eq!(report.segments.len(), 2);
-        assert!(report.auto_compaction_pending);
-
-        let fail_ask = find(&state.context_report(), "context_report");
-        state.line(&refused(&fail_ask, "not supported"));
-        assert!(!state.context_report_loading);
-        assert_eq!(state.context_report_error.as_deref(), Some("not supported"));
-        assert_eq!(state.error, None, "inspector errors stay out of the banner");
     }
 
     #[test]

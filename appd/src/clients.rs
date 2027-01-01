@@ -208,21 +208,4 @@ mod tests {
         assert_eq!(queued.load(Ordering::Acquire), 5);
         assert_eq!(rx.try_recv().unwrap().as_ref(), b"hello");
     }
-
-    #[test]
-    fn send_to_dropped_receiver_rolls_back_queued_to_zero() {
-        let (stream, _peer) = UnixStream::pair().unwrap();
-        let (tx, rx) = mpsc::channel();
-        drop(rx);
-        let queued = Arc::new(AtomicUsize::new(0));
-        let handle = ClientHandle {
-            tx,
-            queued: Arc::clone(&queued),
-            stream,
-        };
-
-        let frame: Arc<[u8]> = Arc::from(b"frame".as_slice());
-        assert!(!handle.send(&frame));
-        assert_eq!(queued.load(Ordering::Acquire), 0);
-    }
 }

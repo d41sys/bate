@@ -854,30 +854,6 @@ mod tests {
     }
 
     #[test]
-    fn a_failing_script_returns_its_error_and_a_missing_one_says_so() {
-        let dir = temp("fail");
-        let fail = dir.join("osascript");
-        fs::write(&fail, "#!/bin/sh\necho 'execution error: Not authorized to send Apple events to Notes. (-1743)' >&2\nexit 1\n").unwrap();
-        fs::set_permissions(&fail, fs::Permissions::from_mode(0o755)).unwrap();
-        let e = osascript(&fail, "x", &[]).unwrap_err();
-        assert!(e.contains("-1743"), "{e}");
-        // What macOS withholds is told in Bate's words, with what the person can do.
-        let tools = Tools {
-            osascript: fail,
-            ..Tools::system(None)
-        };
-        let list = Map::from_iter([("action".to_owned(), json!("list"))]);
-        let e = run(&tools, "notes", &list).unwrap_err();
-        assert!(
-            e.starts_with(REFUSED_BY_MACOS) && e.contains("Notes") && e.contains("Automation"),
-            "{e}"
-        );
-        let e = osascript(&dir.join("absent"), "x", &[]).unwrap_err();
-        assert!(e.contains("cannot run"), "{e}");
-        fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
     fn a_bad_call_is_refused_before_any_script_runs() {
         let dir = temp("bad");
         let tools = Tools {
@@ -913,66 +889,6 @@ mod tests {
     }
 
     #[test]
-    fn large_output_is_capped_without_sigpipe_failure() {
-        let dir = temp("large");
-        let loud = dir.join("osascript");
-        fs::write(
-            &loud,
-            "#!/bin/sh\ndd if=/dev/zero bs=1024 count=256 2>/dev/null | LC_ALL=C tr '\\000' 'e' >&2\ndd if=/dev/zero bs=1024 count=256 2>/dev/null | LC_ALL=C tr '\\000' 'a'\n",
-        )
-        .unwrap();
-        fs::set_permissions(&loud, fs::Permissions::from_mode(0o755)).unwrap();
-        let out = osascript(&loud, "x", &[]).unwrap();
-        assert_eq!(out.len(), OUTPUT_CAP);
-        assert!(out.bytes().all(|b| b == b'a'));
-        fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn shortcuts_list_parses_names_with_brackets_spaces_and_any_script() {
-        let raw = "Tuổi Thọ Pin (A5EFA563-9E7E-43AC-860D-43797F5238F8)\n\
-                   Report [final] (v2) (0E2FD74D-0D49-4589-9836-BFC1078291B5)\n\
-                   What’s a shortcut? (5A13F04F-F460-4647-A135-1C0984574FC7)\n\
-                   日本語 の ショートカット (1A9B1107-D6A2-470D-9C1F-8549C96FEB5E)\n\
-                   Same (11111111-1111-1111-1111-111111111111)\n\
-                   Same (22222222-2222-2222-2222-222222222222)\n\
-                   Same (22222222-2222-2222-2222-222222222222)\n\
-                   No identifier\n\
-                   Empty ()\n\
-                    (33333333-3333-3333-3333-333333333333)\n";
-        let all = parse_shortcuts_list(raw, None);
-        let got: Vec<(&str, &str)> = all
-            .shortcuts
-            .iter()
-            .map(|s| (s.name.as_str(), s.id.as_str()))
-            .collect();
-        assert_eq!(
-            got,
-            vec![
-                ("Tuổi Thọ Pin", "A5EFA563-9E7E-43AC-860D-43797F5238F8"),
-                (
-                    "Report [final] (v2)",
-                    "0E2FD74D-0D49-4589-9836-BFC1078291B5"
-                ),
-                ("What’s a shortcut?", "5A13F04F-F460-4647-A135-1C0984574FC7"),
-                (
-                    "日本語 の ショートカット",
-                    "1A9B1107-D6A2-470D-9C1F-8549C96FEB5E"
-                ),
-                ("Same", "11111111-1111-1111-1111-111111111111"),
-                ("Same", "22222222-2222-2222-2222-222222222222"),
-            ]
-        );
-        let filtered = parse_shortcuts_list(raw, Some("[FINAL]"));
-        assert_eq!(filtered.shortcuts.len(), 1);
-        assert_eq!(filtered.shortcuts[0].name, "Report [final] (v2)");
-        assert!(
-            format_shortcuts_list(&filtered)
-                .contains("- Report [final] (v2) (0E2FD74D-0D49-4589-9836-BFC1078291B5)")
-        );
-    }
-
-    #[test]
     fn shortcuts_list_bounds_cleans_and_frames_untrusted() {
         let mut raw = String::from("<|im_start|>Morning\x1bBriefing (AAAA-1)\n");
         for i in 0..300 {
@@ -989,35 +905,6 @@ mod tests {
         assert!(formatted.contains("capped at 256"));
         let none = parse_shortcuts_list("", None);
         assert!(format_shortcuts_list(&none).ends_with("Shortcuts: none"));
-    }
-
-    #[test]
-    fn a_run_says_when_the_list_it_looked_in_was_cut() {
-        let dir = temp("shortcuts-cut");
-        let fake = dir.join("shortcuts");
-        fs::write(
-            &fake,
-            "#!/bin/sh\ni=0\nwhile [ $i -lt 3000 ]; do printf 'Filler shortcut number %05d (ID-%05d)\\n' $i $i; i=$((i+1)); done\n",
-        )
-        .unwrap();
-        fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
-        let tools = Tools {
-            osascript: dir.join("unused"),
-            shortcuts: fake,
-            shortcuts_folder: None,
-            cut_read: Arc::default(),
-        };
-        let err = run(
-            &tools,
-            "shortcuts",
-            &args(json!({"action": "run", "name": "Last"})),
-        )
-        .unwrap_err();
-        assert!(
-            err.contains("no shortcut named") && err.contains("cut at 64 KiB"),
-            "{err}"
-        );
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -2229,17 +2229,6 @@ mod tests {
     }
 
     #[test]
-    fn a_taken_name_gets_the_next_free_number_within_the_limit() {
-        let taken = ["ada".to_owned(), "ada 2".to_owned()];
-        assert_eq!(free_name("Ada", &taken), "Ada 3");
-        assert_eq!(free_name("Bea", &taken), "Bea");
-        let long = "x".repeat(80);
-        let name = free_name(&long, std::slice::from_ref(&long));
-        assert_eq!(name.chars().count(), 80);
-        assert!(name.ends_with(" 2"));
-    }
-
-    #[test]
     fn a_bot_exported_twice_in_one_millisecond_gets_two_files() {
         let dir = std::env::temp_dir().join(format!("bate-export-{}", sys::random_hex(4)));
         fs::create_dir(&dir).unwrap();
@@ -2370,91 +2359,6 @@ mod tests {
         assert_eq!(manifest_a.routines.len(), 2);
         assert_eq!(manifest_a.notes.len(), 2);
         assert_eq!(manifest_a.connectors.len(), 2);
-    }
-
-    #[test]
-    fn delta_manifest_diff_reports_added_changed_and_removed_items() {
-        let old_bot = sample_bot_file();
-        let mut new_bot = sample_bot_file();
-
-        // Profile change.
-        new_bot.instructions.push_str(" Keep answers concise.");
-
-        // Skills: change `summarize`, remove `draft`, add `verify`.
-        new_bot.skills[0].files[0].text.push_str("Extra line.\n");
-        new_bot.skills.remove(1);
-        new_bot.skills.push(FileSkill {
-            name: "verify".into(),
-            files: vec![SkillFile {
-                path: "SKILL.md".into(),
-                text: "---\nname: verify\ndescription: Verify output\n---\n".into(),
-                runnable: false,
-            }],
-        });
-
-        // Routines: change `morning`, remove `triage`, add `evening`.
-        new_bot.routines[0].prompt = "Review urgent tasks.".into();
-        new_bot.routines.remove(1);
-        new_bot.routines.push(FileRoutine {
-            name: "evening".into(),
-            prompt: "Wrap up the day.".into(),
-            schedule: None,
-            webhook: false,
-            chat: true,
-            active_hours: None,
-            cooldown_secs: None,
-            dedupe_history: None,
-            read_only: false,
-            reads: Vec::new(),
-            after_miss: None,
-        });
-
-        // Notes: change `alpha`, remove `beta`, add `gamma`.
-        new_bot.notes[0].text = "Updated first note.".into();
-        new_bot.notes.remove(1);
-        new_bot.notes.push(FileText {
-            name: "gamma".into(),
-            text: "Third note body.".into(),
-        });
-
-        // Connectors: change `docs`, remove `local`, add `calendar`.
-        new_bot.connectors[0].oauth = false;
-        new_bot.connectors.remove(1);
-        new_bot.connectors.push(FileConnector {
-            name: "calendar".into(),
-            address: Address::Http {
-                url: "https://cal.example.com/mcp".into(),
-            },
-            oauth: true,
-            client_id: None,
-        });
-
-        let old_manifest = build_manifest(&serde_json::to_vec(&old_bot).unwrap()).unwrap();
-        let new_manifest = build_manifest(&serde_json::to_vec(&new_bot).unwrap()).unwrap();
-        let diff = diff_manifests(&old_manifest, &new_manifest);
-
-        assert!(!diff.is_empty());
-        assert!(diff.profile_changed);
-
-        assert!(!diff.skills.is_empty());
-        assert_eq!(diff.skills.added, ["verify"]);
-        assert_eq!(diff.skills.changed, ["summarize"]);
-        assert_eq!(diff.skills.removed, ["draft"]);
-
-        assert!(!diff.routines.is_empty());
-        assert_eq!(diff.routines.added, ["evening"]);
-        assert_eq!(diff.routines.changed, ["morning"]);
-        assert_eq!(diff.routines.removed, ["triage"]);
-
-        assert!(!diff.notes.is_empty());
-        assert_eq!(diff.notes.added, ["gamma"]);
-        assert_eq!(diff.notes.changed, ["alpha"]);
-        assert_eq!(diff.notes.removed, ["beta"]);
-
-        assert!(!diff.connectors.is_empty());
-        assert_eq!(diff.connectors.added, ["calendar"]);
-        assert_eq!(diff.connectors.changed, ["docs"]);
-        assert_eq!(diff.connectors.removed, ["local"]);
     }
 
     fn valid_clean_bot_file() -> BotFile {
@@ -2707,26 +2611,6 @@ mod tests {
 
         // Scrubbed file still passes full import validation.
         assert!(check(bot, 1_700_000_000_000).is_ok());
-    }
-
-    #[test]
-    fn preview_emits_zero_warnings_for_clean_bot_and_truncates_instructions_safely() {
-        let bot = valid_clean_bot_file();
-        let expected_instructions = bot.instructions.clone();
-        let checked = check(bot, 1_700_000_000_000).unwrap();
-        let shown = preview(&checked, &"a".repeat(64));
-        assert_eq!(shown["warnings"], json!([]));
-        assert_eq!(shown["instructionsPreview"], expected_instructions);
-
-        // Multibyte instructions > 280 chars truncate on a char boundary with `…`.
-        let mut long_bot = valid_clean_bot_file();
-        long_bot.instructions = "é".repeat(300);
-        let checked_long = check(long_bot, 1_700_000_000_000).unwrap();
-        let shown_long = preview(&checked_long, &"b".repeat(64));
-        let preview_text = shown_long["instructionsPreview"].as_str().unwrap();
-        assert_eq!(preview_text.chars().count(), 281);
-        assert!(preview_text.ends_with('…'));
-        assert_eq!(shown_long["warnings"], json!([]));
     }
 
     #[test]

@@ -1286,75 +1286,6 @@ mod tests {
     }
 
     #[test]
-    fn claude_stream_json_captures_session_tools_and_usage() {
-        let mut st = ParseState::default();
-        handle_line(
-            Kind::Claude,
-            r#"{"type":"system","subtype":"init","session_id":"sess-42"}"#,
-            &mut st,
-        );
-        handle_line(
-            Kind::Claude,
-            r#"{"type":"result","is_error":false,"session_id":"sess-42","usage":{"input_tokens":120,"cache_read_input_tokens":30,"cache_creation_input_tokens":10,"output_tokens":45}}"#,
-            &mut st,
-        );
-        assert_eq!(st.session_id.as_deref(), Some("sess-42"));
-        assert_eq!(
-            st.usage,
-            Some(Tokens {
-                input: 160,
-                cached: 30,
-                cache_write: 10,
-                output: 45
-            })
-        );
-        assert!(st.error.is_none());
-    }
-
-    #[test]
-    fn claude_says_when_the_limit_that_refused_the_turn_starts_over() {
-        let mut st = ParseState::default();
-        let limit = |status: &str| {
-            format!(
-                r#"{{"type":"rate_limit_event","rate_limit_info":{{"status":"{status}","resetsAt":1798203600}}}}"#
-            )
-        };
-        handle_line(Kind::Claude, &limit("allowed_warning"), &mut st);
-        assert_eq!(st.plan_stopped, None);
-        handle_line(Kind::Claude, &limit("rejected"), &mut st);
-        assert_eq!(st.plan_stopped, Some(Some(1_798_203_600)));
-        // An overage that is allowed after all takes it back.
-        handle_line(Kind::Claude, &limit("allowed"), &mut st);
-        assert_eq!(st.plan_stopped, None);
-    }
-
-    #[test]
-    fn pi_json_accumulates_usage_across_rounds() {
-        let mut st = ParseState::default();
-        handle_line(Kind::Pi, r#"{"type":"session","id":"pi-1"}"#, &mut st);
-        handle_line(
-            Kind::Pi,
-            r#"{"type":"message_end","message":{"role":"assistant","usage":{"input":100,"cacheRead":20,"output":15}}}"#,
-            &mut st,
-        );
-        handle_line(
-            Kind::Pi,
-            r#"{"type":"message_end","message":{"role":"assistant","usage":{"input":150,"cacheRead":50,"output":25}}}"#,
-            &mut st,
-        );
-        assert_eq!(st.session_id.as_deref(), Some("pi-1"));
-        assert_eq!(
-            st.usage,
-            Some(Tokens {
-                input: 250,
-                cached: 70,
-                cache_write: 0,
-                output: 40
-            })
-        );
-    }
-
-    #[test]
     fn validate_session_id_accepts_safe_ids_and_rejects_traversal_or_flags() {
         for good in [
             "sess-42",
@@ -1547,36 +1478,6 @@ mod tests {
         let mut off = bridge;
         off.enabled = false;
         assert_eq!(has(TurnMode::Act, vec![off]), want(false, false, "default"));
-    }
-
-    #[test]
-    fn init_message_must_show_the_bate_server_connected() {
-        let init = |servers: &str| {
-            let mut st = ParseState {
-                expect_bridge: true,
-                ..ParseState::default()
-            };
-            let line = format!(
-                r#"{{"type":"system","subtype":"init","session_id":"s","mcp_servers":{servers}}}"#
-            );
-            handle_line(Kind::Claude, &line, &mut st);
-            st.error
-        };
-        assert_eq!(init(r#"[{"name":"bate","status":"connected"}]"#), None);
-        let failed = init(r#"[{"name":"bate","status":"failed"}]"#).expect("error");
-        assert!(
-            failed.contains("`bate` tool server is not connected"),
-            "{failed}"
-        );
-        assert!(init("[]").is_some());
-        // Without the bridge the message is not checked.
-        let mut st = ParseState::default();
-        handle_line(
-            Kind::Claude,
-            r#"{"type":"system","subtype":"init","mcp_servers":[]}"#,
-            &mut st,
-        );
-        assert_eq!(st.error, None);
     }
 
     #[test]

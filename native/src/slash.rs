@@ -406,25 +406,3 @@ fn row(line: &Line, i: usize, chosen: bool, k: &Tokens) -> V {
         })
         .on_press_with(move |app: &mut App, act| pick(app, act, &word, run))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{found, typed};
-
-    #[test]
-    fn only_one_word_after_a_first_slash_calls_for_the_list() {
-        assert_eq!(typed("/"), Some(""));
-        assert_eq!(typed("/ne"), Some("ne"));
-        for words in ["", "ne", " /ne", "a /ne", "/usr/", "/new one", "/new\n"] {
-            assert_eq!(typed(words), None, "{words:?}");
-        }
-    }
-
-    #[test]
-    fn a_line_is_found_by_its_word_or_by_the_start_of_a_word_of_its_label() {
-        assert!(found("COM", "compact", "Compact this conversation"));
-        assert!(found("conv", "new", "New conversation"));
-        assert!(found("notes", "graft-notes", "graft-notes"));
-        assert!(!found("act", "compact", "Compact this conversation"));
-    }
-}

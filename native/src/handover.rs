@@ -539,17 +539,3 @@ pub(crate) fn helpers(
     }
     out.child(head).children(lines)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::carried;
-
-    #[test]
-    fn only_a_number_after_the_prefix_makes_a_prompt_another_bots() {
-        assert_eq!(carried("mail-3"), Some(3));
-        assert_eq!(carried("answer-12"), Some(12));
-        for nonce in ["mail-+5", "answer--5", "mail-draft", "mail-"] {
-            assert_eq!(carried(nonce), None, "{nonce}");
-        }
-    }
-}

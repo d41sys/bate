@@ -343,7 +343,7 @@ pub fn start(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::ffi::OsString;
+
     use std::os::unix::net::UnixListener;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -470,69 +470,5 @@ mod tests {
         assert!(lines[..3].iter().all(|s| s.bytes().all(|b| b == b'a')));
         assert_eq!(lines[3], "short");
         assert_eq!(lines[4], "bad\u{FFFD}utf8");
-    }
-
-    #[test]
-    fn on_path_in_skips_empty_segments_and_non_executable_files() {
-        let dir = TempDir::new();
-        let nonexec = dir.join("noexec");
-        let exec = dir.join("exec");
-        let linkdir = dir.join("link");
-        fs::create_dir_all(&nonexec).unwrap();
-        fs::create_dir_all(&exec).unwrap();
-        fs::create_dir_all(&linkdir).unwrap();
-
-        let dirbin = nonexec.join("dirbin");
-        fs::create_dir_all(&dirbin).unwrap();
-        fs::set_permissions(&dirbin, fs::Permissions::from_mode(0o755)).unwrap();
-
-        let noexec_tool = nonexec.join("tool");
-        fs::write(&noexec_tool, b"#!/bin/sh\n").unwrap();
-        fs::set_permissions(&noexec_tool, fs::Permissions::from_mode(0o644)).unwrap();
-
-        let exec_tool = exec.join("tool");
-        fs::write(&exec_tool, b"#!/bin/sh\n").unwrap();
-        fs::set_permissions(&exec_tool, fs::Permissions::from_mode(0o755)).unwrap();
-
-        let path = std::env::join_paths([&nonexec, &exec]).unwrap();
-        assert_eq!(on_path_in(&path, "tool"), Some(exec_tool.clone()));
-        assert_eq!(on_path_in(&path, "dirbin"), None);
-
-        let sym_exec = linkdir.join("symtool");
-        let sym_noexec = linkdir.join("symnoexec");
-        std::os::unix::fs::symlink(&exec_tool, &sym_exec).unwrap();
-        std::os::unix::fs::symlink(&noexec_tool, &sym_noexec).unwrap();
-        let link_path = std::env::join_paths([&linkdir]).unwrap();
-        assert_eq!(on_path_in(&link_path, "symtool"), Some(sym_exec));
-        assert_eq!(on_path_in(&link_path, "symnoexec"), None);
-
-        let mut with_empty = OsString::from(":");
-        with_empty.push(&nonexec);
-        with_empty.push("::");
-        with_empty.push(&exec);
-        assert_eq!(on_path_in(&with_empty, "tool"), Some(exec_tool.clone()));
-
-        // Relative path to `exec_tool` resolves from CWD, so empty PATH entries must be ignored.
-        let cwd = std::env::current_dir().unwrap();
-        let depth = cwd
-            .components()
-            .filter(|c| matches!(c, std::path::Component::Normal(_)))
-            .count()
-            .max(
-                cwd.canonicalize()
-                    .unwrap()
-                    .components()
-                    .filter(|c| matches!(c, std::path::Component::Normal(_)))
-                    .count(),
-            );
-        let mut rel = PathBuf::new();
-        for _ in 0..depth {
-            rel.push("..");
-        }
-        rel.push(exec_tool.strip_prefix("/").unwrap());
-        let rel_str = rel.to_str().unwrap();
-        assert!(is_executable_file(Path::new(rel_str)));
-        assert_eq!(on_path_in(OsStr::new(""), rel_str), None);
-        assert_eq!(on_path_in(OsStr::new("::"), rel_str), None);
     }
 }

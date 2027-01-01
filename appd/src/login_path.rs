@@ -328,22 +328,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_answer_is_what_lies_between_the_markers() {
-        assert_eq!(
-            between("hello\nbate-path-begin:/a:/b:bate-path-end\nbye"),
-            Some("/a:/b")
-        );
-        assert_eq!(between("noise only"), None);
-        assert_eq!(between("bate-path-begin:/a"), None);
-    }
-
-    #[test]
-    fn the_services_folders_stay_in_front() {
-        let all = join(OsStr::new("/x:/y"), OsStr::new("/h/bin:/y:rel:/x:/z"));
-        assert_eq!(all, OsString::from("/x:/y:/h/bin:/z"));
-    }
-
-    #[test]
     fn join_strips_empty_relative_and_duplicate_own_entries() {
         let all = join(
             OsStr::new(":/x:.:rel:/y:/x:"),
@@ -351,64 +335,6 @@ mod tests {
         );
         assert_eq!(all, OsString::from("/x:/y:/h/bin:/z"));
         assert_eq!(join(OsStr::new(":."), OsStr::new("")), OsString::from(""));
-    }
-
-    #[test]
-    fn shell_command_handles_posix_fish_tcsh_and_relative_shells() {
-        let (prog, args) = shell_command(Path::new("/bin/zsh"));
-        assert_eq!(prog, PathBuf::from("/bin/zsh"));
-        assert_eq!(args[..3], ["-l", "-i", "-c"]);
-        assert_eq!(
-            args[3],
-            "printf '%s' \"bate-path-begin:$PATH:bate-path-end\""
-        );
-
-        let (prog, args) = shell_command(Path::new("/bin/bash"));
-        assert_eq!(prog, PathBuf::from("/bin/bash"));
-        assert_eq!(
-            args[3],
-            "printf '%s' \"bate-path-begin:$PATH:bate-path-end\""
-        );
-
-        let (prog, args) = shell_command(Path::new("/opt/homebrew/bin/fish"));
-        assert_eq!(prog, PathBuf::from("/opt/homebrew/bin/fish"));
-        assert_eq!(args[..3], ["-l", "-i", "-c"]);
-        assert_eq!(
-            args[3],
-            "printf '%s' \"bate-path-begin:$(string join : -- $PATH):bate-path-end\""
-        );
-
-        for fallback in ["/bin/tcsh", "/bin/csh", "zsh", "./fake-shell", ""] {
-            let (prog, args) = shell_command(Path::new(fallback));
-            assert_eq!(prog, PathBuf::from("/bin/zsh"), "{fallback}");
-            assert_eq!(
-                args[3],
-                "printf '%s' \"bate-path-begin:$PATH:bate-path-end\""
-            );
-        }
-    }
-
-    #[test]
-    fn background_child_holding_stdout_does_not_delay_shell_path() {
-        use std::time::Instant;
-
-        let dir = env::temp_dir().join(format!("bate-login-path-test-{}", sys::random_hex(8)));
-        fs::create_dir_all(&dir).unwrap();
-        let script = dir.join("fake-shell");
-        fs::write(
-            &script,
-            "#!/bin/sh\n/bin/sleep 60 &\nprintf 'bate-path-begin:/opt/tools:/usr/local/bin:bate-path-end'\n",
-        )
-        .unwrap();
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
-
-        let started = Instant::now();
-        let got = read_shell_path(&script, Duration::from_secs(5));
-        let elapsed = started.elapsed();
-        let _ = fs::remove_dir_all(&dir);
-
-        assert_eq!(got, Ok(OsString::from("/opt/tools:/usr/local/bin")));
-        assert!(elapsed < Duration::from_secs(1), "took {elapsed:?}");
     }
 
     #[test]

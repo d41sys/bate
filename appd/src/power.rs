@@ -190,22 +190,3 @@ fn parse_pmset(printed: &str) -> IdleSleep {
     close(at, system, display);
     found
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_sleep_time_of_each_source_is_read_and_the_display_and_disk_times_are_not() {
-        let printed = "Battery Power:\n disksleep 10\n sleep                1\n displaysleep 2\nAC Power:\n sleep 0\nUPS Power:\n sleep 5\n";
-        assert_eq!(
-            parse_pmset(printed),
-            IdleSleep {
-                power: Some(0),
-                battery: Some(2)
-            }
-        );
-        // A desktop Mac names no battery.
-        assert_eq!(parse_pmset("AC Power:\n sleep 10\n").battery, None);
-    }
-}

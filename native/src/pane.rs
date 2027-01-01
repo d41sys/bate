@@ -695,23 +695,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_link_to_a_file_in_the_folder_is_a_relative_path_that_stays_in_it() {
-        assert_eq!(
-            in_folder("notes/pears.md").as_deref(),
-            Some("notes/pears.md")
-        );
-        assert_eq!(
-            in_folder("./notes//pears.md#top").as_deref(),
-            Some("notes/pears.md")
-        );
-        assert_eq!(
-            in_folder("out/chart%20one.html").as_deref(),
-            Some("out/chart one.html")
-        );
-        assert_eq!(in_folder("a.html?x=1").as_deref(), Some("a.html"));
-    }
-
-    #[test]
     fn a_link_that_is_an_address_an_absolute_path_a_hidden_file_or_a_way_out_is_not_a_file_to_show()
     {
         for no in [
@@ -768,5 +751,22 @@ mod tests {
         assert_eq!(locate(&home, "b1", "nothing.txt"), None);
         assert_eq!(locate(&home, "..", "app.db"), None);
         assert_eq!(locate(&home, "b/1", "out/one.txt"), None);
+    }
+
+    #[test]
+    fn a_link_to_a_file_in_the_folder_is_a_relative_path_that_stays_in_it() {
+        assert_eq!(
+            in_folder("notes/pears.md").as_deref(),
+            Some("notes/pears.md")
+        );
+        assert_eq!(
+            in_folder("./notes//pears.md#top").as_deref(),
+            Some("notes/pears.md")
+        );
+        assert_eq!(
+            in_folder("out/chart%20one.html").as_deref(),
+            Some("out/chart one.html")
+        );
+        assert_eq!(in_folder("a.html?x=1").as_deref(), Some("a.html"));
     }
 }

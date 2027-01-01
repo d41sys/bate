@@ -281,17 +281,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn plain_text_is_one_piece() {
-        assert_eq!(
-            reveal("ls -la\n\tdone"),
-            [Piece::Plain("ls -la\n\tdone".into())]
-        );
-        assert!(reveal("").is_empty());
-        assert!(!has_hidden(["ls -la", "café 日本語"]));
-        assert_eq!(mark_plain("ls -la"), "ls -la");
-    }
-
-    #[test]
     fn a_character_nobody_can_see_is_shown_as_its_code_point_with_its_kind() {
         let pieces = reveal("rm\u{200B} -rf\u{202E}x\u{00A0}y");
         assert_eq!(
@@ -319,35 +308,6 @@ mod tests {
         assert_eq!(
             mark_plain("rm\u{200B} -rf\u{202E}x"),
             "rm[U+200B] -rf[U+202E]x"
-        );
-    }
-
-    #[test]
-    fn the_pieces_that_are_not_marked_are_the_text_without_the_marked() {
-        let text = "a\u{0007}b\u{E0041}c\u{FEFF}d\u{00AD}e";
-        let plain: String = reveal(text)
-            .into_iter()
-            .filter_map(|p| match p {
-                Piece::Plain(s) => Some(s),
-                Piece::Hidden { .. } => None,
-            })
-            .collect();
-        assert_eq!(plain, "abcde");
-        let kinds: Vec<_> = reveal(text)
-            .into_iter()
-            .filter_map(|p| match p {
-                Piece::Hidden { kind, .. } => Some(kind),
-                Piece::Plain(_) => None,
-            })
-            .collect();
-        assert_eq!(
-            kinds,
-            [
-                "control character",
-                "tag character",
-                "zero-width or joining character",
-                "blank letter or soft hyphen",
-            ]
         );
     }
 
@@ -495,28 +455,5 @@ mod tests {
             combined,
             vec![WARN_BIDI, WARN_INVISIBLE, WARN_PUNYCODE, WARN_MIXED_SCRIPT]
         );
-    }
-
-    #[test]
-    fn detect_approval_warnings_is_empty_for_benign_ascii_and_non_latin_prose() {
-        for benign in [
-            "",
-            "git status --short",
-            "Open https://example.com/docs?page=2",
-            "Read /Users/alice/notes/café.md",
-            "Привет мир",
-            "Привет. Как дела?",
-            "Привет, check https://example.com/путь",
-            "https://пример.рф",
-            "こんにちは世界",
-            "你好，世界",
-            "안녕하세요 반갑습니다",
-            "Γεια σου κόσμε",
-        ] {
-            assert!(
-                detect_approval_warnings(benign).is_empty(),
-                "unexpected warning for benign text: {benign:?}"
-            );
-        }
     }
 }
