@@ -7,6 +7,8 @@ mod ai_tools;
 mod chat_files;
 #[path = "support/delete_conversation.rs"]
 mod delete_conversation;
+#[path = "support/scans.rs"]
+mod scans;
 #[path = "support/stand_ins.rs"]
 mod stand_ins;
 

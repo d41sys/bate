@@ -149,7 +149,7 @@ pub fn definitions() -> Value {
     json!([
         tool(
             "read",
-            "Read a text file (lines come numbered), read the text of a PDF, .docx, .xlsx or .pptx file (pages, sheets and slides are named), write down what is said in an audio or video recording such as .m4a, .mp3, .wav or .mp4 (each line starts with its time; a long one takes minutes), inspect an image (PNG/JPEG/GIF/WebP), or list a folder's entries. `offset` and `limit` count lines of the text.",
+            "Read a text file (lines come numbered), read the text of a PDF, .docx, .xlsx or .pptx file (pages, sheets and slides are named; the words of a scanned page are recognised), write down what is said in an audio or video recording such as .m4a, .mp3, .wav or .mp4 (each line starts with its time; a long one takes minutes), inspect an image (PNG/JPEG/GIF/WebP), or list a folder's entries. `offset` and `limit` count lines of the text.",
             json!({"path": path,
             "offset": {"type": "integer", "description": "First line, from 1"},
             "limit": {"type": "integer", "description": "Most lines to return (default 2000)"}}),
@@ -323,7 +323,7 @@ pub fn run(
             let first = number("offset").unwrap_or(1).max(1) as usize;
             let limit = number("limit").map_or(READ_LINES, |n| n as usize);
             if let Some(kind) = document::kind(&p, head) {
-                let text = document::read(file.into_inner(), kind, control)
+                let text = document::read(file.into_inner(), &p, kind, control)
                     .map_err(|why| format!("{}: {why}", p.display()))?;
                 // The line that says what the text is of stays first, whatever the range.
                 let (head, body) = text.split_once('\n').unwrap_or((&text, ""));

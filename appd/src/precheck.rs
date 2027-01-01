@@ -70,24 +70,30 @@ pub fn run_on(
         let _ = done.send(read_bounded(reader, most));
     });
     let started = Instant::now();
+    let mut under = Vec::new();
     let status = loop {
-        match child.try_wait()? {
-            Some(status) => break Some(status),
-            None if cancel.load(Ordering::Relaxed) => {
-                killpg(&child);
-                let _ = child.wait();
-                return Ok(Checked::Stopped {
-                    how: "cancelled".into(),
-                    output: String::new(),
-                    exited: false,
-                });
-            }
-            None if started.elapsed() >= wait => break None,
-            None => thread::sleep(Duration::from_millis(20)),
+        if let Some(status) = child.try_wait()? {
+            break Some(status);
         }
+        under = children(&child);
+        if cancel.load(Ordering::Relaxed) {
+            end(&mut child, &under);
+            return Ok(Checked::Stopped {
+                how: "cancelled".into(),
+                output: String::new(),
+                exited: false,
+            });
+        }
+        if started.elapsed() >= wait {
+            break None;
+        }
+        thread::sleep(Duration::from_millis(20));
     };
-    killpg(&child);
-    let _ = child.wait();
+    // What a command that came to its own end left behind outside its group may stay.
+    if status.is_some_and(|s| s.code().is_some()) {
+        under.clear();
+    }
+    end(&mut child, &under);
     let (mut out, cut) = finished
         .recv_timeout(Duration::from_secs(1))
         .unwrap_or_default();
@@ -152,10 +158,28 @@ fn trim_incomplete_utf8(bytes: &mut Vec<u8>) {
     }
 }
 
-/// Ends the command's whole group, so what it left behind ends too and the pipe closes.
-fn killpg(child: &std::process::Child) {
+/// Ends the command's whole group, so that what it left behind ends too and the pipe closes, and
+/// those `under` it, also one that left the group.
+fn end(child: &mut std::process::Child, under: &[i32]) {
     // SAFETY: a signal to the group of a child that is ours.
     unsafe { libc::killpg(child.id() as i32, libc::SIGKILL) };
+    for pid in under {
+        // SAFETY: a signal to what our child started, seen a moment ago; one that is gone only
+        // says so.
+        unsafe { libc::kill(*pid, libc::SIGKILL) };
+    }
+    let _ = child.wait();
+}
+
+/// What the child itself started and is not over, up to 64.
+fn children(child: &std::process::Child) -> Vec<i32> {
+    let mut pids = [0i32; 64];
+    let size = std::mem::size_of_val(&pids) as i32;
+    // SAFETY: the buffer is `size` bytes long, and the call writes no more than that.
+    let count =
+        unsafe { libc::proc_listchildpids(child.id() as i32, pids.as_mut_ptr().cast(), size) };
+    let count = usize::try_from(count).unwrap_or(0).min(pids.len());
+    pids[..count].iter().copied().filter(|p| *p > 1).collect()
 }
 
 /// The first line of `out` that says something, cut to 200 characters.
@@ -192,5 +216,47 @@ mod tests {
 
         let passed = run(sh("echo ok".into()), &off, WAIT, MAX_OUTPUT).unwrap();
         assert!(matches!(passed, Checked::Passed(out) if out == "ok\n"));
+    }
+
+    #[test]
+    fn a_stop_also_ends_a_child_that_left_the_group_of_the_command() {
+        let file = std::env::temp_dir().join(format!("appd-precheck-left-{}", std::process::id()));
+        let _ = std::fs::remove_file(&file);
+        let mut command = Command::new("/usr/bin/perl");
+        command
+            .args(["-MPOSIX", "-e"])
+            .arg("if (my $p = fork) { waitpid $p, 0 } else { POSIX::setsid(); open F, '>', $ARGV[0]; print F \"$$\\n\"; close F; sleep 600 }")
+            .arg(&file);
+        let stop = AtomicBool::new(false);
+        let pid: i32 = thread::scope(|threads| {
+            let run = threads.spawn(|| run(command, &stop, WAIT, MAX_OUTPUT));
+            let pid = loop {
+                let written = std::fs::read_to_string(&file).unwrap_or_default();
+                if let Some(pid) = written.strip_suffix('\n') {
+                    break pid.parse().unwrap();
+                }
+                assert!(!run.is_finished(), "the command ended too early");
+                thread::sleep(Duration::from_millis(5));
+            };
+            stop.store(true, Ordering::Relaxed);
+            assert!(matches!(
+                run.join().unwrap().unwrap(),
+                Checked::Stopped { exited: false, .. }
+            ));
+            pid
+        });
+        std::fs::remove_file(&file).unwrap();
+        // SAFETY: signal 0 sends nothing: it asks whether the process is there.
+        let there = || unsafe { libc::kill(pid, 0) } == 0;
+        let asked = Instant::now();
+        while there() && asked.elapsed() < Duration::from_secs(10) {
+            thread::sleep(Duration::from_millis(5));
+        }
+        let outlived = there();
+        if outlived {
+            // SAFETY: it is the process this test had started.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+        assert!(!outlived, "the child still runs");
     }
 }
