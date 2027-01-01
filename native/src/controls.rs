@@ -7,8 +7,8 @@ use crate::icons::Glyph;
 use crate::tokens::*;
 use weft::motion::{Motion, Transition};
 use weft::{
-    Align, Color, ColorExt, Cursor, Cx, El, Placement, Role, Scheme, Side, TextSize, overlay, rich,
-    row, span, text,
+    Act, Align, Color, ColorExt, Cursor, Cx, El, Placement, Point, Role, Scheme, Side, TextSize,
+    overlay, rich, row, span, text,
 };
 use weft_kit::{Button, ButtonSize, ButtonVariant, IconButton, Tone as KitTone};
 
@@ -111,6 +111,21 @@ pub fn sliding(key: String, mark: String, fill: Color) -> V {
         .fill(fill)
         .shared(mark)
         .animate(slip())
+}
+
+/// Tells a pointer that moves from one that rests where a list came up, or scrolled, under it: in a
+/// list whose line is chosen with the keys too, only the first chooses the line it is on.
+#[derive(Default)]
+pub struct Moves(Option<Point>);
+
+impl Moves {
+    /// Asked in a line's `on_pointer_move_with`. The first answer since the list came up is no: a
+    /// pointer that rests there is told of the line as well.
+    pub fn moved(&mut self, act: &Act) -> bool {
+        let now = act.pointer();
+        let was = std::mem::replace(&mut self.0, now);
+        was.is_some() && was != now
+    }
 }
 
 /// The arrow before the words of what opens and shuts: it turns down as it opens.

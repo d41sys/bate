@@ -788,15 +788,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "crossbeam-channel"
-version = "0.5.17"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "98b0cc327b5bc766e7fda9c9260cc0fa81b43a8e240440422dff70788e3f9ef1"
-dependencies = [
- "crossbeam-utils",
-]
-
-[[package]]
 name = "crossbeam-utils"
 version = "0.8.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1246,7 +1237,6 @@ dependencies = [
  "log",
  "presser",
  "thiserror 2.0.21",
- "windows",
 ]
 
 [[package]]
@@ -1533,16 +1523,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "keyboard-types"
-version = "0.8.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0fbe853b403ae61a04233030ae8a79d94975281ed9770a1f9e246732b534b28d"
-dependencies = [
- "bitflags 2.13.2",
- "serde",
-]
-
-[[package]]
 name = "khronos-egl"
 version = "6.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1701,24 +1681,6 @@ checksum = "bb85c154ba489f01b25c0d36ae69a87e4a1c73a72631fc6c0eb6dde34a73e44b"
 dependencies = [
  "num-traits",
  "pxfm",
-]
-
-[[package]]
-name = "muda"
-version = "0.22.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fe2b1ef95ccb2983c8459d869337c0d5a9e2a2c52b32a994f185111cb59f9b52"
-dependencies = [
- "crossbeam-channel",
- "dpi",
- "keyboard-types",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-core-foundation",
- "objc2-foundation 0.3.2",
- "png",
- "thiserror 2.0.21",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2721,12 +2683,6 @@ name = "rand_core"
 version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
-
-[[package]]
-name = "range-alloc"
-version = "0.1.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ca45419789ae5a7899559e9512e58ca889e41f04f1f2445e9f4b290ceccd1d08"
 
 [[package]]
 name = "raw-window-handle"
@@ -3963,7 +3919,7 @@ checksum = "a28ac98ddc8b9274cb41bb4d9d4d5c425b6020c50c46f25559911905610b4a88"
 [[package]]
 name = "weft"
 version = "0.1.0"
-source = "git+https://github.com/d41sys/weft?rev=deef08c202cbf6373d2aee30c6be3d070b735f33#deef08c202cbf6373d2aee30c6be3d070b735f33"
+source = "git+https://github.com/d41sys/weft?rev=ed9550b1d79247cf469b56c297be5d8b675af735#ed9550b1d79247cf469b56c297be5d8b675af735"
 dependencies = [
  "weft-core",
 ]
@@ -3971,7 +3927,7 @@ dependencies = [
 [[package]]
 name = "weft-anim"
 version = "0.1.0"
-source = "git+https://github.com/d41sys/weft?rev=deef08c202cbf6373d2aee30c6be3d070b735f33#deef08c202cbf6373d2aee30c6be3d070b735f33"
+source = "git+https://github.com/d41sys/weft?rev=ed9550b1d79247cf469b56c297be5d8b675af735#ed9550b1d79247cf469b56c297be5d8b675af735"
 dependencies = [
  "weft-base",
 ]
@@ -3979,12 +3935,12 @@ dependencies = [
 [[package]]
 name = "weft-base"
 version = "0.1.0"
-source = "git+https://github.com/d41sys/weft?rev=deef08c202cbf6373d2aee30c6be3d070b735f33#deef08c202cbf6373d2aee30c6be3d070b735f33"
+source = "git+https://github.com/d41sys/weft?rev=ed9550b1d79247cf469b56c297be5d8b675af735#ed9550b1d79247cf469b56c297be5d8b675af735"
 
 [[package]]
 name = "weft-catalog"
 version = "0.1.0"
-source = "git+https://github.com/d41sys/weft?rev=deef08c202cbf6373d2aee30c6be3d070b735f33#deef08c202cbf6373d2aee30c6be3d070b735f33"
+source = "git+https://github.com/d41sys/weft?rev=ed9550b1d79247cf469b56c297be5d8b675af735#ed9550b1d79247cf469b56c297be5d8b675af735"
 dependencies = [
  "serde_json",
 ]
@@ -3992,7 +3948,7 @@ dependencies = [
 [[package]]
 name = "weft-core"
 version = "0.1.0"
-source = "git+https://github.com/d41sys/weft?rev=deef08c202cbf6373d2aee30c6be3d070b735f33#deef08c202cbf6373d2aee30c6be3d070b735f33"
+source = "git+https://github.com/d41sys/weft?rev=ed9550b1d79247cf469b56c297be5d8b675af735#ed9550b1d79247cf469b56c297be5d8b675af735"
 dependencies = [
  "accesskit",
  "foldhash 0.2.0",
@@ -4019,7 +3975,7 @@ dependencies = [
 [[package]]
 name = "weft-edit"
 version = "0.1.0"
-source = "git+https://github.com/d41sys/weft?rev=deef08c202cbf6373d2aee30c6be3d070b735f33#deef08c202cbf6373d2aee30c6be3d070b735f33"
+source = "git+https://github.com/d41sys/weft?rev=ed9550b1d79247cf469b56c297be5d8b675af735#ed9550b1d79247cf469b56c297be5d8b675af735"
 dependencies = [
  "unicode-segmentation",
  "zeroize",
@@ -4028,7 +3984,7 @@ dependencies = [
 [[package]]
 name = "weft-gfx"
 version = "0.1.0"
-source = "git+https://github.com/d41sys/weft?rev=deef08c202cbf6373d2aee30c6be3d070b735f33#deef08c202cbf6373d2aee30c6be3d070b735f33"
+source = "git+https://github.com/d41sys/weft?rev=ed9550b1d79247cf469b56c297be5d8b675af735#ed9550b1d79247cf469b56c297be5d8b675af735"
 dependencies = [
  "bytemuck",
  "foldhash 0.2.0",
@@ -4042,7 +3998,7 @@ dependencies = [
 [[package]]
 name = "weft-kit"
 version = "0.1.0"
-source = "git+https://github.com/d41sys/weft?rev=deef08c202cbf6373d2aee30c6be3d070b735f33#deef08c202cbf6373d2aee30c6be3d070b735f33"
+source = "git+https://github.com/d41sys/weft?rev=ed9550b1d79247cf469b56c297be5d8b675af735#ed9550b1d79247cf469b56c297be5d8b675af735"
 dependencies = [
  "web-time",
  "weft-core",
@@ -4052,7 +4008,7 @@ dependencies = [
 [[package]]
 name = "weft-md"
 version = "0.1.0"
-source = "git+https://github.com/d41sys/weft?rev=deef08c202cbf6373d2aee30c6be3d070b735f33#deef08c202cbf6373d2aee30c6be3d070b735f33"
+source = "git+https://github.com/d41sys/weft?rev=ed9550b1d79247cf469b56c297be5d8b675af735#ed9550b1d79247cf469b56c297be5d8b675af735"
 dependencies = [
  "pulldown-cmark",
  "weft-core",
@@ -4061,7 +4017,7 @@ dependencies = [
 [[package]]
 name = "weft-platform"
 version = "0.1.0"
-source = "git+https://github.com/d41sys/weft?rev=deef08c202cbf6373d2aee30c6be3d070b735f33#deef08c202cbf6373d2aee30c6be3d070b735f33"
+source = "git+https://github.com/d41sys/weft?rev=ed9550b1d79247cf469b56c297be5d8b675af735#ed9550b1d79247cf469b56c297be5d8b675af735"
 dependencies = [
  "accesskit",
  "accesskit_winit",
@@ -4070,7 +4026,6 @@ dependencies = [
  "dispatch2",
  "jni 0.21.1",
  "js-sys",
- "muda",
  "ndk-context",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -4100,9 +4055,6 @@ dependencies = [
  "weft-gfx",
  "weft-text",
  "wgpu",
- "windows",
- "windows-core",
- "windows-sys 0.61.2",
  "winit",
  "zbus",
 ]
@@ -4110,7 +4062,7 @@ dependencies = [
 [[package]]
 name = "weft-text"
 version = "0.1.0"
-source = "git+https://github.com/d41sys/weft?rev=deef08c202cbf6373d2aee30c6be3d070b735f33#deef08c202cbf6373d2aee30c6be3d070b735f33"
+source = "git+https://github.com/d41sys/weft?rev=ed9550b1d79247cf469b56c297be5d8b675af735#ed9550b1d79247cf469b56c297be5d8b675af735"
 dependencies = [
  "foldhash 0.2.0",
  "fontdb",
@@ -4237,7 +4189,6 @@ dependencies = [
  "android_system_properties",
  "arrayvec",
  "ash",
- "bit-set",
  "bitflags 2.13.2",
  "block2 0.6.2",
  "bytemuck",
@@ -4261,13 +4212,11 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-metal 0.3.2",
  "objc2-quartz-core 0.3.2",
- "once_cell",
  "ordered-float",
  "parking_lot",
  "portable-atomic",
  "portable-atomic-util",
  "profiling",
- "range-alloc",
  "raw-window-handle",
  "raw-window-metal",
  "renderdoc-sys",
@@ -4280,7 +4229,6 @@ dependencies = [
  "wgpu-naga-bridge",
  "wgpu-types",
  "windows",
- "windows-core",
  "windows-result",
 ]
 
