@@ -1,0 +1,18 @@
+# Today with many things that did not arrive: two chat apps, files, a routine that is gone, one that
+# is being tried again, a long reason and a long name. Folded, unfolded and in a narrow window,
+# light and dark. Run it with `--scale 1 --undelivered 14`.
+size 1180 2300
+wait
+settle
+snapshot native-undelivered-many-light
+dark on
+settle
+snapshot native-undelivered-many-dark
+press today-undelivered-b1-telegram-more/summary
+settle
+size 480 3800
+settle
+snapshot native-undelivered-narrow-dark
+dark off
+settle
+snapshot native-undelivered-narrow-light

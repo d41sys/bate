@@ -13,7 +13,8 @@ export type Entry =
   | ({ type: "question" } & Question)
   | { type: "retry"; attempt: number; of: number; waitMs: number; error: string }
   | { type: "fallback"; from: string; to: string; error: string }
-  | { type: "turn_end"; reason: string; error?: string }
+  // `interrupted`: the service stopped in the middle of the turn, which ran in `mode`.
+  | { type: "turn_end"; reason: string; error?: string; interrupted?: Interrupted }
   | { type: "steered"; text: string }
   // Something the service says of the conversation, such as why a waiting prompt was not run.
   | { type: "notice"; text: string }
@@ -39,6 +40,14 @@ export type Entry =
   // What a routine's run says to the service and to the routines that wait on it.
   | { type: "silent" | "structured_output" };
 
+export type Interrupted = { mode: "act" | "plan" | "read_only" };
+
+/** Whether Continue is offered: a run that only read, since nobody started it, is not gone on with by a turn that may act. */
+export const goesOn = (interrupted?: Interrupted) => !interrupted || interrupted.mode === "act" || interrupted.mode === "plan";
+
+/** What Continue says to a bot whose turn was interrupted. */
+export const GO_ON = "Continue. You were interrupted: look first at what you have already done, and do not repeat an action that may have been done.";
+
 /** `failed`: the bot goes on with the notes; `not_passed`: the last check allowed found something; `not_checked`: it could not be made. */
 export type CheckResult = "passed" | "failed" | "not_passed" | "not_checked";
 
@@ -61,7 +70,7 @@ export type Item = { id: number } & (
   // `undo`: the id of the copy a write or edit kept, which Undo names; `undone`: the person used it.
   | { kind: "tool"; call: string; tool: string; args: unknown; output?: string; isError?: boolean; undo?: string; undone?: boolean }
   | { kind: "picture"; path: string; width: number; height: number }
-  | { kind: "ended"; reason: string; error?: string }
+  | { kind: "ended"; reason: string; error?: string; interrupted?: Interrupted }
   // A message the user put into the running turn; the bot saw it at this point.
   | { kind: "steered"; text: string }
   | { kind: "notice"; text: string }
@@ -204,7 +213,7 @@ function put(items: Item[], { seq: id, at, entry }: Row) {
       // The turn that ends is the newest one that began and has not ended.
       if (at !== undefined) mark(items, (said) => said.began !== undefined && said.took === undefined, (said) => ({ took: at - (said.began ?? at) }));
       // A turn that ended as it should needs no line of its own.
-      if (entry.reason !== "done") items.push({ id, kind: "ended", reason: entry.reason, error: entry.error });
+      if (entry.reason !== "done") items.push({ id, kind: "ended", reason: entry.reason, error: entry.error, ...(entry.interrupted && { interrupted: entry.interrupted }) });
       break;
     case "fork":
       // The bot went on from before the prompt `nonce`: that prompt and the later ones stay to read.

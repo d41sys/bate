@@ -9,7 +9,10 @@ on run argv
 			if theQuery is not "" then set found to (notes whose name contains theQuery)
 			repeat with aNote in found
 				set n to n + 1
-				if n > 50 then exit repeat
+				if n > 50 then
+					set out to out & my cutNote(50)
+					exit repeat
+				end if
 				set out to out & my row({id of aNote, name of aNote, my isoDate(modification date of aNote)})
 			end repeat
 			return out

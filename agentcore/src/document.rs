@@ -9,6 +9,7 @@
 //! here; an Office file is a zip of XML, of which only the parts that hold text are opened by
 //! name, no document type definition is accepted and no external target is looked at.
 
+use crate::scan;
 use crate::tools::{self, Control, LINE, lock};
 use quick_xml::events::{BytesStart, Event};
 use std::fmt::Write as _;
@@ -16,7 +17,7 @@ use std::fs::File;
 use std::io::{self, BufReader, Cursor, Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::process::ExitStatusExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::thread;
@@ -24,6 +25,8 @@ use std::time::{Duration, Instant};
 
 /// The argument that makes this program the reader of one document.
 pub const ARG: &str = "__document";
+/// The argument with which the service has this program hand over the PDF named after it.
+pub const OPEN_ARG: &str = "__open";
 /// The argument with which the service has this program listen to one recording of a bot.
 pub const LISTEN_ARG: &str = "__listen";
 /// The largest file that is read as a document.
@@ -36,9 +39,13 @@ const MAX_PARTS: usize = 10_000;
 /// The deepest nesting of XML elements accepted.
 const MAX_DEPTH: usize = 256;
 /// The most pages of a PDF that are read.
-const MAX_PAGES: usize = 5_000;
+pub const MAX_PAGES: usize = 5_000;
 /// The most memory the reading process may hold.
 const MAX_MEMORY: u64 = 512 << 20;
+/// How long the look for empty pages in a PDF may take.
+const WAIT_EMPTY: Duration = Duration::from_secs(5);
+/// How long a scan that could not be looked at is not looked at again.
+const FAILED_FOR: Duration = Duration::from_secs(120);
 /// How long the reading of one document may take.
 const WAIT: Duration = Duration::from_secs(30);
 /// How long the listening to one recording may take: hours of speech on a busy Mac.
@@ -56,6 +63,10 @@ pub const HEAD: &str = "[Text of a ";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Pdf,
+    /// The pages of a PDF that have no text, looked at as pictures: what the service asks for.
+    Scan,
+    /// Which pages of a PDF without text show nothing either.
+    Empty,
     Docx,
     Xlsx,
     Pptx,
@@ -69,6 +80,8 @@ impl Kind {
     fn arg(self) -> &'static str {
         match self {
             Kind::Pdf => "pdf",
+            Kind::Scan => "scan",
+            Kind::Empty => "empty",
             Kind::Docx => "docx",
             Kind::Xlsx => "xlsx",
             Kind::Pptx => "pptx",
@@ -80,6 +93,8 @@ impl Kind {
     fn of_arg(arg: &str) -> Option<Kind> {
         [
             Kind::Pdf,
+            Kind::Scan,
+            Kind::Empty,
             Kind::Docx,
             Kind::Xlsx,
             Kind::Pptx,
@@ -98,13 +113,15 @@ impl Kind {
                 WAIT_RECORDING,
                 MEMORY_RECORDING,
             ),
+            Kind::Scan => (MAX_FILE, scan::WAIT, MAX_MEMORY),
+            Kind::Empty => (MAX_FILE, WAIT_EMPTY, MAX_MEMORY),
             _ => (MAX_FILE, WAIT, MAX_MEMORY),
         }
     }
 
     fn name(self) -> &'static str {
         match self {
-            Kind::Pdf => "PDF",
+            Kind::Pdf | Kind::Scan | Kind::Empty => "PDF",
             Kind::Docx => "Word document",
             Kind::Xlsx => "Excel workbook",
             Kind::Pptx => "PowerPoint presentation",
@@ -137,44 +154,90 @@ pub fn kind(path: &Path, head: &[u8]) -> Option<Kind> {
 /// How an old Office file, and an Office file with a password, start.
 const OLE: [u8; 8] = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
 
-/// Reads the document `file` (open at any place) in a process of its own. The text starts with
-/// a line that begins with [`HEAD`]. `Err` is a sentence about the file, without its path.
-pub fn read(file: File, kind: Kind, control: &Control) -> Result<String, String> {
-    if kind != Kind::Recording {
+/// Reads the document `file` (open at any place), which is at `path`, in a process of its own. The
+/// text starts with a line that begins with [`HEAD`]. `Err` is a sentence about the file, without
+/// its path.
+pub fn read(file: File, path: &Path, kind: Kind, control: &Control) -> Result<String, String> {
+    // Listening to a recording and looking at a scan take a while, and their words are read in
+    // parts: those of the last one are kept. The lock is held meanwhile, so that two parts asked
+    // for at once are one piece of work.
+    static HEARD: Last<String> = Mutex::new(None);
+    // Also why a scan could not be looked at, and when: the next part would wait as long for the
+    // same. Not for good, as the reason may be another bot's scan.
+    static SEEN: Last<(Instant, Result<String, String>)> = Mutex::new(None);
+    if !matches!(kind, Kind::Recording | Kind::Pdf) {
         return read_anew(file, kind, control);
     }
-    // Listening takes a while, and the words are read in parts: those of the last recording are
-    // kept. The lock is held meanwhile, so that two parts asked for at once are one listening.
-    static LAST: Mutex<Option<(FileId, String)>> = Mutex::new(None);
     let id = file
         .metadata()
         .map(|m| (m.dev(), m.ino(), m.len(), m.mtime(), m.mtime_nsec()))
         .map_err(|e| format!("the document could not be read: {e}"))?;
-    let mut last = lock(&LAST);
-    if let Some((of, text)) = last.as_ref()
-        && *of == id
-    {
-        return Ok(text.clone());
+    if kind == Kind::Recording {
+        return kept(&HEARD, id, || read_anew(file, kind, control));
     }
+    let again = file.try_clone();
     let text = read_anew(file, kind, control)?;
-    *last = Some((id, text.clone()));
-    Ok(text)
+    if !scan::has_pictures(&text) {
+        return Ok(text);
+    }
+    // In a process of its own: a page that cannot be drawn, or not in time, must not cost the text
+    // of the others. It is then taken for a picture, as is every page after it.
+    let empty = match again.map(|file| attempt(file, Kind::Empty, control)) {
+        Ok(Ok(empty) | Err((_, empty))) => empty,
+        Err(_) => String::new(),
+    };
+    let text = scan::with_empty(text, &empty)?;
+    if !scan::has_pictures(&text) {
+        return Ok(text);
+    }
+    lock(&SEEN).take_if(|(_, (at, found))| found.is_err() && at.elapsed() > FAILED_FOR);
+    let (_, found) = kept(&SEEN, id, || match scan::ask(path, control) {
+        Err(why) if control.aborted() => Err(why),
+        found => Ok((Instant::now(), found)),
+    })?;
+    let found = found.as_deref().map_err(String::as_str);
+    scan::with_pictures(&text, found).map(folded)
 }
 
 /// A file as it is now: device, number, size, and the time of its last change.
 type FileId = (u64, u64, u64, i64, i64);
+/// The file whose words took a while to find, and what was found.
+type Last<T> = Mutex<Option<(FileId, T)>>;
 
-fn read_anew(mut file: File, kind: Kind, control: &Control) -> Result<String, String> {
-    let failed = |e: io::Error| format!("the document could not be read: {e}");
+/// What `last` holds of the file `id`, or else what `find` gives, which it then holds.
+fn kept<T: Clone>(
+    last: &Last<T>,
+    id: FileId,
+    find: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    let mut last = lock(last);
+    if let Some((of, found)) = last.as_ref()
+        && *of == id
+    {
+        return Ok(found.clone());
+    }
+    let found = find()?;
+    *last = Some((id, found.clone()));
+    Ok(found)
+}
+
+fn read_anew(file: File, kind: Kind, control: &Control) -> Result<String, String> {
+    attempt(file, kind, control).map_err(|(why, _)| why)
+}
+
+/// As [`supervise`] gives it.
+fn attempt(mut file: File, kind: Kind, control: &Control) -> Result<String, (String, String)> {
+    let nothing = |why: String| (why, String::new());
+    let failed = |e: io::Error| nothing(format!("the document could not be read: {e}"));
     let bytes = file.metadata().map_err(failed)?.len();
     let (most, wait, memory) = kind.limits();
     if bytes > most {
-        return Err(format!(
+        return Err(nothing(format!(
             "the file is {} MiB; Bate reads a {} up to {} MiB",
             bytes.div_ceil(1 << 20),
             kind.name(),
             most >> 20
-        ));
+        )));
     }
     io::Seek::rewind(&mut file).map_err(failed)?;
     let mut reader = Command::new(std::env::current_exe().map_err(failed)?);
@@ -184,18 +247,46 @@ fn read_anew(mut file: File, kind: Kind, control: &Control) -> Result<String, St
         .env_clear()
         .current_dir("/")
         .stdin(Stdio::from(file));
-    supervise(&mut reader, wait, memory, control)
+    supervise(&mut reader, wait, memory, control, || ())
+}
+
+/// Has a process of its own look at the pages without text of the PDF on stdin, for the service,
+/// and prints what it found, also when it was stopped halfway.
+pub fn look() -> i32 {
+    leave_with_the_engine();
+    let (_, wait, memory) = Kind::Scan.limits();
+    let found = std::env::current_exe()
+        .map_err(|e| (e.to_string(), String::new()))
+        .and_then(|program| {
+            let mut reader = Command::new(program);
+            reader
+                .args([ARG, Kind::Scan.arg()])
+                .env_clear()
+                .current_dir("/");
+            supervise(&mut reader, wait, memory, &Control::default(), || {
+                // An empty line, at once: the recognition is ready, or there will be none.
+                printed(0, "\n");
+            })
+        });
+    match found {
+        Ok(found) => printed(0, &found),
+        Err((why, found)) if found.trim().is_empty() => printed(REFUSED, &why),
+        Err((why, found)) => printed(0, &format!("{found}\n{}\n", scan::left(&why))),
+    }
 }
 
 /// Runs the reading process to its end, stopping it at an abort, after `wait` or when it holds
-/// more than `memory` bytes. Gives what it printed, or why there is no text.
+/// more than `memory` bytes. Gives what it printed, or why there is no text and what was printed
+/// before it came to that. `first` is called when it has printed something, or ended.
 fn supervise(
     reader: &mut Command,
     wait: Duration,
     memory: u64,
     control: &Control,
-) -> Result<String, String> {
-    let failed = |e: io::Error| format!("the document could not be read: {e}");
+    first: impl FnOnce() + Send + 'static,
+) -> Result<String, (String, String)> {
+    let nothing = |why: String| (why, String::new());
+    let failed = |e: io::Error| nothing(format!("the document could not be read: {e}"));
     let mut child = reader
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -204,8 +295,11 @@ fn supervise(
     let mut pipe = child.stdout.take().expect("piped");
     let printed = thread::spawn(move || {
         let mut out = Vec::new();
+        let begun = (&mut pipe).take(1).read_to_end(&mut out);
+        first();
+        begun?;
         (&mut pipe)
-            .take(MAX_PRINTED)
+            .take(MAX_PRINTED - 1)
             .read_to_end(&mut out)
             .map(|_| out)
     });
@@ -247,23 +341,23 @@ fn supervise(
     };
     let out = printed
         .join()
-        .map_err(|_| "the document could not be read".to_owned())?
+        .map_err(|_| nothing("the document could not be read".to_owned()))?
         .map_err(failed)?;
-    if let Some(why) = stopped {
-        return Err(why);
-    }
     let text = String::from_utf8_lossy(&out).into_owned();
-    match status.code() {
-        Some(0) => Ok(text),
-        Some(REFUSED) => Err(text),
-        _ if status.signal() == Some(libc::SIGXCPU) => Err(
-            "reading the document took too much processor time, so it was stopped".to_owned(),
-        ),
-        _ => Err(
-            "the program that reads documents stopped: the file is probably broken, or made to do harm"
-                .to_owned(),
-        ),
+    if let Some(why) = stopped {
+        return Err((why, text));
     }
+    let why = match status.code() {
+        Some(0) => return Ok(text),
+        Some(REFUSED) => return Err(nothing(text)),
+        _ if status.signal() == Some(libc::SIGXCPU) => {
+            "reading the document took too much processor time, so it was stopped"
+        }
+        _ => {
+            "the program that reads documents stopped: the file is probably broken, or made to do harm"
+        }
+    };
+    Err((why.to_owned(), text))
 }
 
 /// The memory the process holds now; 0 when it cannot be told.
@@ -294,14 +388,24 @@ pub fn child(arg: Option<&str>) -> i32 {
     let Some(kind) = arg.and_then(Kind::of_arg) else {
         return 2;
     };
-    // A recording is listened to by several threads, whose time adds up.
-    let threads = if kind == Kind::Recording { 4 } else { 1 };
+    // Sound and pictures are worked on by several threads, whose time adds up.
+    let threads = if matches!(kind, Kind::Recording | Kind::Scan) {
+        4
+    } else {
+        1
+    };
     limit(libc::RLIMIT_CPU, kind.limits().1.as_secs() * threads);
     #[cfg(not(target_os = "macos"))]
     limit(libc::RLIMIT_AS, MAX_MEMORY * 2);
     if kind == Kind::Recording {
         return match recording() {
             Ok(text) => printed(0, &text),
+            Err(why) => printed(REFUSED, &why),
+        };
+    }
+    if kind == Kind::Scan {
+        return match scan::child() {
+            Ok(()) => 0,
             Err(why) => printed(REFUSED, &why),
         };
     }
@@ -312,10 +416,16 @@ pub fn child(arg: Option<&str>) -> i32 {
         .read_to_end(&mut bytes);
     // The file is in memory and stdout is open: from here on nothing else is needed.
     let (code, text) = match (read, confine()) {
-        (Ok(_), Ok(())) => match extract(kind, &bytes) {
-            Ok(text) => (0, text),
-            Err(why) => (REFUSED, why),
-        },
+        (Ok(_), Ok(())) => {
+            let done = match kind {
+                Kind::Empty => scan::empty(&bytes).map(|()| String::new()),
+                _ => extract(kind, &bytes),
+            };
+            match done {
+                Ok(text) => (0, text),
+                Err(why) => (REFUSED, why),
+            }
+        }
         (Err(e), _) => (REFUSED, format!("the file could not be read: {e}")),
         (_, Err(why)) => (REFUSED, why),
     };
@@ -335,19 +445,10 @@ fn printed(code: i32, text: &str) -> i32 {
 /// the paths the `read` tool may open; else why there are none, with another exit code.
 pub fn listen(path: &str) -> i32 {
     leave_with_the_engine();
-    let words = tools::checked_path(&crate::work_dir(), path, false).and_then(|path| {
+    let words = opened(path).and_then(|(path, file)| {
         let failed = |why: String| format!("{}: {why}", path.display());
         if kind(&path, &[]) != Some(Kind::Recording) {
             return Err(failed("not a recording, which its name tells".to_owned()));
-        }
-        // A pipe with no writer must not hold the call.
-        let file = File::options()
-            .read(true)
-            .custom_flags(libc::O_NONBLOCK)
-            .open(&path)
-            .map_err(|e| failed(e.to_string()))?;
-        if !file.metadata().is_ok_and(|m| m.is_file()) {
-            return Err(failed("not a file".to_owned()));
         }
         read_anew(file, Kind::Recording, &Control::default()).map_err(failed)
     });
@@ -355,6 +456,42 @@ pub fn listen(path: &str) -> i32 {
         Ok(words) => printed(0, &words),
         Err(why) => printed(REFUSED, &why),
     }
+}
+
+/// Prints the bytes of the PDF at `path`, which is held to the same paths; nothing for any other
+/// file, or for one that is too big.
+pub fn open(path: &str) -> i32 {
+    leave_with_the_engine();
+    let Ok((path, mut file)) = opened(path) else {
+        return REFUSED;
+    };
+    let mut head = Vec::new();
+    let read = (&mut file).take(5).read_to_end(&mut head);
+    let small = file.metadata().is_ok_and(|m| m.len() <= MAX_FILE);
+    if read.is_err() || !small || kind(&path, &head) != Some(Kind::Pdf) {
+        return REFUSED;
+    }
+    let mut all = head.as_slice().chain(file.take(MAX_FILE));
+    match io::copy(&mut all, &mut io::stdout().lock()) {
+        Ok(_) => 0,
+        Err(_) => 2,
+    }
+}
+
+/// The file at `path`, seen from the folder this program is in, if the `read` tool may open it.
+fn opened(path: &str) -> Result<(PathBuf, File), String> {
+    let path = tools::checked_path(&crate::work_dir(), path, false)?;
+    let failed = |why: String| format!("{}: {why}", path.display());
+    // A pipe with no writer must not hold the call.
+    let file = File::options()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&path)
+        .map_err(|e| failed(e.to_string()))?;
+    if !file.metadata().is_ok_and(|m| m.is_file()) {
+        return Err(failed("not a file".to_owned()));
+    }
+    Ok((path, file))
 }
 
 /// The words of the recording on stdin, which is a file: its parts are read as they are needed.
@@ -380,7 +517,8 @@ fn recording() -> Result<String, String> {
     Err("Bate listens to recordings only on a Mac".to_owned())
 }
 
-/// Ends this process when the engine that started it is gone: nothing else would stop it then.
+/// Ends this process, and first what it started, when the engine that started it is gone: nothing
+/// else would stop it then.
 fn leave_with_the_engine() {
     // SAFETY: a plain syscall that cannot fail.
     let engine = unsafe { libc::getppid() };
@@ -388,6 +526,7 @@ fn leave_with_the_engine() {
         loop {
             // SAFETY: as above; `_exit` ends the process without running anything of it.
             if engine == 1 || unsafe { libc::getppid() } != engine {
+                crate::processes::end_ours(&[]);
                 // SAFETY: as above.
                 unsafe { libc::_exit(2) };
             }
@@ -402,6 +541,12 @@ fn leave_with_the_engine() {
 /// enter another one and keeps that; one that is in none and cannot enter one reads nothing.
 #[cfg(target_os = "macos")]
 fn confine() -> Result<(), String> {
+    confine_to(PROFILE, true)
+}
+
+/// Enters the sandbox that `profile` describes. `kept`: one that the process is in already will do.
+#[cfg(target_os = "macos")]
+pub fn confine_to(profile: &std::ffi::CStr, kept: bool) -> Result<(), String> {
     use std::ffi::{c_char, c_int};
     unsafe extern "C" {
         fn sandbox_init(profile: *const c_char, flags: u64, error: *mut *mut c_char) -> c_int;
@@ -410,10 +555,11 @@ fn confine() -> Result<(), String> {
     let mut error = std::ptr::null_mut();
     // SAFETY: the profile ends in a NUL and `error` is a place for the pointer to its complaint,
     // which this short-lived process does not free.
-    let entered = unsafe { sandbox_init(PROFILE.as_ptr(), 0, &mut error) };
+    let entered = unsafe { sandbox_init(profile.as_ptr(), 0, &mut error) };
     // SAFETY: with no operation the call takes no more arguments: it asks whether this process
     // is in a sandbox at all.
-    if entered == 0 || unsafe { sandbox_check(libc::getpid(), std::ptr::null(), 0) } == 1 {
+    if entered == 0 || (kept && unsafe { sandbox_check(libc::getpid(), std::ptr::null(), 0) } == 1)
+    {
         Ok(())
     } else {
         Err("the reader of documents could not be confined, so nothing was read".to_owned())
@@ -424,7 +570,7 @@ fn confine() -> Result<(), String> {
 /// what is there (metadata), and finds no text in a PDF with no font of its own without them. The
 /// one service that is asked names the system's decoders of sound: without it only a WAV is heard.
 #[cfg(target_os = "macos")]
-const PROFILE: &std::ffi::CStr = c"(version 1)(deny default)(allow file-read-metadata)(allow file-read* (subpath \"/System/Library\") (subpath \"/Library/Fonts\"))(allow mach-lookup (global-name \"com.apple.audio.AudioComponentRegistrar\"))";
+pub const PROFILE: &std::ffi::CStr = c"(version 1)(deny default)(allow file-read-metadata)(allow file-read* (subpath \"/System/Library\") (subpath \"/Library/Fonts\"))(allow mach-lookup (global-name \"com.apple.audio.AudioComponentRegistrar\"))";
 
 /// Elsewhere there is no such sandbox to enter.
 #[cfg(not(target_os = "macos"))]
@@ -456,8 +602,8 @@ pub fn extract(kind: Kind, bytes: &[u8]) -> Result<String, String> {
                 .to_owned(),
         );
     }
-    if kind == Kind::Recording {
-        return Err("a recording is listened to, not read".to_owned());
+    if matches!(kind, Kind::Recording | Kind::Scan | Kind::Empty) {
+        return Err("it is listened to or looked at, not read".to_owned());
     }
     if bytes.len() as u64 > MAX_FILE {
         return Err(format!("Bate reads documents up to {} MiB", MAX_FILE >> 20));
@@ -571,7 +717,6 @@ fn pdf(bytes: &[u8], out: &mut Text) -> Result<(), Stop> {
         if pages == 0 {
             return Err(broken());
         }
-        let mut any = false;
         for i in 0..pages.min(MAX_PAGES) {
             let words = autoreleasepool(|_| {
                 // SAFETY: `i` is below the page count.
@@ -581,22 +726,12 @@ fn pdf(bytes: &[u8], out: &mut Text) -> Result<(), Stop> {
             })
             .unwrap_or_default();
             if words.trim().is_empty() {
-                out.push(&format!(
-                    "[page {}: no text; it may be a picture of a page]\n",
-                    i + 1
-                ))?;
+                out.push(&scan::picture(i + 1))?;
             } else {
-                any = true;
                 out.push(&format!("[page {}]\n", i + 1))?;
                 out.push(words.trim_end())?;
                 out.line()?;
             }
-        }
-        if !any {
-            return Err(Stop::Why(
-                "the PDF has no text: it is probably a scan (pictures of pages), and Bate does not read text in pictures"
-                    .to_owned(),
-            ));
         }
         if pages > MAX_PAGES {
             out.push(&format!(
@@ -1297,28 +1432,37 @@ pub(crate) mod tests {
     #[test]
     fn the_reading_process_can_open_no_file_of_the_person_write_nothing_and_reach_no_network() {
         const INSIDE: &str = "BATE_TEST_CONFINED";
+        const SCAN: &str = "BATE_TEST_CONFINED_SCAN";
         let Some(folder) = std::env::var_os(INSIDE) else {
             let folder = std::env::temp_dir().join(format!("bate-confine-{}", std::process::id()));
             std::fs::create_dir_all(&folder).unwrap();
             std::fs::write(folder.join("secret"), "secret").unwrap();
-            let done = Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "--nocapture"])
-                .arg("document::tests::the_reading_process_can_open_no_file_of_the_person_write_nothing_and_reach_no_network")
-                .env(INSIDE, &folder)
-                .output()
-                .unwrap();
+            let done = ["", "yes"].map(|scan| {
+                Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", "--nocapture"])
+                    .arg("document::tests::the_reading_process_can_open_no_file_of_the_person_write_nothing_and_reach_no_network")
+                    .env(INSIDE, &folder)
+                    .env(SCAN, scan)
+                    .output()
+                    .unwrap()
+            });
             std::fs::remove_dir_all(&folder).unwrap();
-            assert!(
-                done.status.success(),
-                "{}",
-                String::from_utf8_lossy(&done.stderr)
-            );
+            for done in done {
+                assert!(
+                    done.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&done.stderr)
+                );
+            }
             return;
         };
         let folder = std::path::PathBuf::from(folder);
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
-        confine().unwrap();
+        match std::env::var(SCAN).unwrap().as_str() {
+            "yes" => scan::confine().unwrap(),
+            _ => confine().unwrap(),
+        }
         assert!(
             std::fs::read(folder.join("secret")).is_err(),
             "a file was read"
@@ -1346,7 +1490,14 @@ pub(crate) mod tests {
     ) -> Result<String, String> {
         let mut reader = Command::new("/bin/sh");
         reader.args(["-c", script]);
-        supervise(&mut reader, Duration::from_secs(wait), memory, control)
+        supervise(
+            &mut reader,
+            Duration::from_secs(wait),
+            memory,
+            control,
+            || (),
+        )
+        .map_err(|(why, _)| why)
     }
 
     #[test]

@@ -13,11 +13,14 @@ on run argv
 				if theCalendar is "" or name of c is theCalendar then
 					repeat with ev in (events of c whose start date ≥ s and start date < e)
 						set n to n + 1
-						if n > 100 then exit repeat
+						if n > 100 then
+							set out to out & my cutNote(100)
+							exit repeat
+						end if
 						set out to out & my row({uid of ev, name of c, summary of ev, my isoDate(start date of ev), my isoDate(end date of ev), location of ev})
 					end repeat
 				end if
-				if n ≥ 100 then exit repeat
+				if n > 100 then exit repeat
 			end repeat
 			return out
 		end if

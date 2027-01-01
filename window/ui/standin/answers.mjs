@@ -139,7 +139,14 @@ export const answers = (now) => {
     row({ type: "turn_end", reason: "done" }),
   ];
   // By conversation; one that is not here has nothing said in it yet.
-  const history = { c1: analyst, d1: daisy, s1: scout, c2: parts, c4: fox };
+  const interrupted = [
+    row({ type: "prompt", nonce: "i1", text: "Give each boot stage a name in the notes." }, 90),
+    row({ type: "turn_start", nonce: "i1" }),
+    row({ type: "text", delta: "I read the notes first, then write one name for each stage." }),
+    row({ type: "turn_end", reason: "error", error: "Bate stopped before the bot was done.", interrupted: { mode: "act" } }),
+    row({ type: "notice", text: "The bot stopped while it was changing files.\n/Users/demo/firmware-review/notes/boot.md: not changed" }),
+  ];
+  const history = { c1: analyst, d1: daisy, s1: scout, c2: parts, c4: fox, c5: interrupted };
   const question = {
     question: "q1", title: "Run a command", kind: "run", target: "strace -f -e trace=openat,write ./updater --once", options: ["Approve", "Always", "Deny"], folder: "/Users/demo/firmware-review",
   };
@@ -152,6 +159,7 @@ export const answers = (now) => {
       conversation("c1", "b1", { title: "Where does the update check go?", pinned: true, busy: true, touchedAt: ago(4) }),
       conversation("c2", "b1", { title: "Reading the boot log", touchedAt: ago(60 * 26) }),
       conversation("c4", "b1", { title: "A fox for the cover", touchedAt: ago(60 * 27) }),
+      conversation("c5", "b1", { title: "Names of the boot stages", touchedAt: ago(60 * 28) }),
       conversation("c3", "b1", { title: "Old notes on the bootloader", archived: true, touchedAt: ago(60 * 24 * 9) }),
     ],
     b2: [conversation("d1", "b2", { title: "Functions that touch the manifest", busy: true, touchedAt: ago(1) })],

@@ -12,7 +12,7 @@ use crate::bot_lists;
 use crate::brief;
 use crate::call_words;
 use crate::changes;
-use crate::chat::{self, Call, Item, Part, Said, Shown, Status};
+use crate::chat::{self, Call, Interrupted, Item, Part, Said, Shown, Status};
 use crate::controls::Kind;
 use crate::controls::{self, Tip};
 use crate::conversations;
@@ -1588,7 +1588,12 @@ fn message(app: &App, cx: &Cx, i: usize) -> V {
                 ),
                 read_button(app, *id, text, &k),
             ]);
-            inner = inner.child(reply(app, cx, *id, text));
+            let mut said = reply(app, cx, *id, text);
+            // Not while it is being written.
+            if !live {
+                said = said.selection_action("Comment", talk::passage::comment);
+            }
+            inner = inner.child(said);
             // The newest reply's actions are under it, to be seen. While it is still being
             // written the dots under it hold about that room. An older one's lie over its
             // end while it is pointed at, so that reading is not broken by a row of buttons.
@@ -1622,7 +1627,12 @@ fn message(app: &App, cx: &Cx, i: usize) -> V {
                 app, cx, &k, *id, parts, going, room,
             ));
         }
-        Shown::Item(item) => inner = inner.child(line(cx, app, item, latest, &k)),
+        Shown::Item(item) => {
+            // What the service says after a turn's end leaves that end the newest.
+            let newest = (app.shown.iter().skip(i + 1))
+                .all(|later| matches!(later, Shown::Item(Item::Notice { .. })));
+            inner = inner.child(line(cx, app, item, newest, &k));
+        }
     }
     inner = inner.children(crate::made_pictures::under(
         app,
@@ -2374,7 +2384,25 @@ fn line(cx: &Cx, app: &App, item: &Item, latest: bool, k: &Tokens) -> V {
                 .on_press(|app: &mut App| app.again())
         })
     };
+    // A turn that stopped: what stopped it, and Continue if it can go on.
+    let stopped = |words: String, interrupted: Option<Interrupted>| {
+        let offered = latest && interrupted.as_ref().is_none_or(Interrupted::goes_on);
+        let end = item.id();
+        let go_on = offered.then(|| {
+            controls::small(k, "continue-turn".to_owned(), "Continue", "Continue", busy)
+                .on_press(move |app: &mut App| app.proceed(end, interrupted.as_ref()))
+        });
+        row()
+            .gap(SPACE_2)
+            .align(Align::Center)
+            .child(quiet(words))
+            .children(go_on)
+    };
     match item {
+        Item::Ended {
+            interrupted: Some(turn),
+            ..
+        } => stopped("This was interrupted.".to_owned(), Some(turn.clone())),
         Item::Ended {
             reason,
             error,
@@ -2382,17 +2410,8 @@ fn line(cx: &Cx, app: &App, item: &Item, latest: bool, k: &Tokens) -> V {
             ..
         } => match reason.as_str() {
             "limit" => {
-                let mut r = row().gap(SPACE_2).align(Align::Center).child(quiet(format!(
-                    "The turn stopped: {}.",
-                    error.as_deref().unwrap_or("it reached its step limit")
-                )));
-                if latest {
-                    r = r.child(
-                        controls::small(k, "continue-turn".to_owned(), "Continue", "Continue", busy)
-                            .on_press(|app: &mut App| app.proceed()),
-                    );
-                }
-                r
+                let why = error.as_deref().unwrap_or("it reached its step limit");
+                stopped(format!("The turn stopped: {why}."), None)
             }
             _ => {
                 let aborted = reason == "aborted";

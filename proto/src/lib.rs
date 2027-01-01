@@ -311,6 +311,15 @@ pub enum Op {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
+    /// What came of the open `recognise` request: one JSON object a line, `{page, text}` for a
+    /// page that was looked at and `{text}` for why the rest was not; or why none was.
+    RecogniseResult {
+        request: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// What came of the open `apple` request: what the app returned, or why not.
     AppleResult {
         request: String,
@@ -621,6 +630,13 @@ pub enum Event {
     SendFile {
         request: String,
         args: Map<String, Value>,
+    },
+    /// A PDF that is being read, at the absolute `path`, has pages without text: the service has
+    /// them looked at as pictures, which the engine's own limits may forbid. The engine waits
+    /// until the service sends `recognise_result` for `request`. Not part of the transcript.
+    Recognise {
+        request: String,
+        path: String,
     },
     /// The connector `name` has just been loaded (started or reached) and has the tools `names`,
     /// each as the model names it (`<connector>__<tool>`), blocked ones included. `read_only` are
