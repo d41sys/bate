@@ -127,7 +127,7 @@ pub fn delete(cx: Ctx<'_>) -> V {
         true,
         true,
     )
-    .on_press_with(move |app, act| {
+    .on_press_with(move |app: &mut App, act| {
         app.forms.set_open(&confirm, true);
         app.state.pages.saves.clear(&key(&id, "delete"));
         // Cancel holds the focus, so that a stray Enter does not delete.

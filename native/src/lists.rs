@@ -914,7 +914,10 @@ pub fn attached(app: &App, k: &Tokens) -> Option<V> {
                     false,
                 )
                 .pad_xy(SPACE_2, 0.0)
-                .on_press(move |app: &mut App| app.state.remove_file(id))
+                .on_press(move |app: &mut App| {
+                    app.state.remove_file(id);
+                    crate::meeting::follow(app);
+                })
                 .child(sign(Glyph::X, SIZE_SMALL, k.fg)),
             ),
         );

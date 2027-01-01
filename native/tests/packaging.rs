@@ -60,6 +60,7 @@ fn info_plist_lints_and_declares_tcc_keys() {
         "<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>",
         "<key>NSAppleEventsUsageDescription</key><string>",
         "<key>NSMicrophoneUsageDescription</key><string>",
+        "<key>NSAudioCaptureUsageDescription</key><string>",
         "<key>NSSpeechRecognitionUsageDescription</key><string>",
         "<key>NSLocalNetworkUsageDescription</key><string>",
     ] {

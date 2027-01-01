@@ -251,11 +251,19 @@ pub trait Notifier {
     fn post(&self, post: &Post) -> Result<(), String>;
     /// Bate is the app in front: the system shows no banner then, and the row's mark is the notice.
     fn frontmost(&self) -> bool;
+    /// The process of the app in front, whichever it is.
+    fn front_pid(&self) -> Option<i32> {
+        None
+    }
     /// What a click on a notification does: `on_click` is called on any thread.
     fn listen(&self, on_click: Arc<dyn Fn(Click) + Send + Sync>);
     /// Tells `on_change` when the window comes to the front (`true`: the app became active, the
     /// window became key or visible) and when it stops being (`false`). Called on any thread.
     fn watch_front(&self, on_change: Arc<dyn Fn(bool) + Send + Sync>);
+    /// Tells `on_away` when the person cannot see the screen any more: it is locked, the Mac or
+    /// its screens go to sleep, or another user's session comes to the front. Called on any
+    /// thread.
+    fn watch_away(&self, _on_away: Arc<dyn Fn() + Send + Sync>) {}
 }
 
 /// Says nothing to the system: for a window nobody sits at (a picture, a script).
@@ -287,6 +295,9 @@ pub struct Recorder {
     clicked: Arc<Mutex<Option<Handler>>>,
     fronted: Arc<Mutex<Option<Fronted>>>,
 }
+
+/// The app in front, as a [`Recorder`] says it.
+pub const FRONT_PID: i32 = 501;
 
 /// What is told when the window comes to the front or leaves it.
 type Fronted = Arc<dyn Fn(bool) + Send + Sync>;
@@ -338,6 +349,10 @@ impl Notifier for Recorder {
 
     fn frontmost(&self) -> bool {
         *self.front.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn front_pid(&self) -> Option<i32> {
+        Some(FRONT_PID)
     }
 
     fn listen(&self, on_click: Arc<dyn Fn(Click) + Send + Sync>) {
@@ -508,15 +523,18 @@ mod system {
     use block2::{DynBlock, RcBlock};
     use objc2::rc::Retained;
     use objc2::runtime::{Bool, ProtocolObject};
-    use objc2::{AllocAnyThread, DefinedClass, MainThreadMarker, define_class, msg_send};
+    use objc2::{AllocAnyThread, DefinedClass, MainThreadMarker, define_class, msg_send, sel};
     use objc2_app_kit::{
         NSApplication, NSApplicationDidBecomeActiveNotification,
         NSApplicationDidResignActiveNotification, NSWindowDidBecomeKeyNotification,
-        NSWindowDidChangeOcclusionStateNotification, NSWindowDidResignKeyNotification,
+        NSWindowDidChangeOcclusionStateNotification, NSWindowDidResignKeyNotification, NSWorkspace,
+        NSWorkspaceScreensDidSleepNotification, NSWorkspaceSessionDidResignActiveNotification,
+        NSWorkspaceWillSleepNotification,
     };
     use objc2_foundation::{
-        NSArray, NSBundle, NSError, NSNotification, NSNotificationCenter, NSObject,
-        NSObjectProtocol, NSSet, NSString,
+        NSArray, NSBundle, NSDistributedNotificationCenter, NSError, NSNotification,
+        NSNotificationCenter, NSNotificationSuspensionBehavior, NSObject, NSObjectProtocol, NSSet,
+        NSString,
     };
     use objc2_user_notifications::{
         UNAuthorizationOptions, UNMutableNotificationContent, UNNotificationAction,
@@ -561,6 +579,22 @@ mod system {
                     (self.ivars().on_click)(click);
                 }
                 done.call(());
+            }
+        }
+    );
+
+    type OnAway = Arc<dyn Fn() + Send + Sync>;
+
+    define_class!(
+        #[unsafe(super(NSObject))]
+        #[ivars = OnAway]
+        #[name = "BateNativeAwayObserver"]
+        struct Away;
+
+        impl Away {
+            #[unsafe(method(away:))]
+            fn away(&self, _notification: &NSNotification) {
+                (self.ivars())();
             }
         }
     );
@@ -624,6 +658,13 @@ mod system {
                 .is_some_and(|main| NSApplication::sharedApplication(main).isActive())
         }
 
+        fn front_pid(&self) -> Option<i32> {
+            let app = NSWorkspace::sharedWorkspace().frontmostApplication()?;
+            // SAFETY: the method takes nothing and returns a `pid_t`, which is an `i32`.
+            let pid: i32 = unsafe { msg_send![&*app, processIdentifier] };
+            (pid > 0).then_some(pid)
+        }
+
         fn watch_front(&self, on_change: Arc<dyn Fn(bool) + Send + Sync>) {
             let center = NSNotificationCenter::defaultCenter();
             // A window that becomes visible again (un-minimized, uncovered) counts as coming
@@ -659,6 +700,51 @@ mod system {
                     )
                 };
             }
+        }
+
+        fn watch_away(&self, on_away: OnAway) {
+            // The workspace has a centre of its own, which keeps each observer as the other does.
+            let center = NSWorkspace::sharedWorkspace().notificationCenter();
+            // SAFETY: these are AppKit's notification names, constants of the framework.
+            let names = unsafe {
+                [
+                    NSWorkspaceSessionDidResignActiveNotification,
+                    NSWorkspaceWillSleepNotification,
+                    NSWorkspaceScreensDidSleepNotification,
+                ]
+            };
+            for name in names {
+                let on_away = on_away.clone();
+                let block = RcBlock::new(move |_: NonNull<NSNotification>| on_away());
+                // SAFETY: as for the blocks of `watch_front`.
+                let _ = unsafe {
+                    center.addObserverForName_object_queue_usingBlock(
+                        Some(name),
+                        None,
+                        None,
+                        &block,
+                    )
+                };
+            }
+            // The lock is told to every program, by a name that no framework declares. AppKit holds
+            // such notices back while another app is in front, unless they are asked for at once,
+            // which takes an observer with a method.
+            let this = Away::alloc().set_ivars(on_away);
+            // SAFETY: as for the delegate in `listen`.
+            let observer: Retained<Away> = unsafe { msg_send![super(this), init] };
+            // SAFETY: `away:` is a method of the observer's that takes the notification.
+            unsafe {
+                NSDistributedNotificationCenter::defaultCenter()
+                    .addObserver_selector_name_object_suspensionBehavior(
+                        &observer,
+                        sel!(away:),
+                        Some(&NSString::from_str("com.apple.screenIsLocked")),
+                        None,
+                        NSNotificationSuspensionBehavior::DeliverImmediately,
+                    );
+            }
+            // The centre does not keep it: it is there for the life of the program.
+            let _ = Retained::into_raw(observer);
         }
 
         fn listen(&self, on_click: OnClick) {

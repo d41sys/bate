@@ -110,7 +110,7 @@ fn turn_ending(shown: &[Shown], end: usize) -> Option<Turn<'_>> {
 }
 
 /// Whether the turn's last item is at `i`, and the turn is over.
-fn ends_at(app: &App, i: usize) -> bool {
+pub(crate) fn ends_at(app: &App, i: usize) -> bool {
     match app.shown.get(i + 1) {
         Some(next) => matches!(next, Shown::Item(Item::User(_))),
         None => !app.working(),

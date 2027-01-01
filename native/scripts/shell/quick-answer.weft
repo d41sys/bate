@@ -2,6 +2,7 @@
 # Light, then dark. Run it with `--quick --scale 1`.
 size 560 340
 press quick-shot-off
+press quick-quote-off
 focus quick-text
 type Which plums keep their shape in the pan?
 press quick-send
