@@ -328,8 +328,10 @@ generic @0,0,1280,760
      generic #24 @264,578,528,72 i=8
       generic @288,578,480,72
        generic #m24 @288,586,480,22
-        text #m24/b1 @288,586,480,22 t="The pears are in the pear note."
+        text #m24/b1 @288,586,480,22 t="The pears are in the pear note, as a chart and on a page."
          link #m24/b1/link-0 @395.57,588,86.26,17 ~395.57,588,86.26,17 lb="the pear note" url="notes/pears.md" tab
+         link #m24/b1/link-1 @508.17,588,44.96,17 ~508.17,588,44.96,17 lb="a chart" url="pears.svg" tab
+         link #m24/b1/link-2 @604.67,588,43.56,17 ~604.67,588,43.56,17 lb="a page" url="pears.html" tab
        generic @281,612,56,30
         button #copy-reply-24 @283,614,26,26 lb="Copy the reply" tab tip="Copy the reply"
          image @289,620,14,14 deco
@@ -379,8 +381,8 @@ generic @0,0,1280,760
      image @1245,21,14,14 deco
    generic #file @804,56,464,692
     generic #file-text @804,56,464,692 sc=0,0,0,0 end
-     list #file-lines @804,56,464,72 ls=4,0,3
-      text #file-line-0 @804,56,464,18 t="# Pears" i=0
-      text #file-line-1 @804,74,464,18 t=" " i=1
-      text #file-line-2 @804,92,464,18 t="Pick in late September." i=2
-      text #file-line-3 @804,110,464,18 t="The old tree by the gate needs more care." i=3
+     list #file-lines @804,68,464,72 ls=4,0,3
+      text #file-line-0 @804,68,464,18 t="# Pears" i=0
+      text #file-line-1 @804,86,464,18 t=" " i=1
+      text #file-line-2 @804,104,464,18 t="Pick in late September." i=2
+      text #file-line-3 @804,122,464,18 t="The old tree by the gate needs more care." i=3

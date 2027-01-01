@@ -9,10 +9,13 @@ mod support;
 
 use native::app::Screen;
 use native::fixture::Data;
+use native::pane::{Drawn, Seen, Viewer};
 use native::tokens::{POPOVER_W, SPACE_2};
 use native::window::settle;
 use projects_world::*;
 use serde_json::json;
+use std::cell::RefCell;
+use std::rc::Rc;
 use support::*;
 
 const TREES: &str = "surface://orchard/trees";
@@ -918,6 +921,113 @@ fn a_link_to_a_file_in_a_reply_opens_it_in_the_pane() {
     assert!(says(&mut w, "Pick in late September."));
 }
 
+type Owed = Box<dyn FnOnce(Drawn)>;
+
+/// Stands in for the system's web view: keeps the pages it was given, and the drawings it owes.
+#[derive(Default)]
+struct Looks {
+    seen: RefCell<Vec<Seen>>,
+    owed: RefCell<Vec<Owed>>,
+}
+
+impl Viewer for Looks {
+    fn show(&self, page: Seen) {
+        self.seen.borrow_mut().push(page);
+    }
+
+    fn draw(&self, _: Vec<u8>, done: Owed) {
+        self.owed.borrow_mut().push(done);
+    }
+}
+
+fn with_viewer() -> (World, Rc<Looks>, std::path::PathBuf) {
+    let mut w = chat("b1");
+    with_home(&mut w);
+    let looks = Rc::new(Looks::default());
+    let viewer = Rc::clone(&looks);
+    w.rt.update(move |a, _| a.projects.pane.view_with(viewer));
+    let own = native::projects_made_up::home(&w.service).join("bots/b1");
+    (w, looks, own)
+}
+
+#[test]
+fn a_page_is_seen_in_a_window_of_its_own_as_it_is_now_with_its_source_a_press_away() {
+    let (mut w, looks, own) = with_viewer();
+    w.rt.update(|a, _| native::pane::open_file(a, "b1", "pears.html"));
+    quiet(&mut w);
+    assert!(!has_key(&mut w.rt, "pane"), "the conversation stays alone");
+    assert_eq!(looks.seen.borrow()[0].title, "pears.html");
+    let now = || (looks.seen.borrow()[0].read)();
+    assert_eq!(now().as_deref(), Ok(native::projects_made_up::PAGE));
+    std::fs::write(own.join("pears.html"), "<h1>Plums</h1>").unwrap();
+    assert_eq!(now().as_deref(), Ok(&b"<h1>Plums</h1>"[..]));
+    // Neither what is larger than can be drawn nor a link out of the folder is given to it.
+    let large = std::fs::File::create(own.join("pears.html")).unwrap();
+    large.set_len((20 << 20) + 1).unwrap();
+    assert!(now().unwrap_err().contains("too large"));
+    std::fs::remove_file(own.join("pears.html")).unwrap();
+    std::fs::write(own.join("../../outside.html"), "x").unwrap();
+    std::os::unix::fs::symlink(own.join("../../outside.html"), own.join("pears.html")).unwrap();
+    assert!(now().is_err());
+    std::fs::remove_file(own.join("pears.html")).unwrap();
+    std::fs::write(own.join("pears.html"), "<h1>Plums</h1>").unwrap();
+
+    (looks.seen.borrow()[0].source)();
+    w.rt.run_proxied();
+    quiet(&mut w);
+    assert_eq!(node(&mut w, "pane")["label"], "Shown file");
+    assert!(says(&mut w, "<h1>Plums</h1>"));
+    assert_eq!(node(&mut w, "pane-other-way")["label"], "See page");
+    press(&mut w, "pane-other-way");
+    assert_eq!(looks.seen.borrow().len(), 2);
+
+    // A page that is not there is said in the pane.
+    w.rt.update(|a, _| native::pane::open_file(a, "b1", "gone.html"));
+    quiet(&mut w);
+    assert_eq!(looks.seen.borrow().len(), 2);
+    assert!(says(&mut w, "That file is not here."));
+    // It is there now: the button shows it.
+    std::fs::write(own.join("gone.html"), "<p>back</p>").unwrap();
+    press(&mut w, "pane-other-way");
+    assert_eq!(looks.seen.borrow()[2].title, "gone.html");
+}
+
+#[test]
+fn an_svg_is_a_picture_with_its_source_a_press_away_and_a_late_one_is_not_shown() {
+    let (mut w, looks, _) = with_viewer();
+    let give = |w: &mut World, drawn: Drawn| {
+        let done = looks.owed.borrow_mut().remove(0);
+        done(drawn);
+        w.rt.run_proxied();
+        quiet(w);
+    };
+    let png = || Ok(include_bytes!("../src/made_up_pages/pears.png").to_vec());
+    w.rt.update(|a, _| native::pane::open_file(a, "b1", "pears.svg"));
+    quiet(&mut w);
+    assert!(has_key(&mut w.rt, "pane"));
+    give(&mut w, png());
+    assert_eq!(node(&mut w, "file-image")["label"], "pears.svg");
+    assert_eq!(node(&mut w, "pane-other-way")["label"], "Source");
+    press(&mut w, "pane-other-way");
+    quiet(&mut w);
+    assert!(!has_key(&mut w.rt, "file-image"));
+    assert!(has_key(&mut w.rt, "file-line-0"));
+    assert_eq!(node(&mut w, "pane-other-way")["label"], "Picture");
+
+    // Drawn again, but another file was opened meanwhile.
+    press(&mut w, "pane-other-way");
+    w.rt.update(|a, _| native::pane::open_file(a, "b1", "notes/pears.md"));
+    give(&mut w, png());
+    assert!(!has_key(&mut w.rt, "file-image"));
+    assert!(says(&mut w, "# Pears"));
+    assert!(!has_key(&mut w.rt, "pane-other-way"));
+
+    w.rt.update(|a, _| native::pane::open_file(a, "b1", "pears.svg"));
+    give(&mut w, Err("It took too long to draw.".to_owned()));
+    assert!(says(&mut w, "It took too long to draw."));
+    assert_eq!(node(&mut w, "pane-other-way")["label"], "Source");
+}
+
 // ---- The crumb -----------------------------------------------------------------------------------
 
 #[test]
@@ -941,7 +1051,7 @@ fn the_pictures_of_projects_and_their_pages_are_as_they_were() {
         return;
     }
     for script in [
-        "projects", "dialog", "room", "bots", "settings", "surfaces", "narrow", "file",
+        "projects", "dialog", "room", "bots", "settings", "surfaces", "narrow", "file", "page",
     ] {
         run_script(
             &format!("projects/{script}"),
