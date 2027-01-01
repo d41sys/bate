@@ -1602,6 +1602,8 @@ mod tests {
     /// The commands that were refused to a device before the list was turned round: each is still
     /// refused. A new command goes in this list or in `ALLOWED_OVER_LAN`, never in neither.
     const REFUSED_OVER_LAN: &[&str] = &[
+        // The page has no such button; a device changes one conversation at a time.
+        "archive_conversations",
         "list_rooms",
         "set_room",
         "delete_room",

@@ -4724,6 +4724,44 @@ impl Store {
             .map(drop)
     }
 
+    /// The conversations in which a question is open or a prompt waits.
+    pub fn waiting_conversations(&self) -> Result<HashSet<String>> {
+        let mut stmt = self.0.prepare_cached(
+            "SELECT conversation FROM questions UNION SELECT conversation FROM queue",
+        )?;
+        stmt.query_map([], |r| r.get(0))?.collect()
+    }
+
+    /// Archives those of `ids` that are the bot's, or brings them back; the ones it changed. What
+    /// is pinned, has an open question or a waiting prompt, or is `working`, is not archived.
+    pub fn archive_conversations(
+        &self,
+        bot: &str,
+        ids: &[&str],
+        archived: bool,
+        working: Option<&str>,
+    ) -> Result<Vec<String>> {
+        let tx = self.0.unchecked_transaction()?;
+        let mut changed = Vec::new();
+        {
+            let mut stmt = tx.prepare_cached(
+                "UPDATE conversations SET archived = ?3 \
+                 WHERE id = ?1 AND bot = ?2 AND archived != ?3 AND (NOT ?3 OR (pinned = 0 \
+                 AND id NOT IN (SELECT conversation FROM questions) \
+                 AND id NOT IN (SELECT conversation FROM queue)))",
+            )?;
+            for &id in ids {
+                if !(archived && working == Some(id))
+                    && stmt.execute(params![id, bot, archived])? == 1
+                {
+                    changed.push(id.to_owned());
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(changed)
+    }
+
     /// A prompt went into the conversation: it is the one last used, and no longer archived.
     /// Slides `expires_at` forward when the conversation is off the record, and keeps it `NULL`
     /// otherwise.

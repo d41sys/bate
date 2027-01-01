@@ -2386,6 +2386,59 @@ fn a_bot_has_many_conversations_titled_after_the_first_reply_and_found_again() {
 }
 
 #[test]
+fn archiving_all_leaves_what_waits_for_the_person_and_undo_brings_back_just_those() {
+    let home = home("conversations-archive");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let asks = conversations(&mut w, &bot)[0]["id"].clone();
+    w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": "ask"}));
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question");
+    let mut new = || w.ok("new_conversation", json!({"bot": bot}))["conversation"].clone();
+    let (queued, pinned, before, idle) = (new(), new(), new(), new());
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "n2", "conversation": queued, "text": "after"}),
+    );
+    for (id, field) in [(&pinned, "pinned"), (&before, "archived")] {
+        w.ok(
+            "set_conversation",
+            json!({"bot": bot, "conversation": id, field: true}),
+        );
+    }
+    let other = w.create_bot();
+    let theirs = conversations(&mut w, &other)[0]["id"].clone();
+    let all = json!([asks, queued, pinned, before, idle, theirs, "gone"]);
+    let put = |w: &mut Window, ids: &Value, archived: bool| {
+        w.ok(
+            "archive_conversations",
+            json!({"bot": bot, "conversations": ids, "archived": archived}),
+        )["conversations"]
+            .clone()
+    };
+    let archived = |w: &mut Window| -> Vec<Value> {
+        conversations(w, &bot)
+            .iter()
+            .filter(|c| c["archived"] == true)
+            .map(|c| c["id"].clone())
+            .collect()
+    };
+    let waiting: Vec<Value> = conversations(&mut w, &bot)
+        .iter()
+        .filter(|c| c["waiting"] == true)
+        .map(|c| c["id"].clone())
+        .collect();
+    assert!(waiting.len() == 2 && waiting.contains(&asks) && waiting.contains(&queued));
+
+    let took = put(&mut w, &all, true);
+    assert_eq!(took, json!([idle]));
+    assert_eq!(archived(&mut w).len(), 2);
+    assert_eq!(conversations(&mut w, &other)[0]["archived"], false);
+    assert_eq!(put(&mut w, &took, false), took);
+    assert_eq!(archived(&mut w), [before]);
+}
+
+#[test]
 fn each_conversation_has_its_own_queue_and_the_busy_bot_goes_on_in_the_next_one() {
     let home = home("conversations-queue");
     let _service = Service::start(&home);
