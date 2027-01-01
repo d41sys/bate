@@ -576,8 +576,11 @@ impl Painter {
                 _ => this.finish(Err("It is not a picture that can be drawn.".to_owned())),
             }
         });
-        let ask =
-            NSString::from_str("(i => i.naturalWidth + 'x' + i.naturalHeight)(document.images[0])");
+        // As it is laid out: an older WebKit gives one without a size of its own that of the page.
+        let ask = NSString::from_str(
+            "(i => { const r = i.getBoundingClientRect(); \
+             return i.naturalWidth ? r.width + 'x' + r.height : ''; })(document.images[0])",
+        );
         // SAFETY: `view` is the `WKWebView` that called its delegate; the block takes what the
         // method's handler is given, an object and an error, either of which may be none.
         unsafe {
@@ -637,7 +640,7 @@ pub fn draw_svg(svg: &[u8], done: impl FnOnce(Drawn) + 'static) {
     }
     DRAW.with_borrow_mut(|d| d.push(this.clone()));
     let page = format!(
-        "<!doctype html><style>*{{margin:0}}img{{display:block;width:100vw;height:100vh}}\
+        "<!doctype html><style>*{{margin:0;overflow:hidden}}img{{display:block;width:100vw}}\
          </style><img src=\"data:image/svg+xml;base64,{}\">",
         base64(svg)
     );
