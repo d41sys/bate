@@ -420,6 +420,9 @@ pub struct Page {
     /// The recordings that the service is asked to delete its copy of, and what follows.
     cleaned: Vec<(Kept, Then)>,
     quit: Quit,
+    /// The recordings that this window has seen in a message on its way: it alone can say that the
+    /// message did not go.
+    going: Vec<String>,
     /// The recording whose Delete was pressed once.
     sure: Option<String>,
 }
@@ -500,6 +503,8 @@ fn start(app: &mut App) {
     if refused(app).is_some() {
         return;
     }
+    // An answer about an earlier recording does not hold for this one.
+    app.meeting.quit = Quit::No;
     // A reply that is read aloud, in any window, would be in the recording.
     app.stop_reading();
     app.tell_windows(|app, _| app.stop_reading());
@@ -810,12 +815,29 @@ fn moved(app: &App, of: &Kept, bot: String, conversation: String) -> std::io::Re
     Ok(to)
 }
 
-/// The message goes with the files in the box.
+/// The message goes, in the open conversation, with the files in the box: they stay there when the
+/// person goes to another conversation of the bot, so it may not be the one of the recording.
 pub fn sent(app: &mut App) {
     app.meeting.given.clear();
-    let mut inner = lock(&app.meeting.shared.0);
-    for kept in &mut inner.kept {
-        kept.sent = kept.sent || in_box(app, &kept.name);
+    let open = app.state.open.as_ref();
+    let Some((bot, conversation)) =
+        open.and_then(|o| Some((o.bot.clone(), o.conversation.clone()?)))
+    else {
+        return;
+    };
+    let mut going = lock(&app.meeting.shared.0).kept.clone();
+    going.retain(|k| !k.sent && app.state.has_sent(|text| has(text, &k.name)));
+    for mut of in going {
+        of.sent = true;
+        app.meeting.going.push(of.name.clone());
+        if let Err(e) = moved(app, &of, bot.clone(), conversation.clone()) {
+            let says = format!("The recording was sent, but your own copy was not moved: {e}");
+            let mut inner = lock(&app.meeting.shared.0);
+            inner.said = Some(says);
+            if let Some(kept) = inner.kept.iter_mut().find(|k| k.name == of.name) {
+                kept.sent = true;
+            }
+        }
     }
 }
 
@@ -840,7 +862,12 @@ pub fn follow(app: &mut App) {
         if app.state.files.iter().any(|f| f.id == g.file) || app.state.transferring(g.file) {
             return true;
         }
-        clean(app, &g.of);
+        // Another window may have sent it: the message needs the copy.
+        let unsent =
+            (lock(&app.meeting.shared.0).kept.iter()).any(|k| k.name == g.of.name && !k.sent);
+        if unsent {
+            clean(app, &g.of);
+        }
         false
     });
     app.meeting.given = given;
@@ -867,6 +894,7 @@ fn settle(app: &mut App) {
         return;
     };
     let mut done = Vec::new();
+    let going = &mut app.meeting.going;
     for kept in &mut lock(&app.meeting.shared.0).kept {
         if kept.bot != *bot || kept.conversation != *conversation {
             continue;
@@ -878,8 +906,14 @@ fn settle(app: &mut App) {
         });
         if in_it {
             done.push(kept.clone());
-        } else {
-            kept.sent = app.state.has_sent(|text| has(text, &kept.name));
+        } else if app.state.has_sent(|text| has(text, &kept.name)) {
+            kept.sent = true;
+            if !going.contains(&kept.name) {
+                going.push(kept.name.clone());
+            }
+        } else if let Some(at) = going.iter().position(|name| *name == kept.name) {
+            going.remove(at);
+            kept.sent = false;
         }
     }
     for of in done {

@@ -135,6 +135,71 @@ fn a_message_taken_out_of_the_queue_gives_its_recording_back() {
 }
 
 #[test]
+fn a_recording_sent_in_another_conversation_is_not_offered_in_the_first() {
+    let (mut w, home) = with(&MadeUp::default());
+    recorded(&mut w);
+    let (first, other) = {
+        let state = &w.rt.state().state;
+        let first = state.open.as_ref().unwrap().conversation.clone().unwrap();
+        let mut all = state.conversations.iter();
+        let other = all.find(|c| c.id != first).unwrap().id.clone();
+        (first, other)
+    };
+    let open = |w: &mut World, id: &str| {
+        w.rt.update(|app, _| app.open_conversation("b1", id));
+        settle(&mut w.rt, |a| {
+            let open = a
+                .state
+                .open
+                .as_ref()
+                .and_then(|o| o.conversation.as_deref());
+            open == Some(id) && a.state.loaded && a.state.idle()
+        });
+        rest(&mut w.rt);
+    };
+    open(&mut w, &other);
+    assert!(attached(w.rt.state()), "the files stay with the bot");
+    w.rt.update(|app, _| app.type_composer(NOTES_REQUEST));
+    rest(&mut w.rt);
+    w.service.hold("prompt");
+    press(&mut w, SEND);
+    let prompt = sent(&w, |r| r["type"] == "prompt");
+    assert_eq!(prompt["conversation"], other.as_str());
+    let file = kept(&home).remove(0);
+    assert!(file.starts_with(home.join("recordings/b1").join(&other)));
+    w.service.release("prompt");
+    settle(&mut w.rt, |a| a.state.idle());
+    open(&mut w, &first);
+    assert!(!has_key(&mut w.rt, OFFER), "{:?}", texts(&mut w.rt));
+    assert!(requests_of(&w.service, "delete_recording").is_empty());
+}
+
+#[test]
+fn a_chip_taken_out_of_one_window_leaves_the_copy_that_another_has_sent() {
+    let (mut one, _) = with(&MadeUp::default());
+    recorded(&mut one);
+    let mut two = opened("b1");
+    let shared = one.rt.state().meeting.shared.clone();
+    two.rt.update(|app, _| app.meeting.shared = shared);
+    rest(&mut two.rt);
+    press(&mut two, USE);
+    settle(&mut two.rt, attached);
+    let before = requests_of(&two.service, "delete_recording").len();
+    one.service.hold("prompt");
+    press(&mut one, SEND);
+    sent(&one, |r| r["type"] == "prompt");
+    two.rt.update(|app, _| {
+        meeting::follow(app);
+        let id = app.state.files[0].id;
+        app.state.remove_file(id);
+        meeting::follow(app);
+    });
+    settle(&mut two.rt, |a| a.state.idle());
+    assert_eq!(requests_of(&two.service, "delete_recording").len(), before);
+    one.service.release("prompt");
+}
+
+#[test]
 fn a_refused_message_keeps_the_recording_and_offers_it_when_it_is_taken_out() {
     let (mut w, home) = with(&MadeUp::default());
     // In one part, and where the service puts the files of a bot with no project.
