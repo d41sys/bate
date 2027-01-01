@@ -323,6 +323,7 @@ pub struct App {
     voice_ptt: crate::voice::VoiceController,
     /// When the talk key went down, on the clock of its events, while it is held.
     talk_down: Option<u64>,
+    pub talk_back: crate::talk_back::TalkBack,
     proxy: OnceCell<Proxy<App>>,
     /// The way in to every window like this one, itself too.
     windows: Arc<Mutex<Vec<Proxy<App>>>>,
@@ -466,6 +467,7 @@ impl App {
             voice: Box::new(SystemVoice::default()),
             voice_ptt: crate::voice::VoiceController::default(),
             talk_down: None,
+            talk_back: Default::default(),
             proxy: OnceCell::new(),
             windows: Arc::default(),
         };
@@ -649,6 +651,7 @@ impl App {
         crate::mail::follow(self);
         crate::turn_files::follow(self);
         crate::meeting::follow(self);
+        crate::talk_back::follow(self, act);
         if self.screen == Screen::BotSettings {
             crate::bot_settings::sync(self);
         }
@@ -1377,6 +1380,7 @@ impl App {
     /// The conversation is about to be left: what its box holds is saved, and of an edit what it
     /// held before. What is read aloud and what is dictated are for the conversation they began in.
     fn leave_box(&mut self) {
+        crate::talk_back::off(self);
         self.stop_reading();
         self.cancel_voice_ptt();
         if self.anew {
@@ -1801,7 +1805,7 @@ impl App {
             );
             return;
         }
-        let done = move || proxy.send(move |app: &mut App, _| app.reading_ended(id));
+        let done = move || proxy.send(move |app: &mut App, act| app.reading_ended(id, act));
         match self.voice.speak(&words, Box::new(done)) {
             Ok(()) => self.reading = Some(id),
             Err(e) => self.state.error = Some(e),
@@ -1811,12 +1815,18 @@ impl App {
     pub fn stop_reading(&mut self) {
         self.voice.stop();
         self.reading = None;
+        crate::talk_back::hushed(self);
+    }
+
+    pub(crate) fn speak(&self, words: &str, done: Box<dyn FnOnce() + Send>) -> Result<(), String> {
+        self.voice.speak(words, done)
     }
 
     /// The voice has said the reply `id`, or was stopped.
-    pub fn reading_ended(&mut self, id: i64) {
+    pub fn reading_ended(&mut self, id: i64, act: &mut Act) {
         if self.reading == Some(id) {
             self.reading = None;
+            crate::talk_back::read(self, id, act);
         }
     }
 
@@ -1875,8 +1885,24 @@ impl App {
         }
     }
 
+    /// The capture `generation` hears now.
+    pub(crate) fn listens_as(&self, generation: u64) -> bool {
+        self.voice_ptt.is_current(generation) && self.voice_ptt.is_listening()
+    }
+
+    /// The box listens, or writes down what it heard.
+    pub fn voice_active(&self) -> bool {
+        self.voice_ptt.is_active()
+    }
+
+    /// The talk key is down.
+    pub(crate) fn talk_held(&self) -> bool {
+        self.talk_down.is_some()
+    }
+
     /// Cancels any active voice capture or transcription session.
     pub fn cancel_voice_ptt(&mut self) {
+        crate::talk_back::closed(self);
         self.talk_down = None;
         self.voice_ptt.cancel();
     }
@@ -1949,21 +1975,33 @@ impl App {
         let current = self.voice_ptt.is_current(generation);
         match event {
             crate::voice::VoiceEvent::Listening if current && self.voice_ptt.is_listening() => {
+                if !crate::talk_back::opened(self, generation) {
+                    self.cancel_voice_ptt();
+                    return;
+                }
                 self.barge_in();
             }
             crate::voice::VoiceEvent::Unavailable if current => {
+                // The system's Dictation types by itself and never says when it is done.
+                crate::talk_back::end(self);
                 self.voice_ptt.on_event(generation, event);
                 self.dictate_with_system();
                 return;
             }
             _ => {}
         }
-        if let Some(transcript) = self.voice_ptt.on_event(generation, event)
-            && !transcript.is_empty()
-        {
+        let before = self.voice_ptt.partial().len();
+        let transcript = self.voice_ptt.on_event(generation, event);
+        if current && self.voice_ptt.error().is_some() {
+            crate::talk_back::end(self);
+        } else if current && self.voice_ptt.partial().len() != before {
+            crate::talk_back::heard(self);
+        }
+        if let Some(transcript) = transcript.filter(|heard| !heard.is_empty()) {
             let words = crate::voice::append_transcript(&self.text, &transcript);
             self.type_composer(&words);
             act.focus(COMPOSER);
+            crate::talk_back::written(self);
         }
     }
 
@@ -2063,6 +2101,7 @@ impl App {
             }
             self.stop_reading();
             self.cancel_voice_ptt();
+            crate::talk_back::sent(self, &nonce, false);
             self.send_all(requests);
             self.end_edit();
             crate::meeting::sent(self);
@@ -2082,6 +2121,7 @@ impl App {
         }
         self.stop_reading();
         self.cancel_voice_ptt();
+        crate::talk_back::sent(self, &nonce, steered);
         self.send_all(requests);
         self.text.clear();
         self.saved.clear();
@@ -2126,6 +2166,9 @@ impl App {
         }
         if self.filmstrip.open {
             crate::filmstrip::close(self);
+            return true;
+        }
+        if crate::talk_back::escape(self) {
             return true;
         }
         if self.screen.of_bot() && self.voice_ptt.is_active() {

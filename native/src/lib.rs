@@ -124,6 +124,7 @@ pub mod starters;
 pub mod steady;
 #[cfg(feature = "gui")]
 pub mod talk;
+pub mod talk_back;
 #[cfg(feature = "gui")]
 pub mod tokens;
 #[cfg(feature = "gui")]

@@ -29,7 +29,7 @@ What the code does today:
 - **Dictate into any app:** hold a key and speak; the words, recognized on this Mac, go where the cursor is. Off until you turn it on.
 - **Other ways in:** chat apps, and a page for other devices on the local network, which is off until you turn it on.
 - **Undo:** a bot's file change can be put back.
-- **Voice:** hold a key to talk instead of typing.
+- **Voice:** hold a key to talk instead of typing, or talk back and forth: what you say is sent, the reply is read aloud, and it listens again.
 
 [`docs/architecture.md`](docs/architecture.md) shows how the parts fit together. [`evals/`](evals/README.md) measures the engine: an offline scorecard that runs in CI, and 20 tasks run against a live model.
 
