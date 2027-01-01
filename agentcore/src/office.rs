@@ -348,6 +348,9 @@ mod tests {
             ("='C:/x/[b.xlsx]S'!A1", "another file"),
             ("=[1]S!A1", "another file"),
             ("=WEBSERVICE(\"https://x.example\")", "WEBSERVICE"),
+            ("=WEBSERVICE  (\"https://x.example\")", "WEBSERVICE"),
+            ("=WEBSERVICE\n\u{a0} (\"https://x.example\")", "WEBSERVICE"),
+            ("=SUM(Jan:Dec!B2)", "one by one"),
             ("=cmd|' /C calc'!A0", "`|`"),
             ("=FILTER(A1:A2,B1:B2>1)", "FILTER"),
             ("=A1+", "ends"),
@@ -389,6 +392,8 @@ mod tests {
                 {"name": "2025", "rows": [["x"], [1234567890123456789i64, 123456789012i64, "123456789012"]]},
                 {"name": "Q1", "formats": ["#,##0 \"AED\""], "rows": [["x"], [
                     "=2025!B2+Q1!A1", "=SUM(IF(A2:A9=\"x\",B2:B9))", "=_xlfn.T.INV.2T(0.1,2)", "=SUM(A2:A9)",
+                    "=SUM(1/COUNTIF(A2:A9,A2:A9))", "=SUM(LEN(A2:A9))", "=SUM  (A2:A9,\u{a0}1)",
+                    "=COUNTIFS(A2:A9,\"x\",B2:B9,1)", "=VLOOKUP(A2,A2:B9,2)", "=NETWORKDAYS.INTL(A2,B2,1,A3:A9)",
                 ]]},
             ]}),
         )
@@ -409,6 +414,12 @@ mod tests {
             r#"<f t="array" ref="B2">SUM(IF(A2:A9=&quot;x&quot;,B2:B9))</f>"#,
             "<f>_xlfn.T.INV.2T(0.1,2)</f>",
             "<f>SUM(A2:A9)</f>",
+            r#"<f t="array" ref="E2">SUM(1/COUNTIF(A2:A9,A2:A9))</f>"#,
+            r#"<f t="array" ref="F2">SUM(LEN(A2:A9))</f>"#,
+            "<f>SUM(A2:A9, 1)</f>",
+            "<f>COUNTIFS(A2:A9,&quot;x&quot;,B2:B9,1)</f>",
+            "<f>VLOOKUP(A2,A2:B9,2)</f>",
+            "<f>NETWORKDAYS.INTL(A2,B2,1,A3:A9)</f>",
         ] {
             assert!(second.contains(formula), "{formula}: {second}");
         }
