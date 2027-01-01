@@ -88,7 +88,7 @@ pub fn undelivered(n: usize) -> Value {
                     "file": "minutes-of-the-meeting-about-the-irrigation-of-the-northern-slope-final.docx",
                     "why": format!("Discord refused it: {}.", "the request was not understood by the server; ".repeat(11).trim_end_matches("; "))}),
                 4 => json!({"routine": "gone", "name": null,
-                    "why": "Telegram did not answer, so it may have arrived. Look in the chat before you try again. The start of the message is in the chat: Try again sends only the rest."}),
+                    "why": "Telegram could not be reached. Is this Mac online? An earlier try may have arrived: look in the chat before you try again. The start of the message is in the chat: Try again sends only the rest."}),
                 _ => json!({}),
             };
             for (key, value) in changed.as_object().into_iter().flatten() {
