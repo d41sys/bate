@@ -247,7 +247,7 @@ fn attempt(mut file: File, kind: Kind, control: &Control) -> Result<String, (Str
         .env_clear()
         .current_dir("/")
         .stdin(Stdio::from(file));
-    supervise(&mut reader, wait, memory, control)
+    supervise(&mut reader, wait, memory, control, || ())
 }
 
 /// Has a process of its own look at the pages without text of the PDF on stdin, for the service,
@@ -263,23 +263,27 @@ pub fn look() -> i32 {
                 .args([ARG, Kind::Scan.arg()])
                 .env_clear()
                 .current_dir("/");
-            supervise(&mut reader, wait, memory, &Control::default())
+            supervise(&mut reader, wait, memory, &Control::default(), || {
+                // An empty line, at once: the recognition is ready, or there will be none.
+                printed(0, "\n");
+            })
         });
     match found {
         Ok(found) => printed(0, &found),
-        Err((why, found)) if found.is_empty() => printed(REFUSED, &why),
+        Err((why, found)) if found.trim().is_empty() => printed(REFUSED, &why),
         Err((why, found)) => printed(0, &format!("{found}\n{}\n", scan::left(&why))),
     }
 }
 
 /// Runs the reading process to its end, stopping it at an abort, after `wait` or when it holds
 /// more than `memory` bytes. Gives what it printed, or why there is no text and what was printed
-/// before it came to that.
+/// before it came to that. `first` is called when it has printed something, or ended.
 fn supervise(
     reader: &mut Command,
     wait: Duration,
     memory: u64,
     control: &Control,
+    first: impl FnOnce() + Send + 'static,
 ) -> Result<String, (String, String)> {
     let nothing = |why: String| (why, String::new());
     let failed = |e: io::Error| nothing(format!("the document could not be read: {e}"));
@@ -291,8 +295,11 @@ fn supervise(
     let mut pipe = child.stdout.take().expect("piped");
     let printed = thread::spawn(move || {
         let mut out = Vec::new();
+        let begun = (&mut pipe).take(1).read_to_end(&mut out);
+        first();
+        begun?;
         (&mut pipe)
-            .take(MAX_PRINTED)
+            .take(MAX_PRINTED - 1)
             .read_to_end(&mut out)
             .map(|_| out)
     });
@@ -1483,7 +1490,14 @@ pub(crate) mod tests {
     ) -> Result<String, String> {
         let mut reader = Command::new("/bin/sh");
         reader.args(["-c", script]);
-        supervise(&mut reader, Duration::from_secs(wait), memory, control).map_err(|(why, _)| why)
+        supervise(
+            &mut reader,
+            Duration::from_secs(wait),
+            memory,
+            control,
+            || (),
+        )
+        .map_err(|(why, _)| why)
     }
 
     #[test]

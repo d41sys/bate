@@ -103,3 +103,71 @@ fn a_bot_in_its_folder_reads_the_picture_in_a_pdf_and_keeps_the_text_of_the_othe
     let refused = said.contains("the text recognition of macOS did not work");
     assert!(recognised || (virtual_mac && refused), "{said}");
 }
+
+/// The engine program is a stand-in when it looks at pictures: it is ready, and done, when the test
+/// says so. Everything else the real one does, without the limits of a bot, which know only the
+/// stand-in.
+#[test]
+fn a_recognition_that_is_not_ready_is_told_once_and_a_slow_look_or_a_stopped_one_is_not() {
+    build_engine();
+    let home = home("scan-preparing");
+    let read = |call| tool_call_chunk(call, "read", json!({"path": "scan.pdf"}));
+    let (url, requests) = scripted_model(vec![
+        read("r1"),
+        read("r2"),
+        json!({"choices": [{"index": 0, "delta": {"content": "Read."}}]}),
+    ]);
+    let (ready, done) = (home.join("ready"), home.join("done"));
+    let program = home.join("slow-engine");
+    let real = Path::new(env!("CARGO_BIN_EXE_appd")).with_file_name("agentcore");
+    let script = format!(
+        "#!/bin/sh\n[ \"$1\" = __scan ] || exec '{}' \"$@\"\ncat > /dev/null\n\
+         until [ -e '{}' ]; do sleep 0.05; done\necho\n\
+         until [ -e '{}' ]; do sleep 0.05; done\n\
+         echo '{{\"page\":2,\"text\":\"TILE HILL\"}}'\n",
+        real.display(),
+        ready.display(),
+        done.display(),
+    );
+    fs::write(&program, script).unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", &program)
+            .env_remove("BATE_MODEL_API_KEY")
+            .env("BATE_MODEL_BASE_URL", &url);
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok("set_model", json!({"bot": bot, "model": "m1"}));
+    w.ok("set_disk_access", json!({"bot": bot, "wholeDisk": true}));
+    fs::write(bot_dir(&home, &bot).join("scan.pdf"), scan()).unwrap();
+    let notices = |w: &mut Window| -> Vec<Value> {
+        let open = w.ok("open_bot", json!({"bot": bot}));
+        (open["history"].as_array().unwrap().iter())
+            .filter(|row| row["entry"]["type"] == "notice")
+            .map(|row| row["entry"]["text"].clone())
+            .collect()
+    };
+    // Stopped before it is ready.
+    w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": "go"}));
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "tool_start");
+    w.ok("abort", json!({"bot": bot}));
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+    std::thread::sleep(Duration::from_secs(6));
+    assert!(notices(&mut w).is_empty());
+
+    w.ok("prompt", json!({"bot": bot, "nonce": "n2", "text": "go"}));
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "notice");
+    fs::write(&ready, "").unwrap();
+    // Ready, and still looking.
+    std::thread::sleep(Duration::from_secs(6));
+    fs::write(&done, "").unwrap();
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+    assert_eq!(
+        notices(&mut w),
+        ["Preparing text recognition, this can take a few minutes."]
+    );
+    let model: Vec<Value> = requests.try_iter().collect();
+    let said = model.last().unwrap()["messages"].to_string();
+    assert!(said.contains("TILE HILL"), "{said}");
+}

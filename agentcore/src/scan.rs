@@ -45,6 +45,9 @@ struct Line {
     text: String,
 }
 
+/// The line that says that this macOS does not know Vietnamese.
+const ENGLISH: &str = r#"{"only":"en"}"#;
+
 /// The line that says why the pages after the last one were not looked at.
 pub fn left(why: &str) -> String {
     line(None, why)
@@ -156,6 +159,9 @@ pub fn with_pictures(text: &str, found: Result<&str, &str>) -> Result<String, St
         out.push_str(
             " The words of a page marked as read from a picture were recognised by a program and may contain mistakes: say so where a name, a number or a date matters.",
         );
+        if found.is_ok_and(|found| found.lines().any(|line| line == ENGLISH)) {
+            out.push_str(" This macOS recognises English only; Vietnamese needs macOS 14.");
+        }
     }
     out.push_str("]\n");
     for line in body.split_inclusive('\n') {
@@ -267,6 +273,8 @@ pub fn child() -> Result<(), String> {
     }
     // Until here nothing looked into the file, and from here on only what is confined does.
     mac::make_ready()?;
+    // Ready: until something is printed, this is being prepared, and the person is told so.
+    mac::say("")?;
     confine()?;
     mac::look(&bytes)
 }
@@ -293,7 +301,7 @@ pub fn empty(_bytes: &[u8]) -> Result<(), String> {
 
 #[cfg(target_os = "macos")]
 mod mac {
-    use super::{HOLDS_PICTURE, MAX_FOUND, MAX_PICTURES, PAGES, left, line};
+    use super::{ENGLISH, HOLDS_PICTURE, MAX_FOUND, MAX_PICTURES, PAGES, left, line};
     use crate::document::{MAX_PAGES, PROFILE};
     use objc2::AllocAnyThread;
     use objc2::rc::{Retained, autoreleasepool};
@@ -366,18 +374,22 @@ mod mac {
         CGRect::new(CGPoint::new(x, y), CGSize::new(width, height))
     }
 
+    /// Vietnamese and English, or the one of them that this macOS knows: an older one does not know
+    /// Vietnamese, and may refuse a request that names it.
+    fn languages(request: &VNRecognizeTextRequest) -> Result<Vec<Retained<NSString>>, String> {
+        // SAFETY: a plain question to a live object.
+        let known = unsafe { request.supportedRecognitionLanguagesAndReturnError() };
+        let known = known.map_err(|_| FAILED)?;
+        Ok((["vi-VT", "en-US"].into_iter().map(NSString::from_str))
+            .filter(|language| known.containsObject(language))
+            .collect())
+    }
+
     /// The lines of text in the picture, in the order of reading.
     fn recognise(canvas: &CGContext) -> Result<String, String> {
         let image = CGBitmapContextCreateImage(Some(canvas)).ok_or(FAILED)?;
         let request = VNRecognizeTextRequest::new();
-        // An older macOS does not know Vietnamese, and may refuse a request that names it.
-        // SAFETY: a plain question to a live object.
-        let known = unsafe { request.supportedRecognitionLanguagesAndReturnError() };
-        let known = known.map_err(|_| FAILED)?;
-        let languages: Vec<_> = (["vi-VT", "en-US"].into_iter().map(NSString::from_str))
-            .filter(|language| known.containsObject(language))
-            .collect();
-        request.setRecognitionLanguages(&NSArray::from_retained_slice(&languages));
+        request.setRecognitionLanguages(&NSArray::from_retained_slice(&languages(&request)?));
         // SAFETY: a new object; the options are empty, so none has a wrong type.
         let handler = unsafe {
             VNImageRequestHandler::initWithCGImage_options(
@@ -530,7 +542,7 @@ mod mac {
         })
     }
 
-    fn say(line: &str) -> Result<(), String> {
+    pub fn say(line: &str) -> Result<(), String> {
         let mut out = io::stdout().lock();
         (writeln!(out, "{line}").and_then(|()| out.flush()))
             .map_err(|e| format!("what was found could not be handed over: {e}"))
@@ -611,6 +623,9 @@ mod mac {
                 Some(Err(why)) if printed == 0 => return Err(why),
                 Some(Err(why)) => return stop(format!("{why} on page {number}.")),
             };
+            if printed == 0 && languages(&VNRecognizeTextRequest::new())?.len() == 1 {
+                say(ENGLISH)?;
+            }
             let line = line(Some(number), &words);
             printed += line.len() + 1;
             if printed > MAX_FOUND {
@@ -646,6 +661,10 @@ mod tests {
             all.starts_with(HEAD) && all.lines().next().unwrap().contains("may contain mistakes")
         );
         let body = all.split_once('\n').unwrap().1;
+        assert!(!all.contains("English only"));
+        let english = with_pictures(&text, Ok(&format!("{ENGLISH}\n{found}"))).unwrap();
+        assert!(english.lines().next().unwrap().contains("English only"));
+        assert_eq!(english.split_once('\n').unwrap().1, body);
         assert_eq!(
             body,
             "[page 1]\nReal [page 2] words\n\

@@ -10,7 +10,7 @@ use std::io;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -23,22 +23,34 @@ const WAIT: Duration = Duration::from_secs(440);
 const MOST: usize = (1 << 20) + 4096;
 /// The PDFs looked at side by side, of all bots: each takes up to 512 MiB and much of the Mac.
 const AT_ONCE: usize = 2;
+/// How long a wait stays unsaid: once ready, a Mac has the recognition again in less than a second.
+const QUIET: Duration = Duration::from_secs(5);
+const PREPARING: &str = "Preparing text recognition, this can take a few minutes.";
+const BEHIND: &str = "Waiting for another scan to finish.";
 
 /// A bot's one look at a PDF. It ends when this is dropped: the turn was stopped, the engine is
 /// gone, or the bot asked for another one, which it does only once it gave this one up.
-pub struct Job(Arc<AtomicBool>);
+pub struct Job {
+    over: Arc<AtomicBool>,
+    /// The engine's number for what it asked.
+    pub request: String,
+}
 
 impl Job {
     /// The job, and what says to the one who does it that it is over.
-    pub fn new() -> (Self, Arc<AtomicBool>) {
+    pub fn new(request: String) -> (Self, Arc<AtomicBool>) {
         let over = Arc::new(AtomicBool::new(false));
-        (Self(over.clone()), over)
+        let job = Self {
+            over: over.clone(),
+            request,
+        };
+        (job, over)
     }
 }
 
 impl Drop for Job {
     fn drop(&mut self) {
-        self.0.store(true, Ordering::Relaxed);
+        self.over.store(true, Ordering::Relaxed);
     }
 }
 
@@ -52,8 +64,9 @@ fn taken() -> std::sync::MutexGuard<'static, usize> {
 }
 
 impl Place {
-    fn wait(over: &AtomicBool) -> Result<Self, String> {
-        let until = Instant::now() + WAIT;
+    fn wait(over: &AtomicBool, tell: impl Fn(&'static str)) -> Result<Self, String> {
+        let started = Instant::now();
+        let mut told = false;
         loop {
             if over.load(Ordering::Relaxed) {
                 return Err("the turn was stopped".to_owned());
@@ -65,7 +78,11 @@ impl Place {
                     return Ok(Self);
                 }
             }
-            if Instant::now() >= until {
+            if !told && started.elapsed() >= QUIET {
+                told = true;
+                tell(BEHIND);
+            }
+            if started.elapsed() >= WAIT {
                 return Err("other bots are reading scans; try again later".to_owned());
             }
             thread::sleep(Duration::from_millis(100));
@@ -80,8 +97,14 @@ impl Drop for Place {
 }
 
 /// What is on the pages without text of the PDF that `open` prints, as the engine program says it.
-pub fn look(mut open: Command, engine: &Path, over: &AtomicBool) -> Result<String, String> {
-    let _place = Place::wait(over)?;
+/// `tell` is given what the person should know of a wait longer than [`QUIET`].
+pub fn look(
+    mut open: Command,
+    engine: &Path,
+    over: &AtomicBool,
+    tell: impl Fn(&'static str) + Send + 'static,
+) -> Result<String, String> {
+    let _place = Place::wait(over, &tell)?;
     let failed = |e: io::Error| format!("they could not be looked at: {e}");
     let (mut opener, input) = {
         let _spawning = sys::SPAWN.lock().unwrap_or_else(PoisonError::into_inner);
@@ -93,17 +116,26 @@ pub fn look(mut open: Command, engine: &Path, over: &AtomicBool) -> Result<Strin
     drop(open);
     let mut look = Command::new(engine);
     look.arg(LOOK).env_clear().current_dir("/");
-    let found = precheck::run_on(look, Stdio::from(input), over, WAIT, MOST);
+    let (ready, waits) = mpsc::channel();
+    thread::spawn(move || {
+        if waits.recv_timeout(QUIET) == Err(mpsc::RecvTimeoutError::Timeout) {
+            tell(PREPARING);
+        }
+    });
+    let found = precheck::run_on(look, Stdio::from(input), over, WAIT, MOST, move || {
+        let _ = ready.send(());
+    });
     // It is gone already, unless the other one did not take the whole file.
     let _ = opener.kill();
     let _ = opener.wait();
     match found.map_err(failed)? {
-        Checked::Passed(found) => Ok(found),
+        // The empty line that says it is ready is no part of what it found.
+        Checked::Passed(found) => Ok(found.trim_start().to_owned()),
         Checked::Stopped {
             output,
             exited: true,
             ..
-        } if !output.is_empty() => Err(output),
+        } if !output.trim().is_empty() => Err(output.trim().to_owned()),
         Checked::Stopped { how, .. } => Err(format!("they could not be looked at: {how}")),
     }
 }

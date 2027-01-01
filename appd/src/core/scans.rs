@@ -24,13 +24,21 @@ impl Core {
             Err(why) => return self.on_recognised(bot, generation, request, Err(why)),
         };
         open.arg(scan::OPEN).arg(path);
-        let (job, over) = Job::new();
+        let (job, over) = Job::new(request.clone());
         if let Some(r) = self.engines.get_mut(bot) {
             r.scan = Some(job);
         }
         let (bot, tx) = (bot.to_owned(), self.tx.clone());
         thread::spawn(move || {
-            let result = scan::look(open, &engine, &over);
+            let (of, asked, tell) = (bot.clone(), request.clone(), tx.clone());
+            let result = scan::look(open, &engine, &over, move |text| {
+                let _ = tell.send(Msg::ScanWaits {
+                    bot: of.clone(),
+                    generation,
+                    request: asked.clone(),
+                    text,
+                });
+            });
             let _ = tx.send(Msg::Recognised {
                 bot,
                 generation,
@@ -38,6 +46,24 @@ impl Core {
                 result,
             });
         });
+    }
+
+    /// Tells the person what the look `request` waits for, unless it is over or was stopped.
+    pub(super) fn on_scan_waits(
+        &mut self,
+        bot: &str,
+        generation: u64,
+        request: &str,
+        text: &'static str,
+    ) {
+        let Some(r) = self.engines.get(bot) else {
+            return;
+        };
+        let waits = r.scan.as_ref().is_some_and(|job| job.request == request);
+        if r.generation == generation && r.busy && !r.aborted && waits {
+            let conversation = r.conversation.clone();
+            self.record(bot, &conversation, json!({"type": "notice", "text": text}));
+        }
     }
 
     pub(super) fn on_recognised(

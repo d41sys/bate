@@ -42,18 +42,20 @@ pub fn run(
     wait: Duration,
     most: usize,
 ) -> io::Result<Checked> {
-    run_on(command, Stdio::null(), cancel, wait, most)
+    run_on(command, Stdio::null(), cancel, wait, most, || ())
 }
 
-/// The same for a command that reads `input`.
+/// The same for a command that reads `input`. `first` is called when it has printed something, or
+/// ended.
 pub fn run_on(
     mut command: Command,
     input: Stdio,
     cancel: &AtomicBool,
     wait: Duration,
     most: usize,
+    first: impl FnOnce() + Send + 'static,
 ) -> io::Result<Checked> {
-    let (reader, writer) = io::pipe()?;
+    let (mut reader, writer) = io::pipe()?;
     command
         .stdin(input)
         .stdout(writer.try_clone()?)
@@ -67,7 +69,10 @@ pub fn run_on(
     drop(command);
     let (done, finished) = mpsc::channel();
     thread::spawn(move || {
-        let _ = done.send(read_bounded(reader, most));
+        let mut begun = Vec::new();
+        let _ = (&mut reader).take(1).read_to_end(&mut begun);
+        first();
+        let _ = done.send(read_bounded(io::Cursor::new(begun).chain(reader), most));
     });
     let started = Instant::now();
     let mut under = Vec::new();
