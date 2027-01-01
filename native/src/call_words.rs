@@ -38,7 +38,7 @@ pub fn own_name<'a>(tool: &'a str, args: &'a Json) -> Option<(&'a str, &'a Json)
     let tool = match tool.strip_prefix("mcp__").unwrap_or(tool) {
         "Bash" | "bash" => "run",
         "Read" => "read",
-        "Write" => "write",
+        "Write" | "write_document" => "write",
         "Edit" | "MultiEdit" | "NotebookEdit" => "edit",
         "Grep" | "grep" => "search",
         "Glob" | "glob" | "LS" | "ls" => "find_files",

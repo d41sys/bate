@@ -1,0 +1,704 @@
+//! An Excel workbook from rows of cells.
+
+use super::{FONT, Made, Package, RELATIONS, escaped};
+use serde_json::Value;
+use std::fmt::Write as _;
+
+const SPACE: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+const TYPE: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml";
+const MAX_SHEETS: usize = 50;
+const MAX_CELLS: usize = 200_000;
+const MAX_COLUMNS: usize = 1_000;
+/// What a cell holds at most in Excel, and a formula.
+const MAX_TEXT: usize = 32_767;
+const MAX_FORMULA: usize = 8_192;
+/// The widest a column is made for its words; longer ones are broken into lines.
+const WIDEST: usize = 60;
+
+/// Functions that came after Excel 2007: a file names them with this before the name, or the cell
+/// shows `#NAME?`.
+const NEWER: &str = "_xlfn.";
+const NEWER_NAMES: [&str; 48] = [
+    "ACOT",
+    "AGGREGATE",
+    "ARABIC",
+    "BASE",
+    "BINOM.DIST",
+    "CEILING.MATH",
+    "CHISQ.TEST",
+    "CONCAT",
+    "CONFIDENCE.NORM",
+    "COVARIANCE.P",
+    "COVARIANCE.S",
+    "DAYS",
+    "DECIMAL",
+    "EXPON.DIST",
+    "FLOOR.MATH",
+    "FORECAST.LINEAR",
+    "IFNA",
+    "IFS",
+    "ISFORMULA",
+    "ISOWEEKNUM",
+    "MAXIFS",
+    "MINIFS",
+    "MODE.SNGL",
+    "NORM.DIST",
+    "NORM.INV",
+    "NORM.S.DIST",
+    "NORM.S.INV",
+    "NUMBERVALUE",
+    "PDURATION",
+    "PERCENTILE.EXC",
+    "PERCENTILE.INC",
+    "PERCENTRANK.INC",
+    "QUARTILE.EXC",
+    "QUARTILE.INC",
+    "RANK.AVG",
+    "RANK.EQ",
+    "RRI",
+    "STDEV.P",
+    "STDEV.S",
+    "SWITCH",
+    "T.DIST",
+    "T.TEST",
+    "TEXTJOIN",
+    "VAR.P",
+    "VAR.S",
+    "XLOOKUP",
+    "XMATCH",
+    "XOR",
+];
+/// Functions whose answer fills cells beside theirs: a file says so in a way this one does not.
+const SPREADING: [&str; 18] = [
+    "CHOOSECOLS",
+    "CHOOSEROWS",
+    "DROP",
+    "EXPAND",
+    "FILTER",
+    "HSTACK",
+    "RANDARRAY",
+    "SEQUENCE",
+    "SORT",
+    "SORTBY",
+    "TAKE",
+    "TEXTSPLIT",
+    "TOCOL",
+    "TOROW",
+    "UNIQUE",
+    "VSTACK",
+    "WRAPCOLS",
+    "WRAPROWS",
+];
+/// Functions that reach out of the file, and two that a file writes in a way of their own.
+const REFUSED: [&str; 12] = [
+    "CALL",
+    "CUBEVALUE",
+    "EXEC",
+    "FILTERXML",
+    "HYPERLINK",
+    "IMAGE",
+    "LAMBDA",
+    "LET",
+    "REGISTER",
+    "REGISTER.ID",
+    "RTD",
+    "WEBSERVICE",
+];
+
+/// A way a cell is shown: its number format, and whether it is of the head row or broken into
+/// lines. Its place in the list is the number a cell names it by.
+#[derive(Clone, PartialEq, Eq, Default)]
+struct Style {
+    format: String,
+    head: bool,
+    wrapped: bool,
+}
+
+enum Cell {
+    Empty,
+    Text(String),
+    Number(f64, &'static str),
+    Truth(bool),
+    Formula(String),
+}
+
+pub fn make(title: Option<&str>, sheets: &Value) -> Result<Made, String> {
+    let sheets = sheets.as_array().filter(|s| !s.is_empty());
+    let sheets = sheets.ok_or("`sheets` must be a list of at least one sheet")?;
+    if sheets.len() > MAX_SHEETS {
+        return Err(format!(
+            "a workbook made here has at most {MAX_SHEETS} sheets"
+        ));
+    }
+    let names = names(sheets)?;
+    let mut styles = vec![Style::default()];
+    let mut package = Package::new("xl/workbook.xml", title);
+    let (mut listed, mut parts, mut words, mut cells) =
+        (String::new(), Vec::new(), String::new(), 0);
+    for (i, (sheet, name)) in sheets.iter().zip(&names).enumerate() {
+        let id = i + 1;
+        let _ = write!(
+            listed,
+            r#"<sheet name="{}" sheetId="{id}" r:id="rId{id}"/>"#,
+            escaped(name)
+        );
+        let _ = writeln!(words, "[sheet: {name}]");
+        let xml = of_sheet(sheet, name, &names, &mut styles, &mut words, &mut cells)?;
+        parts.push((format!("worksheets/sheet{id}.xml"), xml));
+    }
+    package.part(
+        "xl/workbook.xml",
+        &format!("{TYPE}.sheet.main+xml"),
+        // No sum has its result in the file: the program that opens it works them out.
+        format!(
+            r#"<workbook xmlns="{SPACE}" xmlns:r="{RELATIONS}"><sheets>{listed}</sheets><calcPr calcId="0" fullCalcOnLoad="1"/></workbook>"#
+        ),
+    );
+    let mut to: Vec<(&str, String)> = (parts.iter())
+        .map(|(name, _)| ("worksheet", name.clone()))
+        .collect();
+    to.push(("styles", "styles.xml".to_owned()));
+    package.relations("xl/workbook.xml", &to);
+    for (name, xml) in parts {
+        package.part(&format!("xl/{name}"), &format!("{TYPE}.worksheet+xml"), xml);
+    }
+    package.part(
+        "xl/styles.xml",
+        &format!("{TYPE}.styles+xml"),
+        look(&styles),
+    );
+    Ok(Made {
+        holds: match sheets.len() {
+            1 => "1 sheet".to_owned(),
+            n => format!("{n} sheets"),
+        },
+        bytes: package.zipped()?,
+        words,
+    })
+}
+
+fn names(sheets: &[Value]) -> Result<Vec<String>, String> {
+    let mut names: Vec<String> = Vec::new();
+    for (i, sheet) in sheets.iter().enumerate() {
+        let name = match &sheet["name"] {
+            Value::Null => format!("Sheet{}", i + 1),
+            Value::String(name) => name.trim().to_owned(),
+            _ => return Err(format!("the name of sheet {} must be a string", i + 1)),
+        };
+        let wrong = name.is_empty()
+            || name.encode_utf16().count() > 31
+            || name.contains(['[', ']', ':', '*', '?', '/', '\\'])
+            || name.contains(char::is_control)
+            || name.starts_with('\'')
+            || name.ends_with('\'')
+            || name.eq_ignore_ascii_case("history");
+        if wrong {
+            return Err(format!(
+                "{name:?} cannot be the name of a sheet: 1 to 31 letters, without [ ] : * ? / \\ or ' at an end"
+            ));
+        }
+        if names
+            .iter()
+            .any(|n| n.to_lowercase() == name.to_lowercase())
+        {
+            return Err(format!("two sheets are named {name}"));
+        }
+        names.push(name);
+    }
+    Ok(names)
+}
+
+fn of_sheet(
+    sheet: &Value,
+    name: &str,
+    names: &[String],
+    styles: &mut Vec<Style>,
+    words: &mut String,
+    cells: &mut usize,
+) -> Result<String, String> {
+    let rows = sheet["rows"]
+        .as_array()
+        .ok_or_else(|| format!("sheet {name} has no `rows`: a list of lists of cells"))?;
+    let formats: Vec<&str> = match &sheet["formats"] {
+        Value::Null => Vec::new(),
+        Value::Array(list) => list
+            .iter()
+            .map(|f| f.as_str().filter(|f| *f != "General").unwrap_or_default())
+            .collect(),
+        _ => return Err(format!("`formats` of sheet {name} must be a list")),
+    };
+    if let Some(wrong) = formats.iter().find(|f| !format_ok(f)) {
+        return Err(format!(
+            "{wrong:?} is not a number format of Excel: write one such as #,##0.00, 0.0% or yyyy-mm-dd"
+        ));
+    }
+    let (mut data, mut widths) = (String::new(), Vec::<usize>::new());
+    for (r, row) in rows.iter().enumerate() {
+        let row = row
+            .as_array()
+            .ok_or_else(|| format!("row {} of sheet {name} must be a list of cells", r + 1))?;
+        *cells += row.len();
+        if *cells > MAX_CELLS || row.len() > MAX_COLUMNS {
+            return Err(format!(
+                "too much for one file: at most {MAX_CELLS} cells, and {MAX_COLUMNS} in a row"
+            ));
+        }
+        let head = r == 0 && rows.len() > 1;
+        let _ = write!(data, r#"<row r="{}">"#, r + 1);
+        for (c, value) in row.iter().enumerate() {
+            let place = format!("{}{}", letters(c), r + 1);
+            let wrong = |why: String| format!("{place} of sheet {name}: {why}");
+            let cell = cell(value, names).map_err(wrong)?;
+            if c > 0 {
+                words.push('\t');
+            }
+            words.push_str(&match value {
+                Value::Null => String::new(),
+                Value::String(s) => s.replace(['\n', '\t'], " "),
+                other => other.to_string(),
+            });
+            let shown = match value {
+                Value::String(s) => s.lines().map(|l| l.chars().count()).max().unwrap_or(0),
+                Value::Null => 0,
+                other => other.to_string().len(),
+            };
+            let shown = match &cell {
+                // How long its result is, nobody knows; a sum is longer than what it adds.
+                Cell::Formula(_) => 12,
+                // Room for the signs of the format.
+                Cell::Number(..) => shown + 3,
+                _ => shown,
+            };
+            if widths.len() <= c {
+                widths.resize(c + 1, 0);
+            }
+            widths[c] = widths[c].max(shown);
+            let own = match &cell {
+                Cell::Number(_, own) => own,
+                _ => "",
+            };
+            let given = formats.get(c).copied().filter(|f| !f.is_empty());
+            let style = Style {
+                format: match (&cell, head) {
+                    (Cell::Number(..) | Cell::Formula(_), false) => given.unwrap_or(own),
+                    _ => own,
+                }
+                .to_owned(),
+                head,
+                wrapped: matches!(&cell, Cell::Text(s) if shown > WIDEST || s.contains('\n')),
+            };
+            let style = match styles.iter().position(|s| *s == style) {
+                Some(at) => at,
+                None => {
+                    styles.push(style);
+                    styles.len() - 1
+                }
+            };
+            write_cell(&mut data, &place, style, &cell);
+        }
+        data.push_str("</row>");
+        words.push('\n');
+    }
+    let mut columns = String::new();
+    for (c, width) in widths.iter().enumerate() {
+        let _ = write!(
+            columns,
+            r#"<col min="{0}" max="{0}" width="{1}" customWidth="1"/>"#,
+            c + 1,
+            (width + 3).clamp(9, WIDEST + 3)
+        );
+    }
+    if !columns.is_empty() {
+        columns = format!("<cols>{columns}</cols>");
+    }
+    // The head row stays while the others are scrolled.
+    let view = match rows.len() > 1 {
+        true => {
+            r#"<sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView>"#
+        }
+        false => r#"<sheetView workbookViewId="0"/>"#,
+    };
+    Ok(format!(
+        r#"<worksheet xmlns="{SPACE}"><sheetViews>{view}</sheetViews><sheetFormatPr defaultRowHeight="15"/>{columns}<sheetData>{data}</sheetData></worksheet>"#
+    ))
+}
+
+/// A column's letters: 0 is A, 26 is AA.
+fn letters(mut column: usize) -> String {
+    let mut out = Vec::new();
+    loop {
+        out.insert(0, b'A' + (column % 26) as u8);
+        match (column / 26).checked_sub(1) {
+            Some(next) => column = next,
+            None => return String::from_utf8_lossy(&out).into_owned(),
+        }
+    }
+}
+
+fn write_cell(out: &mut String, place: &str, style: usize, cell: &Cell) {
+    let _ = match cell {
+        Cell::Empty => return,
+        Cell::Text(text) => write!(
+            out,
+            r#"<c r="{place}" s="{style}" t="inlineStr"><is><t xml:space="preserve">{}</t></is></c>"#,
+            escaped(text)
+        ),
+        Cell::Number(n, _) => write!(out, r#"<c r="{place}" s="{style}"><v>{n}</v></c>"#),
+        Cell::Truth(on) => write!(
+            out,
+            r#"<c r="{place}" s="{style}" t="b"><v>{}</v></c>"#,
+            u8::from(*on)
+        ),
+        Cell::Formula(formula) => write!(
+            out,
+            r#"<c r="{place}" s="{style}"><f>{}</f></c>"#,
+            escaped(formula)
+        ),
+    };
+}
+
+fn cell(value: &Value, sheets: &[String]) -> Result<Cell, String> {
+    Ok(match value {
+        Value::Null => Cell::Empty,
+        Value::Bool(on) => Cell::Truth(*on),
+        Value::Number(n) => Cell::Number(n.as_f64().ok_or("not a number Excel can hold")?, ""),
+        Value::String(text) => {
+            let text = text.replace("\r\n", "\n");
+            if text.chars().count() > MAX_TEXT {
+                return Err(format!("more than {MAX_TEXT} letters"));
+            }
+            if let Some(formula) = text.strip_prefix('=') {
+                return formula_of(formula.trim(), sheets).map(Cell::Formula);
+            }
+            // As in Excel: what comes after it is text, whatever it looks like.
+            if let Some(text) = text.strip_prefix('\'') {
+                return Ok(Cell::Text(text.to_owned()));
+            }
+            match number(&text) {
+                Some((n, format)) => Cell::Number(n, format),
+                None if text.is_empty() => Cell::Empty,
+                None => Cell::Text(text),
+            }
+        }
+        _ => return Err("a cell is text, a number, true, false or null".into()),
+    })
+}
+
+/// Text that is a number, a part of a hundred or a date, as one and the format that shows it so:
+/// a sum would leave out the text. A number with a zero in front (a telephone number, a code) is
+/// text, and so is one longer than Excel keeps whole.
+fn number(text: &str) -> Option<(f64, &'static str)> {
+    if let Some(date) = date(text) {
+        return Some(date);
+    }
+    let (body, parts) = match text.strip_suffix('%') {
+        Some(body) => (body, true),
+        None => (text, false),
+    };
+    let digits = body.strip_prefix('-').unwrap_or(body);
+    let (whole, rest) = match digits.split_once('.') {
+        Some((whole, rest)) => (whole, Some(rest)),
+        None => (digits, None),
+    };
+    let only = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let grouped = whole.contains(',');
+    let whole = match grouped {
+        true => {
+            let mut groups = whole.split(',');
+            let first = groups.next()?;
+            if !only(first) || first.len() > 3 || !groups.all(|g| only(g) && g.len() == 3) {
+                return None;
+            }
+            whole.replace(',', "")
+        }
+        false => whole.to_owned(),
+    };
+    let ok = only(&whole)
+        && (whole == "0" || !whole.starts_with('0'))
+        && rest.is_none_or(only)
+        && whole.len() + rest.map_or(0, str::len) <= 15;
+    if !ok {
+        return None;
+    }
+    let sign = if body.starts_with('-') { "-" } else { "" };
+    let n: f64 = format!("{sign}{whole}.{}", rest.unwrap_or("0"))
+        .parse()
+        .ok()?;
+    Some(match (parts, grouped, rest.is_some()) {
+        // Divided as it is written, so that 12.5% is 0.125 and not a little off.
+        (true, _, false) => (n / 100.0, "0%"),
+        (true, _, true) => (n / 100.0, "0.0#%"),
+        (_, true, false) => (n, "#,##0"),
+        (_, true, true) => (n, "#,##0.00"),
+        _ => (n, ""),
+    })
+}
+
+/// `2026-03-05`, alone or with `14:30`, as the day number of Excel.
+fn date(text: &str) -> Option<(f64, &'static str)> {
+    let (day, time) = match text.split_once([' ', 'T']) {
+        Some((day, time)) => (day, Some(time)),
+        None => (text, None),
+    };
+    let part = |s: &str, len: usize| -> Option<i64> {
+        (s.len() == len && s.bytes().all(|b| b.is_ascii_digit())).then(|| s.parse().ok())?
+    };
+    let mut parts = day.split('-');
+    let (y, m, d) = (
+        part(parts.next()?, 4)?,
+        part(parts.next()?, 2)?,
+        part(parts.next()?, 2)?,
+    );
+    let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+    let longest = match m {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        _ => return None,
+    };
+    // Excel counts a day that never was, 1900-02-29: before it, its numbers are off by one.
+    if parts.next().is_some() || !(1..=longest).contains(&d) || y < 1901 {
+        return None;
+    }
+    let (sy, sm) = if m <= 2 { (y - 1, m + 9) } else { (y, m - 3) };
+    let era = sy / 400;
+    let yoe = sy - era * 400;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + (153 * sm + 2) / 5 + d - 1;
+    // Days from 1899-12-30.
+    let serial = era * 146_097 + doe - 719_468 + 25_569;
+    let Some(time) = time else {
+        return Some((serial as f64, "yyyy-mm-dd"));
+    };
+    let mut parts = time.split(':');
+    let (h, min) = (part(parts.next()?, 2)?, part(parts.next()?, 2)?);
+    let sec = match parts.next() {
+        Some(sec) => part(sec, 2)?,
+        None => 0,
+    };
+    if parts.next().is_some() || h > 23 || min > 59 || sec > 59 {
+        return None;
+    }
+    let seconds = h * 3600 + min * 60 + sec;
+    Some((
+        serial as f64 + seconds as f64 / 86_400.0,
+        "yyyy-mm-dd hh:mm",
+    ))
+}
+
+/// A formula without its `=`, as a file holds it. What Excel would take for a mistake makes it
+/// offer to repair the file, and drop the formula.
+fn formula_of(formula: &str, sheets: &[String]) -> Result<String, String> {
+    if formula.is_empty() {
+        return Err("the formula is empty".into());
+    }
+    if formula.len() > MAX_FORMULA {
+        return Err("the formula is too long".into());
+    }
+    let mut out = String::new();
+    let mut open: Vec<char> = Vec::new();
+    let mut chars = formula.char_indices().peekable();
+    // The word that is being read: the name of a function, a cell or a sheet.
+    let mut word = String::new();
+    let mut last = ' ';
+    while let Some((_, c)) = chars.next() {
+        if c.is_whitespace() && !word.is_empty() && chars.peek().is_some_and(|(_, n)| *n == '(') {
+            continue;
+        }
+        let joins = matches!(c, '*' | '/' | '^' | '&');
+        if joins
+            && matches!(
+                last,
+                ' ' | '+' | '-' | '*' | '/' | '^' | '&' | '=' | '<' | '>' | '(' | ','
+            )
+        {
+            return Err(format!("`{c}` has nothing before it"));
+        }
+        if last == ')' && (c.is_alphanumeric() || matches!(c, '(' | '"' | '\'' | '$')) {
+            return Err("a sign is missing after a closed parenthesis".into());
+        }
+        match c {
+            '"' | '\'' => {
+                let mut inside = String::new();
+                loop {
+                    match chars.next() {
+                        Some((_, n)) if n == c => {
+                            if chars.peek().is_some_and(|(_, n)| *n == c) {
+                                chars.next();
+                                inside.push(c);
+                            } else {
+                                break;
+                            }
+                        }
+                        Some((_, n)) => inside.push(n),
+                        None => return Err("a quote is not closed".into()),
+                    }
+                }
+                out.push_str(&word);
+                word.clear();
+                let twice = inside.replace(c, &format!("{c}{c}"));
+                let _ = write!(out, "{c}{twice}{c}");
+                if c == '\'' {
+                    if chars.peek().is_none_or(|(_, n)| *n != '!') {
+                        return Err("text in a formula stands in double quotes".into());
+                    }
+                    known(&inside, sheets)?;
+                }
+            }
+            '(' => {
+                out.push_str(&function(&word)?);
+                word.clear();
+                out.push(c);
+                open.push(')');
+            }
+            '{' => {
+                out.push_str(&std::mem::take(&mut word));
+                out.push(c);
+                open.push('}');
+            }
+            ')' | '}' => {
+                if matches!(last, '+' | '-' | '*' | '/' | '^' | '&' | '=' | '<' | '>') {
+                    return Err(format!("`{last}` has nothing after it"));
+                }
+                if open.pop() != Some(c) {
+                    return Err("a parenthesis is closed that is not open".into());
+                }
+                out.push_str(&std::mem::take(&mut word));
+                out.push(c);
+            }
+            '[' | ']' => return Err("a formula cannot name another file or a table".into()),
+            '|' | '@' | '#' => return Err(format!("`{c}` has no meaning in a formula here")),
+            '“' | '”' | '‘' | '’' => return Err("write \" as the quote".into()),
+            ';' if open.last() != Some(&'}') => {
+                return Err("a comma stands between what a function is given, not `;`".into());
+            }
+            '!' if last != '\'' => {
+                known(&word, sheets)?;
+                out.push_str(&std::mem::take(&mut word));
+                out.push(c);
+            }
+            c if c.is_alphanumeric() || matches!(c, '_' | '.') => word.push(c),
+            c => {
+                out.push_str(&std::mem::take(&mut word));
+                out.push(c);
+            }
+        }
+        if !c.is_whitespace() {
+            last = c;
+        }
+    }
+    out.push_str(&word);
+    if !open.is_empty() {
+        return Err("a parenthesis is not closed".into());
+    }
+    if matches!(
+        last,
+        '+' | '-' | '*' | '/' | '^' | '&' | '=' | '<' | '>' | ',' | '!' | ':' | '$'
+    ) {
+        return Err(format!("the formula ends in `{last}`"));
+    }
+    Ok(out)
+}
+
+/// The sheet a formula names is one of this file's.
+fn known(name: &str, sheets: &[String]) -> Result<(), String> {
+    if name.contains(['[', ']', '/', '\\']) {
+        return Err("a formula cannot name another file".into());
+    }
+    let lower = name.to_lowercase();
+    match sheets.iter().any(|s| s.to_lowercase() == lower) {
+        true => Ok(()),
+        false => Err(format!("there is no sheet named {name}")),
+    }
+}
+
+/// The name before a parenthesis, as the file has it.
+fn function(name: &str) -> Result<String, String> {
+    let upper = name.to_uppercase();
+    let of = |list: &[&str]| list.contains(&upper.as_str());
+    if of(&REFUSED) {
+        return Err(format!("{upper} is not used in a file made here"));
+    }
+    if of(&SPREADING) {
+        return Err(format!(
+            "{upper} fills more than its own cell, which a file made here cannot say: write the rows out"
+        ));
+    }
+    Ok(match of(&NEWER_NAMES) {
+        true => format!("{NEWER}{upper}"),
+        false => name.to_owned(),
+    })
+}
+
+/// Whether Excel takes `format`: it knows these letters only in quotes or after a backslash.
+fn format_ok(format: &str) -> bool {
+    let mut chars = format.chars();
+    let (mut quoted, mut bracket) = (false, false);
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => quoted = !quoted,
+            _ if quoted => {}
+            '\\' | '_' | '*' => {
+                if chars.next().is_none() {
+                    return false;
+                }
+            }
+            '[' if !bracket => bracket = true,
+            ']' if bracket => bracket = false,
+            '[' | ']' => return false,
+            c if c.is_control() => return false,
+            c if bracket || !c.is_ascii_alphabetic() => {}
+            'y' | 'm' | 'd' | 'h' | 's' | 'Y' | 'M' | 'D' | 'H' | 'S' | 'E' | 'A' | 'P' | 'a'
+            | 'p' => {}
+            _ => return false,
+        }
+    }
+    !quoted && !bracket && format.len() <= 200 && format.matches(';').count() <= 3
+}
+
+fn look(styles: &[Style]) -> String {
+    let mut formats: Vec<&str> = Vec::new();
+    for style in styles {
+        if !style.format.is_empty() && !formats.contains(&style.format.as_str()) {
+            formats.push(&style.format);
+        }
+    }
+    // The numbers under it are Excel's own formats.
+    const OWN: usize = 164;
+    let mut out = format!(r#"<styleSheet xmlns="{SPACE}">"#);
+    if !formats.is_empty() {
+        let _ = write!(out, r#"<numFmts count="{}">"#, formats.len());
+        for (i, format) in formats.iter().enumerate() {
+            let _ = write!(
+                out,
+                r#"<numFmt numFmtId="{}" formatCode="{}"/>"#,
+                OWN + i,
+                escaped(format)
+            );
+        }
+        out.push_str("</numFmts>");
+    }
+    let _ = write!(
+        out,
+        r#"<fonts count="2"><font><sz val="11"/><name val="{FONT}"/></font><font><b/><sz val="11"/><name val="{FONT}"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFF2F2F2"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="{}">"#,
+        styles.len()
+    );
+    for style in styles {
+        let format = match formats.iter().position(|f| *f == style.format) {
+            Some(at) => OWN + at,
+            None => 0,
+        };
+        let (font, fill) = if style.head { (1, 2) } else { (0, 0) };
+        let wrap = if style.wrapped {
+            r#" wrapText="1""#
+        } else {
+            ""
+        };
+        let _ = write!(
+            out,
+            r#"<xf numFmtId="{format}" fontId="{font}" fillId="{fill}" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyAlignment="1"><alignment vertical="top"{wrap}/></xf>"#
+        );
+    }
+    out.push_str(r#"</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>"#);
+    out
+}

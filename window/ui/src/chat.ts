@@ -322,7 +322,7 @@ const SAY: Record<string, Say> = {
   other: ["used", "using", "tool", "tools"],
 };
 // An installed agent names its kinds of tool its own way.
-const ALIAS: Record<string, string> = { execute: "run", delete: "change", move: "change" };
+const ALIAS: Record<string, string> = { execute: "run", delete: "change", move: "change", write_document: "write" };
 
 /** How a call is counted and said. A connector's tool is `<connector>__<tool>`: said by the connector's name. */
 function say(tool: string): [key: string, say: Say] {
