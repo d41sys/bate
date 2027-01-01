@@ -19,6 +19,7 @@ fn a_prompt_request_is_one_flat_json_object() {
             ephemeral: false,
             output_schema: None,
             pictures: proto::pictures::Maker::Nobody,
+            search: proto::sources::Searcher::Nobody,
         },
     };
     assert_eq!(
@@ -387,6 +388,7 @@ fn prompt_ephemeral_omits_when_false_and_round_trips_when_true() {
             ephemeral: false,
             output_schema: None,
             pictures: proto::pictures::Maker::Nobody,
+            search: proto::sources::Searcher::Nobody,
         },
     };
     let normal_json = serde_json::to_value(&normal).unwrap();
@@ -411,6 +413,7 @@ fn prompt_ephemeral_omits_when_false_and_round_trips_when_true() {
             ephemeral: true,
             output_schema: None,
             pictures: proto::pictures::Maker::Nobody,
+            search: proto::sources::Searcher::Nobody,
         },
     };
     let off_json = serde_json::to_value(&off_record).unwrap();

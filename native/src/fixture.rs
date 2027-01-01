@@ -1358,6 +1358,7 @@ fn answer(shared: &Shared, request: &Value) -> (String, Vec<Value>) {
                 fields.remove("model");
                 fields.remove("effort");
                 if request["model"].as_str().is_some_and(|m| !m.is_empty()) {
+                    fields.remove("needsModel");
                     fields.insert("model".to_owned(), request["model"].clone());
                     if let Some(effort) = request.get("effort") {
                         fields.insert("effort".to_owned(), effort.clone());

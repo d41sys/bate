@@ -1541,7 +1541,7 @@ pub fn post_json(url: &str, body: &Value, cap: usize, control: &Control) -> Resu
 }
 
 /// Gets at most `cap` bytes of an HTTP(S) URL with SSRF checks across redirects.
-pub fn get(url: &str, cap: usize, control: &Control) -> Result<Got, String> {
+fn get(url: &str, cap: usize, control: &Control) -> Result<Got, String> {
     let agent = web_agent();
     let mut current = url.to_owned();
     let mut response = None;

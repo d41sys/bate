@@ -1,5 +1,5 @@
 //! Whose model the message box shows: the open conversation's own, else the bot's. What is picked
-//! there is for this conversation.
+//! there is for this conversation; the first pick for a bot that has no model at all is the bot's.
 
 use crate::app::App;
 
@@ -49,7 +49,8 @@ impl App {
         self.send_all(requests);
     }
 
-    /// The open conversation uses `model` from its next model call (empty: the bot's).
+    /// The open conversation uses `model` from its next turn (empty: the bot's). A bot without any
+    /// model gets it: else what nobody asks here, a routine or a chat app, would go on failing.
     pub fn pick_model(&mut self, model: &str) {
         let mut effort = self.shown_model().effort.to_owned();
         if let Some(offered) = self.bot().and_then(crate::state::Bot::offered)
@@ -57,7 +58,13 @@ impl App {
         {
             effort.clear();
         }
-        self.set_model(model, &effort);
+        let needed = self.bot().is_some_and(|b| b.needs_model) && !self.shown_model().own;
+        if needed && !model.is_empty() {
+            let requests = self.state.set_model(None, model, &effort);
+            self.send_all(requests);
+        } else {
+            self.set_model(model, &effort);
+        }
         self.close_popover();
     }
 

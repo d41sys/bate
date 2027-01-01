@@ -156,6 +156,9 @@ pub enum Op {
         /// Who can make a picture in this turn.
         #[serde(default, skip_serializing_if = "pictures::Maker::is_nobody")]
         pictures: pictures::Maker,
+        /// Who searches the web in this turn.
+        #[serde(default, skip_serializing_if = "sources::Searcher::is_nobody")]
+        search: sources::Searcher,
     },
     /// Add a message to the turn that is running.
     Steer { text: String },
@@ -236,8 +239,6 @@ pub enum Op {
     BlockedTools { names: Vec<String> },
     /// Tool rounds a turn may take before it ends with `limit`, 1 or more; without it, `STEP_LIMIT`.
     StepLimit { steps: u32 },
-    /// Whether the bot is offered a web search, its model provider's own or the engine's; on until told otherwise.
-    WebSearch { on: bool },
     /// Whether this bot is offered the `vault` tool (the person's notes); off until told otherwise.
     Vault { on: bool },
     /// What came of the open `vault` request.
@@ -1141,6 +1142,7 @@ mod tests {
                 ephemeral: false,
                 output_schema: None,
                 pictures: pictures::Maker::Nobody,
+                search: sources::Searcher::Nobody,
             }
         );
         // `TurnMode::Act` is omitted on serialization so wire frames stay backward-compatible.
@@ -1164,6 +1166,7 @@ mod tests {
                 ephemeral: false,
                 output_schema: None,
                 pictures: pictures::Maker::Nobody,
+                search: sources::Searcher::Nobody,
             }
         );
         assert_eq!(serde_json::to_value(&plan_op).unwrap(), plan_json);

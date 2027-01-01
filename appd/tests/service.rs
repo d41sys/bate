@@ -443,7 +443,6 @@ while IFS= read -r line; do
     *'"type":"blocked_tools"'*) printf '%s\n' "$line" >> blocked.log; echo "$ok" ;;
     *'"type":"instructions"'*) printf '%s\n' "$line" >> instructions.log; echo "$ok" ;;
     *'"type":"step_limit"'*) printf '%s\n' "$line" >> step_limits.log; echo "$ok" ;;
-    *'"type":"web_search"'*) printf '%s\n' "$line" >> web_search.log; echo "$ok" ;;
     *'"type":"set_model"'*) printf '%s\n' "$line" >> models.log; [ -e refusal ] && cat refusal; echo "$ok" ;;
     *'"type":"check_back_result"'*) printf '%s\n' "$line" >> later.log; echo "$ok"; echo '{"type":"turn_end","reason":"done"}' ;;
     *'"type":"apple_result"'*)
@@ -1749,7 +1748,7 @@ fn a_key_from_the_environment_is_not_written_to_disk() {
     let mut w = Window::connect(&home);
     assert_eq!(
         w.ok("get_provider", json!({})),
-        json!({"url": "http://127.0.0.1:9/v1", "hasKey": true, "fromEnv": true, "model": null})
+        json!({"url": "http://127.0.0.1:9/v1", "hasKey": true, "fromEnv": true, "model": null, "pictureModel": null})
     );
     // Saved as the form sends it: the same server, no key typed.
     w.ok(
@@ -1758,7 +1757,7 @@ fn a_key_from_the_environment_is_not_written_to_disk() {
     );
     assert_eq!(
         w.ok("get_provider", json!({})),
-        json!({"url": "http://127.0.0.1:9/v1", "hasKey": false, "fromEnv": false, "model": null})
+        json!({"url": "http://127.0.0.1:9/v1", "hasKey": false, "fromEnv": false, "model": null, "pictureModel": null})
     );
     for file in ["app.db", "app.db-wal"] {
         let bytes = fs::read(home.join(file)).unwrap_or_default();
@@ -2442,6 +2441,42 @@ fn archiving_all_leaves_what_waits_for_the_person_and_undo_brings_back_just_thos
     assert_eq!(conversations(&mut w, &other)[0]["archived"], false);
     assert_eq!(put(&mut w, &took, false), took);
     assert_eq!(archived(&mut w), [before]);
+}
+
+#[test]
+fn archiving_the_current_conversation_gives_a_routine_a_new_one_and_undo_gives_it_back() {
+    let home = home("conversations-archive-current");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let private = conversations(&mut w, &bot)[0]["id"].clone();
+    let used = w.ok("new_conversation", json!({"bot": bot}))["conversation"].clone();
+    let prompt = json!({"bot": bot, "nonce": "n1", "conversation": used, "text": "hi"});
+    w.ok("prompt", prompt);
+    turn_ended(&mut w);
+    webhook_routine(&mut w, &bot, "say hi");
+    let current =
+        |w: &mut Window| w.ok("list_conversations", json!({"bot": bot}))["current"].clone();
+    assert_eq!(current(&mut w), used);
+    let put = |w: &mut Window, ids: Value, archived: bool| {
+        let fields = json!({"bot": bot, "conversations": ids, "archived": archived});
+        w.ok("archive_conversations", fields)["conversations"].clone()
+    };
+
+    assert_eq!(put(&mut w, json!([used]), true), json!([used]));
+    let fresh = current(&mut w);
+    assert!(fresh != used && fresh != private, "{fresh}");
+    // An empty one stays: pressing it again adds no other.
+    assert_eq!(put(&mut w, json!([fresh]), true), json!([]));
+    assert_eq!(current(&mut w), fresh);
+    assert_eq!(conversations(&mut w, &bot).len(), 3);
+    assert_eq!(put(&mut w, json!([used]), false), json!([used]));
+    assert_eq!(current(&mut w), used);
+
+    let one = json!({"bot": bot, "conversation": used, "archived": true});
+    w.ok("set_conversation", one);
+    let now = current(&mut w);
+    assert!(now != used && now != private, "{now}");
 }
 
 #[test]
@@ -10593,6 +10628,17 @@ fn bots_run_on_a_chatgpt_sign_in_that_is_renewed_and_can_be_ended() {
     );
     let calls = openai.seen("POST /v1/responses");
     assert!(calls[0].contains("| Bearer plan-at-2 |"), "{calls:?}");
+    // The plan's own search is on by itself, and Bate's is not beside it.
+    let search = |w: &mut Window| {
+        let row = bot_row(w, &bot);
+        (row["searcher"].clone(), row["webSearch"].clone())
+    };
+    assert_eq!(search(&mut w), (json!("provider"), json!(true)));
+    assert!(
+        calls[0].contains("\"type\":\"web_search\"")
+            && !calls[0].contains("\"name\":\"web_search\""),
+        "{calls:?}"
+    );
     // The renewed token is good for an hour: the next turn does not renew.
     let end = turn(&mut w, "n2");
     assert_eq!(end["reason"], "done", "{end}");
@@ -10613,6 +10659,7 @@ fn bots_run_on_a_chatgpt_sign_in_that_is_renewed_and_can_be_ended() {
     // Signing out ends the session at OpenAI and keeps the registration.
     w.ok("sign_out_chatgpt", json!({}));
     chatgpt_state(&mut w, false, true);
+    assert_eq!(search(&mut w), (json!("bate"), json!(false)));
     eventually("the session is revoked", || {
         let revoked = openai.seen("POST /oauth/revoke");
         revoked
@@ -12320,96 +12367,71 @@ fn a_bot_on_an_installed_agent_refuses_steer_and_still_queues() {
 }
 
 #[test]
-fn a_bots_web_search_switch_is_on_by_default_kept_across_a_restart_and_sent_to_the_engine() {
+fn a_bot_on_a_model_server_searches_nothing_until_the_switch_is_pressed_whatever_was_saved_before()
+{
     let home = home("web-search");
     let mut service = Service::start(&home);
     let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    let told = || {
-        fs::read_to_string(home.join("bots").join(&bot).join("web_search.log")).unwrap_or_default()
+    let (saved, unsaved) = (w.create_bot(), w.create_bot());
+    drop(w);
+    service.kill();
+    // As it was before Bate had a search of its own: an "on" was for the provider's.
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    db.execute_batch("ALTER TABLE web_search DROP COLUMN own")
+        .unwrap();
+    db.execute("INSERT INTO web_search VALUES (?1, 1)", [&saved])
+        .unwrap();
+    drop(db);
+
+    let mut service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    // Who searches in a turn of `bot`, as its engine is told.
+    let turn = |w: &mut Window, bot: &str, nonce: &str| -> Value {
+        w.ok("prompt", json!({"bot": bot, "nonce": nonce, "text": "hi"}));
+        w.wait_for(|f| {
+            f["type"] == "transcript" && f["bot"] == bot && f["entry"]["type"] == "turn_end"
+        });
+        let log = prompts_log(&home, bot);
+        let last: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+        assert_eq!(last["nonce"], nonce, "{last}");
+        last["search"].clone()
     };
-    let on = |w: &mut Window| {
-        let bots = w.ok("list_bots", json!({}))["bots"].clone();
-        bots.as_array()
-            .unwrap()
-            .iter()
-            .find(|b| b["id"] == bot.as_str())
-            .unwrap()["webSearch"]
-            .clone()
+    for bot in [&saved, &unsaved] {
+        let row = bot_row(&mut w, bot);
+        assert_eq!(
+            (&row["searcher"], &row["webSearch"]),
+            (&json!("bate"), &json!(false))
+        );
+        assert_eq!(turn(&mut w, bot, "n1"), Value::Null);
+    }
+
+    w.ok("set_bot", json!({"bot": saved, "webSearch": true}));
+    assert_eq!(turn(&mut w, &saved, "n2"), "bate");
+    assert_eq!(turn(&mut w, &unsaved, "n2"), Value::Null);
+
+    // It is kept, and under a network limit it does not count.
+    let stopped = |w: &mut Window| {
+        eventually("the engine to stop", || {
+            bot_row(w, &saved)["running"] == false
+        });
     };
-
-    assert_eq!(on(&mut w), true);
-    let id = w.send("set_bot", json!({"bot": bot, "webSearch": "no"}));
-    let reply = w.wait_for(|f| f["type"] == "response" && f["id"] == id.as_str());
-    assert_eq!(reply["code"], "bad_request");
-    w.ok("set_bot", json!({"bot": bot, "webSearch": false}));
-    assert_eq!(on(&mut w), false);
-
-    // The engine has it from its start, and each change.
-    w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": "hi"}));
-    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
-    assert!(told().contains("\"on\":false"), "{}", told());
-    w.ok("set_bot", json!({"bot": bot, "webSearch": true}));
-    eventually("the switch back on", || told().contains("\"on\":true"));
-    w.ok("set_bot", json!({"bot": bot, "webSearch": false}));
-    assert_eq!(on(&mut w), false);
-
     drop(w);
     service.kill();
     let _service = Service::start(&home);
     let mut w = Window::connect(&home);
-    assert_eq!(on(&mut w), false);
-}
-
-#[test]
-fn a_bot_with_a_network_limit_is_told_web_search_is_off_whatever_its_switch_says() {
-    let home = home("web-search-limit");
-    let _service = Service::start(&home);
-    let mut w = Window::connect(&home);
-    let bot = w.create_bot();
-    let told = || -> Vec<bool> {
-        let log = fs::read_to_string(home.join("bots").join(&bot).join("web_search.log"))
-            .unwrap_or_default();
-        log.lines().map(|l| l.contains("\"on\":true")).collect()
-    };
-    let switch = |w: &mut Window| w.ok("list_bots", json!({}))["bots"][0]["webSearch"].clone();
-    let turn = |w: &mut Window, nonce: &str| {
-        w.ok("prompt", json!({"bot": bot, "nonce": nonce, "text": "hi"}));
-        w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
-    };
-
-    // No limit: on, as the switch says.
-    turn(&mut w, "n1");
-    assert_eq!(told(), [true]);
-
-    // The limit goes on: the idle engine stops, and the next one is told off; the switch stays.
-    w.ok("set_network", json!({"bot": bot, "hosts": ["example.com"]}));
-    wait_for_stop(&mut w);
-    turn(&mut w, "n2");
-    assert_eq!(told(), [true, false]);
-    assert_eq!(switch(&mut w), true);
-
-    // A change of the switch under the limit is kept, and the running engine is told off again.
-    w.ok("set_bot", json!({"bot": bot, "webSearch": false}));
-    w.ok("set_bot", json!({"bot": bot, "webSearch": true}));
-    eventually("the running engine told", || told().len() == 4);
-    assert_eq!(told(), [true, false, false, false]);
-
-    // The project's hosts only add to the bot's own list: the limit is still the bot's.
+    assert_eq!(turn(&mut w, &saved, "n3"), "bate");
     w.ok(
-        "set_project",
-        json!({"project": {"name": "Site", "bots": [bot], "hosts": ["example.org"]}}),
+        "set_network",
+        json!({"bot": saved, "hosts": ["example.com"]}),
     );
-    wait_for_stop(&mut w);
-    turn(&mut w, "n3");
-    assert_eq!(told().last(), Some(&false));
-
-    // The limit goes off: the next engine is told on again.
-    w.ok("set_network", json!({"bot": bot, "hosts": null}));
-    wait_for_stop(&mut w);
-    turn(&mut w, "n4");
-    assert_eq!(told().last(), Some(&true));
-    assert_eq!(switch(&mut w), true);
+    stopped(&mut w);
+    assert_eq!(turn(&mut w, &saved, "n4"), Value::Null);
+    assert_eq!(bot_row(&mut w, &saved)["webSearch"], true);
+    w.ok("set_network", json!({"bot": saved, "hosts": null}));
+    stopped(&mut w);
+    assert_eq!(turn(&mut w, &saved, "n5"), "bate");
+    w.ok("set_bot", json!({"bot": saved, "webSearch": false}));
+    assert_eq!(turn(&mut w, &saved, "n6"), Value::Null);
 }
 
 /// A program that serves MCP over HTTP on the unix socket the service gives it, with a tool
@@ -25225,6 +25247,7 @@ fn multi_provider_profiles_and_per_bot_routing() {
             "name": "Alt Gateway",
             "url": alt_url,
             "defaultModel": "alt-default",
+            "pictureModel": null,
             "hasKey": true,
         }])
     );
@@ -27725,6 +27748,14 @@ fn lan_device_is_refused_test_routine_and_policy_fields_and_preserves_them_on_ed
     )["routine"]
         .clone();
     let rid = made["id"].as_str().unwrap().to_owned();
+
+    // It may turn Bate's own web search off, and not on.
+    let on = ask("set_bot", json!({"bot": bot, "webSearch": true}));
+    assert_eq!(on["code"], "forbidden", "{on}");
+    w.ok("set_bot", json!({"bot": bot, "webSearch": true}));
+    let off = ask("set_bot", json!({"bot": bot, "webSearch": false}));
+    assert_eq!(off["success"], true, "{off}");
+    assert_eq!(bot_row(&mut w, &bot)["webSearch"], false);
 
     // Paired LAN device is refused test_routine.
     let dry = ask("test_routine", json!({"bot": bot, "routineId": rid}));
@@ -37737,17 +37768,31 @@ fn a_bot_on_a_model_server_searches_the_web_and_its_sources_are_kept_unless_its_
 {
     build_engine();
     let home = home("own-web-search");
-    let page = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = format!("http://{}/", page.local_addr().unwrap());
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}/", server.local_addr().unwrap());
     std::thread::spawn(move || {
-        let html = r#"<a class="result__a" href="https://plums.example/keep">Plums</a>"#;
-        for stream in page.incoming() {
+        let found = "Title: Plums\nURL: https://plums.example/keep\nHighlights:\nThey keep.";
+        let answer = json!({"jsonrpc": "2.0", "id": 1,
+            "result": {"content": [{"type": "text", "text": found}]}})
+        .to_string();
+        for stream in server.incoming() {
             let mut stream = stream.unwrap();
-            let _ = stream.read(&mut [0; 4096]);
+            // The whole question, which may come in pieces: what is left unread cuts the answer off.
+            let mut asked = Vec::new();
+            let whole = |asked: &[u8]| {
+                let body = asked.windows(4).position(|w| w == b"\r\n\r\n");
+                body.is_some_and(|at| serde_json::from_slice::<Value>(&asked[at + 4..]).is_ok())
+            };
+            while !whole(&asked) {
+                let mut piece = [0; 4096];
+                let n = stream.read(&mut piece).unwrap();
+                assert!(n > 0, "the question ended early");
+                asked.extend_from_slice(&piece[..n]);
+            }
             let _ = write!(
                 stream,
-                "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{html}",
-                html.len()
+                "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{answer}",
+                answer.len()
             );
         }
     });
@@ -37763,14 +37808,14 @@ fn a_bot_on_a_model_server_searches_the_web_and_its_sources_are_kept_unless_its_
                 .env_remove("BATE_MODEL_API_KEY")
                 .env("BATE_MODEL_BASE_URL", &url)
                 .env("BATE_WEB_FETCH_ALLOW_LOCAL", "1")
-                .env("BATE_WEB_SEARCH_SERVICE_URL", &address)
-                .env("BATE_WEB_SEARCH_URL", &address);
+                .env("BATE_WEB_SEARCH_SERVICE_URL", &address);
         })
     };
     let service = start();
     let mut w = Window::connect(&home);
     let bot = w.create_bot();
     w.ok("set_model", json!({"bot": bot, "model": "m1"}));
+    w.ok("set_bot", json!({"bot": bot, "webSearch": true}));
     let turn = |w: &mut Window, nonce: &str| {
         w.ok("prompt", json!({"bot": bot, "nonce": nonce, "text": "hi"}));
         w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");

@@ -830,7 +830,7 @@ const IMAGE_GENERATION: &str = "image_generation";
 const MAX_LINE: u64 = 64 << 20;
 
 /// The body of a Responses request for `ask`; `search` and `pictures` add the tools that
-/// the provider runs itself, the search in the place of ours.
+/// the provider runs itself.
 fn responses_body(ask: &Ask, search: bool, pictures: bool) -> Value {
     let mut body = json!({
         "model": ask.model,
@@ -845,7 +845,6 @@ fn responses_body(ask: &Ask, search: bool, pictures: bool) -> Value {
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|t| ask.web_search && !search || t["function"]["name"] != WEB_SEARCH)
         .map(|t| {
             let f = &t["function"];
             json!({"type": "function", "name": f["name"], "description": f["description"], "parameters": f["parameters"]})
@@ -1020,8 +1019,7 @@ pub struct Ask<'a> {
     /// One more message after `messages`.
     pub last: Option<&'a Value>,
     pub tools: &'a Value,
-    /// Offer the provider's web search tool; only a Responses call does, and where it is refused
-    /// our own goes in its place.
+    /// Offer the provider's web search tool; only a Responses call does.
     pub web_search: bool,
     /// Offer the provider's tool that makes pictures; likewise.
     pub pictures: bool,
@@ -1516,7 +1514,23 @@ const NO_SUCH_MODEL: &[&str] = &[
 /// Whether `why`, a failed call's reason, says that the server does not have `model`. It has to
 /// name it: an address that is not found is another matter.
 pub fn no_such_model(why: &str, model: &str) -> bool {
-    refuses(why, NO_SUCH_MODEL) && why.to_lowercase().contains(&model.to_lowercase())
+    refuses(why, NO_SUCH_MODEL) && names(&why.to_lowercase(), &model.to_lowercase())
+}
+
+/// Whether `text` has the whole name `model`, and not only a longer name that it is a part of. A
+/// name goes on past `/`, `:`, `.`, `-` and `_` when a letter or digit follows: a full stop ends it.
+fn names(text: &str, model: &str) -> bool {
+    let joins = ['/', ':', '.', '-', '_'];
+    let goes_on = |next: Option<char>| next.is_some_and(char::is_alphanumeric);
+    !model.is_empty()
+        && text.match_indices(model).any(|(at, _)| {
+            // Some servers write every model as `models/<name>`.
+            let before = text[..at]
+                .trim_end_matches("models/")
+                .trim_end_matches(joins);
+            let after = text[at + model.len()..].trim_start_matches(joins);
+            !goes_on(before.chars().next_back()) && !goes_on(after.chars().next())
+        })
 }
 
 /// Words a model server uses when it takes no tools.
@@ -2153,6 +2167,33 @@ fn anthropic_stream(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_model_is_gone_only_when_the_server_names_it_whole() {
+        let gone = |said: &str, model: &str| {
+            no_such_model(&format!("the model server answered 404: {said}"), model)
+        };
+        for said in [
+            "The model `gpt-5` does not exist",
+            "no such model: gpt-5.",
+            "model gpt-5: not found",
+            "models/gpt-5 is not found",
+        ] {
+            assert!(gone(said, "gpt-5"), "{said}");
+        }
+        for longer in [
+            "gpt-5-mini",
+            "gpt-5.1",
+            "gpt-5:free",
+            "gpt-5_x",
+            "my/gpt-5",
+            "xgpt-5",
+        ] {
+            let said = format!("The model `{longer}` does not exist");
+            assert!(!gone(&said, "gpt-5"), "{said}");
+            assert!(gone(&said, longer), "{said}");
+        }
+    }
 
     /// A stream that has these lines and then ends.
     fn stream(lines: &[&str]) -> Lines {

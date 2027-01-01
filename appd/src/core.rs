@@ -29,6 +29,7 @@ use proto::routines::{
     After, AfterMiss, AfterOutcome, Backoff, CapWord, Check, ENDED_PAUSED, ENDED_STOPPED,
     Frequency, MissWhy, REASON_ROUTINE_LIMIT, Routine, RoutineRun, RunOutcome, TokenCap, Watch,
 };
+use proto::sources::Searcher;
 use proto::{
     ConnectorHealthState, Engine, EngineInput, Event, MAX_STEP_LIMIT, ModelLimit, Op, PROTOCOL,
     STEP_LIMIT, TurnMode, WINDOW_PROTOCOL, engine_program,
@@ -83,6 +84,7 @@ use missed::often;
 mod notes;
 mod pictures;
 mod routine_cards;
+mod search;
 mod spend;
 mod study;
 mod told;
@@ -2335,6 +2337,8 @@ pub struct Core {
     /// What each model a bot asked was found not to take (tools, pictures), by bot and model.
     /// Kept while the service runs and the bot has that provider.
     model_limits: HashMap<String, HashMap<String, BTreeSet<&'static str>>>,
+    /// By conversation that had a model of its own: what its agent is on without (`chat_model`).
+    agents_own: HashMap<String, (String, Option<String>)>,
     /// Brief approvals that wait for the page their action acts on to be read again.
     brief_looks: HashMap<String, BriefApproval>,
     /// Bots whose folder is on its way to the Trash: they take no command and start no engine.
@@ -2542,6 +2546,7 @@ impl Core {
             agent_messages: HashMap::new(),
             refused_calls: HashSet::new(),
             model_limits: HashMap::new(),
+            agents_own: HashMap::new(),
             brief_looks: HashMap::new(),
             deleting: HashSet::new(),
             forgets: 0,
@@ -5093,9 +5098,15 @@ impl Core {
                         .map(Some)
                         .ok_or_else(|| bad(format!("`{key}` must be true or false"))),
                 };
-                self.store
-                    .set_conversation(&conversation, name, flag("pinned")?, flag("archived")?)
-                    .map_err(internal)?;
+                let (pinned, archived) = (flag("pinned")?, flag("archived")?);
+                let was = (self.store.conversation(&conversation))
+                    .map_err(internal)?
+                    .is_some_and(|c| c.archived);
+                self.archive_keeping_current(&bot, false, |store| {
+                    store.set_conversation(&conversation, name, pinned, archived)?;
+                    let goes = archived == Some(true) && !was;
+                    Ok(goes.then(|| conversation.clone()).into_iter().collect())
+                })?;
                 self.broadcast(&json!({"type": "conversations_changed", "bot": bot}));
                 Ok(Some(json!({})))
             }
@@ -5125,10 +5136,12 @@ impl Core {
                     .get(&bot)
                     .filter(|r| r.busy || r.compacting > 0)
                     .map(|r| r.conversation.as_str());
-                let changed = self
-                    .store
-                    .archive_conversations(&bot, &ids, archived, working)
-                    .map_err(internal)?;
+                let archive =
+                    |store: &Store| store.archive_conversations(&bot, &ids, archived, working);
+                let changed = match archived {
+                    true => self.archive_keeping_current(&bot, true, archive)?,
+                    false => archive(&self.store).map_err(internal)?,
+                };
                 if !changed.is_empty() {
                     self.broadcast(&json!({"type": "conversations_changed", "bot": bot}));
                 }
@@ -7005,10 +7018,7 @@ impl Core {
             }
             "preview_conversations" => {
                 let path = PathBuf::from(str_field(f, "path")?);
-                let now = now_ms();
-                self.reply_later(client, id, "preview_conversations", move || {
-                    imports::preview(&path, now)
-                });
+                self.preview_conversations(client, id, path);
                 Ok(None)
             }
             "import_conversations" => {
@@ -7046,6 +7056,17 @@ impl Core {
                             .ok_or_else(|| bad("`webSearch` must be true or false"))?,
                     ),
                 };
+                let searcher = self.searcher(&bot).map_err(internal)?;
+                // Bate's own sends what is looked for to a service the person was told of there.
+                if web_search == Some(true)
+                    && searcher == Searcher::Bate
+                    && f.get("device") == Some(&Value::Bool(true))
+                {
+                    return Err((
+                        "forbidden",
+                        "Bate's own web search can only be turned on on the Mac.".into(),
+                    ));
+                }
                 let make_pictures = match f.get("makePictures").filter(|v| !v.is_null()) {
                     None => None,
                     Some(v) => Some(
@@ -7226,14 +7247,10 @@ impl Core {
                         self.send_op(&bot, Op::StepLimit { steps }, Waiter::Quiet)?;
                     }
                 }
+                // Its engine is told who searches and who makes pictures with each prompt.
                 if let Some(on) = web_search {
-                    self.store.set_web_search(&bot, on).map_err(internal)?;
-                    if self.engines.contains_key(&bot) {
-                        let on = self.web_search_on(&bot).map_err(internal)?;
-                        self.send_op(&bot, Op::WebSearch { on }, Waiter::Quiet)?;
-                    }
+                    (self.store.set_web_search(&bot, searcher, on)).map_err(internal)?;
                 }
-                // Its engine is told who makes pictures with each prompt.
                 if let Some(on) = make_pictures {
                     self.store.set_make_pictures(&bot, on).map_err(internal)?;
                 }
@@ -7688,6 +7705,8 @@ impl Core {
                     .provider_profile(id)
                     .map_err(internal)?
                     .ok_or_else(|| ("internal", "saved provider profile missing".into()))?;
+                // Its default model may be what a bot was in need of.
+                self.broadcast(&json!({"type": "bots_changed"}));
                 Ok(Some(json!({"provider": provider})))
             }
             "delete_provider_profile" => {
@@ -7709,6 +7728,7 @@ impl Core {
                     }
                     Some(_) => return Err(bad("`providerId` must be a string or null")),
                 };
+                let before = self.server_of(&bot).map_err(internal)?;
                 match provider_id {
                     None => self.store.clear_bot_provider(&bot).map_err(internal)?,
                     Some(pid) => {
@@ -7725,6 +7745,12 @@ impl Core {
                         }
                         self.store.set_bot_provider(&bot, pid).map_err(internal)?;
                     }
+                }
+                // An installed agent's models are its own, whatever the server.
+                if self.server_of(&bot).map_err(internal)? != before
+                    && self.store.agent(&bot).map_err(internal)?.is_none()
+                {
+                    self.drop_chat_models(&bot).map_err(internal)?;
                 }
                 self.broadcast(&json!({"type": "bots_changed"}));
                 Ok(Some(json!({})))
@@ -7849,6 +7875,8 @@ impl Core {
                 self.chatgpt_epoch += 1;
                 self.follow_provider(true);
                 self.broadcast(&json!({"type": "chatgpt_changed"}));
+                // Who searches for a bot is said with it.
+                self.broadcast(&json!({"type": "bots_changed"}));
                 Ok(Some(json!({})))
             }
             "list_models" => {
@@ -9100,7 +9128,9 @@ impl Core {
                 .flatten()
                 .unwrap_or(STEP_LIMIT)
         );
-        row["webSearch"] = json!(self.store.web_search(bot).unwrap_or(true));
+        let searcher = self.searcher(bot).unwrap_or_default();
+        row["searcher"] = json!(searcher);
+        row["webSearch"] = json!(self.store.web_search(bot, searcher).unwrap_or(false));
         row["makePictures"] = json!(self.store.make_pictures(bot).unwrap_or(true));
         let with = self.store.check(bot).unwrap_or(CheckWith::Off);
         (row["check"], row["checkModel"], row["checkBot"]) = match &with {
@@ -9122,6 +9152,9 @@ impl Core {
         }
         if let Some(limits) = self.shown_limits(bot) {
             row["modelLacks"] = json!(limits);
+        }
+        if self.needs_model(bot) {
+            row["needsModel"] = json!(true);
         }
         if let Ok(Some(fallback)) = self.store.fallback_model(bot) {
             row["fallbackModel"] = json!(fallback);
@@ -9296,6 +9329,7 @@ impl Core {
             ephemeral: is_ephemeral,
             output_schema,
             pictures: self.maker(bot, mode).map_err(internal)?,
+            search: self.searcher_now(bot, mode).map_err(internal)?,
         };
         let sent = self
             .focus(bot, &conversation)
@@ -9673,7 +9707,6 @@ impl Core {
         let (peers, leads) = self.peers_of(bot).map_err(internal)?;
         let instructions = self.instructions_of(bot).map_err(internal)?;
         let steps = self.store.step_limit(bot).map_err(internal)?;
-        let web_search = self.web_search_on(bot).map_err(internal)?;
         let model = self.store.model(bot).map_err(internal)?;
         let fallback_model = self.store.fallback_model(bot).map_err(internal)?;
         let fast_model = self.store.fast_model(bot).map_err(internal)?;
@@ -9961,7 +9994,6 @@ impl Core {
         if let Some(steps) = steps {
             self.send_op(bot, Op::StepLimit { steps }, Waiter::Quiet)?;
         }
-        self.send_op(bot, Op::WebSearch { on: web_search }, Waiter::Quiet)?;
         if vault_tool {
             self.send_op(bot, Op::Vault { on: true }, Waiter::Quiet)?;
         }
@@ -10080,14 +10112,6 @@ impl Core {
         let key = sys::random_hex(16);
         self.net_keys.insert(owner, (key.clone(), hosts));
         Ok((port, key))
-    }
-
-    /// Whether the engine of `bot` is told to offer the provider's web search: the bot's switch,
-    /// and no network limit. The search runs at the provider, so it would go round the limit's
-    /// list; the switch itself is kept, and counts again once the limit is lifted. A change of the
-    /// limit stops the engine (see `set_network`), so the next one is told anew.
-    fn web_search_on(&self, bot: &str) -> rusqlite::Result<bool> {
-        Ok(self.store.web_search(bot)? && self.store.network(bot)?.is_none())
     }
 
     /// The hosts the commands of `bot` may reach: its own, its project's, and its model's
@@ -18765,6 +18789,8 @@ impl Core {
         if let Err(e) = self.try_follow_provider(left) {
             log!("the models of the old provider were not dropped: {e}");
         }
+        // Their rows say whether the new one names a model (`needsModel`).
+        self.broadcast(&json!({"type": "bots_changed"}));
     }
 
     fn try_follow_provider(&mut self, left: bool) -> rusqlite::Result<()> {
@@ -19047,6 +19073,7 @@ impl Core {
                     }
                 };
                 self.broadcast(&json!({"type": "chatgpt_changed", "error": error}));
+                self.broadcast(&json!({"type": "bots_changed"}));
             }
             ChatGptNews::Renewed(used, epoch, result) => {
                 let waiting = self.chatgpt_waiting.take().unwrap_or_default();
@@ -19084,6 +19111,7 @@ impl Core {
                         // With no server to go to, the choices are for the next sign-in.
                         self.follow_provider(false);
                         self.broadcast(&json!({"type": "chatgpt_changed"}));
+                        self.broadcast(&json!({"type": "bots_changed"}));
                         Err("the ChatGPT sign-in has ended: sign in again in Settings".into())
                     }
                     // Not renewed this time (the network, say): the token is good to its end.
@@ -20129,7 +20157,9 @@ impl Core {
                     r.aborted = false;
                 }
                 if r.busy {
-                    r.untrusted_turn = std::mem::take(&mut r.pending_untrusted_turn);
+                    // What came in with an import is from outside too.
+                    r.untrusted_turn = std::mem::take(&mut r.pending_untrusted_turn)
+                        || r.telling_imported.is_some();
                     r.limited = None;
                     r.plan_stopped = None;
                     r.silent = None;
@@ -21658,7 +21688,7 @@ impl Core {
                             r.routine_webhook = webhook;
                             r.depth = depth;
                             r.pending_untrusted_turn = untrusted;
-                            r.untrusted_turn = untrusted;
+                            r.untrusted_turn = untrusted || r.telling_imported.is_some();
                         }
                         if webhook
                             && let Some((kind, chat, routine_name)) =

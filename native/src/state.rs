@@ -104,6 +104,8 @@ pub struct Bot {
     /// What it does, as the person wrote it for the other bots.
     pub about: String,
     pub step_limit: u32,
+    /// Who searches the web for it while `web_search` is on; an installed agent: nobody.
+    pub searcher: proto::sources::Searcher,
     pub web_search: bool,
     pub make_pictures: bool,
     /// `off`, `own`, `model` or `bot`.
@@ -124,6 +126,8 @@ pub struct Bot {
     pub provider_id: Option<String>,
     /// `tools`, `images`: what the bot's model was found not to take.
     pub model_lacks: Vec<String>,
+    /// Neither it nor its server names a model: the first one picked is the bot's.
+    pub needs_model: bool,
     pub project: Option<BotProject>,
 }
 
@@ -2520,6 +2524,15 @@ impl State {
                 if (here || self.unfolded.contains(&bot))
                     && let Some(listed) = self.read::<Listed>("list_conversations", data)
                 {
+                    // What came back or was deleted since is no longer there to undo.
+                    if let Some(away) = self.put_away.as_mut().filter(|a| a.bot == bot) {
+                        let all = &listed.conversations;
+                        (away.conversations)
+                            .retain(|id| all.iter().any(|c| c.id == *id && c.archived));
+                        if away.conversations.is_empty() {
+                            self.put_away = None;
+                        }
+                    }
                     if here {
                         let open = self.open.as_ref().and_then(|o| o.conversation.as_ref());
                         if let (Some(open), Some(current)) = (open, listed.current)

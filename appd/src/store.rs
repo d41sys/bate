@@ -17,6 +17,7 @@ use proto::permissions::{Grant, GrantScope, Kind, Level};
 use proto::projects::{Project, Room};
 use proto::routines::RoutineCard;
 use proto::routines::{ENDED_RESTART, Miss, Routine, RoutineRun};
+use proto::sources::Searcher;
 use proto::vault::ProposalStatus;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -740,7 +741,7 @@ CREATE TABLE IF NOT EXISTS notification_prefs(id INTEGER PRIMARY KEY CHECK (id =
 CREATE TABLE IF NOT EXISTS step_limits(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, steps INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS checks(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, kind TEXT NOT NULL, with_what TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS paused(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, by_all INTEGER NOT NULL DEFAULT 0);
-CREATE TABLE IF NOT EXISTS web_search(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, enabled INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS web_search(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, enabled INTEGER NOT NULL, own INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS make_pictures(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, enabled INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS providers(id INTEGER PRIMARY KEY CHECK (id = 1), url TEXT NOT NULL, key TEXT, model TEXT);
 CREATE TABLE IF NOT EXISTS models_provider(id INTEGER PRIMARY KEY CHECK (id = 1), provider TEXT NOT NULL, unseen TEXT NOT NULL DEFAULT '[]');
@@ -1771,6 +1772,13 @@ fn migrate(conn: &Connection) -> Result<()> {
     // And one before a model server had a model chosen with it.
     if !has_column(&tx, "providers", "model")? {
         tx.execute("ALTER TABLE providers ADD COLUMN model TEXT", [])?;
+    }
+    // And one before Bate searched by itself: an earlier "on" was for the provider's search.
+    if !has_column(&tx, "web_search", "own")? {
+        tx.execute(
+            "ALTER TABLE web_search ADD COLUMN own INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
     }
     // And one before a model server could make pictures.
     for table in ["providers", "provider_profiles"] {
@@ -3914,27 +3922,36 @@ impl Store {
             .map(drop)
     }
 
-    /// Whether the provider's web search tool is offered to `bot`; on unless turned off.
-    pub fn web_search(&self, bot: &str) -> Result<bool> {
-        let row = self
+    /// The switch of `bot` for the web search of `searcher`: the provider's is on unless turned
+    /// off, Bate's own is off until the person turned it on.
+    pub fn web_search(&self, bot: &str, searcher: Searcher) -> Result<bool> {
+        let row: Option<(bool, bool)> = self
             .0
             .query_row(
-                "SELECT enabled FROM web_search WHERE bot = ?1",
+                "SELECT enabled, own FROM web_search WHERE bot = ?1",
                 [bot],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
-        Ok(row.unwrap_or(true))
+        let (provider, own) = row.unwrap_or((true, false));
+        Ok(match searcher {
+            Searcher::Bate => own,
+            Searcher::Provider | Searcher::Nobody => provider,
+        })
     }
 
-    pub fn set_web_search(&self, bot: &str, enabled: bool) -> Result<()> {
-        self.0
-            .execute(
+    pub fn set_web_search(&self, bot: &str, searcher: Searcher, on: bool) -> Result<()> {
+        let sql = match searcher {
+            Searcher::Bate => {
+                "INSERT INTO web_search(bot, enabled, own) VALUES (?1, 1, ?2) \
+                 ON CONFLICT(bot) DO UPDATE SET own = ?2"
+            }
+            Searcher::Provider | Searcher::Nobody => {
                 "INSERT INTO web_search(bot, enabled) VALUES (?1, ?2) \
-                 ON CONFLICT(bot) DO UPDATE SET enabled = ?2",
-                params![bot, enabled],
-            )
-            .map(drop)
+                 ON CONFLICT(bot) DO UPDATE SET enabled = ?2"
+            }
+        };
+        self.0.execute(sql, params![bot, on]).map(drop)
     }
 
     /// Whether `bot` may make pictures, where something can; on unless turned off.
@@ -4917,10 +4934,14 @@ impl Store {
     }
 
     /// The bot's current conversation: the one a prompt that names none goes to. Prefers
-    /// non-ephemeral conversations over off-the-record ones, and non-archived over archived.
+    /// non-ephemeral conversations over off-the-record ones, and non-archived over archived; an
+    /// imported one that nobody has written in comes last of those.
     pub fn current_conversation(&self, bot: &str) -> Result<String> {
         self.0.query_row(
-            "SELECT id FROM conversations WHERE bot = ?1 ORDER BY ephemeral, archived, touched_at DESC, rowid DESC LIMIT 1",
+            &format!(
+                "SELECT id FROM conversations WHERE bot = ?1 {}",
+                imported::CURRENT_FIRST
+            ),
             [bot],
             |r| r.get(0),
         )
@@ -4930,9 +4951,11 @@ impl Store {
     pub fn current_conversation_apart(&self, bot: &str) -> Result<Option<String>> {
         self.0
             .query_row(
-                "SELECT id FROM conversations WHERE bot = ?1 AND id NOT IN \
-                 (SELECT conversation FROM study_handoffs) \
-                 ORDER BY ephemeral, archived, touched_at DESC, rowid DESC LIMIT 1",
+                &format!(
+                    "SELECT id FROM conversations WHERE bot = ?1 AND id NOT IN \
+                     (SELECT conversation FROM study_handoffs) {}",
+                    imported::CURRENT_FIRST
+                ),
                 [bot],
                 |r| r.get(0),
             )

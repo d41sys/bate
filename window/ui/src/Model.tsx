@@ -9,7 +9,8 @@ const EFFORTS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 /**
  * The model and thinking effort of the shown conversation, a chip in the composer with a popover: its
- * own (`own`), else the bot's. A pick is for this conversation and applies from the next model call. Without a way to reach a model there is no chip: the conversation says "Sign in".
+ * own (`own`), else the bot's. A pick is for this conversation and applies from the next turn; the
+ * first one for a bot that has no model at all is the bot's. Without a way to reach a model there is no chip: the conversation says "Sign in".
  */
 export function Model({ bot, bots, conversation, own }: {
   bot: Bot;
@@ -121,7 +122,8 @@ export function Model({ bot, bots, conversation, own }: {
   // For the bot; an empty model: back to the engine's default.
   const askBot = (m: string, e: string) => request("set_model", { bot: bot.id, model: m, ...(m && e && { effort: e }) });
   const save = (m: string, e: string, done?: () => void) => run(ask(m, e), done);
-  const pick = (m: string) => save(m, effortToSend(chosenEffort, offered, effort), close);
+  // A bot without any model gets the first: else its routines and chat apps would go on failing.
+  const pick = (m: string) => run((bot.needsModel && !isOwn && m ? askBot : ask)(m, effortToSend(chosenEffort, offered, effort)), close);
 
   const row = (m: string, label = nameOf(offered?.models, m)) => (
     <li key={m}>

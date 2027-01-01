@@ -146,6 +146,18 @@ fn an_export_is_looked_at_brought_in_once_found_and_gone_on_with() {
     );
     assert_eq!(conversations(&mut w, &bot).len(), before + 2);
 
+    // What names no conversation never goes to an imported one, also when no other is left.
+    let own = conversations(&mut w, &bot)
+        .iter()
+        .find(|c| c["archived"] == false)
+        .unwrap()["id"]
+        .clone();
+    let gone = json!({"bot": bot, "conversation": own});
+    let current = w.ok("delete_conversation", gone)["current"].clone();
+    let listed = conversations(&mut w, &bot);
+    let fresh = listed.iter().find(|c| c["id"] == current).unwrap();
+    assert_eq!(fresh["archived"], false, "{fresh}");
+
     // The bot gets what was said with the first prompt, which it has no model for yet, and no
     // second time.
     for (nonce, text) in [("n1", "And the quince?"), ("n2", "And the fig?")] {
@@ -212,7 +224,7 @@ fn a_bare_file_comes_in_as_a_new_bots_and_what_it_says_is_kept_without_the_bots_
     let hits = w.ok("search", json!({"text": "hive"}))["hits"].clone();
     assert_eq!(hits[0]["bot"], ended["bot"]);
 
-    let secret = "sk-made-up-4f9c2b7716aa";
+    let secret = &made_up("import");
     let bot = w.create_bot();
     let ask = json!({"bot": bot, "nonce": "ask", "text": "secret hive hive.example.com"});
     w.ok("prompt", ask);

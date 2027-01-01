@@ -1,17 +1,16 @@
-//! The web search that the engine makes itself, for a model whose provider has none: it asks a
-//! search service that answers without a key, and where that one does not, a search page. And the pages a turn read, which are the sources of its
-//! reply. What the page says is data from outside.
+//! The web search that the engine makes itself, for a bot on a model server: it asks a search
+//! service that answers without a key. And the pages a turn read, which are the sources of its
+//! reply. What the service says is data from outside.
 
-use crate::tools::{self, Control};
+use crate::tools::{self, Control, Got};
 use proto::safety::redact_tool_secrets;
-use proto::sources::{self, Source, host, line};
+use proto::sources::{self, Source, line};
 use serde_json::{Map, Value, json};
 
 /// The name of the tool, and of the one a provider runs itself.
 pub const WEB_SEARCH: &str = "web_search";
-/// The service asked first (MCP over HTTP; one call needs no session).
+/// The service (MCP over HTTP; one call needs no session).
 const SERVICE: &str = "https://mcp.exa.ai/mcp";
-const PAGE: &str = "https://html.duckduckgo.com/html/";
 /// The most of an answer that is read.
 const ANSWER_CAP: usize = 1 << 20;
 const MAX_QUERY: usize = 400;
@@ -20,11 +19,12 @@ const RESULTS: usize = 8;
 const TEXT: usize = 600;
 
 const SECRET: &str = "Not searched: the query holds a secret, and a search sends it to others.";
-const FAILED: &str = "No search service gave results now, which they refuse when they are asked often: do not search again at once, but open a page whose address you know, or say that you could not search.";
+const FAILED: &str = "The search service gave no results now: open a page whose address you know, or say that you could not search.";
+const LIMITED: &str = "The search service refused this search, perhaps because its free limit is used up: do not search again now, but open a page whose address you know, or say that you could not search.";
 
 pub fn definition() -> Value {
     json!({"type": "function", "function": {"name": WEB_SEARCH,
-        "description": "Search the web. Gives a few results: the title, the address and a line of text of each. Open the ones you need before you rely on them, and give in your answer the addresses it rests on. The query goes to search services outside: put nothing private in it.",
+        "description": "Search the web. Gives a few results: the title, the address and a line of text of each. Open the ones you need before you rely on them, and give in your answer the addresses it rests on. The query goes to a search service outside: put nothing private in it.",
         "parameters": {"type": "object", "properties": {
             "query": {"type": "string", "description": "What to look for, in a few words"}},
             "required": ["query"]}}})
@@ -50,24 +50,23 @@ pub fn search(args: &Map<String, Value>, control: &Control) -> Result<Vec<Hit>, 
     if !redact_tool_secrets(&query).1.is_empty() {
         return Err(SECRET.into());
     }
-    for (name, ask) in [("service", ask_service as Ask), ("page", ask_page)] {
-        match ask(&query, control) {
-            Ok(hits) => return Ok(hits),
-            Err(_) if control.aborted() => return Err("aborted".into()),
-            Err(why) => eprintln!("no results from the search {name}: {why}"),
-        }
-    }
-    Err(FAILED.into())
-}
-
-/// Empty results are an honest "nothing was found"; an error is for the log, without the query.
-type Ask = fn(&str, &Control) -> Result<Vec<Hit>, String>;
-
-fn ask_service(query: &str, control: &Control) -> Result<Vec<Hit>, String> {
     let url = std::env::var("BATE_WEB_SEARCH_SERVICE_URL").unwrap_or_else(|_| SERVICE.into());
     let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
         "name": "web_search_exa", "arguments": {"query": query, "numResults": RESULTS}}});
-    let got = tools::post_json(&url, &call, ANSWER_CAP, control)?;
+    let got = tools::post_json(&url, &call, ANSWER_CAP, control);
+    if control.aborted() {
+        return Err("aborted".into());
+    }
+    let limited = got.as_ref().is_ok_and(|got| got.status == 429);
+    got.and_then(|got| results(&got)).map_err(|why| {
+        eprintln!("no results from the search service: {why}");
+        if limited { LIMITED } else { FAILED }.into()
+    })
+}
+
+/// The results in an answer of the service; none of them is an honest "nothing was found". An
+/// error is for the log.
+fn results(got: &Got) -> Result<Vec<Hit>, String> {
     if got.status != 200 {
         return Err(format!("it answered {}", got.status));
     }
@@ -84,10 +83,7 @@ fn ask_service(query: &str, control: &Control) -> Result<Vec<Hit>, String> {
         parts.filter_map(|part| part["text"].as_str())
     };
     let mut hits: Vec<Hit> = Vec::new();
-    for hit in texts()
-        .flat_map(|t| t.split("\n\n---\n\n"))
-        .filter_map(service_hit)
-    {
+    for hit in texts().flat_map(|t| t.split("\n\n---\n\n")).filter_map(hit) {
         if hits.len() < RESULTS && !hits.iter().any(|h| same(&h.source.url, &hit.source.url)) {
             hits.push(hit);
         }
@@ -99,7 +95,7 @@ fn ask_service(query: &str, control: &Control) -> Result<Vec<Hit>, String> {
 }
 
 /// A result of the service: a line for each of its fields, then its text.
-fn service_hit(block: &str) -> Option<Hit> {
+fn hit(block: &str) -> Option<Hit> {
     // A note of the service may stand before the first.
     let at = if block.starts_with("Title: ") {
         0
@@ -119,22 +115,6 @@ fn service_hit(block: &str) -> Option<Hit> {
     })
 }
 
-fn ask_page(query: &str, control: &Control) -> Result<Vec<Hit>, String> {
-    let page = std::env::var("BATE_WEB_SEARCH_URL").unwrap_or_else(|_| PAGE.into());
-    let url = format!("{page}?q={}", encoded(query));
-    let got = tools::get(&url, ANSWER_CAP, control).map_err(|e| e.replace(&url, &page))?;
-    let html = String::from_utf8_lossy(&got.body);
-    // It answers a robot with 202 and a puzzle.
-    if got.status != 200 || html.contains("anomaly-modal") {
-        return Err(format!("it refused ({})", got.status));
-    }
-    let hits = results(&html);
-    if hits.is_empty() && !html.contains("no-result") {
-        return Err("it gave nothing that is a list of results".into());
-    }
-    Ok(hits)
-}
-
 /// The results as the model reads them.
 pub fn told(hits: &[Hit]) -> String {
     if hits.is_empty() {
@@ -151,80 +131,6 @@ pub fn told(hits: &[Hit]) -> String {
         })
         .collect();
     lines.join("\n")
-}
-
-/// The results of a search page, without its advertisements.
-fn results(html: &str) -> Vec<Hit> {
-    let links: Vec<Link> = links(html).collect();
-    let mut hits: Vec<Hit> = Vec::new();
-    for (i, link) in links.iter().enumerate() {
-        if !link.is("result__a") {
-            continue;
-        }
-        let Some(source) =
-            target(link.href()).and_then(|url| Source::new(&plain(link.inner), &url))
-        else {
-            continue;
-        };
-        if hits.iter().any(|h| same(&h.source.url, &source.url)) {
-            continue;
-        }
-        let text = (links[i + 1..].iter())
-            .take_while(|l| !l.is("result__a"))
-            .find(|l| l.is("result__snippet"))
-            .map_or(String::new(), |l| line(&plain(l.inner), TEXT));
-        hits.push(Hit {
-            source,
-            day: String::new(),
-            text,
-        });
-        if hits.len() == RESULTS {
-            break;
-        }
-    }
-    hits
-}
-
-/// The address a result leads to: the page's links go through an address of its own (`uddg`).
-/// None for an advertisement.
-fn target(href: String) -> Option<String> {
-    let url = match href.split_once("uddg=") {
-        Some((_, rest)) => decoded(rest.split('&').next().unwrap_or("")),
-        None => href,
-    };
-    (!url.contains("duckduckgo.com/y.js")).then_some(url)
-}
-
-/// An `<a …>…</a>` of a page.
-struct Link<'a> {
-    tag: &'a str,
-    inner: &'a str,
-}
-
-fn links(html: &str) -> impl Iterator<Item = Link<'_>> {
-    html.split("<a ").skip(1).filter_map(|rest| {
-        let (tag, rest) = rest.split_once('>')?;
-        let (inner, _) = rest.split_once("</a>")?;
-        Some(Link { tag, inner })
-    })
-}
-
-impl Link<'_> {
-    fn attribute(&self, name: &str) -> &str {
-        let found = self.tag.split_once(name);
-        let value = found.and_then(|(_, rest)| rest.strip_prefix("=\""));
-        value.and_then(|v| v.split('"').next()).unwrap_or("")
-    }
-
-    fn is(&self, class: &str) -> bool {
-        self.attribute("class")
-            .split_whitespace()
-            .any(|c| c == class)
-    }
-
-    fn href(&self) -> String {
-        unescaped(self.attribute("href"))
-    }
 }
 
 /// The words of a piece of HTML.
@@ -251,36 +157,6 @@ fn unescaped(text: &str) -> String {
     };
     // A page that does not write its `&` as it should is read as it is.
     quick_xml::escape::unescape_with(text, named).map_or_else(|_| text.into(), Into::into)
-}
-
-/// `text` as the value of a field in an address.
-fn encoded(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for b in text.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
-                out.push(b as char)
-            }
-            b' ' => out.push('+'),
-            _ => out.push_str(&format!("%{b:02X}")),
-        }
-    }
-    out
-}
-
-fn decoded(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        let hex = (bytes[i] == b'%')
-            .then(|| text.get(i + 1..i + 3))
-            .flatten()
-            .and_then(|h| u8::from_str_radix(h, 16).ok());
-        out.push(hex.unwrap_or(bytes[i]));
-        i += if hex.is_some() { 3 } else { 1 };
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// The title a page gives itself; empty when it gives none.
@@ -312,8 +188,7 @@ impl Seen {
 
     /// The reply rests on this page.
     pub fn used(&mut self, source: Source) {
-        let searched = host(&source.url).is_some_and(|h| h.ends_with("duckduckgo.com"));
-        if searched || !redact_tool_secrets(&source.url).1.is_empty() {
+        if !redact_tool_secrets(&source.url).1.is_empty() {
             return;
         }
         match self.used.iter_mut().find(|u| same(&u.url, &source.url)) {

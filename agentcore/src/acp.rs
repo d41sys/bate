@@ -1994,7 +1994,7 @@ impl Bridge {
                 self.skills_off = names;
                 respond(id, Ok(()));
             }
-            // The agent has no other bots to reach, and handles its own fallback, limits, and web search.
+            // The agent has no other bots to reach, and handles its own fallback and limits.
             Op::FallbackModel { .. }
             | Op::FastModel { .. }
             | Op::Peers { .. }
@@ -2002,7 +2002,6 @@ impl Bridge {
             | Op::BlockedTools { .. }
             | Op::RetryConnector { .. }
             | Op::StepLimit { .. }
-            | Op::WebSearch { .. }
             // An agent of its own reaches the vault through the service's bridge.
             | Op::Vault { .. } => respond(id, Ok(())),
             Op::Steer { .. } => {
