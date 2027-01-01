@@ -64,7 +64,7 @@ use crate::tokens;
 use crate::turn_files;
 use crate::{
     adapters, apple, botfile, browser, catalog, changes, claude_code, desktop, egress, filmstrip,
-    oauth, project_server, surfaces, workplaces,
+    from_claude, oauth, project_server, surfaces, workplaces,
 };
 use crate::{
     limit, listen, login_path, memory, paths, precheck, roles, schedule, skills, store, undo,
@@ -321,6 +321,13 @@ pub enum Msg {
         label: String,
         result: Result<(), String>,
     },
+    /// The connector a window chose of Claude's settings, as they are now, for `bot`.
+    ClaudeConnector {
+        client: u64,
+        id: Value,
+        bot: String,
+        found: Result<Box<Connector>, Refusal>,
+    },
     /// The answer to a request that waited for the network: the catalog read, or why not.
     Replied {
         client: u64,
@@ -567,6 +574,7 @@ impl Msg {
             Msg::HandoffChecked { .. } => "HandoffChecked".into(),
             Msg::BotTrashed { .. } => "BotTrashed".into(),
             Msg::Replied { .. } => "Replied".into(),
+            Msg::ClaudeConnector { .. } => "ClaudeConnector".into(),
             Msg::Channel { .. } => "Channel".into(),
             Msg::Browsed { .. } => "Browsed".into(),
             Msg::BrowserFramesStaged { .. } => "BrowserFramesStaged".into(),
@@ -3238,6 +3246,15 @@ impl Core {
                 command,
                 result,
             } => self.reply(client, &id, command, result),
+            Msg::ClaudeConnector {
+                client,
+                id,
+                bot,
+                found,
+            } => {
+                let result = found.and_then(|c| self.add_claude_connector(client, &bot, &c));
+                self.reply(client, &id, "add_claude_connector", result);
+            }
             Msg::Recovered(found) => self.on_recovered(found),
             Msg::TurnUndone {
                 client,
@@ -3730,6 +3747,40 @@ impl Core {
                 }
             }
         }
+    }
+
+    /// Adds `c` to the bot, in the place of one of its name.
+    fn put_connector(&mut self, client: u64, bot: &str, c: &Connector) -> Result<(), Refusal> {
+        check_connector(c).map_err(|e| ("invalid_connector", e))?;
+        let replaced = self.whole_change(bot, |core| {
+            core.store.replace_connector(bot, c).map_err(internal)
+        })?;
+        self.connector_replaced(bot, &c.name, replaced, self.answerer(client));
+        Ok(())
+    }
+
+    /// Adds a connector of Claude's to the bot. One of its name that the bot has is never replaced:
+    /// the same one is there already, and another is the person's.
+    fn add_claude_connector(
+        &mut self,
+        client: u64,
+        bot: &str,
+        c: &Connector,
+    ) -> Result<Value, Refusal> {
+        // It may have been deleted while the files were read.
+        self.bot_of(&json!({"bot": bot}))?;
+        let has = self.store.connectors(bot).map_err(internal)?;
+        match has.iter().find(|has| has.name == c.name) {
+            Some(has) if has.transport == c.transport => {}
+            Some(_) => {
+                return Err((
+                    "taken",
+                    format!("it has another connector named {} already", c.name),
+                ));
+            }
+            None => self.put_connector(client, bot, c)?,
+        }
+        Ok(json!({"name": c.name}))
     }
 
     /// Answers a request with what `work` gives, which waits for the network: on a thread of its
@@ -7908,12 +7959,37 @@ impl Core {
                         .map_err(|e| ("invalid_connector", e.to_string()))?;
                 let mut c = c;
                 c.signed_in = None;
-                check_connector(&c).map_err(|e| ("invalid_connector", e))?;
-                let replaced = self.whole_change(&bot, |core| {
-                    core.store.replace_connector(&bot, &c).map_err(internal)
-                })?;
-                self.connector_replaced(&bot, &c.name, replaced, self.answerer(client));
+                self.put_connector(client, &bot, &c)?;
                 Ok(Some(json!({"connector": c})))
+            }
+            "list_claude_connectors" => {
+                self.reply_later(client, id, "list_claude_connectors", || {
+                    let (found, problems) = claude_connectors()?;
+                    Ok(json!({"connectors": found, "problems": problems}))
+                });
+                Ok(None)
+            }
+            "add_claude_connector" => {
+                let bot = self.bot_of(f)?;
+                let chosen = str_field(f, "connector")?.to_owned();
+                let (tx, id) = (self.tx.clone(), id.clone());
+                thread::spawn(move || {
+                    let found = claude_connectors().and_then(|(found, _)| {
+                        (found.into_iter().find(|one| one.id == chosen))
+                            .and_then(|one| one.connector)
+                            .ok_or((
+                                "no_such_connector",
+                                "Claude's settings changed since they were read".to_owned(),
+                            ))
+                    });
+                    let _ = tx.send(Msg::ClaudeConnector {
+                        client,
+                        id,
+                        bot,
+                        found: found.map(Box::new),
+                    });
+                });
+                Ok(None)
             }
             "get_channels" => {
                 let bot = self.bot_of(f)?;
@@ -25709,6 +25785,24 @@ fn spawn_oauth_revoke(tokens: oauth::Tokens) {
         return;
     }
     std::thread::spawn(move || oauth::revoke(&tokens));
+}
+
+/// What Claude's settings on this Mac hold (`from_claude`). A server of Bate's own list is known to
+/// sign its users in.
+fn claude_connectors() -> Result<(Vec<from_claude::Found>, Vec<from_claude::Problem>), Refusal> {
+    let home = std::env::var_os("HOME")
+        .filter(|home| !home.is_empty())
+        .ok_or((
+            "internal",
+            "this Mac does not say where your home folder is".to_owned(),
+        ))?;
+    let listed = catalog::connector_list()?;
+    let same = |a: &str, b: &str| a.trim_end_matches('/') == b.trim_end_matches('/');
+    Ok(from_claude::list(Path::new(&home), |address| {
+        listed.iter().any(|e| {
+            e.oauth && matches!(&e.transport, Transport::Http { url, .. } if same(url, address))
+        })
+    }))
 }
 
 pub fn check_connector(c: &Connector) -> Result<(), String> {

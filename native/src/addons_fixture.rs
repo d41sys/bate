@@ -255,6 +255,27 @@ pub fn answer(
         "list_connectors" => {
             json!({"connectors": a.connectors.get(&bot).cloned().unwrap_or_default()})
         }
+        "list_claude_connectors" => json!({"problems": [], "connectors": [
+            {"id": "c1", "name": "blender", "from": ["the Claude app", "Claude Code"],
+                "address": "uvx blender-mcp", "keys": [], "oauth": false},
+            {"id": "c2", "name": "docs", "from": ["Claude Code"],
+                "address": "https://docs.example.net/mcp", "keys": [], "oauth": true},
+            {"id": "c3", "name": "shop-orders", "from": ["Claude Code, for ~/work/shop"],
+                "address": "npx -y orders-mcp --api-key •••", "keys": ["ORDERS_REGION", "ORDERS_TOKEN"], "oauth": false,
+                "note": "What may be a key is left out here. It is part of the command or the address, which Bate does not keep in the Keychain."},
+            {"id": "c4", "name": "tickets", "from": ["Claude Code"], "address": "", "keys": [], "oauth": false,
+                "off": "Its server speaks SSE, an older way that Bate does not. Look for its newer address, often one that ends in /mcp."},
+        ]}),
+        "add_claude_connector" => {
+            let name = match text(request, "connector") {
+                "c1" => "blender",
+                "c2" => "docs",
+                _ => "shop-orders",
+            };
+            a.connectors.entry(bot.clone()).or_default().push(json!({"name": name,
+                "enabled": true, "transport": {"type": "stdio", "command": name, "args": [], "env": {}}}));
+            json!({"name": name})
+        }
         "set_connector" => {
             let list = a.connectors.entry(bot.clone()).or_default();
             let mut next = request["connector"].clone();

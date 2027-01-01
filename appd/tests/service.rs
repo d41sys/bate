@@ -1097,6 +1097,116 @@ fn a_due_routine_is_sent_once_across_restarts_and_connectors_round_trip() {
 }
 
 #[test]
+fn claudes_connectors_are_listed_without_a_value_and_added_for_the_bots_that_are_chosen() {
+    let home = home("from-claude");
+    let person = Home(home.with_extension("person"));
+    let _ = fs::remove_dir_all(&person.0);
+    let of_app = person.join("Library/Application Support/Claude/claude_desktop_config.json");
+    fs::create_dir_all(of_app.parent().unwrap()).unwrap();
+    let files =
+        json!({"command": "npx", "args": ["-y", "files-mcp"], "env": {"FILES_KEY": "quince-41"}});
+    fs::write(
+        &of_app,
+        json!({"mcpServers": {"My Files": files}, "theme": "dark"}).to_string(),
+    )
+    .unwrap();
+    let of_code = person.join(".claude.json");
+    let says = |db: &str| {
+        json!({
+            "history": ["medlar-77"],
+            "mcpServers": {
+                "My Files": {"type": "stdio", "command": "npx", "args": ["-y", "files-mcp"], "env": {"FILES_KEY": "quince-41"}},
+                "web": {"type": "http", "url": "https://web.example/mcp?k=medlar-77", "headers": {"X-Key": "medlar-77"}},
+            },
+            "projects": {person.join("shop").to_str().unwrap(): {"mcpServers": {"web": {"command": "web-mcp", "args": [db]}}}},
+        })
+        .to_string()
+    };
+    fs::write(&of_code, says("one")).unwrap();
+    let before = (
+        fs::read(&of_app).unwrap(),
+        fs::metadata(&of_app).unwrap().modified().unwrap(),
+    );
+    let _service = Service::start_with(&home, |c| {
+        c.env("HOME", &person.0)
+            .env("APPD_ENGINE", home.join("fake-engine"));
+    });
+    let mut w = Window::connect(&home);
+    let (a, b) = (w.create_bot(), w.create_bot());
+
+    let listed = w.ok("list_claude_connectors", json!({}));
+    assert!(!listed.to_string().contains("quince-41"), "{listed}");
+    assert!(!listed.to_string().contains("medlar-77"), "{listed}");
+    assert_eq!(listed["problems"], json!([]));
+    let found = listed["connectors"].as_array().unwrap().clone();
+    let said: Vec<(&str, &Value, &Value)> = (found.iter())
+        .map(|f| (f["name"].as_str().unwrap(), &f["from"], &f["keys"]))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            (
+                "my-files",
+                &json!(["the Claude app", "Claude Code"]),
+                &json!(["FILES_KEY"])
+            ),
+            ("web", &json!(["Claude Code"]), &json!(["X-Key"])),
+            ("web-2", &json!(["Claude Code, for ~/shop"]), &json!([])),
+        ]
+    );
+    let has = |w: &mut Window, bot: &str| {
+        w.ok("list_connectors", json!({"bot": bot}))["connectors"].clone()
+    };
+    assert_eq!(has(&mut w, &a), json!([]), "nothing is added by looking");
+
+    // For two bots; a second time is the same.
+    let add = |bot: &str, nth: usize| json!({"bot": bot, "connector": found[nth]["id"]});
+    for bot in [&a, &b, &a] {
+        assert_eq!(
+            w.ok("add_claude_connector", add(bot, 0))["name"],
+            "my-files"
+        );
+    }
+    for bot in [&a, &b] {
+        let has = has(&mut w, bot);
+        assert_eq!(has.as_array().unwrap().len(), 1, "{has}");
+        assert_eq!(has[0]["enabled"], true);
+        assert_eq!(has[0]["transport"]["env"]["FILES_KEY"], "quince-41");
+    }
+    w.ok("add_claude_connector", add(&a, 1));
+    let db = fs::read(home.join("app.db")).unwrap();
+    assert!(
+        !db.windows(9).any(|at| at == b"quince-41"),
+        "it is in the Keychain"
+    );
+
+    // One of that name which is the person's own stays.
+    let own = json!({"name": "web", "enabled": true, "transport": {"type": "stdio", "command": "mine", "args": [], "env": {}}});
+    w.ok("set_connector", json!({"bot": b, "connector": own}));
+    assert_eq!(w.err("add_claude_connector", add(&b, 1))["code"], "taken");
+    assert!(has(&mut w, &b).as_array().unwrap().contains(&own));
+
+    // What changed in the file since the person saw it is not added.
+    fs::write(&of_code, says("two")).unwrap();
+    assert_eq!(
+        w.err("add_claude_connector", add(&a, 2))["code"],
+        "no_such_connector"
+    );
+
+    // A file that cannot be read is said, in no word of its own.
+    fs::write(&of_code, "{\"mcpServers\": medlar-77").unwrap();
+    let listed = w.ok("list_claude_connectors", json!({}));
+    assert_eq!(listed["problems"][0]["from"], "Claude Code");
+    assert_eq!(listed["connectors"].as_array().unwrap().len(), 1);
+    assert!(!listed.to_string().contains("medlar-77"), "{listed}");
+    let after = (
+        fs::read(&of_app).unwrap(),
+        fs::metadata(&of_app).unwrap().modified().unwrap(),
+    );
+    assert_eq!(after, before, "Claude's file is only read");
+}
+
+#[test]
 fn a_service_signed_with_a_certificate_refuses_a_window_signed_otherwise() {
     // The overrides this test relies on exist only in debug builds; without them it would reach
     // the real launchd.
@@ -3534,6 +3644,8 @@ fn another_device_pairs_with_a_code_and_then_works_as_a_window() {
         // What the person wrote about themselves is read and changed in the window on this Mac.
         "get_about_you",
         "set_about_you",
+        "list_claude_connectors",
+        "add_claude_connector",
         // Work that starts by itself later is set in the window on this Mac.
         "continue_later",
         // The Shortcuts folder limit is set in the window on this Mac, never from the network.

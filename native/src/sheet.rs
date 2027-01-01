@@ -393,38 +393,51 @@ pub(crate) fn checkbox(k: &Tokens, on: bool) -> V {
     row().shrink(0.0).pad(SPACE_0).child(b)
 }
 
-/// `label.row`: a checkbox, the bot's avatar and its name; one that cannot be ticked is dimmed and
-/// its small line says why.
-fn who_row(k: &Tokens, item: &Item, on: bool) -> V {
-    let dim = |v: V| if item.off { v.opacity(0.6) } else { v };
-    let note = (item.note.as_ref()).map(|n| words(n, SIZE_SMALL, LEADING_SMALL, k.fg_muted));
-    let name = crate::forms::named(
-        dim(words(&item.label, SIZE_UI, LEADING, k.fg)),
-        note.into_iter().collect(),
-    )
-    .w(0.0)
-    .grow(1.0);
-    let id = item.id.clone();
-    let b = crate::controls::button(k, format!("sheet-who-{}", item.id), &item.label, item.off)
+/// `label.row`: a checkbox, a face and a name over its small lines; one that cannot be ticked is
+/// dimmed and a small line says why.
+pub(crate) struct Row<'a> {
+    pub key: String,
+    pub name: &'a str,
+    pub face: Option<V>,
+    pub lines: Vec<V>,
+    pub on: bool,
+    pub off: bool,
+}
+
+pub(crate) fn tick_row(k: &Tokens, row: Row, press: impl Fn(&mut App) + 'static) -> V {
+    let dim = |v: V| if row.off { v.opacity(0.6) } else { v };
+    let name = crate::forms::named(dim(words(row.name, SIZE_UI, LEADING, k.fg)), row.lines)
+        .w(0.0)
+        .grow(1.0);
+    let b = crate::controls::button(k, row.key, row.name, row.off)
         .role(Role::Checkbox)
-        .checked(on)
+        .checked(row.on)
         .opacity(1.0)
         .w_full()
         .min_h(ROW_H)
         .pad_xy(SPACE_2, SPACE_1)
         .gap(SPACE_2)
-        .child(dim(checkbox(k, on)));
-    let b = match &item.bot {
-        Some(bot) => b.child(dim(avatar(bot, AVATAR, k))),
-        None => b,
-    };
-    let b = b.child(name);
-    if item.off {
+        .child(dim(checkbox(k, row.on)))
+        .children(row.face.map(dim))
+        .child(name);
+    if row.off {
         b
     } else {
-        b.hover_fill(k.bg_hover)
-            .on_press(move |app: &mut App| tick(app, &id))
+        b.hover_fill(k.bg_hover).on_press(press)
     }
+}
+
+fn who_row(k: &Tokens, item: &Item, on: bool) -> V {
+    let id = item.id.clone();
+    let row = Row {
+        key: format!("sheet-who-{}", item.id),
+        name: &item.label,
+        face: item.bot.as_ref().map(|bot| avatar(bot, AVATAR, k)),
+        lines: (item.note.iter()).map(|n| addons::small(k, n)).collect(),
+        on,
+        off: item.off,
+    };
+    tick_row(k, row, move |app: &mut App| tick(app, &id))
 }
 
 /// `.sheet > form button`: the one action a form is for.
