@@ -135,6 +135,8 @@ const ENGINE_SETTINGS: &[&str] = &[
     "BATE_MODEL_RETRY_MS",
     "BATE_CHECK_MS",
     "BATE_WEB_FETCH_ALLOW_LOCAL",
+    "BATE_WEB_SEARCH_SERVICE_URL",
+    "BATE_WEB_SEARCH_URL",
     // Cross-provider failover, which the engine calls itself. Callers that start anything other
     // than the engine (prechecks, project servers) remove `FALLBACK_KEY` again.
     "BATE_FALLBACK_URL",

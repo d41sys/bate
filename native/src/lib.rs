@@ -117,6 +117,7 @@ pub mod slash;
 #[cfg(feature = "gui")]
 mod solar_icons_data;
 #[cfg(feature = "gui")]
+mod sources;
 pub mod starters;
 #[cfg(feature = "gui")]
 pub mod steady;

@@ -340,9 +340,9 @@ export function Settings({ bot, onDeleted }: { bot: Bot; onDeleted: () => void }
           hint={
             bot.network !== null
               ? "Off while commands reach only some hosts."
-              : onPlan === false
-                ? "Needs the ChatGPT sign-in: this bot runs on the model server, which has no search."
-                : "The search runs at ChatGPT."
+              : onPlan === false || bot.providerId
+                ? "Bate asks exa.ai and, when that fails, duckduckgo.com. They see what the bot looks for."
+                : onPlan && "The search runs at ChatGPT."
           }
           saved={saved("search")}
           error={error("search")}

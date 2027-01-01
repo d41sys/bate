@@ -3,7 +3,9 @@
 //! sign-in may call. The server, the key and which of the two come from the service, for
 //! each call.
 
+use crate::web_search::WEB_SEARCH;
 use proto::deadlines;
+use proto::sources::Source;
 use proto::{ModelLimit, Tokens};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -821,10 +823,8 @@ fn input<'a>(messages: impl Iterator<Item = &'a Value>, target_model: &str) -> V
     items
 }
 
-/// The tool the provider runs itself: its search is done at the provider, not by this app.
-const WEB_SEARCH: &str = "web_search";
-
-/// The body of a Responses request for `ask`; `search` adds the hosted web search tool.
+/// The body of a Responses request for `ask`; `search` adds the web search tool that the provider
+/// runs itself, in the place of ours.
 fn responses_body(ask: &Ask, search: bool) -> Value {
     let mut body = json!({
         "model": ask.model,
@@ -839,6 +839,7 @@ fn responses_body(ask: &Ask, search: bool) -> Value {
         .as_array()
         .into_iter()
         .flatten()
+        .filter(|t| ask.web_search && !search || t["function"]["name"] != WEB_SEARCH)
         .map(|t| {
             let f = &t["function"];
             json!({"type": "function", "name": f["name"], "description": f["description"], "parameters": f["parameters"]})
@@ -928,6 +929,8 @@ pub enum Delta<'a> {
         query: &'a str,
         failed: bool,
     },
+    /// The reply cites a page that the provider's search read.
+    Cited(Source),
     /// The call failed in a way that may pass; it is asked again after `wait`.
     Retry {
         attempt: u32,
@@ -997,7 +1000,8 @@ pub struct Ask<'a> {
     /// One more message after `messages`.
     pub last: Option<&'a Value>,
     pub tools: &'a Value,
-    /// Offer the provider's web search tool; only a Responses call does.
+    /// Offer the provider's web search tool; only a Responses call does, and where it is refused
+    /// our own goes in its place.
     pub web_search: bool,
     /// The conversation's id, so a Responses provider sends its calls to the same prompt cache.
     pub cache_key: Option<&'a str>,
@@ -1597,6 +1601,16 @@ fn searched(action: &Value) -> &str {
         .unwrap_or("")
 }
 
+/// The page an annotation of a reply cites.
+fn cited(annotation: &Value) -> Option<Source> {
+    (annotation["type"] == "url_citation")
+        .then(|| {
+            let title = annotation["title"].as_str().unwrap_or("");
+            Source::new(title, annotation["url"].as_str()?)
+        })
+        .flatten()
+}
+
 /// What the `usage` object of a reply says was used, under the names `input` and `output` for
 /// the counts; `None` when it names neither (no `usage`, or `null`).
 fn tokens(usage: &Value, input: &str, output: &str) -> Option<Tokens> {
@@ -1685,6 +1699,22 @@ fn responses(
                     query: searched(&item["action"]),
                     failed: item["status"] == "failed",
                 });
+            }
+            // A citation comes by itself, with the whole message, or both.
+            "response.output_text.annotation.added" => {
+                if let Some(source) = cited(&event["annotation"]) {
+                    on(Delta::Cited(source));
+                }
+            }
+            "response.output_item.done" if item["type"] == "message" => {
+                let parts = item["content"].as_array().into_iter().flatten();
+                for source in parts
+                    .filter_map(|part| part["annotations"].as_array())
+                    .flatten()
+                    .filter_map(cited)
+                {
+                    on(Delta::Cited(source));
+                }
             }
             "response.completed" => {
                 reply.usage = tokens(&event["response"]["usage"], "input_tokens", "output_tokens");

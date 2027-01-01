@@ -2049,11 +2049,11 @@ fn dot(color: Color) -> V {
 
 /// How far the arrow of a fold's head is drawn from the head's start: its padding, and the room in
 /// the arrow's own square.
-const FOLD_IN: f32 = SPACE_1 + SIZE_SMALL * 9.0 / 24.0;
+pub(crate) const FOLD_IN: f32 = SPACE_1 + SIZE_SMALL * 9.0 / 24.0;
 
 /// The head of a fold, as weft's disclosure row draws one: the chevron, a glyph where it says
 /// something, and the words. [`controls::fold`] makes it the control, with its keys and its states.
-fn fold_head(mark: Option<V>, words: &str, open: bool, k: &Tokens) -> V {
+pub(crate) fn fold_head(mark: Option<V>, words: &str, open: bool, k: &Tokens) -> V {
     row()
         .gap(SPACE_2)
         .pad_xy(SPACE_1, SPACE_0)
@@ -2428,6 +2428,7 @@ follows: true,
             note,
             by.as_deref().unwrap_or(""),
         )),
+        Item::Sources { id, sources } => crate::sources::fold(app, *id, sources, k),
         Item::Steered { text, .. } => quiet(format!("You steered: {text}")),
         Item::Forked { .. } => quiet(
             "Forked here. The bot goes on from before the greyed messages above; they are kept to read."

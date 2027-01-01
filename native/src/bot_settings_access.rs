@@ -309,8 +309,8 @@ pub fn files_and_network(cx: Ctx<'_>) -> V {
         .and_then(|c| c["signedIn"].as_bool());
     let search_hint = if limited {
         "Off while commands reach only some hosts."
-    } else if on_plan == Some(false) {
-        "Needs the ChatGPT sign-in: this bot runs on the model server, which has no search."
+    } else if on_plan == Some(false) || bot.provider_id.is_some() {
+        "Bate asks exa.ai and, when that fails, duckduckgo.com. They see what the bot looks for."
     } else {
         "The search runs at ChatGPT."
     };

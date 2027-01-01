@@ -227,6 +227,32 @@ impl Data {
                 now - 25 * 3_600_000,
             ),
         );
+        // The pear conversation has a reply that used the web, with its sources.
+        data.older.insert(
+            "c-b1-pears".into(),
+            numbered(
+                vec![
+                    json!({"type": "prompt", "nonce": "n-pear", "text": "When do I prune the pear trees?"}),
+                    json!({"type": "turn_start", "nonce": "n-pear"}),
+                    json!({"type": "tool_start", "call": "c-pear-1", "tool": "web_search",
+                        "args": {"query": "when to prune pear trees"}}),
+                    json!({"type": "tool_end", "call": "c-pear-1", "isError": false,
+                        "output": "1. Pruning pear trees\n   https://www.garden.example/pears/pruning\n   Prune in late winter, before the buds open."}),
+                    json!({"type": "tool_start", "call": "c-pear-2", "tool": "web_fetch",
+                        "args": {"url": "https://www.garden.example/pears/pruning"}}),
+                    json!({"type": "tool_end", "call": "c-pear-2", "isError": false,
+                        "output": "Prune in late winter, before the buds open."}),
+                    json!({"type": "text", "delta": "In **late winter**, on a dry day, before the buds open. Take out dead and crossing branches first, and leave the rest for the summer."}),
+                    json!({"type": "sources", "sources": [
+                        {"title": "Pruning pear trees", "url": "https://www.garden.example/pears/pruning"},
+                        {"title": "The orchard year, month by month: what to prune, graft, thin and pick, and what to leave alone", "url": "https://orchard-society.example/calendar"},
+                        {"title": "", "url": "https://notes.a-very-long-name-of-a-garden.example/2026/winter-work"},
+                    ]}),
+                    json!({"type": "turn_end", "reason": "done"}),
+                ],
+                now - 3 * 86_400_000,
+            ),
+        );
         // Quill is mid-turn, with two messages waiting behind it.
         data.transcripts.insert(
             "b2".into(),

@@ -1,11 +1,11 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { inShell, listen, request, startDictation, type Failure } from "./service.ts";
-import { add, aim, build, canApproveChord, caused, changedFiles, checkText, dayStarts, describe, fold, fullness, fullnessText, given, isLong, lastOwn, mergeOpenQuestions, queuedWords, upsertQuestion, WORKING, type Entry, type Fullness, type Item, type Part, type Question, type Row, type Shown } from "./chat.ts";
+import { add, aim, build, canApproveChord, caused, changedFiles, checkText, dayStarts, describe, fold, fullness, fullnessText, given, isLong, lastOwn, mergeOpenQuestions, queuedWords, siteOf, upsertQuestion, WORKING, type Entry, type Fullness, type Item, type Part, type Question, type Row, type Shown } from "./chat.ts";
 import { Avatar } from "./Avatar.tsx";
 import { CarriedPrompt, useCarried } from "./Mail.tsx";
 import { KeychainNotice } from "./Keychain.tsx";
-import { CopyButton, Markdown } from "./Markdown.ts";
+import { CopyButton, Markdown, web } from "./Markdown.ts";
 import { QuestionCard } from "./Question.tsx";
 import { answerCommand } from "./secret.ts";
 import { canRead, hush, readable, speak } from "./speech.ts";
@@ -900,6 +900,22 @@ function Row({ item, busy, working, since, firstOfDay, chosen, setFold, fixed, r
     }
     case "checked":
       return <p>{checkText(item.result, item.note, item.by)}</p>;
+    case "sources":
+      return (
+        <details className="run" open={chosen}>
+          <summary onClick={(e) => { e.preventDefault(); setFold(!chosen); }}>Sources · {item.sources.length}</summary>
+          <ul>
+            {item.sources.map(({ title, url }) => (
+              <li key={url}>
+                <a href={web(url)} title={url} target="_blank" rel="noreferrer">
+                  <span>{siteOf(url)}</span>
+                  <b>{title || url}</b>
+                </a>
+              </li>
+            ))}
+          </ul>
+        </details>
+      );
     case "steered":
       return <p className="steered">You steered: {item.text}</p>;
     case "forked":

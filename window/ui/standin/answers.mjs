@@ -73,6 +73,11 @@ export const answers = (now) => {
     row({ type: "tool_start", call: "s1", tool: "fetch", args: { url: "https://docs.example.net/updates/signing" } }),
     row({ type: "tool_end", call: "s1", output: "Updates are signed with an offline key. The device checks the signature before it unpacks.", isError: false }),
     row({ type: "text", delta: "The vendor says every update is signed with an offline key and checked before it is unpacked. The page is `docs.example.net/updates/signing`." }),
+    row({ type: "sources", sources: [
+      { title: "Signed updates", url: "https://docs.example.net/updates/signing" },
+      { title: "How a small device checks an update before it unpacks it, and what it does when the check fails", url: "https://forum.embedded-devices.example/t/1184" },
+      { title: "", url: "https://www.notes.example/2026/offline-key" },
+    ] }),
     row({ type: "turn_end", reason: "done" }),
   ];
   // A second conversation of Analyst's that holds one of everything a chat can show.
