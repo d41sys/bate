@@ -1460,6 +1460,19 @@ fn resolve_redirect(current_url: &str, location: &str) -> Option<String> {
     }
 }
 
+/// The text of the page a routine watches. One that builds itself with scripts has none here:
+/// that is a failure, or it would be watched for ever and never change.
+pub fn page_text(args: &Map<String, Value>, control: &Control) -> Result<String, String> {
+    let url = args.get("url").and_then(Value::as_str).unwrap_or_default();
+    let text = web_fetch(url, OUTPUT_CAP, control)?;
+    if text.trim().is_empty() {
+        return Err(format!(
+            "{url} shows no text unless a browser runs it, so it cannot be watched"
+        ));
+    }
+    Ok(text)
+}
+
 /// Fetch an HTTP(S) URL with SSRF checks across redirects, HTML-to-text extraction, and spill-file
 /// support when content exceeds `max_bytes`.
 fn web_fetch(url: &str, max_bytes: usize, control: &Control) -> Result<String, String> {

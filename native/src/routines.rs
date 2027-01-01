@@ -21,8 +21,8 @@ use crate::state::Bot;
 use crate::times::{self, Calendar};
 use crate::tokens::*;
 use proto::routines::{
-    Frequency as ProtoFrequency, MissWhy, Schedule, SchedulePreview, Weekday, leading_schedule,
-    parse_natural_schedule, schedule_words,
+    Frequency as ProtoFrequency, MissWhy, PAGE_CONNECTOR, PAGE_TOOL, Schedule, SchedulePreview,
+    Weekday, leading_schedule, parse_natural_schedule, schedule_words,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -109,6 +109,11 @@ pub struct Dialog {
 
 impl Dialog {
     /// A routine the service already has is edited; any other is new.
+    /// A web page is watched, not a connector's tool.
+    fn page(&self) -> bool {
+        self.connector == PAGE_CONNECTOR
+    }
+
     fn editing(&self) -> bool {
         self.edit.as_ref().is_some_and(|e| e["id"].is_string())
     }
@@ -305,6 +310,10 @@ pub fn held_text(b: &Backoff, cal: &impl Calendar, now: i64) -> String {
 
 /// What a watch does, in words.
 pub fn watch_text(w: &Watch) -> String {
+    if w.connector == PAGE_CONNECTOR {
+        let page = w.arguments["url"].as_str().unwrap_or_default();
+        return format!("Watches {page}, every {} minutes", w.every);
+    }
     format!(
         "Watches {}: {}, every {} minutes",
         w.connector, w.tool, w.every
@@ -517,6 +526,7 @@ pub struct Backoff {
 pub struct Watch {
     pub connector: String,
     pub tool: String,
+    pub arguments: Value,
     pub every: u64,
 }
 
@@ -787,6 +797,8 @@ fn open_dialog(app: &mut App, edit: Option<Value>) {
         .and_then(|v| v.get("watch"))
         .map_or_else(|| "{}".to_owned(), |w| w["arguments"].to_string());
     set(app, "args", if args == "null" { "{}" } else { &args });
+    let page = (r.watch.as_ref()).and_then(|w| w.arguments["url"].as_str());
+    set(app, "page", page.unwrap_or_default());
     set(
         app,
         "every",
@@ -995,7 +1007,9 @@ fn ready(app: &App, d: &Dialog) -> bool {
         && (!d.scheduled || d.frequency != "weekly" || !d.days_of_week.is_empty())
         && (!d.watching
             || (!d.connector.is_empty()
-                && !typed(app, "tool").trim().is_empty()
+                && !typed(app, if d.page() { "page" } else { "tool" })
+                    .trim()
+                    .is_empty()
                 && (5..=1440).contains(&count(app, "every"))))
 }
 
@@ -1003,7 +1017,7 @@ fn ready(app: &App, d: &Dialog) -> bool {
 /// (`id`, the schedule's time zone, what the service worked out) is sent back as it was.
 fn routine_of(app: &App, d: &Dialog) -> Result<Value, String> {
     if !d.scheduled && !d.after && !d.watching && !d.webhook && !d.chat {
-        return Err("Choose what starts it: a schedule, another bot, a change in a connected app, a web address or a chat.".to_owned());
+        return Err("Choose what starts it: a schedule, another bot, a change in a web page or connected app, a web address or a chat.".to_owned());
     }
     if d.after && d.after_bot.is_empty() {
         return Err("Choose the bot it follows.".to_owned());
@@ -1143,10 +1157,16 @@ fn routine_of(app: &App, d: &Dialog) -> Result<Value, String> {
         r.remove("after");
     }
     if d.watching {
+        let (tool, arguments) = if d.page() {
+            (PAGE_TOOL, json!({"url": typed(app, "page").trim()}))
+        } else {
+            let arguments = watch_arguments(typed(app, "args"))?;
+            (typed(app, "tool").trim(), Value::Object(arguments))
+        };
         r.insert(
             "watch".into(),
-            json!({"connector": d.connector, "tool": typed(app, "tool").trim(),
-                "arguments": watch_arguments(typed(app, "args"))?, "every": count(app, "every")}),
+            json!({"connector": d.connector, "tool": tool, "arguments": arguments,
+                "every": count(app, "every")}),
         );
     } else {
         r.remove("watch");
@@ -2733,7 +2753,7 @@ fn starts(k: &Tokens, d: &Dialog) -> V {
         .child(check(
             k,
             "routines-watching",
-            "A change in a connected app",
+            "A change in a web page or connected app",
             d.watching,
             true,
             |app| {
@@ -2873,7 +2893,7 @@ fn schedule_preview_banner(app: &App, k: &Tokens, bot: &Bot, d: &Dialog) -> V {
         .children(lines)
 }
 
-/// The fields of "A change in a connected app".
+/// The fields of "A change in a web page or connected app".
 fn watch_fields(flow: &mut Flow, app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &Dialog) {
     let connectors = connectors_of(app, &bot.id);
     let mut names: Vec<String> = connectors
@@ -2881,12 +2901,13 @@ fn watch_fields(flow: &mut Flow, app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &
         .filter(|c| c.enabled)
         .map(|c| c.name.clone())
         .collect();
-    if !d.connector.is_empty() && !names.contains(&d.connector) {
+    if !d.connector.is_empty() && !d.page() && !names.contains(&d.connector) {
         names.push(d.connector.clone());
     }
     // `<option value="" disabled>Choose…</option>` heads the list, and is what shows until one is
     // chosen.
-    let options: Vec<(&str, &str)> = std::iter::once(("", "Choose…"))
+    let options: Vec<(&str, &str)> = [("", "Choose…"), (PAGE_CONNECTOR, "A web page")]
+        .into_iter()
         .chain(names.iter().map(|n| (n.as_str(), n.as_str())))
         .collect();
     flow.push(
@@ -2894,7 +2915,7 @@ fn watch_fields(flow: &mut Flow, app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &
         SPACE_3,
         labelled(
             k,
-            "Connector",
+            "What to watch",
             forms::select_with_off(
                 app,
                 cx,
@@ -2911,6 +2932,30 @@ fn watch_fields(flow: &mut Flow, app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &
             ),
         ),
     );
+    let every = labelled(
+        k,
+        "Look every, in minutes",
+        forms::number(app, k, &field_key("every"), "Look every, in minutes", "").build(cx),
+    );
+    if d.page() {
+        flow.push(
+            SPACE_3,
+            SPACE_3,
+            labelled(
+                k,
+                "Address",
+                forms::field(app, k, &field_key("page"), "Address", "https://")
+                    .max_len(2000)
+                    .build(cx),
+            ),
+        );
+        flow.push(SPACE_3, SPACE_3, every);
+        flow.p(note(
+            k,
+            "Bate reads the page's text itself, without a model, and starts the routine only when it has changed, with what went and what came. Pages that need you to be signed in cannot be watched.",
+        ));
+        return;
+    }
     let tool = typed(app, "tool");
     let permissions = app.state.pages.get(&key(&bot.id, "permissions"));
     let tools = watch_tools(
@@ -2978,15 +3023,7 @@ fn watch_fields(flow: &mut Flow, app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &
             forms::area(app, k, &field_key("args"), "Arguments, as JSON", "", 2).build(cx),
         ),
     );
-    flow.push(
-        SPACE_3,
-        SPACE_3,
-        labelled(
-            k,
-            "Look every, in minutes",
-            forms::number(app, k, &field_key("every"), "Look every, in minutes", "").build(cx),
-        ),
-    );
+    flow.push(SPACE_3, SPACE_3, every);
     flow.p(note(
         k,
         "Bate calls the tool itself, without a model, and starts the routine when the answer is not the one before, with the answer in front of the prompt. The first answer is only kept. The bot must be able to use this tool without asking (its level for connectors is Always, or the tool is allowed) and it must not be blocked; a tool that would ask is refused. A call that fails never starts the routine.",

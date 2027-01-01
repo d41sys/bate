@@ -652,6 +652,23 @@ impl Engine {
                     let (out, inputs) = (self.out.clone(), self.inputs.clone());
                     let (connectors, dir) = (self.connectors.clone(), self.dir.clone());
                     thread::spawn(move || {
+                        // The engine's own: it needs none of the servers.
+                        if tool == proto::routines::PAGE_TOOL {
+                            let page = tools::page_text(&args, &control);
+                            let mut events = Vec::new();
+                            let error = page.map(|output| {
+                                events.push(Event::CallOutput {
+                                    request: id.clone(),
+                                    output,
+                                });
+                            });
+                            events.push(Event::Response {
+                                id,
+                                error: error.err(),
+                            });
+                            let _ = inputs.send(Input::Called(mcp, events));
+                            return;
+                        }
                         for (name, names, read_only, destructive) in
                             mcp.sync(&connectors, &dir, &control)
                         {
