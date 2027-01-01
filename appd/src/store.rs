@@ -77,6 +77,28 @@ impl OwnedOwner {
     }
 }
 
+/// A query of whole `delivery_outbox` rows, as `outbox_row_from` reads them: every one is made
+/// here, so that a new column is read by all of them.
+macro_rules! outbox_rows {
+    ($($rest:tt)*) => {
+        concat!(
+            "SELECT id, bot, routine_id, kind, chat, text, attempts, next_retry_ms, last_error, \
+             dead_lettered, created_at, reply_to, file, conversation, pieces_sent \
+             FROM delivery_outbox ",
+            $($rest)*
+        )
+    };
+}
+
+/// Not a note that says a file was not sent, while that file is being tried again: what comes of
+/// that says whether the note is true.
+macro_rules! not_held {
+    () => {
+        "NOT EXISTS (SELECT 1 FROM delivery_outbox f \
+         WHERE f.id = delivery_outbox.note_of AND f.dead_lettered = 0) "
+    };
+}
+
 /// Outcome of dismissing a `delivery_outbox` entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DismissOutbox {
@@ -396,6 +418,8 @@ pub struct NewDelivery<'a> {
     pub file: Option<&'a SentFile>,
     /// Where it was said: it goes with the conversation.
     pub conversation: Option<&'a str>,
+    /// The delivery of the file that this says was not sent: it goes when that one is sent.
+    pub note_of: Option<i64>,
 }
 
 fn later_row(r: &rusqlite::Row) -> Result<Later> {
@@ -766,7 +790,7 @@ CREATE INDEX IF NOT EXISTS memory_vectors_bot ON memory_vectors(bot);
 CREATE INDEX IF NOT EXISTS memory_vectors_project ON memory_vectors(project);
 CREATE TABLE IF NOT EXISTS step_frames(id TEXT PRIMARY KEY, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, conversation TEXT, routine_id TEXT, step_index INTEGER NOT NULL, label TEXT NOT NULL, mime TEXT NOT NULL, bytes INTEGER NOT NULL, sha256 TEXT NOT NULL, filename TEXT NOT NULL, at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS step_frames_bot_at ON step_frames(bot, at DESC, id DESC);
-CREATE TABLE IF NOT EXISTS delivery_outbox(id INTEGER PRIMARY KEY AUTOINCREMENT, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, routine_id TEXT NOT NULL, kind TEXT NOT NULL, chat TEXT NOT NULL, text TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, next_retry_ms INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '', dead_lettered INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, reply_to TEXT, file TEXT, conversation TEXT);
+CREATE TABLE IF NOT EXISTS delivery_outbox(id INTEGER PRIMARY KEY AUTOINCREMENT, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, routine_id TEXT NOT NULL, kind TEXT NOT NULL, chat TEXT NOT NULL, text TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, next_retry_ms INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '', dead_lettered INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, reply_to TEXT, file TEXT, conversation TEXT, pieces_sent INTEGER NOT NULL DEFAULT 0, note_of INTEGER);
 CREATE INDEX IF NOT EXISTS delivery_outbox_due ON delivery_outbox(dead_lettered, next_retry_ms, id);
 CREATE INDEX IF NOT EXISTS delivery_outbox_bot ON delivery_outbox(bot, dead_lettered, id);
 CREATE TABLE IF NOT EXISTS memory_provenance(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, name TEXT NOT NULL, sha256 TEXT NOT NULL, origin TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY(bot, name));
@@ -1116,6 +1140,8 @@ pub struct Gone {
     pub sessions: Vec<String>,
     /// The files of its step pictures, in the bot's `filmstrip` folder.
     pub frames: Vec<String>,
+    /// Something of it that did not reach a chat was listed on Today.
+    pub undelivered: bool,
 }
 
 /// Deletes `conversation` of `bot` with every row that holds its words: see
@@ -1140,9 +1166,11 @@ fn forget(tx: &Connection, bot: &str, conversation: &str, notes: &[String]) -> R
         [conversation],
     )?;
     // What waits to go to a chat, or could not.
-    tx.execute(
-        "DELETE FROM delivery_outbox WHERE conversation = ?1",
-        [conversation],
+    let undelivered = delete_listed(
+        tx,
+        "DELETE FROM delivery_outbox WHERE conversation = ?1 \
+         RETURNING dead_lettered, attempts",
+        params![conversation],
     )?;
     // The row stays: a request's messages and their cost are counted by it.
     tx.execute(
@@ -1207,6 +1235,7 @@ fn forget(tx: &Connection, bot: &str, conversation: &str, notes: &[String]) -> R
         conversation: conversation.to_owned(),
         sessions,
         frames,
+        undelivered,
     };
     // Until `deleted`, so that what a stop of the service cuts off is done at the next start.
     tx.execute(
@@ -1669,6 +1698,15 @@ fn migrate(conn: &Connection) -> Result<()> {
         if !has_column(&tx, "delivery_outbox", column)? {
             tx.execute(
                 &format!("ALTER TABLE delivery_outbox ADD COLUMN {column} TEXT"),
+                [],
+            )?;
+        }
+    }
+    for column in ["pieces_sent INTEGER NOT NULL DEFAULT 0", "note_of INTEGER"] {
+        let name = column.split(' ').next().unwrap_or_default();
+        if !has_column(&tx, "delivery_outbox", name)? {
+            tx.execute(
+                &format!("ALTER TABLE delivery_outbox ADD COLUMN {column}"),
                 [],
             )?;
         }
@@ -5037,6 +5075,7 @@ impl Store {
                 conversation: r.get(1)?,
                 sessions: serde_json::from_str(&r.get::<_, String>(2)?).unwrap_or_default(),
                 frames: serde_json::from_str(&r.get::<_, String>(3)?).unwrap_or_default(),
+                undelivered: false,
             })
         })?
         .collect()
@@ -8870,38 +8909,36 @@ impl Store {
             text,
             file: None,
             conversation: None,
+            note_of: None,
         };
-        self.deliver(&delivery, now_ms)
+        self.deliver(&delivery, now_ms).map(|(id, _)| id)
     }
 
-    /// Puts one delivery in the outbox.
-    pub fn deliver(&self, delivery: &NewDelivery, now_ms: u64) -> Result<i64> {
+    /// Puts one delivery in the outbox: its id, and whether one that Today lists made room for it.
+    pub fn deliver(&self, delivery: &NewDelivery, now_ms: u64) -> Result<(i64, bool)> {
         let tx = self.0.unchecked_transaction()?;
-        let id = put_delivery(&tx, delivery, now_ms)?;
+        let put = put_delivery(&tx, delivery, now_ms)?;
         tx.commit()?;
-        Ok(id)
+        Ok(put)
     }
 
     /// The later turn `id`, set in a chat, is over: it goes, and its answer goes out.
-    pub fn answer_later(&self, id: i64, delivery: &NewDelivery, now_ms: u64) -> Result<()> {
+    /// Says whether one that Today lists made room for it.
+    pub fn answer_later(&self, id: i64, delivery: &NewDelivery, now_ms: u64) -> Result<bool> {
         let tx = self.0.unchecked_transaction()?;
         tx.execute(
             "DELETE FROM later WHERE bot = ?1 AND id = ?2",
             params![delivery.bot, id],
         )?;
-        put_delivery(&tx, delivery, now_ms)?;
-        tx.commit()
+        let (_, made_room) = put_delivery(&tx, delivery, now_ms)?;
+        tx.commit()?;
+        Ok(made_room)
     }
 
     /// Reads one `delivery_outbox` row by id.
     pub fn outbox_row(&self, id: i64) -> Result<Option<OutboxRow>> {
         self.0
-            .query_row(
-                "SELECT id, bot, routine_id, kind, chat, text, attempts, next_retry_ms, last_error, dead_lettered, created_at, reply_to, file, conversation \
-                 FROM delivery_outbox WHERE id = ?1",
-                [id],
-                outbox_row_from,
-            )
+            .query_row(outbox_rows!("WHERE id = ?1"), [id], outbox_row_from)
             .optional()
     }
 
@@ -8910,13 +8947,12 @@ impl Store {
         if limit == 0 {
             return Ok(Vec::new());
         }
-        let mut stmt = self.0.prepare_cached(
-            "SELECT id, bot, routine_id, kind, chat, text, attempts, next_retry_ms, last_error, dead_lettered, created_at, reply_to, file, conversation \
-             FROM delivery_outbox \
-             WHERE dead_lettered = 0 AND next_retry_ms <= ?1 \
-             ORDER BY next_retry_ms ASC, id ASC \
-             LIMIT ?2",
-        )?;
+        let mut stmt = self.0.prepare_cached(outbox_rows!(
+            "WHERE dead_lettered = 0 AND next_retry_ms <= ?1 AND ",
+            not_held!(),
+            "ORDER BY next_retry_ms ASC, id ASC \
+             LIMIT ?2"
+        ))?;
         let rows = stmt.query_map(params![now_ms, limit as i64], outbox_row_from)?;
         rows.collect()
     }
@@ -8925,12 +8961,11 @@ impl Store {
     /// `exclude_ids`.
     pub fn next_outbox_due(&self, exclude_ids: &HashSet<i64>) -> Result<Option<u64>> {
         let fetch = (exclude_ids.len() + 1) as i64;
-        let mut stmt = self.0.prepare_cached(
-            "SELECT id, next_retry_ms FROM delivery_outbox \
-             WHERE dead_lettered = 0 \
-             ORDER BY next_retry_ms ASC, id ASC \
-             LIMIT ?1",
-        )?;
+        let mut stmt = self.0.prepare_cached(concat!(
+            "SELECT id, next_retry_ms FROM delivery_outbox WHERE dead_lettered = 0 AND ",
+            not_held!(),
+            "ORDER BY next_retry_ms ASC, id ASC LIMIT ?1",
+        ))?;
         let mut rows = stmt.query([fetch])?;
         while let Some(row) = rows.next()? {
             let id: i64 = row.get(0)?;
@@ -8941,10 +8976,21 @@ impl Store {
         Ok(None)
     }
 
-    /// Deletes a delivered outbox row.
+    /// Deletes a delivered outbox row, and the note that said it was not sent.
     pub fn delete_outbox(&self, id: i64) -> Result<()> {
-        self.0
-            .execute("DELETE FROM delivery_outbox WHERE id = ?1", [id])?;
+        self.0.execute(
+            "DELETE FROM delivery_outbox WHERE id = ?1 OR note_of = ?1",
+            [id],
+        )?;
+        Ok(())
+    }
+
+    /// The first `pieces` of the text of outbox row `id` are in the chat.
+    pub fn outbox_pieces_sent(&self, id: i64, pieces: usize) -> Result<()> {
+        self.0.execute(
+            "UPDATE delivery_outbox SET pieces_sent = ?2 WHERE id = ?1",
+            params![id, pieces as i64],
+        )?;
         Ok(())
     }
 
@@ -9018,48 +9064,54 @@ impl Store {
     pub fn list_outbox(&self, bot: Option<&str>, dead_only: bool) -> Result<Vec<OutboxRow>> {
         match (bot, dead_only) {
             (Some(bot), true) => {
-                let mut stmt = self.0.prepare_cached(
-                    "SELECT id, bot, routine_id, kind, chat, text, attempts, next_retry_ms, last_error, dead_lettered, created_at, reply_to, file, conversation \
-                     FROM delivery_outbox WHERE bot = ?1 AND dead_lettered = 1 ORDER BY id ASC",
-                )?;
+                let mut stmt = self.0.prepare_cached(outbox_rows!(
+                    "WHERE bot = ?1 AND dead_lettered = 1 ORDER BY id ASC"
+                ))?;
                 let rows = stmt.query_map([bot], outbox_row_from)?;
                 rows.collect()
             }
             (Some(bot), false) => {
-                let mut stmt = self.0.prepare_cached(
-                    "SELECT id, bot, routine_id, kind, chat, text, attempts, next_retry_ms, last_error, dead_lettered, created_at, reply_to, file, conversation \
-                     FROM delivery_outbox WHERE bot = ?1 ORDER BY id ASC",
-                )?;
+                let mut stmt = self
+                    .0
+                    .prepare_cached(outbox_rows!("WHERE bot = ?1 ORDER BY id ASC"))?;
                 let rows = stmt.query_map([bot], outbox_row_from)?;
                 rows.collect()
             }
             (None, true) => {
-                let mut stmt = self.0.prepare_cached(
-                    "SELECT id, bot, routine_id, kind, chat, text, attempts, next_retry_ms, last_error, dead_lettered, created_at, reply_to, file, conversation \
-                     FROM delivery_outbox WHERE dead_lettered = 1 ORDER BY id ASC",
-                )?;
+                let mut stmt = self
+                    .0
+                    .prepare_cached(outbox_rows!("WHERE dead_lettered = 1 ORDER BY id ASC"))?;
                 let rows = stmt.query_map([], outbox_row_from)?;
                 rows.collect()
             }
             (None, false) => {
-                let mut stmt = self.0.prepare_cached(
-                    "SELECT id, bot, routine_id, kind, chat, text, attempts, next_retry_ms, last_error, dead_lettered, created_at, reply_to, file, conversation \
-                     FROM delivery_outbox ORDER BY id ASC",
-                )?;
+                let mut stmt = self.0.prepare_cached(outbox_rows!("ORDER BY id ASC"))?;
                 let rows = stmt.query_map([], outbox_row_from)?;
                 rows.collect()
             }
         }
     }
 
-    /// Resets an outbox row so it retries immediately (`dead_lettered = 0`, `attempts = 0`,
-    /// `next_retry_ms = 0`). Returns `Ok(true)` if the row existed.
+    /// What Today shows: the rows that were given up and those the person is having tried again,
+    /// newest first.
+    pub fn undelivered(&self) -> Result<Vec<OutboxRow>> {
+        let mut stmt = self.0.prepare_cached(outbox_rows!(
+            "WHERE dead_lettered = 1 OR attempts >= ?1 ORDER BY id DESC"
+        ))?;
+        let rows = stmt.query_map([OUTBOX_MAX_ATTEMPTS], outbox_row_from)?;
+        rows.collect()
+    }
+
+    /// Makes an outbox row due now. One that was given up gets one try (`OutboxRow::asked_again`):
+    /// it is sent, or given up again at once with the new reason, so that the person who asked
+    /// sees what came of it. Returns `Ok(true)` if the row existed.
     pub fn retry_outbox(&self, id: i64) -> Result<bool> {
         let changed = self.0.execute(
             "UPDATE delivery_outbox \
-             SET dead_lettered = 0, attempts = 0, next_retry_ms = 0 \
+             SET attempts = CASE WHEN dead_lettered = 1 THEN ?2 ELSE attempts END, \
+                 dead_lettered = 0, next_retry_ms = 0 \
              WHERE id = ?1",
-            [id],
+            params![id, OUTBOX_MAX_ATTEMPTS],
         )?;
         Ok(changed > 0)
     }
@@ -9182,14 +9234,24 @@ pub struct OutboxRow {
     pub reply_to: Option<String>,
     pub file: Option<SentFile>,
     pub conversation: Option<String>,
+    /// How many pieces of a long text are in the chat already.
+    pub pieces_sent: usize,
+}
+
+impl OutboxRow {
+    /// It had been given up, and the person asked for one more try. No other row that is still to
+    /// be sent has failed so often.
+    pub fn asked_again(&self) -> bool {
+        !self.dead_lettered && self.attempts >= OUTBOX_MAX_ATTEMPTS
+    }
 }
 
 /// Puts a delivery in the outbox, which holds at most `MAX_OUTBOX_PER_BOT` of a bot: its oldest
-/// dead-lettered ones make room first.
-fn put_delivery(tx: &rusqlite::Transaction, d: &NewDelivery, now_ms: u64) -> Result<i64> {
+/// dead-lettered ones make room first. Its id, and whether one that Today lists went.
+fn put_delivery(tx: &rusqlite::Transaction, d: &NewDelivery, now_ms: u64) -> Result<(i64, bool)> {
     tx.execute(
-        "INSERT INTO delivery_outbox(bot, routine_id, kind, chat, text, attempts, next_retry_ms, last_error, dead_lettered, created_at, reply_to, file, conversation) \
-         VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, '', 0, ?6, ?7, ?8, ?9)",
+        "INSERT INTO delivery_outbox(bot, routine_id, kind, chat, text, attempts, next_retry_ms, last_error, dead_lettered, created_at, reply_to, file, conversation, note_of) \
+         VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, '', 0, ?6, ?7, ?8, ?9, ?10)",
         params![
             d.bot,
             d.routine_id,
@@ -9199,7 +9261,8 @@ fn put_delivery(tx: &rusqlite::Transaction, d: &NewDelivery, now_ms: u64) -> Res
             now_ms,
             d.reply_to,
             d.file.map(json),
-            d.conversation
+            d.conversation,
+            d.note_of
         ],
     )?;
     let id = tx.last_insert_rowid();
@@ -9209,19 +9272,30 @@ fn put_delivery(tx: &rusqlite::Transaction, d: &NewDelivery, now_ms: u64) -> Res
         |r| r.get(0),
     )?;
     let excess = (count as usize).saturating_sub(MAX_OUTBOX_PER_BOT);
+    let mut listed = false;
     if excess > 0 {
-        tx.execute(
+        listed = delete_listed(
+            tx,
             "DELETE FROM delivery_outbox \
              WHERE id IN ( \
                  SELECT id FROM delivery_outbox \
                  WHERE bot = ?1 AND id != ?2 \
                  ORDER BY dead_lettered DESC, id ASC \
                  LIMIT ?3 \
-             )",
+             ) RETURNING dead_lettered, attempts",
             params![d.bot, id, excess as i64],
         )?;
     }
-    Ok(id)
+    Ok((id, listed))
+}
+
+/// Runs `sql`, which deletes outbox rows and returns `dead_lettered` and `attempts` of each, and
+/// says whether Today lists one of them (`Store::undelivered`).
+fn delete_listed(tx: &Connection, sql: &str, params: impl rusqlite::Params) -> Result<bool> {
+    let gone: Vec<(bool, u32)> = (tx.prepare(sql)?)
+        .query_map(params, |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_>>()?;
+    Ok((gone.iter()).any(|(dead, attempts)| *dead || *attempts >= OUTBOX_MAX_ATTEMPTS))
 }
 
 fn outbox_row_from(r: &rusqlite::Row<'_>) -> Result<OutboxRow> {
@@ -9240,6 +9314,7 @@ fn outbox_row_from(r: &rusqlite::Row<'_>) -> Result<OutboxRow> {
         reply_to: r.get(11)?,
         file: (r.get::<_, Option<String>>(12)?).map(parse).transpose()?,
         conversation: r.get(13)?,
+        pieces_sent: r.get::<_, i64>(14)?.max(0) as usize,
     })
 }
 
@@ -9704,6 +9779,8 @@ mod tests {
             ("delivery_outbox", "reply_to"),
             ("delivery_outbox", "file"),
             ("delivery_outbox", "conversation"),
+            ("delivery_outbox", "pieces_sent"),
+            ("delivery_outbox", "note_of"),
         ] {
             store
                 .0
@@ -11157,6 +11234,7 @@ mod tests {
                 conversation: eph2.id.clone(),
                 sessions: vec!["sess-eph2".to_owned()],
                 frames: Vec::new(),
+                undelivered: false,
             }]
         );
         assert!(store.conversation(&eph2.id).unwrap().is_none());
@@ -11174,6 +11252,7 @@ mod tests {
                 conversation: forked.id.clone(),
                 sessions: vec!["sess-forked".to_owned()],
                 frames: Vec::new(),
+                undelivered: false,
             }]
         );
         assert!(store.conversation(&normal_id).unwrap().is_some());
@@ -12240,18 +12319,58 @@ mod tests {
             DismissOutbox::NotFound
         );
 
-        // Retrying a dead-lettered entry resets dead_lettered, attempts, and next_retry_ms.
+        // A dead-lettered entry is given one more try, and stays listed until that is over.
         assert!(store.retry_outbox(id1).unwrap());
         assert!(!store.retry_outbox(999_999).unwrap());
         let retried = store.outbox_row(id1).unwrap().unwrap();
         assert!(!retried.dead_lettered);
-        assert_eq!(retried.attempts, 0);
+        assert!(retried.asked_again());
+        assert_eq!(store.undelivered().unwrap(), std::slice::from_ref(&retried));
         assert_eq!(retried.next_retry_ms, 0);
 
         // Dead-letter again and dismiss cleanly.
         store.dead_letter_outbox(id1, "still down").unwrap();
         assert_eq!(store.dismiss_outbox(id1).unwrap(), DismissOutbox::Deleted);
         assert!(store.outbox_row(id1).unwrap().is_none());
+
+        // A note that a file was not sent waits while the file is tried again, and goes with it.
+        let delivery = NewDelivery {
+            bot: "b1",
+            routine_id: "",
+            kind: "telegram",
+            chat: "c1",
+            reply_to: None,
+            text: "",
+            file: None,
+            conversation: None,
+            note_of: None,
+        };
+        let (file, _) = store.deliver(&delivery, 300).unwrap();
+        store.dead_letter_outbox(file, "no connection").unwrap();
+        let (note, _) = store
+            .deliver(
+                &NewDelivery {
+                    text: "it was not sent",
+                    note_of: Some(file),
+                    ..delivery
+                },
+                300,
+            )
+            .unwrap();
+        let due = |store: &Store| -> Vec<i64> {
+            let rows = store.due_outbox(400, 10).unwrap();
+            (rows.iter())
+                .filter(|r| r.bot == "b1")
+                .map(|r| r.id)
+                .collect()
+        };
+        assert_eq!(due(&store), [note]);
+        store.retry_outbox(file).unwrap();
+        assert_eq!(due(&store), [file]);
+        let others = HashSet::from([file, id2]);
+        assert_eq!(store.next_outbox_due(&others).unwrap(), None);
+        store.delete_outbox(file).unwrap();
+        assert!(store.outbox_row(note).unwrap().is_none());
 
         // Single-transaction memory sync + read-only WAL query.
         store

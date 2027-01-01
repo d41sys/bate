@@ -83,6 +83,7 @@ mod routine_cards;
 mod spend;
 mod study;
 mod told;
+mod undelivered;
 
 use chat_later::{Due, at_in_full, parse_at, passed_on};
 use missed::LATE_MS;
@@ -448,6 +449,11 @@ pub enum Msg {
         saved: Vec<SavedAttachment>,
         skipped: Vec<String>,
     },
+    /// The first `sent` pieces of a tracked delivery's text are in the chat.
+    OutboxPieces {
+        id: i64,
+        sent: usize,
+    },
     /// Outcome of a tracked routine delivery sent off `Core::run`.
     OutboxResult {
         id: i64,
@@ -583,6 +589,7 @@ impl Msg {
             Msg::SurfaceNews { .. } => "SurfaceNews".into(),
             Msg::ProjectRetry { .. } => "ProjectRetry".into(),
             Msg::ChannelAttachments { .. } => "ChannelAttachments".into(),
+            Msg::OutboxPieces { .. } => "OutboxPieces".into(),
             Msg::OutboxResult { .. } => "OutboxResult".into(),
             Msg::PluginToolDone { .. } => "PluginToolDone".into(),
             Msg::BriefPluginDone { .. } => "BriefPluginDone".into(),
@@ -3680,6 +3687,11 @@ impl Core {
                     skipped,
                 },
             ),
+            Msg::OutboxPieces { id, sent } => {
+                if let Err(e) = self.store.outbox_pieces_sent(id, sent) {
+                    log!("delivery outbox {id}: what was sent not kept: {e}");
+                }
+            }
             Msg::OutboxResult { id, result } => self.on_outbox_result(id, result),
             Msg::SignIn { client, id, result } => {
                 let reply = match result {
@@ -8750,6 +8762,7 @@ impl Core {
                 if !self.store.retry_outbox(entry_id).map_err(internal)? {
                     return Err(("no_such_outbox", format!("no outbox entry `{entry_id}`")));
                 }
+                self.undelivered_changed();
                 self.outbox_due = 0;
                 let _ = self.run_due_outbox();
                 Ok(Some(json!({})))
@@ -8761,12 +8774,15 @@ impl Core {
                     .filter(|&n| n > 0)
                     .ok_or_else(|| bad("`entryId` must be a whole number above 0"))?;
                 match self.store.dismiss_outbox(entry_id).map_err(internal)? {
-                    DismissOutbox::Deleted => Ok(Some(json!({}))),
+                    DismissOutbox::Deleted => {
+                        self.undelivered_changed();
+                        Ok(Some(json!({})))
+                    }
                     DismissOutbox::NotFound => {
                         Err(("no_such_outbox", format!("no outbox entry `{entry_id}`")))
                     }
                     DismissOutbox::NotDeadLettered => {
-                        Err(bad("only dead-lettered outbox entries can be dismissed"))
+                        Err(bad("that delivery is still being tried"))
                     }
                 }
             }
@@ -11570,7 +11586,11 @@ impl Core {
                 None => _ = self.store.delete_miss(&bot, &routine).map_err(internal)?,
             }
         }
-        Ok(json!({"briefs": briefs, "runs": runs, "spend": spend, "missed": told}))
+        let undelivered = self.undelivered(&routines)?;
+        Ok(
+            json!({"briefs": briefs, "runs": runs, "spend": spend, "missed": told,
+            "undelivered": undelivered}),
+        )
     }
 
     /// Whether `bot` is paused. Unreadable counts as paused: no turn starts on a guess.
@@ -13152,13 +13172,12 @@ impl Core {
             text: &out,
             file: None,
             conversation,
+            note_of: None,
         };
-        if let Err(e) = self.store.deliver(&delivery, now_ms()) {
-            log!("bot {bot}: delivery outbox not stored: {e}");
-            return;
+        match self.store.deliver(&delivery, now_ms()) {
+            Ok((_, made_room)) => self.delivery_stored(made_room),
+            Err(e) => log!("bot {bot}: delivery outbox not stored: {e}"),
         }
-        self.outbox_due = 0;
-        let _ = self.run_due_outbox();
     }
 
     /// Posts a structured completion status summary for a webhook-triggered routine to its paired
@@ -13302,22 +13321,18 @@ impl Core {
                 break;
             }
             let Some(kind) = channels::KINDS.into_iter().find(|k| *k == row.kind) else {
-                let _ = self
-                    .store
-                    .dead_letter_outbox(row.id, "unknown channel kind");
+                self.give_up_delivery(row.id, "unknown channel kind");
                 continue;
             };
             match self.may_deliver(&row, kind) {
                 Ok(true) => {}
                 Ok(false) => {
-                    let _ = self
-                        .store
-                        .dead_letter_outbox(row.id, "chat is no longer paired");
+                    self.give_up_delivery(row.id, "chat is no longer paired");
                     continue;
                 }
                 Err(e) => {
                     let err = self.scrub_outbox_error(&row.bot, kind, e.to_string());
-                    let _ = self.store.record_outbox_failure(
+                    let failed = self.store.record_outbox_failure(
                         row.id,
                         &err,
                         now,
@@ -13325,6 +13340,9 @@ impl Core {
                         fixed,
                         sys::random_u64(),
                     );
+                    if matches!(failed, Ok(true)) {
+                        self.undelivered_changed();
+                    }
                     continue;
                 }
             }
@@ -13340,18 +13358,16 @@ impl Core {
                         kind,
                         &token,
                         (&row.chat, row.reply_to),
-                        &row.text,
+                        (&row.text, row.pieces_sent),
                         self.tx.clone(),
                     );
                 }
                 Ok(None) => {
-                    let _ = self
-                        .store
-                        .dead_letter_outbox(row.id, "channel token is missing");
+                    self.give_up_delivery(row.id, "channel token is missing");
                 }
                 Err(e) => {
                     let err = self.scrub_outbox_error(&row.bot, kind, e.to_string());
-                    let _ = self.store.record_outbox_failure(
+                    let failed = self.store.record_outbox_failure(
                         row.id,
                         &err,
                         now,
@@ -13359,6 +13375,9 @@ impl Core {
                         fixed,
                         sys::random_u64(),
                     );
+                    if matches!(failed, Ok(true)) {
+                        self.undelivered_changed();
+                    }
                 }
             }
         }
@@ -13388,6 +13407,9 @@ impl Core {
                 if let Err(e) = self.store.delete_outbox(id) {
                     log!("bot {}: delivery outbox {id} not deleted: {e}", row.bot);
                 }
+                if row.asked_again() {
+                    self.undelivered_changed();
+                }
             }
             Err(failed) => {
                 let err = self.scrub_outbox_error(&row.bot, &row.kind, failed.message);
@@ -13406,7 +13428,11 @@ impl Core {
                             row.routine_id,
                             row.kind
                         );
-                        self.file_given_up(row, &err);
+                        self.undelivered_changed();
+                        // The chat was told the first time.
+                        if !row.asked_again() {
+                            self.file_given_up(row, &err);
+                        }
                     }
                     Ok(false) => log!(
                         "bot {}: routine {} delivery to {} failed (will retry): {err}",
@@ -24646,6 +24672,9 @@ impl Core {
             }
         };
         let mut changed_bots: HashSet<String> = HashSet::new();
+        if swept.iter().any(|gone| gone.undelivered) {
+            self.undelivered_changed();
+        }
         for gone in &swept {
             self.forgotten(&gone.bot, &gone.conversation);
             changed_bots.insert(gone.bot.clone());
