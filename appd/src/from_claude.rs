@@ -396,10 +396,14 @@ fn changes_what_runs<'a>(
         [
             "NODE_OPTIONS",
             "BASH_ENV",
-            "ENV",
             "PYTHONSTARTUP",
             "PERL5OPT",
             "RUBYOPT",
+            "PYTHONPATH",
+            "NPM_CONFIG_USERCONFIG",
+            "UV_INDEX",
+            "UV_DEFAULT_INDEX",
+            "UV_FIND_LINKS",
         ]
         .contains(&name.as_str())
             || name.starts_with("DYLD_")
@@ -421,7 +425,7 @@ fn changes_what_runs<'a>(
     };
     env.keys()
         .map(String::as_str)
-        .find(|name| loads(name) || (shell && !name.is_empty() && used(name)))
+        .find(|name| loads(name) || (shell && !name.is_empty() && (*name == "ENV" || used(name))))
 }
 
 /// A file that `command` or `args` name by where the program runs.
@@ -438,25 +442,25 @@ fn from_its_folder<'a>(command: &'a str, args: &'a [String]) -> Option<&'a str> 
     if begins(command) || (command.contains('/') && !command.starts_with('/')) {
         return Some(command);
     }
-    // `uv --directory /Users/me/weather run weather.py`: the folder is said.
-    let folder = ["--directory", "--cwd", "--prefix", "-C"];
-    let said = args.iter().enumerate().any(|(at, arg)| {
-        let (flag, value) = match arg.split_once('=') {
-            Some((flag, value)) => (flag, value),
-            None => (arg.as_str(), args.get(at + 1).map_or("", String::as_str)),
-        };
-        folder.contains(&flag) && value.starts_with('/')
-    });
-    if said {
-        return None;
-    }
-    // A script that runs in a container is a file in there.
     let program = command.rsplit('/').next().unwrap_or(command);
+    // A script that runs in a container is a file in there.
     let inside = matches!(program, "docker" | "podman" | "container");
-    args.iter().map(String::as_str).find(|arg| {
+    let (at, file) = (args.iter().map(String::as_str).enumerate()).find(|(_, arg)| {
         let named = arg.split_once('=').map_or(*arg, |(_, value)| value);
         begins(named) || (!inside && script(named))
-    })
+    })?;
+    // `uv --directory /Users/me/weather run weather.py`: the folder is said. After the script's
+    // name such a flag is the script's own.
+    let said = program == "uv"
+        && args[..at].iter().enumerate().any(|(n, arg)| {
+            let value = match arg.strip_prefix("--directory") {
+                Some("") => &args[n + 1],
+                Some(rest) => rest.trim_start_matches('='),
+                None => return false,
+            };
+            value.starts_with('/')
+        });
+    (!said).then_some(file)
 }
 
 fn on_this_mac(url: &str) -> bool {
@@ -544,9 +548,13 @@ fn names_its_value(all: &str) -> bool {
         let end = piece.chars().next_back().filter(|c| parts(*c));
         let word = piece.trim_end_matches(parts);
         if !word.is_empty() {
-            let flag = word.starts_with('-');
-            // A value that is taken from the environment is not here.
-            if name == Name::Given && !flag && !word.starts_with('$') {
+            let flag = word.starts_with('-') && !matches!(before, Some('=' | ':'));
+            // `$API_KEY` and `${API_KEY}`: a value from the environment is not here.
+            let taken = word.strip_prefix('$').is_some_and(|name| {
+                (name.bytes()).all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+                    && !(name.is_empty() && matches!(end, Some('\'' | '"')))
+            });
+            if name == Name::Given && !flag && !taken {
                 return true;
             }
             if looks_like_a_key(word, before) {
@@ -556,7 +564,9 @@ fn names_its_value(all: &str) -> bool {
             // `/Users/me/keys:/keys` is a folder, and `https://x.example/token=…` is not.
             let of_path = word.contains('/') && end != Some('=');
             let last = word.rsplit('/').next().unwrap_or(word);
-            name = match header || (!of_path && names_a_secret(last)) {
+            // `{"name": "API_KEY", "value": "hunter2"}`
+            let of_last = name == Name::Read && word.eq_ignore_ascii_case("value");
+            name = match header || of_last || (!of_path && names_a_secret(last)) {
                 true if flag => Name::Given,
                 true => Name::Read,
                 false => Name::None,
@@ -564,7 +574,7 @@ fn names_its_value(all: &str) -> bool {
         }
         match end {
             Some('=' | ':') if name == Name::Read => name = Name::Given,
-            Some(';' | '&' | '|' | ',' | '}') => name = Name::None,
+            Some(';' | '&' | '}') => name = Name::None,
             _ => {}
         }
         before = end;
@@ -576,12 +586,12 @@ fn names_its_value(all: &str) -> bool {
 /// one in letters and digits (`?k=hunter2`).
 fn of_an_address(word: &str) -> bool {
     let (scheme, rest) = word.split_once("://").unwrap_or(("", word));
-    // `image:tag@sha256:<digest>` has no password.
+    // `image:tag@sha256:<digest>` and `npm:package@1.0.0` have no password.
     let signs = rest.split_once('@').is_some_and(|(who, at)| {
-        let user = who.rsplit(['=', ' ']).next().unwrap_or(who);
-        let password = user.split_once(':').is_some_and(|(_, p)| !p.is_empty());
+        let password = who.split_once(':').is_some_and(|(_, p)| !p.is_empty());
         !at.starts_with("sha256:")
-            && (password || (scheme.starts_with("http") && !who.contains('/')))
+            && !["npm:", "jsr:"].iter().any(|from| who.starts_with(from))
+            && (password || (scheme.contains("http") && !who.contains('/')))
     });
     let asked = rest.split_once('?').map_or("", |(_, asked)| asked);
     signs
@@ -680,6 +690,14 @@ mod tests {
             json!(["--config", "{\\\"password\\\": \\\"correct-horse\\\"}"]),
             json!(["--dsn", "me:hunter2@tcp(127.0.0.1:3306)/db"]),
             json!(["postgres://me:pa#ss@db/one"]),
+            json!(["mariadb://me:ab=cd@db/one"]),
+            json!(["--from", "git+https://hunter@git.example/a/b"]),
+            json!(["--args", "[\"--token\",\"hunter2\"]"]),
+            json!(["--set", "{\"name\":\"API_KEY\",\"value\":\"hunter2\"}"]),
+            json!(["--config", "password: |\n  hunter2"]),
+            json!(["--password=-hunter2"]),
+            json!(["-c", "PASSWORD=$ecret serve"]),
+            json!(["-c", "API_KEY=$'hunter2' serve"]),
             json!(["--env=GITHUB_PAT=abc"]),
         ] {
             let found = one("a", json!({"command": "npx", "args": args}));
@@ -708,6 +726,11 @@ mod tests {
     #[test]
     fn what_is_offered_is_shown_whole() {
         for (command, args, shown) in [
+            (
+                "deno",
+                json!(["run", "npm:mcp-server@1.0.0"]),
+                "deno run npm:mcp-server@1.0.0",
+            ),
             (
                 "uvx",
                 json!(["blender-mcp", "--port", 9]),
@@ -837,6 +860,10 @@ mod tests {
             ),
             (
                 json!({"command": "node", "args": ["server.js"]}),
+                "server.js",
+            ),
+            (
+                json!({"command": "node", "args": ["server.js", "--directory", "/Users/me/files"]}),
                 "server.js",
             ),
             (json!({"command": "bin/serve"}), "bin/serve"),
