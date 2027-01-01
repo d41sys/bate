@@ -308,6 +308,57 @@ fn a_connector_that_takes_a_key_asks_for_it_alone_and_forgets_it_with_the_sheet(
     assert!(w.rt.state().connectors.token.is_empty());
 }
 
+#[test]
+fn connectors_of_claude_are_ticked_and_go_to_the_bots_that_have_none_of_the_name() {
+    let mut w = on_page("Connectors");
+    press(&mut w, "connectors-claude");
+    quiet(&mut w);
+    assert!(sheet_is_open(&mut w));
+    assert!(shows(
+        &mut w.rt,
+        "The Keychain keeps ORDERS_REGION, ORDERS_TOKEN."
+    ));
+    // Nothing goes without a connector, and one that cannot be added cannot be ticked.
+    press(&mut w, "sheet-who-b1");
+    let _ = w.rt.press_key("sheet-go");
+    let _ = w.rt.press_key("sheet-claude-tickets");
+    let _ = w.rt.press_key("sheet-go");
+    quiet(&mut w);
+    assert_eq!(count(&mut w, "add_claude_connector"), 0);
+    // `docs` is a name b1 has: it keeps its own and gets the other.
+    press(&mut w, "sheet-claude-docs");
+    press(&mut w, "sheet-claude-blender");
+    assert!(shows(&mut w.rt, "Has docs already, and keeps its own"));
+    confirm(&mut w);
+    let asked = requests_of(&w.service, "add_claude_connector");
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(
+        (&asked[0]["bot"], &asked[0]["connector"]),
+        (&json!("b1"), &json!("c1"))
+    );
+    assert!(!sheet_is_open(&mut w));
+    assert!(has_key(&mut w.rt, "connector-blender"));
+    // Opened again it starts with nothing ticked.
+    press(&mut w, "connectors-claude");
+    quiet(&mut w);
+    press(&mut w, "sheet-who-b2");
+    let _ = w.rt.press_key("sheet-go");
+    quiet(&mut w);
+    assert_eq!(count(&mut w, "add_claude_connector"), 1);
+
+    // Two that fail for one bot are said by name, and tried once more each.
+    w.service
+        .refuse("add_claude_connector", "internal", "the disk is full");
+    press(&mut w, "sheet-claude-blender");
+    press(&mut w, "sheet-claude-shop-orders");
+    confirm(&mut w);
+    assert!(shows(&mut w.rt, "blender: the disk is full"));
+    assert!(shows(&mut w.rt, "shop-orders: the disk is full"));
+    assert_eq!(count(&mut w, "add_claude_connector"), 3);
+    confirm(&mut w);
+    assert_eq!(count(&mut w, "add_claude_connector"), 5);
+}
+
 // ---- Bundles & Recipes ------------------------------------------------------------------
 
 const BUNDLES: &str = "Bundles & Recipes";

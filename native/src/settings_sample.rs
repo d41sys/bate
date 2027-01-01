@@ -32,6 +32,10 @@ pub fn answer(command: &str) -> Option<Value> {
         "get_about_you" => {
             json!({"text": "Call me Sam. I look after an orchard in the valley."})
         }
+        "list_saved_prompts" => json!({"prompts": [
+            {"name": "customer", "text": "Rewrite this for a customer, short and friendly: {cursor}"},
+            {"name": "week", "text": "Look through my notes of this week.\nList what is done, what waits, and what I promised to whom."},
+        ]}),
         "get_quick_ask" | "set_quick_ask" => {
             json!({"shortcut": "Ctrl+Alt+Space", "selection": true, "screenshot": false})
         }

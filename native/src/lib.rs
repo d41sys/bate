@@ -101,6 +101,8 @@ pub mod settings_general;
 #[cfg(feature = "gui")]
 pub mod settings_helper;
 #[cfg(feature = "gui")]
+pub mod settings_prompts;
+#[cfg(feature = "gui")]
 pub mod settings_quick;
 #[cfg(feature = "gui")]
 pub mod settings_sample;
@@ -124,6 +126,8 @@ pub mod starters;
 pub mod steady;
 #[cfg(feature = "gui")]
 pub mod talk;
+#[cfg(feature = "gui")]
+pub mod text_size;
 #[cfg(feature = "gui")]
 pub mod tokens;
 #[cfg(feature = "gui")]
