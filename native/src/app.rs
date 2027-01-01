@@ -2105,6 +2105,9 @@ impl App {
     /// shut first. A list, the sheet and a pane over the conversation are overlays: weft gives them
     /// the key first.
     pub fn escape(&mut self) -> bool {
+        if crate::meeting::escape(self) {
+            return true;
+        }
         if crate::changes::escape(self) || crate::pane::escape(self) {
             return true;
         }

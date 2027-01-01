@@ -129,10 +129,10 @@ impl Page {
     }
 }
 
-/// Something is open over the page that keys do nothing behind: the palette, or the sheet of an
-/// add-on.
+/// Something is open over the page that keys do nothing behind: the palette, the sheet of an
+/// add-on, or what is asked about a recording.
 pub fn covered(app: &App) -> bool {
-    app.palette.open || app.addons.sheet.is_some()
+    app.palette.open || app.addons.sheet.is_some() || crate::meeting::asks(app)
 }
 
 /// ⌘K: the palette opens, with nothing typed.

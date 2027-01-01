@@ -10,7 +10,7 @@
 //   stderr  "bate-voice-ready"               the microphone is open and the recording runs
 //   stderr  "bate-voice-time <seconds>"      how long the recording is, once a second
 //   stderr  "bate-voice-ending <seconds>"    it stops by itself in so long
-//   stderr  "bate-voice-microphone lost|back"
+//   stderr  "bate-voice-microphone lost|back"  it gives nothing, or for a minute only silence
 //   stderr  "bate-voice-system none|silent|heard"  the Mac's sound cannot be had, now; other
 //                                            programs play and for some time none of it was heard;
 //                                            it is heard (again)
@@ -500,6 +500,8 @@ func recordMeeting(system: Bool) -> Never {
     var second = 0
     var warned = false
     var lost = false
+    // Seconds since the microphone gave anything but zeros: it is muted, or its permission is gone.
+    var mute = 0
     while stop.wait(timeout: .now() + 0.1) == .timedOut {
         microphone.keep()
         guard recording.advance(to: elapsed()) else { exit(7) }
@@ -511,7 +513,8 @@ func recordMeeting(system: Bool) -> Never {
         second = recording.seconds
         tell("bate-voice-time \(second)")
         mac?.keep()
-        let away = microphone.track.quiet > 5
+        mute = microphone.track.heard() ? 0 : mute + 1
+        let away = microphone.track.quiet > 5 || mute >= 60
         if away != lost { tell("bate-voice-microphone " + (away ? "lost" : "back")) }
         lost = away
         let left = Limit.seconds - second
