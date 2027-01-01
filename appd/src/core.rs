@@ -64,8 +64,8 @@ use crate::sys::{self, log, now_ms};
 use crate::tokens;
 use crate::turn_files;
 use crate::{
-    adapters, apple, botfile, browser, catalog, changes, claude_code, desktop, egress, filmstrip,
-    from_claude, oauth, project_server, surfaces, workplaces,
+    adapters, apple, backup, botfile, browser, catalog, changes, claude_code, desktop, egress,
+    filmstrip, from_claude, oauth, project_server, surfaces, workplaces,
 };
 use crate::{
     limit, listen, login_path, memory, paths, precheck, roles, schedule, skills, store, undo,
@@ -336,6 +336,12 @@ pub enum Msg {
         command: &'static str,
         result: Result<Value, Refusal>,
     },
+    /// A backup was unpacked beside the data, or was not.
+    Unpacked {
+        client: u64,
+        id: Value,
+        result: Result<(), Refusal>,
+    },
     /// News from the reader of a bot's channel; `reader` says which reader.
     Channel {
         bot: String,
@@ -576,6 +582,7 @@ impl Msg {
             Msg::BotTrashed { .. } => "BotTrashed".into(),
             Msg::Replied { .. } => "Replied".into(),
             Msg::ClaudeConnector { .. } => "ClaudeConnector".into(),
+            Msg::Unpacked { .. } => "Unpacked".into(),
             Msg::Channel { .. } => "Channel".into(),
             Msg::Browsed { .. } => "Browsed".into(),
             Msg::BrowserFramesStaged { .. } => "BrowserFramesStaged".into(),
@@ -1003,6 +1010,14 @@ struct BriefApproval {
     brief: String,
     action: String,
     revision: u32,
+}
+
+/// What a restore is told while a bot works: it would be cut off.
+fn at_work() -> Refusal {
+    (
+        "busy",
+        "a bot is working: wait for it, or stop it, and try again".into(),
+    )
 }
 
 /// What a request is told that would start a turn of a paused bot.
@@ -2348,6 +2363,8 @@ pub struct Core {
     forgets: u64,
     /// Fresh bot ids currently being staged off `Core::run` by `import_bot`.
     importing: HashSet<String>,
+    /// A backup is being unpacked.
+    restoring: bool,
     /// Bots currently running an off-thread `undo_turn` or `undo_change`.
     undoing: HashSet<String>,
     /// The proxy that holds each limited bot's browser to its hosts. Chrome cannot send a key, so
@@ -2548,6 +2565,7 @@ impl Core {
             deleting: HashSet::new(),
             forgets: 0,
             importing: HashSet::new(),
+            restoring: false,
             undoing: HashSet::new(),
             browser_proxies: HashMap::new(),
             lan,
@@ -2942,24 +2960,7 @@ impl Core {
                 };
                 self.finish_mcp_bridge(&bot, &conversation, call_id, result, reply);
             }
-            Msg::Shutdown => {
-                apple::end_all();
-                if let Ok(mut sup) = self.plugins.try_lock() {
-                    sup.stop_all();
-                }
-                // Each plugin has its grace to end before the service does.
-                proto::pipe::reap();
-                for id in self.servers.keys().cloned().collect::<Vec<_>>() {
-                    self.stop_server(&id);
-                }
-                self.browser_proxies.clear();
-                if let Some(mut proxy) = self.egress.take() {
-                    proxy.shutdown();
-                }
-                // Top-level service shutdown after stopping child servers.
-                #[allow(clippy::disallowed_methods)]
-                std::process::exit(0);
-            }
+            Msg::Shutdown => self.end(0),
             Msg::Browsed {
                 bot,
                 generation,
@@ -3260,6 +3261,7 @@ impl Core {
                 let result = found.and_then(|c| self.add_claude_connector(client, &bot, &c));
                 self.reply(client, &id, "add_claude_connector", result);
             }
+            Msg::Unpacked { client, id, result } => self.on_unpacked(client, &id, result),
             Msg::Recovered(found) => self.on_recovered(found),
             Msg::TurnUndone {
                 client,
@@ -6964,6 +6966,46 @@ impl Core {
                 });
                 Ok(None)
             }
+            "make_backup" => {
+                let folder = PathBuf::from(str_field(f, "folder")?);
+                let password = str_field(f, "password")?.to_owned();
+                self.reply_later(client, id, "make_backup", move || {
+                    let made = backup::make(&paths::home(), &folder, &password, now_ms())?;
+                    Ok(serde_json::to_value(made).expect("serializable"))
+                });
+                Ok(None)
+            }
+            "check_backup" => {
+                let path = PathBuf::from(str_field(f, "path")?);
+                let password = str_field(f, "password")?.to_owned();
+                self.reply_later(client, id, "check_backup", move || {
+                    let about = backup::look(&path, &password)?;
+                    Ok(serde_json::to_value(about).expect("serializable"))
+                });
+                Ok(None)
+            }
+            "restore_backup" => {
+                let path = PathBuf::from(str_field(f, "path")?);
+                let password = str_field(f, "password")?.to_owned();
+                let shown = str_field(f, "backup")?.to_owned();
+                if self.restoring {
+                    return Err(("busy", "a backup is being restored: wait for it".into()));
+                }
+                if self.at_work() {
+                    return Err(at_work());
+                }
+                self.restoring = true;
+                let (tx, id) = (self.tx.clone(), id.clone());
+                thread::spawn(move || {
+                    let home = paths::home();
+                    let result = fs::canonicalize(&home)
+                        .map_err(|e| ("backup_failed", e.to_string()))
+                        .and_then(|home| backup::unpack(&home, &path, &password, &shown, now_ms()));
+                    let _ = tx.send(Msg::Unpacked { client, id, result });
+                });
+                Ok(None)
+            }
+            "get_restored" => Ok(Some(backup::told(&paths::home()))),
             "preview_bot_file" => {
                 let path = PathBuf::from(str_field(f, "path")?);
                 let now = now_ms();
@@ -11531,6 +11573,53 @@ impl Core {
         self.broadcast(&json!({"type": "update_changed"}));
     }
 
+    /// Ends what the service started, and the service.
+    fn end(&mut self, code: i32) -> ! {
+        apple::end_all();
+        if let Ok(mut sup) = self.plugins.try_lock() {
+            sup.stop_all();
+        }
+        // Each plugin has its grace to end before the service does.
+        proto::pipe::reap();
+        for id in self.servers.keys().cloned().collect::<Vec<_>>() {
+            self.stop_server(&id);
+        }
+        self.browser_proxies.clear();
+        if let Some(mut proxy) = self.egress.take() {
+            proxy.shutdown();
+        }
+        #[allow(clippy::disallowed_methods)]
+        std::process::exit(code)
+    }
+
+    /// Whether a bot is in a turn, or about to be.
+    fn at_work(&self) -> bool {
+        !self.holds.is_empty()
+            || !self.starting.is_empty()
+            || (self.engines.iter()).any(|(bot, r)| self.occupied(bot) || r.compacting > 0)
+    }
+
+    /// The backup waits beside the data: the next start puts it in its place, before it opens
+    /// anything. launchd starts the service again at once.
+    fn on_unpacked(&mut self, client: u64, id: &Value, result: Result<(), Refusal>) {
+        self.restoring = false;
+        let result = result.and_then(|()| match self.at_work() {
+            true => {
+                backup::forget(&paths::home());
+                Err(at_work())
+            }
+            false => Ok(()),
+        });
+        let done = result.is_ok();
+        self.reply(client, id, "restore_backup", result.map(|()| json!({})));
+        if done {
+            log!("a backup is ready: restarting");
+            // shortcut: a pause for the answer to leave the socket, as before an update.
+            thread::sleep(Duration::from_millis(200));
+            self.end(update::RESTART_CODE)
+        }
+    }
+
     /// With an install asked for and no bot replying, swaps the programs and exits for launchd
     /// to start the new ones. This thread is the only one that starts turns, so none begins
     /// between the check and the exit.
@@ -11538,10 +11627,7 @@ impl Core {
         if !self.update.install || self.update.ready.is_none() {
             return;
         }
-        let busy = !self.holds.is_empty()
-            || !self.starting.is_empty()
-            || (self.engines.iter()).any(|(bot, r)| self.occupied(bot) || r.compacting > 0);
-        if busy {
+        if self.at_work() {
             return;
         }
         // shortcut: a pause for the answer to `install_update` to leave the socket;
