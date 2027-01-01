@@ -7,6 +7,7 @@ use crate::attention::{AttentionItem, Helper};
 use crate::call_words;
 use crate::controls::{self, Tip};
 use crate::icons::Glyph;
+use crate::steady;
 use crate::tokens::*;
 use weft::{Align, Color, Cx, Edges, El, Role, col, el, row};
 
@@ -47,7 +48,10 @@ fn says(app: &App, item: &AttentionItem, helper: &Helper, k: &Tokens) -> (String
     } else if item.asks(&helper.agent) {
         ("Waiting for you".to_owned(), k.warn)
     } else {
-        let doing = helper.step.as_ref().map(call_words::now);
+        let doing = helper.step.as_ref().map(|step| {
+            let newest = (call_words::now(step), 0);
+            app.names.at(&steady::line(item, helper), newest).0
+        });
         (
             doing.unwrap_or_else(|| "Thinking\u{2026}".to_owned()),
             k.fg_muted,

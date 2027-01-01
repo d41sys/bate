@@ -115,6 +115,8 @@ mod solar_icons_data;
 #[cfg(feature = "gui")]
 pub mod starters;
 #[cfg(feature = "gui")]
+pub mod steady;
+#[cfg(feature = "gui")]
 pub mod talk;
 #[cfg(feature = "gui")]
 pub mod tokens;
