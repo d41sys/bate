@@ -12,7 +12,7 @@ use crate::bot_lists;
 use crate::brief;
 use crate::call_words;
 use crate::changes;
-use crate::chat::{self, Call, Item, Part, Said, Shown, Status};
+use crate::chat::{self, Call, Interrupted, Item, Part, Said, Shown, Status};
 use crate::controls::Kind;
 use crate::controls::{self, Tip};
 use crate::conversations;
@@ -1619,7 +1619,12 @@ fn message(app: &App, cx: &Cx, i: usize) -> V {
                 app, cx, &k, *id, parts, going, room,
             ));
         }
-        Shown::Item(item) => inner = inner.child(line(cx, app, item, latest, &k)),
+        Shown::Item(item) => {
+            // What the service says after a turn's end leaves that end the newest.
+            let newest = (app.shown.iter().skip(i + 1))
+                .all(|later| matches!(later, Shown::Item(Item::Notice { .. })));
+            inner = inner.child(line(cx, app, item, newest, &k));
+        }
     }
     if let Some(files) = crate::turn_files::chips(app, i, &k) {
         inner = inner.child(files);
@@ -2361,7 +2366,23 @@ fn line(cx: &Cx, app: &App, item: &Item, latest: bool, k: &Tokens) -> V {
                 .on_press(|app: &mut App| app.again())
         })
     };
+    // A turn that stopped and can go on: what stopped it, and Continue.
+    let stopped = |words: String, interrupted: Option<Interrupted>| {
+        let go_on = latest.then(|| {
+            controls::small(k, "continue-turn".to_owned(), "Continue", "Continue", busy)
+                .on_press(move |app: &mut App| app.proceed(interrupted.as_ref()))
+        });
+        row()
+            .gap(SPACE_2)
+            .align(Align::Center)
+            .child(quiet(words))
+            .children(go_on)
+    };
     match item {
+        Item::Ended {
+            interrupted: Some(turn),
+            ..
+        } => stopped("This was interrupted.".to_owned(), Some(turn.clone())),
         Item::Ended {
             reason,
             error,
@@ -2369,17 +2390,8 @@ fn line(cx: &Cx, app: &App, item: &Item, latest: bool, k: &Tokens) -> V {
             ..
         } => match reason.as_str() {
             "limit" => {
-                let mut r = row().gap(SPACE_2).align(Align::Center).child(quiet(format!(
-                    "The turn stopped: {}.",
-                    error.as_deref().unwrap_or("it reached its step limit")
-                )));
-                if latest {
-                    r = r.child(
-                        controls::small(k, "continue-turn".to_owned(), "Continue", "Continue", busy)
-                            .on_press(|app: &mut App| app.proceed()),
-                    );
-                }
-                r
+                let why = error.as_deref().unwrap_or("it reached its step limit");
+                stopped(format!("The turn stopped: {why}."), None)
             }
             _ => {
                 let aborted = reason == "aborted";

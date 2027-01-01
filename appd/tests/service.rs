@@ -891,6 +891,123 @@ fn a_nonce_reaches_the_engine_once_even_across_a_crash() {
     assert_eq!(prompts_received(&home, &bot, "n2"), 1);
 }
 
+/// The person's turn, one off the record, a routine's run and work for another bot: each is closed once, and nothing
+/// but Continue starts a turn.
+#[test]
+fn a_turn_the_service_died_in_is_closed_once_and_goes_on_only_when_asked() {
+    let home = home("interrupted");
+    let mut service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let [bot, apart, timed, lead, worker] = [(); 5].map(|()| w.create_bot());
+    let entries = |w: &mut Window, bot: &str, conversation: &str| -> Vec<Value> {
+        let opened = w.ok(
+            "open_bot",
+            json!({"bot": bot, "conversation": conversation}),
+        );
+        (opened["history"].as_array().unwrap().iter())
+            .map(|row| row["entry"].clone())
+            .collect()
+    };
+    let kinds = |entries: &[Value], kind: &str| -> Vec<Value> {
+        (entries.iter().filter(|e| e["type"] == kind).cloned()).collect()
+    };
+    let id = |made: Value| made["conversation"].as_str().unwrap().to_owned();
+
+    // One conversation whose turn really ended, and another of the same bot that is asked.
+    let ended = id(w.ok("open_bot", json!({"bot": bot})));
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "n1", "text": "nothing"}),
+    );
+    eventually("the first turn to end", || {
+        kinds(&entries(&mut w, &bot, &ended), "turn_end").len() == 1
+    });
+    let asked = id(w.ok("new_conversation", json!({"bot": bot})));
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "conversation": asked, "nonce": "n2", "text": "ask"}),
+    );
+    let hidden = id(w.ok("new_conversation", json!({"bot": apart, "ephemeral": true})));
+    w.ok(
+        "prompt",
+        json!({"bot": apart, "conversation": hidden, "nonce": "n3", "text": "work", "mode": "plan"}),
+    );
+    let run = id(w.ok("open_bot", json!({"bot": timed})));
+    let routine = w.ok(
+        "set_routine",
+        json!({"bot": timed, "routine": {"name": "Brief", "prompt": "work", "enabled": true,
+            "schedule": {"frequency": "daily", "time": "09:00", "timezone": "UTC"}}}),
+    )["routine"]["id"]
+        .clone();
+    w.ok("run_routine", json!({"bot": timed, "routineId": routine}));
+    let mailed = id(w.ok("open_bot", json!({"bot": worker})));
+    w.ok(
+        "set_project",
+        json!({"project": {"name": "Team", "bots": [lead, worker], "lead": lead}}),
+    );
+    w.ok(
+        "prompt",
+        json!({"bot": lead, "nonce": "n5", "text": format!("tell {worker} work")}),
+    );
+    eventually("the question, and the other turns to begin", || {
+        kinds(&entries(&mut w, &bot, &asked), "question").len() == 1
+            && kinds(&entries(&mut w, &apart, &hidden), "turn_start").len() == 1
+            && kinds(&entries(&mut w, &timed, &run), "turn_start").len() == 1
+            && kinds(&entries(&mut w, &worker, &mailed), "turn_start").len() == 1
+    });
+
+    let sent = |bot: &str| complete_lines(&home.join("bots").join(bot).join("prompts.log")).len();
+    for start in ["the first", "the second"] {
+        drop(w);
+        service.kill();
+        service = Service::start(&home);
+        w = Window::connect(&home);
+        for (bot, conversation, mode) in [
+            (&bot, &asked, "act"),
+            (&apart, &hidden, "plan"),
+            (&timed, &run, "act"),
+            (&worker, &mailed, "act"),
+        ] {
+            let entries = entries(&mut w, bot, conversation);
+            let ends = kinds(&entries, "turn_end");
+            assert_eq!(ends.len(), 1, "{start} start: {entries:?}");
+            assert_eq!(ends[0]["interrupted"], json!({"mode": mode}), "{ends:?}");
+            assert_eq!(ends[0]["reason"], "error");
+        }
+        let whole = kinds(&entries(&mut w, &bot, &ended), "turn_end");
+        assert_eq!(whole, [json!({"type": "turn_end", "reason": "done"})]);
+        assert_eq!(
+            [&bot, &apart, &timed, &worker].map(|b| sent(b)),
+            [2, 1, 1, 1]
+        );
+    }
+    let runs = w.ok(
+        "list_routine_runs",
+        json!({"bot": timed, "routineId": routine}),
+    )["runs"]
+        .clone();
+    assert_eq!(runs.as_array().unwrap().len(), 1, "{runs}");
+    assert_eq!(runs[0]["outcome"], "failed", "{runs}");
+    assert_eq!(
+        refused(
+            &mut w,
+            "answer",
+            json!({"bot": bot, "conversation": asked, "question": "q1", "choice": "Approve"}),
+        ),
+        "no_such_question"
+    );
+
+    // Continue, as a window sends it.
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "conversation": asked, "nonce": "n4", "text": "nothing"}),
+    );
+    eventually("the turn of Continue to end", || {
+        let ends = kinds(&entries(&mut w, &bot, &asked), "turn_end");
+        ends.len() == 2 && ends[1]["reason"] == "done"
+    });
+}
+
 #[test]
 fn an_open_question_survives_a_reconnect_and_the_answer_reaches_the_engine() {
     let home = home("questions");

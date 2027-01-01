@@ -1250,6 +1250,43 @@ fn interrupted_briefs(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// What a turn that the service cut off ends with: a window that does not know `interrupted`
+/// shows it as an error with these words.
+const CUT_OFF: &str = "Bate stopped before the bot was done.";
+
+/// The turn a conversation was in when the service stopped has no one left to end it: it is
+/// closed here, at the time of the last thing it did. Only the newest turn: what follows an
+/// older one in the chat says that it is over.
+fn interrupted_turns(store: &Store) -> Result<()> {
+    let newest = |kinds: &str| {
+        format!(
+            "(SELECT seq FROM transcript WHERE conversation = c.id \
+             AND json_extract(entry, '$.type') IN ({kinds}) ORDER BY seq DESC LIMIT 1)"
+        )
+    };
+    let open: Vec<(String, u64, Option<String>)> = (store.0)
+        .prepare(&format!(
+            "SELECT c.id, \
+             (SELECT at FROM transcript WHERE conversation = c.id ORDER BY seq DESC LIMIT 1), \
+             (SELECT json_extract(entry, '$.mode') FROM transcript WHERE seq = {}) \
+             FROM conversations c JOIN transcript t ON t.seq = {} \
+             WHERE json_extract(t.entry, '$.type') != 'turn_end'",
+            newest("'prompt'"),
+            newest("'prompt', 'turn_start', 'turn_end'"),
+        ))?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<Result<_>>()?;
+    for (conversation, at, mode) in open {
+        let mode = mode.as_deref().and_then(proto::TurnMode::parse);
+        let end = serde_json::json!({
+            "type": "turn_end", "reason": "error", "error": CUT_OFF,
+            "interrupted": {"mode": mode.unwrap_or_default()},
+        });
+        store.append(&conversation, at, &end)?;
+    }
+    Ok(())
+}
+
 /// A run in flight when the service stopped has no one left to end it: it failed.
 fn lost_runs(conn: &Connection) -> Result<()> {
     let now = crate::sys::now_ms();
@@ -2854,7 +2891,8 @@ fn move_secrets(db: &Connection) -> Result<()> {
 
 impl Store {
     /// Opens (or creates) the database. Engines do not outlive the service, so
-    /// a prompt still `sending` becomes uncertain and open questions are dropped.
+    /// a prompt still `sending` becomes uncertain, open questions are dropped and a turn that
+    /// was under way is closed as interrupted.
     pub fn open(path: &Path) -> Result<Store> {
         let conn = Connection::open(path)?;
         {
@@ -2881,6 +2919,7 @@ impl Store {
         let tx = store.0.unchecked_transaction()?;
         interrupted_briefs(&tx)?;
         renamed_brief_arguments(&tx)?;
+        interrupted_turns(&store)?;
         let at = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |since| since.as_millis() as u64);

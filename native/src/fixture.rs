@@ -227,6 +227,21 @@ impl Data {
                 now - 25 * 3_600_000,
             ),
         );
+        // The service stopped in the middle of the pear turn, and says what became of a file.
+        data.older.insert(
+            "c-b1-pears".into(),
+            numbered(
+                vec![
+                    json!({"type": "prompt", "nonce": "n-pear", "text": "Write down when to prune each pear tree."}),
+                    json!({"type": "turn_start", "nonce": "n-pear"}),
+                    json!({"type": "text", "delta": "I'll read the notes first, then add a date for each tree."}),
+                    json!({"type": "turn_end", "reason": "error", "error": "Bate stopped before the bot was done.",
+                        "interrupted": {"mode": "act"}}),
+                    json!({"type": "notice", "text": "The bot stopped while it was changing files.\n/work/orchard/notes/pears.md: not changed"}),
+                ],
+                now - 3 * 86_400_000,
+            ),
+        );
         // Quill is mid-turn, with two messages waiting behind it.
         data.transcripts.insert(
             "b2".into(),
