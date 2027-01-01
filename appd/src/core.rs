@@ -18134,13 +18134,18 @@ impl Core {
         else {
             return;
         };
-        let authorized = proto::apple::permission_target(&tool, &args)
-            .and_then(|(kind, target, _title)| self.authorize_privileged(bot, kind, &target))
-            .and_then(|()| {
-                self.store
-                    .shortcuts_folder()
-                    .map_err(|e| format!("could not read the Shortcuts folder setting: {e}"))
-            });
+        // The engine may have asked just before it read that the turn is stopped.
+        let allowed = if self.engines[bot].aborted {
+            Err("the turn was stopped".into())
+        } else {
+            proto::apple::permission_target(&tool, &args)
+                .and_then(|(kind, target, _title)| self.authorize_privileged(bot, kind, &target))
+        };
+        let authorized = allowed.and_then(|()| {
+            self.store
+                .shortcuts_folder()
+                .map_err(|e| format!("could not read the Shortcuts folder setting: {e}"))
+        });
         let folder = match authorized {
             Ok(folder) => folder,
             Err(e) => {
