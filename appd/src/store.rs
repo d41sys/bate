@@ -1147,7 +1147,8 @@ fn forget(tx: &Connection, bot: &str, conversation: &str, notes: &[String]) -> R
     // The row stays: a request's messages and their cost are counted by it.
     tx.execute(
         "UPDATE mail SET text = '', answer = NULL, error = NULL, why = NULL, check_cmd = NULL, \
-         check_note = '', check_out = '', untold = 0 \
+         check_note = '', check_out = '', \
+         untold = CASE WHEN from_conversation = ?1 THEN 0 ELSE untold END \
          WHERE from_conversation = ?1 OR to_conversation = ?1",
         [conversation],
     )?;
@@ -1181,15 +1182,25 @@ fn forget(tx: &Connection, bot: &str, conversation: &str, notes: &[String]) -> R
         cards.extend(of.into_iter().map(|card| (table, kind, card)));
     }
     tx.execute("DELETE FROM conversations WHERE id = ?1", [conversation])?;
+    // One reading of the bot's transcripts for all its cards: each takes long in a large database.
+    let shown: HashSet<(String, String)> = match cards.is_empty() {
+        true => HashSet::new(),
+        false => (tx.prepare(
+            "SELECT json_extract(entry, '$.type'), json_extract(entry, '$.id') FROM transcript \
+             WHERE conversation IN (SELECT id FROM conversations WHERE bot = ?1) \
+             AND json_extract(entry, '$.type') IN ('routine_card', 'brief_card') \
+             AND json_extract(entry, '$.id') IS NOT NULL",
+        )?)
+        .query_map([bot], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_>>()?,
+    };
     for (table, kind, card) in cards {
-        tx.execute(
-            &format!(
-                "DELETE FROM {table} WHERE id = ?1 AND bot = ?2 AND NOT EXISTS \
-                 (SELECT 1 FROM transcript WHERE json_extract(entry, '$.type') = ?3 \
-                 AND json_extract(entry, '$.id') = ?1)"
-            ),
-            params![card, bot, kind],
-        )?;
+        if !shown.contains(&(kind.to_owned(), card.clone())) {
+            tx.execute(
+                &format!("DELETE FROM {table} WHERE id = ?1 AND bot = ?2"),
+                params![card, bot],
+            )?;
+        }
     }
     let gone = Gone {
         bot: bot.to_owned(),
@@ -10879,6 +10890,25 @@ mod tests {
             .unwrap();
         let (gone, held) = sweep();
         assert_eq!((gone.len(), held), (1, false));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_bot_is_still_told_of_cancelled_work_whose_own_conversation_was_deleted() {
+        let dir = std::env::temp_dir().join(format!("appd-store-told-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("app.db")).unwrap();
+        for bot in ["a", "b"] {
+            store.create_bot(bot, bot, 1).unwrap();
+        }
+        let asks = store.current_conversation("a").unwrap();
+        let done_in = store.new_conversation_ephemeral("b", 1, false).unwrap().id;
+        let sql = "INSERT INTO mail(from_bot, to_bot, text, state, at, untold, from_conversation, to_conversation) \
+                   VALUES ('a', 'b', 'count the pears', 'failed', 1, 1, ?1, ?2)";
+        store.0.execute(sql, [&asks, &done_in]).unwrap();
+        store.delete_conversation("b", &done_in, &[]).unwrap();
+        let told = store.untold_mail("a", &asks).unwrap();
+        assert_eq!((told.len(), &*told[0].text), (1, ""));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
