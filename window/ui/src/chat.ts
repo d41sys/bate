@@ -19,6 +19,8 @@ export type Entry =
   | { type: "notice"; text: string }
   // What the check of the bot's answer said; `note` is the check's own words.
   | { type: "checked"; result: CheckResult; note: string; by?: string }
+  // The pages the reply of a turn that used the web rests on.
+  | { type: "sources"; sources: Source[] }
   | { type: "fork"; nonce: string }
   // How full the model is: `used` tokens of the `size` it holds.
   | { type: "context"; used: number; size: number }
@@ -38,6 +40,12 @@ export type Entry =
 /** `failed`: the bot goes on with the notes; `not_passed`: the last check allowed found something; `not_checked`: it could not be made. */
 export type CheckResult = "passed" | "failed" | "not_passed" | "not_checked";
 
+/** A page a reply rests on; `title` is empty when the page gave none. */
+export type Source = { title: string; url: string };
+
+/** The site of an address, as a person says it. */
+export const siteOf = (url: string) => url.replace(/^https?:\/\/(www\.)?/i, "").split(/[/?#\\]/)[0];
+
 /** An entry as the service numbers it; `at` is when it was written, in milliseconds. */
 export type Row = { seq: number; at?: number; entry: Entry };
 
@@ -55,6 +63,7 @@ export type Item = { id: number } & (
   | { kind: "steered"; text: string }
   | { kind: "notice"; text: string }
   | { kind: "checked"; result: CheckResult; note: string; by?: string }
+  | { kind: "sources"; sources: Source[] }
   | { kind: "retrying"; attempt: number; of: number; waitMs: number; error: string }
   | { kind: "fallback"; from: string; to: string; error: string }
   | { kind: "forked" }
@@ -134,6 +143,9 @@ function put(items: Item[], { seq: id, at, entry }: Row) {
       break;
     case "checked":
       items.push({ id, kind: "checked", result: entry.result, note: entry.note, by: entry.by });
+      break;
+    case "sources":
+      items.push({ id, kind: "sources", sources: entry.sources });
       break;
     case "text":
     case "thinking": {
@@ -317,7 +329,7 @@ const SAY: Record<string, Say> = {
   search: ["made", "making", "search", "searches"],
   fetch: ["opened", "opening", "page", "pages"],
   browser: ["made", "making", "browser action", "browser actions"],
-  // The provider's own search, shown as a call of ours (PROTOCOL.md, Web search).
+  // The engine's, or the provider's own shown as a call of ours (PROTOCOL.md, Web search).
   web_search: ["made", "making", "web search", "web searches"],
   other: ["used", "using", "tool", "tools"],
 };

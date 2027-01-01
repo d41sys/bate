@@ -21,7 +21,9 @@ export type Bot = {
   instructions: string;
   /** Tool rounds a turn may take before it stops and asks to continue. */
   stepLimit: number;
-  /** Whether the model provider's own web search is offered (it exists only on the ChatGPT plan). */
+  /** The model server of its own that it runs on. */
+  providerId?: string;
+  /** Whether the bot may search the web: at its provider on the ChatGPT plan, else through Bate. */
   webSearch: boolean;
   /** What checks the bot's answers to you before the turn ends: `off`; `own`, its own model; `model`, the one in `checkModel`; `bot`, the bot `checkBot` of its project (`check`). */
   check: "off" | "own" | "model" | "bot";
