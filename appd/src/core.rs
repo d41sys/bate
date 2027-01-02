@@ -1233,6 +1233,8 @@ fn clean_hosts(hosts: Vec<String>) -> Result<Vec<String>, String> {
 }
 
 /// The channel a request names.
+const LOST_CHAT_MESSAGES: &str = "Bate restarted before the bot could answer the messages you sent while it was busy. Send them again.";
+
 fn kind_of(f: &Value) -> Result<&'static str, Refusal> {
     let kind = str_field(f, "kind")?;
     let known = channels::KINDS.into_iter().find(|k| *k == kind);
@@ -2767,6 +2769,7 @@ impl Core {
         }
         self.recover_changes(None);
         self.recover_vault();
+        self.tell_lost_chat_messages();
         // A server from the environment may have changed since the last run.
         self.follow_provider(false);
         self.look_at_sleep_settings();
@@ -8552,6 +8555,7 @@ impl Core {
                 }
                 // What it wrote and is not answered yet goes with it.
                 self.coalescer.clear_chat(&bot, kind, chat);
+                self.note_chat_waiting(&bot, kind, chat, false);
                 self.broadcast(&json!({"type": "channels_changed", "bot": bot}));
                 Ok(Some(json!({})))
             }
@@ -12386,6 +12390,7 @@ impl Core {
             }) = first
             else {
                 if let Some((kind, chat, text)) = self.coalescer.drain_busy(bot) {
+                    self.note_chat_waiting(bot, kind, &chat, false);
                     self.send_chat_prompt(bot, kind, &chat, text, None, true);
                     return;
                 }
@@ -13852,6 +13857,7 @@ impl Core {
                     batch.messages,
                 ) {
                     channels::BusyEnqueue::Queued { send_ack: true } => {
+                        self.note_chat_waiting(&batch.bot, batch.kind, &batch.chat, true);
                         self.say(
                             &batch.bot,
                             batch.kind,
@@ -14321,6 +14327,7 @@ impl Core {
                 .enqueue_busy(bot, kind, chat, text.to_owned())
             {
                 channels::BusyEnqueue::Queued { send_ack: true } => {
+                    self.note_chat_waiting(bot, kind, chat, true);
                     return self.say_in_thread(
                         bot,
                         kind,
@@ -14369,6 +14376,25 @@ impl Core {
                 .push_idle(bot, kind, chat, text.to_owned(), now_ms())
         {
             self.send_chat_prompt(bot, kind, chat, prompt_text, reply_to, true);
+        }
+    }
+
+    fn note_chat_waiting(&self, bot: &str, kind: &str, chat: &str, waiting: bool) {
+        if let Err(e) = self.store.set_chat_waiting(bot, kind, chat, waiting) {
+            log!("bot {bot}: {kind} queue not noted: {e}");
+        }
+    }
+
+    /// Tells each chat whose messages still waited for the bot when the service stopped.
+    fn tell_lost_chat_messages(&mut self) {
+        let waited = match self.store.take_waiting_chats() {
+            Ok(waited) => waited,
+            Err(e) => return log!("queued chat messages not read: {e}"),
+        };
+        for (bot, kind, chat) in waited {
+            if let Some(kind) = channels::KINDS.into_iter().find(|k| *k == kind) {
+                self.say(&bot, kind, &chat, LOST_CHAT_MESSAGES);
+            }
         }
     }
 
@@ -14554,6 +14580,7 @@ impl Core {
             }
             ChannelCommand::Stop => {
                 self.coalescer.clear_chat(bot, kind, chat);
+                self.note_chat_waiting(bot, kind, chat, false);
                 let active_conv = self
                     .engines
                     .get(bot)

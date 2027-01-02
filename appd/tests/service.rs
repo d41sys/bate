@@ -22521,12 +22521,15 @@ fn channel_upgrades_routine_delivery_inline_approvals_typing_and_attachments() {
     fs::write(&transcriber, "#!/bin/sh\necho \"remind me at noon\"\n").unwrap();
     fs::set_permissions(&transcriber, fs::Permissions::from_mode(0o700)).unwrap();
 
-    let _service = Service::start_with(&home, |c| {
-        c.env("APPD_ENGINE", home.join("fake-engine"))
-            .env("BATE_TELEGRAM_API", &telegram.base)
-            .env("BATE_TRANSCRIBE_CMD", &transcriber)
-            .env("APPD_LAN_PORT", "0");
-    });
+    let start = || {
+        Service::start_with(&home, |c| {
+            c.env("APPD_ENGINE", home.join("fake-engine"))
+                .env("BATE_TELEGRAM_API", &telegram.base)
+                .env("BATE_TRANSCRIBE_CMD", &transcriber)
+                .env("APPD_LAN_PORT", "0");
+        })
+    };
+    let service = start();
     let mut w = Window::connect(&home);
     let bot = w.create_bot();
 
@@ -22792,6 +22795,16 @@ fn channel_upgrades_routine_delivery_inline_approvals_typing_and_attachments() {
     assert_eq!(open[0]["question"], "q1", "{open}");
     telegram.callback(7, "cb-new", &telegram.buttons()[0]);
     assert_eq!(telegram.heard(7, 13), "chose Approve");
+
+    // A message that waits for a busy bot does not outlive the service: the chat is told.
+    telegram.say(7, "ask");
+    let _ = telegram.heard(7, 14);
+    telegram.say(7, "are you there");
+    assert!(telegram.heard(7, 15).contains("queued"));
+    drop(service);
+    let _service = start();
+    let told = telegram.heard(7, 16);
+    assert!(told.contains("Send them again"), "{told}");
 }
 
 #[test]
