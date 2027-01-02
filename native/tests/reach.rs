@@ -138,3 +138,36 @@ fn an_armed_discard_does_not_outlive_its_recording() {
     browser(&mut w, json!({"recording": true}));
     assert!(!shows(&mut w.rt, "Discard all steps"), "asked again first");
 }
+
+#[test]
+fn a_skill_from_the_chat_is_read_changed_and_saved_and_a_draft_that_is_not_waited_for_is_stopped() {
+    let mut w = opened("b1");
+    w.service.hold("draft_skill");
+    press(&mut w, "attach");
+    press(&mut w, "add-menu:5");
+    let asked = w.service.wait_request(|r| r["type"] == "draft_skill");
+    assert!(shows(&mut w.rt, "Writing the draft…"));
+    press(&mut w, "sheet-cancel");
+    let stopped = w.service.wait_request(|r| r["type"] == "stop_aside");
+    assert_eq!(stopped["request"], asked["id"]);
+    w.service.release("draft_skill");
+    quiet(&mut w);
+    assert!(
+        !has_key(&mut w.rt, "sheet-panel"),
+        "a late draft opens nothing"
+    );
+
+    press(&mut w, "attach");
+    press(&mut w, "add-menu:5");
+    quiet(&mut w);
+    type_into(&mut w, "skills:draft:name", "-here");
+    assert!(requests_of(&w.service, "save_skill").is_empty());
+    press(&mut w, "sheet-go");
+    let saved = sent(&mut w, "save_skill");
+    assert_eq!(
+        (&saved["bot"], &saved["name"]),
+        (&json!("b1"), &json!("frost-dates-here"))
+    );
+    assert!(saved["text"].as_str().unwrap().contains("## Steps"));
+    assert!(!has_key(&mut w.rt, "sheet-panel"));
+}

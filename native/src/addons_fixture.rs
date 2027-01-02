@@ -445,6 +445,27 @@ pub fn answer(
             json!({})
         }
         "list_skills" => json!({"skills": a.skills.get(&bot).cloned().unwrap_or_default()}),
+        "find_files" => {
+            let query = request["query"].as_str().unwrap_or_default().to_lowercase();
+            let all = [
+                ("report.md", "orchard/docs", false),
+                ("reports", "orchard", true),
+                (
+                    "rows of the spring report, sorted.csv",
+                    "orchard/figures/2027",
+                    false,
+                ),
+                ("notes.md", "Its own folder", false),
+            ];
+            let files: Vec<Value> = (all.iter())
+                .filter(|(name, folder, _)| format!("{folder}/{name}").contains(&query))
+                .map(|(name, folder, dir)| {
+                    json!({"path": format!("/Users/sam/{folder}/{name}"), "name": name,
+                        "folder": folder, "isDir": dir})
+                })
+                .collect();
+            json!({"files": files})
+        }
         "discover_skills" => json!({"skills": a.discovered.clone()}),
         "start_recording" => {
             if let Some(b) = data.bots.iter_mut().find(|b| b["id"] == bot) {
@@ -476,6 +497,18 @@ pub fn answer(
             }
             frames.push(json!({"type": "skills_changed", "bot": bot}));
             json!({"skill": {"name": "recorded-workflow", "description": "Repeatable browser workflow recorded in Bate."}})
+        }
+        "save_skill" => {
+            let list = a.skills.entry(bot.clone()).or_default();
+            if named(list, &name).is_some() {
+                return Some(Err("the bot has a skill of that name; choose another name"));
+            }
+            let skill = json!({
+                "name": name, "description": request["description"], "enabled": true,
+            });
+            list.push(skill.clone());
+            frames.push(json!({"type": "skills_changed", "bot": bot}));
+            json!({"skill": skill})
         }
         "set_skill_enabled" => {
             match named(a.skills.entry(bot.clone()).or_default(), &name) {

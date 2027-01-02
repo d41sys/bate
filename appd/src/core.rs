@@ -59,15 +59,15 @@ use crate::prices::Billing;
 use crate::proxy::{self, Upstream};
 use crate::store::{
     AnsweredBy, ApprovalScope, BriefClaim, CheckWith, Conversation, CopyState, Decision,
-    DismissOutbox, Kept, Ledger, MailCheck, NewMail, OwnedOwner, Owner, ProviderProfile, Queued,
-    Store, prompt_text_hash,
+    DismissOutbox, Kept, Ledger, Like, MailCheck, NewMail, OwnedOwner, Owner, ProviderProfile,
+    Queued, Store, prompt_text_hash,
 };
 use crate::sys::{self, log, now_ms};
 use crate::tokens;
 use crate::turn_files;
 use crate::{
-    adapters, apple, botfile, browser, catalog, changes, claude_code, desktop, egress, filmstrip,
-    from_claude, oauth, project_server, surfaces, workplaces,
+    adapters, apple, backup, botfile, browser, catalog, changes, claude_code, desktop, egress,
+    filmstrip, find_files, from_claude, oauth, project_server, skill_draft, surfaces, workplaces,
 };
 use crate::{
     limit, listen, login_path, memory, paths, precheck, roles, schedule, skill_link, skills, store,
@@ -256,6 +256,13 @@ pub enum Msg {
         bot_id: String,
         result: Result<botfile::Checked, Refusal>,
     },
+    /// A bot was read to be copied, and the copy's folder is there.
+    BotCopied {
+        client: u64,
+        id: Value,
+        bot_id: String,
+        result: Result<Box<botfile::Copy>, Refusal>,
+    },
     /// What the files of unfinished changes turned out to hold.
     Recovered(Vec<(Kept, proto::undo::State)>),
     /// A single-change undo finished off the core thread.
@@ -359,6 +366,13 @@ pub enum Msg {
         id: Value,
         command: &'static str,
         result: Result<Value, Refusal>,
+    },
+    /// A backup was unpacked beside the data, or was not.
+    Unpacked {
+        client: u64,
+        id: Value,
+        command: &'static str,
+        result: Result<(), Refusal>,
     },
     /// News from the reader of a bot's channel; `reader` says which reader.
     Channel {
@@ -597,6 +611,7 @@ impl Msg {
             Msg::NoteDone { .. } => "NoteDone".into(),
             Msg::VaultScanned(..) => "VaultScanned".into(),
             Msg::BotImported { .. } => "BotImported".into(),
+            Msg::BotCopied { .. } => "BotCopied".into(),
             Msg::Recovered(..) => "Recovered".into(),
             Msg::ChangeUndone { .. } => "ChangeUndone".into(),
             Msg::MemorySearchSynced { .. } => "MemorySearchSynced".into(),
@@ -611,6 +626,7 @@ impl Msg {
             Msg::BotTrashed { .. } => "BotTrashed".into(),
             Msg::Replied { .. } => "Replied".into(),
             Msg::ClaudeConnector { .. } => "ClaudeConnector".into(),
+            Msg::Unpacked { .. } => "Unpacked".into(),
             Msg::Channel { .. } => "Channel".into(),
             Msg::Browsed { .. } => "Browsed".into(),
             Msg::BrowserFramesStaged { .. } => "BrowserFramesStaged".into(),
@@ -1043,6 +1059,15 @@ struct BriefApproval {
     brief: String,
     action: String,
     revision: u32,
+}
+
+/// What a restore is told while a bot works: it would be cut off.
+fn at_work() -> Refusal {
+    (
+        "busy",
+        "a bot is working, or conversations are being imported: wait, or stop it, and try again"
+            .into(),
+    )
 }
 
 /// What a request is told that would start a turn of a paused bot.
@@ -1625,6 +1650,8 @@ enum Waiter {
 enum Asker {
     /// A window, with `ask_aside`.
     Window { client: u64, id: Value },
+    /// A window, with `draft_skill`.
+    Skill { client: u64, id: Value },
     /// A paired chat, with `/btw`.
     Chat {
         kind: &'static str,
@@ -2458,6 +2485,8 @@ pub struct Core {
     forgets: u64,
     /// Fresh bot ids currently being staged off `Core::run` by `import_bot`.
     importing: HashSet<String>,
+    /// A backup is being unpacked.
+    restoring: bool,
     /// The import of conversations that runs, or the last one.
     imports: imports::Importing,
     /// Bots currently running an off-thread `undo_turn` or `undo_change`.
@@ -2664,6 +2693,7 @@ impl Core {
             deleting: HashSet::new(),
             forgets: 0,
             importing: HashSet::new(),
+            restoring: false,
             imports: imports::Importing::default(),
             undoing: HashSet::new(),
             browser_proxies: HashMap::new(),
@@ -3055,24 +3085,7 @@ impl Core {
                 };
                 self.finish_mcp_bridge(&bot, &conversation, call_id, result, reply);
             }
-            Msg::Shutdown => {
-                apple::end_all();
-                if let Ok(mut sup) = self.plugins.try_lock() {
-                    sup.stop_all();
-                }
-                // Each plugin has its grace to end before the service does.
-                proto::pipe::reap();
-                for id in self.servers.keys().cloned().collect::<Vec<_>>() {
-                    self.stop_server(&id);
-                }
-                self.browser_proxies.clear();
-                if let Some(mut proxy) = self.egress.take() {
-                    proxy.shutdown();
-                }
-                // Top-level service shutdown after stopping child servers.
-                #[allow(clippy::disallowed_methods)]
-                std::process::exit(0);
-            }
+            Msg::Shutdown => self.end(0),
             Msg::Browsed {
                 bot,
                 generation,
@@ -3373,6 +3386,12 @@ impl Core {
                 let result = found.and_then(|c| self.add_claude_connector(client, &bot, &c));
                 self.reply(client, &id, "add_claude_connector", result);
             }
+            Msg::Unpacked {
+                client,
+                id,
+                command,
+                result,
+            } => self.on_unpacked(client, &id, command, result),
             Msg::Recovered(found) => self.on_recovered(found),
             Msg::TurnUndone {
                 client,
@@ -3559,27 +3578,31 @@ impl Core {
                 result,
             } => {
                 self.importing.remove(&bot_id);
-                let reply = result.and_then(|file| {
-                    match botfile::commit_import(&self.store, &bot_id, file, now_ms()) {
-                        Ok(bot) => {
-                            self.broadcast(&json!({"type": "bots_changed"}));
-                            Ok(json!({
-                                "bot": self.bot_info(
-                                    &bot.id,
-                                    serde_json::to_value(&bot).expect("serializable"),
-                                ),
-                            }))
-                        }
-                        Err(e) => {
-                            let dir = paths::bot_dir(&bot_id);
-                            thread::spawn(move || {
-                                let _ = fs::remove_dir_all(&dir);
-                            });
-                            Err(("invalid_bot_file", e))
-                        }
-                    }
-                });
+                let reply = result
+                    .and_then(|file| self.new_bot_of(&bot_id, file, None))
+                    .map(|bot| json!({"bot": bot}));
                 self.reply(client, &id, "import_bot", reply);
+            }
+            Msg::BotCopied {
+                client,
+                id,
+                bot_id,
+                result,
+            } => {
+                self.importing.remove(&bot_id);
+                let reply = result.and_then(|copy| {
+                    let botfile::Copy {
+                        file,
+                        warnings,
+                        missing,
+                        like,
+                    } = *copy;
+                    // The first bot may be gone by now: then there is nothing to be like.
+                    let bot = (self.new_bot_of(&bot_id, file, Some(&like)))
+                        .map_err(|(_, why)| ("copy_failed", why))?;
+                    Ok(json!({"bot": bot, "missing": missing, "warnings": warnings}))
+                });
+                self.reply(client, &id, "copy_bot", reply);
             }
             Msg::ChangeUndone {
                 client,
@@ -5000,7 +5023,7 @@ impl Core {
                 let asked = (f.get("request")).ok_or(bad("`request` is missing"))?;
                 self.stop_asides(
                     &bot,
-                    |a| matches!(a, Asker::Window { client: c, id } if *c == client && id == asked),
+                    |a| matches!(a, Asker::Window { client: c, id } | Asker::Skill { client: c, id } if *c == client && id == asked),
                 );
                 Ok(Some(json!({})))
             }
@@ -6439,29 +6462,48 @@ impl Core {
             "save_recorded_skill" => {
                 let bot = self.bot_of(f)?;
                 let markdown = str_field(f, "markdown")?;
-                // Also those of a bot that was recorded: the draft may be saved to another.
-                for of in self.drafted.clone().iter().chain([&bot]) {
-                    let secrets = self.secrets_of(of).map_err(|e| ("keychain_failed", e))?;
-                    // Whose it is and its name are said, never its value.
-                    if let Some(found) = secrets
-                        .iter()
-                        .find(|s| browser::redact(markdown, std::slice::from_ref(*s)) != markdown)
-                    {
-                        return Err((
-                            "invalid_skill",
-                            format!(
-                                "the draft holds the value of {}'s saved secret \"{}\"; take it out, a bot uses a saved secret by its name",
-                                self.name_of(of),
-                                found.name
-                            ),
-                        ));
-                    }
+                self.no_saved_secret(&bot, markdown)?;
+                self.install_written(&bot, markdown)
+            }
+            "draft_skill" => {
+                let bot = self.bot_of(f)?;
+                if self.is_paused(&bot) {
+                    return Err(refuse_paused());
                 }
-                let skill = proto::skills::parse(markdown).map_err(|e| ("invalid_skill", e))?;
-                self.replace_skill(&bot, &skill.name, None, false, || {
-                    skills::install_markdown(&bot, markdown).map(drop)
-                })?;
-                Ok(Some(json!({"skill": skill})))
+                let conversation = self.conversation_of(f, &bot)?;
+                let said = self.store.session(&conversation).map_err(internal)?;
+                if said.is_none() {
+                    return Err(("no_draft", "nothing is said in this chat yet".into()));
+                }
+                let asker = Asker::Skill {
+                    client,
+                    id: id.clone(),
+                };
+                self.ask_aside(&bot, &conversation, skill_draft::ASK.to_owned(), asker)?;
+                // It may be saved to another bot, which does not know this one's secrets.
+                self.drafted.insert(bot);
+                Ok(None)
+            }
+            "save_skill" => {
+                let bot = self.bot_of(f)?;
+                let name = str_field(f, "name")?.trim();
+                let (description, text) = (str_field(f, "description")?, str_field(f, "text")?);
+                let invalid = |why: String| ("invalid_skill", why);
+                let file = skill_draft::file(name, description, text).map_err(invalid)?;
+                self.no_saved_secret(&bot, &file)?;
+                if !proto::safety::redact_tool_secrets(&file).1.is_empty() {
+                    return Err(invalid(
+                        "something in it looks like a key or a password; take it out, a bot uses a saved secret by its name".into(),
+                    ));
+                }
+                let has = skills::list(&bot).map_err(|e| ("internal", e.to_string()))?;
+                if has.iter().any(|skill| skill.name == name) {
+                    return Err(invalid(format!(
+                        "{} has a skill named {name}; choose another name",
+                        self.name_of(&bot)
+                    )));
+                }
+                self.install_written(&bot, &file)
             }
             "get_helper" => Ok(Some(self.desktop.info())),
             "open_helper_settings" => {
@@ -7272,6 +7314,67 @@ impl Core {
                 });
                 Ok(None)
             }
+            "make_backup" => {
+                let folder = PathBuf::from(str_field(f, "folder")?);
+                let password = str_field(f, "password")?.to_owned();
+                self.reply_later(client, id, "make_backup", move || {
+                    let made = backup::make(&paths::home(), &folder, &password, now_ms())?;
+                    Ok(serde_json::to_value(made).expect("serializable"))
+                });
+                Ok(None)
+            }
+            "check_backup" => {
+                let path = PathBuf::from(str_field(f, "path")?);
+                let password = str_field(f, "password")?.to_owned();
+                self.reply_later(client, id, "check_backup", move || {
+                    let about = backup::look(&path, &password)?;
+                    Ok(serde_json::to_value(about).expect("serializable"))
+                });
+                Ok(None)
+            }
+            "restore_backup" => {
+                let path = PathBuf::from(str_field(f, "path")?);
+                let password = str_field(f, "password")?.to_owned();
+                let shown = str_field(f, "backup")?.to_owned();
+                self.change_places(client, id, "restore_backup", move |home| {
+                    backup::unpack(home, &path, &password, &shown, now_ms())
+                })
+            }
+            "undo_restore" => self.change_places(client, id, "undo_restore", |home| {
+                backup::go_back(home, now_ms())
+            }),
+            "get_restored" => Ok(Some(backup::told(&paths::home()))),
+            "find_files" => {
+                let bot = self.bot_of(f)?;
+                let query = str_field(f, "query")?.to_owned();
+                if query.len() > 256 {
+                    return Err(bad("`query` may be at most 256 bytes"));
+                }
+                // Its folders must not be read while one of them reaches into the notes vault.
+                self.vault_keeps_out(&bot)?;
+                let mut roots = Vec::new();
+                if let Some(project) = self.project_of(&bot).map_err(internal)? {
+                    roots.push(PathBuf::from(project.folder));
+                }
+                let extra = self.store.extra_folders(&bot).map_err(internal)?;
+                roots.extend(extra.into_iter().map(|folder| folder.path));
+                let named = |path: PathBuf| find_files::Root {
+                    label: path.file_name().map_or_else(
+                        || path.to_string_lossy().into_owned(),
+                        |name| name.to_string_lossy().into_owned(),
+                    ),
+                    path,
+                };
+                let mut roots: Vec<_> = roots.into_iter().map(named).collect();
+                roots.push(find_files::Root {
+                    path: paths::bot_dir(&bot),
+                    label: "Its own folder".into(),
+                });
+                self.reply_later(client, id, "find_files", move || {
+                    Ok(json!({"files": find_files::find(&roots, &query)}))
+                });
+                Ok(None)
+            }
             "preview_bot_file" => {
                 let path = PathBuf::from(str_field(f, "path")?);
                 let now = now_ms();
@@ -7286,18 +7389,7 @@ impl Core {
                 let path = PathBuf::from(str_field(f, "path")?);
                 let shown = str_field(f, "sha256")?.to_owned();
                 self.vault_refuses_new_bot()?;
-                // Reserve a fresh bot id up front so concurrent imports cannot collide.
-                let bot_id = loop {
-                    let candidate = sys::random_hex(4);
-                    let dir = paths::bot_dir(&candidate);
-                    if !self.importing.contains(&candidate)
-                        && self.store.bot(&candidate).map_err(internal)?.is_none()
-                        && fs::symlink_metadata(&dir).is_err()
-                    {
-                        break candidate;
-                    }
-                };
-                self.importing.insert(bot_id.clone());
+                let bot_id = self.reserve_bot_id()?;
                 let (tx, id) = (self.tx.clone(), id.clone());
                 let now = now_ms();
                 thread::spawn(move || {
@@ -7316,6 +7408,60 @@ impl Core {
                         Ok(file)
                     })();
                     let _ = tx.send(Msg::BotImported {
+                        client,
+                        id,
+                        bot_id,
+                        result,
+                    });
+                });
+                Ok(None)
+            }
+            "copy_bot" => {
+                let bot = self.bot_of(f)?;
+                let name = str_field(f, "name")?.trim().to_owned();
+                check_bot_name(&name).map_err(bad)?;
+                let with = |key: &str, unsaid: bool| match f.get(key) {
+                    None | Some(Value::Null) => Ok(unsaid),
+                    Some(v) => v
+                        .as_bool()
+                        .ok_or_else(|| bad(format!("`{key}` must be true or false"))),
+                };
+                let parts = botfile::Parts {
+                    skills: with("skills", true)?,
+                    connectors: with("connectors", true)?,
+                    routines: with("routines", false)?,
+                    notes: with("notes", false)?,
+                };
+                let settings = with("settings", true)?;
+                self.vault_refuses_new_bot()?;
+                let told = match settings {
+                    true => self.not_copied(&bot).map_err(internal)?,
+                    false => Vec::new(),
+                };
+                let asked = botfile::CopyOf {
+                    snapshot: botfile::ExportSnapshot::load(&self.store, &bot)
+                        .map_err(|e| ("copy_failed", e))?,
+                    name,
+                    parts,
+                    settings,
+                    with_keys: self.store.connectors_with_keys(&bot).map_err(internal)?,
+                    told,
+                };
+                let secrets: Vec<(String, String)> =
+                    self.secret_cache.get(&bot).cloned().unwrap_or_default();
+                let bot_id = self.reserve_bot_id()?;
+                let (tx, id, now) = (self.tx.clone(), id.clone(), now_ms());
+                thread::spawn(move || {
+                    let refs: Vec<(&str, &str)> = (secrets.iter())
+                        .map(|(name, value)| (name.as_str(), value.as_str()))
+                        .collect();
+                    let result = botfile::copy_of(asked, &refs, now)
+                        .and_then(|copy| {
+                            botfile::write_import_files(&bot_id, &copy.file)?;
+                            Ok(Box::new(copy))
+                        })
+                        .map_err(|e| ("copy_failed", e));
+                    let _ = tx.send(Msg::BotCopied {
                         client,
                         id,
                         bot_id,
@@ -9858,6 +10004,38 @@ impl Core {
         self.send_aside(bot, conversation, op, waiter)
     }
 
+    /// Refuses `text` for a skill of `bot` when a saved secret is in it: one of that bot, or of a
+    /// bot whose recording or chat was drafted from, as the draft may be saved to another.
+    fn no_saved_secret(&mut self, bot: &str, text: &str) -> Result<(), Refusal> {
+        for of in self.drafted.clone().iter().map(String::as_str).chain([bot]) {
+            let secrets = self.secrets_of(of).map_err(|e| ("keychain_failed", e))?;
+            // Whose it is and its name are said, never its value.
+            if let Some(found) = secrets
+                .iter()
+                .find(|s| browser::redact(text, std::slice::from_ref(*s)) != text)
+            {
+                return Err((
+                    "invalid_skill",
+                    format!(
+                        "the draft holds the value of {}'s saved secret \"{}\"; take it out, a bot uses a saved secret by its name",
+                        self.name_of(of),
+                        found.name
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// A skill the person read and saved is added to `bot`, turned on.
+    fn install_written(&mut self, bot: &str, file: &str) -> Result<Option<Value>, Refusal> {
+        let skill = proto::skills::parse(file).map_err(|e| ("invalid_skill", e))?;
+        self.replace_skill(bot, &skill.name, None, false, || {
+            skills::install_markdown(bot, file).map(drop)
+        })?;
+        Ok(Some(json!({"skill": skill})))
+    }
+
     /// Ends the questions asked aside by whom `of` says; the engine then answers each `aborted`.
     fn stop_asides(&mut self, bot: &str, of: impl Fn(&Asker) -> bool) {
         let asked: Vec<String> = (self.engines.get(bot).iter())
@@ -9880,6 +10058,15 @@ impl Core {
                     Err(e) => Err(("engine_error", self.scrub_text_for_bot(bot, &e))),
                 };
                 self.reply(client, &id, "ask_aside", answer);
+            }
+            Asker::Skill { client, id } => {
+                let draft = match answer {
+                    Ok(text) => skill_draft::read(&self.scrub_text_for_bot(bot, &text))
+                        .map(|draft| serde_json::to_value(draft).expect("serializable"))
+                        .map_err(|why| ("no_draft", why)),
+                    Err(e) => Err(("engine_error", self.scrub_text_for_bot(bot, &e))),
+                };
+                self.reply(client, &id, "draft_skill", draft);
             }
             Asker::Chat { kind, chat, typing } => {
                 if let Some(t) = typing {
@@ -12023,6 +12210,86 @@ impl Core {
         self.broadcast(&json!({"type": "update_changed"}));
     }
 
+    /// Ends what the service started, and the service.
+    fn end(&mut self, code: i32) -> ! {
+        apple::end_all();
+        if let Ok(mut sup) = self.plugins.try_lock() {
+            sup.stop_all();
+        }
+        // Each plugin has its grace to end before the service does.
+        proto::pipe::reap();
+        for id in self.servers.keys().cloned().collect::<Vec<_>>() {
+            self.stop_server(&id);
+        }
+        self.browser_proxies.clear();
+        if let Some(mut proxy) = self.egress.take() {
+            proxy.shutdown();
+        }
+        #[allow(clippy::disallowed_methods)]
+        std::process::exit(code)
+    }
+
+    /// Whether a bot is in a turn, or about to be, or conversations or a backup come in from a file.
+    fn at_work(&self) -> bool {
+        self.restoring
+            || !self.holds.is_empty()
+            || self.imports.runs()
+            || !self.starting.is_empty()
+            || (self.engines.iter()).any(|(bot, r)| self.occupied(bot) || r.compacting > 0)
+    }
+
+    /// Has `ready` make other data ready beside the data that is there, for `command`, which is
+    /// answered by `on_unpacked`.
+    fn change_places(
+        &mut self,
+        client: u64,
+        id: &Value,
+        command: &'static str,
+        ready: impl FnOnce(&Path) -> Result<(), Refusal> + Send + 'static,
+    ) -> Reply {
+        if self.restoring {
+            return Err(("busy", "a backup is being restored: wait for it".into()));
+        }
+        if self.at_work() {
+            return Err(at_work());
+        }
+        self.restoring = true;
+        let (tx, id) = (self.tx.clone(), id.clone());
+        thread::spawn(move || {
+            let result = fs::canonicalize(paths::home())
+                .map_err(|e| ("backup_failed", e.to_string()))
+                .and_then(|home| ready(&home));
+            let _ = tx.send(Msg::Unpacked {
+                client,
+                id,
+                command,
+                result,
+            });
+        });
+        Ok(None)
+    }
+
+    /// The other data waits beside the data: the next start puts it in its place, before it opens
+    /// anything. launchd starts the service again at once.
+    fn on_unpacked(&mut self, client: u64, id: &Value, command: &str, result: Result<(), Refusal>) {
+        self.restoring = false;
+        let result = result.and_then(|()| match self.at_work() {
+            true => {
+                backup::forget(&paths::home());
+                Err(at_work())
+            }
+            false => Ok(()),
+        });
+        let done = result.is_ok();
+        self.reply(client, id, command, result.map(|()| json!({})));
+        if done {
+            log!("{command}: ready, restarting");
+            // shortcut: a pause for the answer to leave the socket, as before an update.
+            thread::sleep(Duration::from_millis(200));
+            self.end(update::RESTART_CODE)
+        }
+    }
+
     /// With an install asked for and no bot replying, swaps the programs and exits for launchd
     /// to start the new ones. This thread is the only one that starts turns, so none begins
     /// between the check and the exit.
@@ -12030,10 +12297,7 @@ impl Core {
         if !self.update.install || self.update.ready.is_none() {
             return;
         }
-        let busy = !self.holds.is_empty()
-            || !self.starting.is_empty()
-            || (self.engines.iter()).any(|(bot, r)| self.occupied(bot) || r.compacting > 0);
-        if busy {
+        if self.at_work() {
             return;
         }
         // shortcut: a pause for the answer to `install_update` to leave the socket;
@@ -12155,6 +12419,65 @@ impl Core {
             json!({"briefs": briefs, "runs": runs, "spend": spend, "missed": told,
             "undelivered": undelivered}),
         )
+    }
+
+    /// A new bot's id, kept from others that are made at the same time until its message is in.
+    fn reserve_bot_id(&mut self) -> Result<String, Refusal> {
+        loop {
+            let candidate = sys::random_hex(4);
+            let dir = paths::bot_dir(&candidate);
+            if !self.importing.contains(&candidate)
+                && self.store.bot(&candidate).map_err(internal)?.is_none()
+                && fs::symlink_metadata(&dir).is_err()
+            {
+                self.importing.insert(candidate.clone());
+                return Ok(candidate);
+            }
+        }
+    }
+
+    /// What a copy of `bot` has to be given before it can do what `bot` does, as that is not
+    /// copied.
+    fn not_copied(&self, bot: &str) -> rusqlite::Result<Vec<String>> {
+        let mut told = Vec::new();
+        let agent = self.store.agent(bot)?;
+        let confined = |command: &[String]| {
+            Agent::of(command).is_some_and(|agent| agent.capabilities().confinement)
+        };
+        if agent.is_some_and(|command| !confined(&command)) && self.store.whole_disk(bot)? {
+            told.push(
+                "It runs an installed agent, which cannot start before you give this bot the whole disk."
+                    .to_owned(),
+            );
+        }
+        if self.store.web_search(bot, Searcher::Bate)? {
+            told.push("Bate's own web search is off until you turn it on.".to_owned());
+        }
+        Ok(told)
+    }
+
+    /// Makes the bot `id`, whose folder is there, and tells the windows. When that fails the
+    /// folder goes again.
+    fn new_bot_of(
+        &mut self,
+        id: &str,
+        file: botfile::Checked,
+        like: Option<&Like>,
+    ) -> Result<Value, Refusal> {
+        match botfile::commit_import(&self.store, id, file, now_ms(), like) {
+            Ok(bot) => {
+                self.broadcast(&json!({"type": "bots_changed"}));
+                let row = serde_json::to_value(&bot).expect("serializable");
+                Ok(self.bot_info(&bot.id, row))
+            }
+            Err(e) => {
+                let dir = paths::bot_dir(id);
+                thread::spawn(move || {
+                    let _ = fs::remove_dir_all(&dir);
+                });
+                Err(("invalid_bot_file", e))
+            }
+        }
     }
 
     /// Whether `bot` is paused. Unreadable counts as paused: no turn starts on a guess.
@@ -18311,21 +18634,22 @@ impl Core {
     fn engine_connectors(&self, bot: &str) -> rusqlite::Result<Vec<Connector>> {
         let mut connectors = self.store.connectors(bot)?;
         for c in connectors.iter_mut().filter(|c| c.oauth) {
-            let key = self.store.oauth_key(bot, &c.name, &sys::random_hex(16))?;
+            // One that is off gets no key: that would forget a sign-in of this name, which may be
+            // of what a restore put aside.
+            let key = match c.enabled {
+                true => self.store.oauth_key(bot, &c.name, &sys::random_hex(16))?,
+                false => String::new(),
+            };
             // Until the user is signed in there is nothing to reach: an engine does not try,
             // and tries anew once the connector comes on.
-            c.enabled &= self.store.tokens(bot, &c.name)?.is_some();
+            c.enabled =
+                c.enabled && self.hook_port.is_some() && self.store.tokens(bot, &c.name)?.is_some();
             c.oauth = false;
             c.client_id = None;
-            match self.hook_port {
-                Some(port) => {
-                    c.transport = Transport::Http {
-                        url: format!("http://127.0.0.1:{port}/mcp/{key}"),
-                        headers: Default::default(),
-                    }
-                }
-                None => c.enabled = false,
-            }
+            c.transport = Transport::Http {
+                url: format!("http://127.0.0.1:{}/mcp/{key}", self.hook_port.unwrap_or(0)),
+                headers: Default::default(),
+            };
         }
         // An attached plugin runs as the service's own worker, held to the plugin's hosts: the
         // engine reaches it through the local port and never starts the program.
@@ -26859,7 +27183,7 @@ fn valid_provider_id(id: &str) -> bool {
 
 /// The scheme, host and port of an `http://` or `https://` URL without a user, password,
 /// query or fragment (each request's path is added to the URL); `None` for anything else.
-fn host_of(url: &str) -> Option<String> {
+pub(crate) fn host_of(url: &str) -> Option<String> {
     let uri: ureq::http::Uri = url.parse().ok()?;
     let (scheme, authority) = (uri.scheme_str()?, uri.authority()?);
     let host = authority.as_str();
@@ -27104,11 +27428,16 @@ mod waits {
     ];
 
     /// The waits left on the core thread: the method, the call, and why it may stay.
-    const ALLOWED: [(&str, &str, &str); 3] = [
+    const ALLOWED: [(&str, &str, &str); 4] = [
         (
             "run",
             ".recv_timeout(",
             "the loop's own wait for the next message",
+        ),
+        (
+            "on_unpacked",
+            "thread::sleep(",
+            "the service restarts right after: the answer leaves the socket first",
         ),
         (
             "install_if_idle",

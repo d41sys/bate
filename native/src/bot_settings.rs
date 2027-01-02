@@ -5,7 +5,7 @@
 //! (what was asked of an adapter) and what it asks of the service when it is shown: the keys of
 //! all of it start `bot:<id>:` and are forgotten when the screen is left.
 
-use crate::app::{App, Popover};
+use crate::app::{App, Popover, Screen};
 use crate::bot_settings_access as access;
 use crate::bot_settings_engine::{self as engine, Ask};
 use crate::bot_settings_export as export;
@@ -42,6 +42,8 @@ pub struct Page {
     /// The part last chosen in the list of them, and where the page stood once it
     /// got there: scrolled on from there, no part is marked.
     part: Option<(&'static str, Option<f32>)>,
+    /// Set while the page shows a bot that was copied just now.
+    copied: Option<export::Copied>,
 }
 
 impl Drop for Page {
@@ -178,6 +180,12 @@ pub fn sync(app: &mut App) {
     let Some(bot) = app.bot().cloned() else {
         return;
     };
+    if let Some(copied) = export::copied(app, &bot) {
+        app.open(&copied.bot.id);
+        app.go(Screen::BotSettings);
+        app.bot_settings.copied = Some(copied);
+        return;
+    }
     let saves = &mut app.state.pages.saves;
     if app.bot_settings.ask.is_some() && saves.saved(&key(&bot.id, "adapter")) {
         saves.edit(&key(&bot.id, "adapter"));
@@ -226,12 +234,16 @@ pub fn screen(app: &App, ui: &Cx, k: &Tokens, bot: &Bot) -> V {
         true => group.focusable().focus_ring(k.accent),
         false => group,
     };
-    let mut groups = vec![
+    let mut groups: Vec<V> = (app.bot_settings.copied.iter())
+        .filter(|copied| copied.bot.id == bot.id)
+        .map(|copied| export::was_copied(k, copied))
+        .collect();
+    groups.extend([
         look::pause(cx),
         led("bot", look::the_bot(cx)),
         // What it may do is what a person comes back to change, so it is not under the rest.
         led("may", perms::may(cx)),
-    ];
+    ]);
     groups.extend(perms::always(cx));
     groups.extend(perms::in_conversation(cx));
     groups.extend(perms::blocked(cx));
@@ -244,6 +256,7 @@ pub fn screen(app: &App, ui: &Cx, k: &Tokens, bot: &Bot) -> V {
     groups.extend(recordings::recordings(cx).map(|group| led("recordings", group)));
     groups.extend(access::browser(cx));
     groups.extend(engine::engine(cx).map(|group| led("engine", group)));
+    groups.push(led("copy", export::copy(cx)));
     groups.push(led("export", export::export(cx)));
     groups.push(led("delete", export::delete(cx)));
     let page = crate::panel::page(PAGE, forms::stack(groups)).on_scroll(|app: &mut App, at| {
@@ -268,7 +281,7 @@ pub fn screen(app: &App, ui: &Cx, k: &Tokens, bot: &Bot) -> V {
 const PAGE: &str = "bot-settings";
 
 /// The page is long: its main groups, each a choice of the list at its top.
-const PARTS: [(&str, &str); 9] = [
+const PARTS: [(&str, &str); 10] = [
     ("bot", "The bot"),
     ("may", "What it may do"),
     ("tokens", "Tokens"),
@@ -276,6 +289,7 @@ const PARTS: [(&str, &str); 9] = [
     ("files", "Files"),
     ("recordings", "Recordings"),
     ("engine", "Engine"),
+    ("copy", "Copy"),
     ("export", "Export"),
     ("delete", "Delete"),
 ];

@@ -86,6 +86,15 @@ pub fn answer(
             json!({})
         }
         "preview_bot_file" => preview(),
+        "copy_bot" => {
+            let mut bot = made(data, request["name"].as_str().unwrap_or_default());
+            let first = data.bots.iter().find(|b| b["id"] == request["bot"]);
+            let text = first.and_then(|b| b["instructions"].as_str());
+            bot["instructions"] = json!(text.unwrap_or_default());
+            data.bots.push(bot.clone());
+            frames.push(changed);
+            json!({"bot": bot, "missing": ["docs"], "warnings": []})
+        }
         "import_bot" => {
             if request["sha256"] != FILE_HASH {
                 return Some(Err("the file is not the one that was shown"));
