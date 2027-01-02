@@ -3130,6 +3130,7 @@ mod tests {
         let copy = |id: &str, marks| {
             let mut file = sample_bot_file();
             file.routines.clear();
+            file.notes.clear();
             let like = Like {
                 bot: "a".into(),
                 settings: false,

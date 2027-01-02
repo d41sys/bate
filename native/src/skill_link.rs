@@ -278,7 +278,7 @@ pub fn arrived(app: &mut App) {
         } else {
             Some("The answer could not be read.".to_owned())
         }
-    } else if let Some(why) = pages.error(&key) {
+    } else if let Some(why) = pages.error(&key).filter(|_| !pages.lost(&key)) {
         Some(why.to_owned())
     } else if !pages.awaits(&key) {
         Some("The connection to the service was lost.".to_owned())

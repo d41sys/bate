@@ -1005,7 +1005,10 @@ fn a_reply_whose_answer_is_lost_with_the_connection_is_kept_after_the_draft_of_i
     s.notes.reply(&post.identifier(), "Now by date.");
     s.w.rt.run_proxied();
     s.w.service.wait_request(|r| r["type"] == "prompt");
-    // The service comes back, and knows nothing of it.
+    // The service comes back, and knows nothing of it: the draft is as it was.
+    s.w.service.change(|d| {
+        d.drafts.insert("c-b3".to_owned(), "By name.".to_owned());
+    });
     s.w.service
         .send(json!({"type": "hello", "app": "appd", "protocols": [1], "pid": 2}));
     posted(&mut s, 2);
@@ -1046,6 +1049,9 @@ fn a_reply_that_comes_back_while_a_new_chat_is_made_is_not_put_in_that_one() {
     });
     s.w.service
         .refuse("prompt", "queue_full", "20 messages wait already");
+    // The stand-in's new chat has the id of the old one; the service's has one of its own.
+    s.w.service
+        .answer("new_conversation", json!({"conversation": "c-b3-new"}));
     s.w.service.hold("new_conversation");
     done(&s);
     posted(&mut s, 1);
@@ -1056,6 +1062,10 @@ fn a_reply_that_comes_back_while_a_new_chat_is_made_is_not_put_in_that_one() {
     posted(&mut s, 2);
     assert_eq!(s.w.rt.state().text, "");
     s.w.service.release("new_conversation");
+    // The window takes the answer in, and only then keeps the words.
+    settle(&mut s.w.rt, |_| {
+        !requests_of(&s.w.service, "set_draft").is_empty()
+    });
     let draft = s.w.service.wait_request(|r| r["type"] == "set_draft");
     assert_eq!(
         (&draft["conversation"], &draft["text"]),
@@ -1410,6 +1420,8 @@ fn the_key_of_another_server_is_forgotten_with_the_card() {
         press(&mut s.w, "first-server/summary");
         type_into(&mut s.w, "first-key", MADE_UP_KEY);
         leave(&mut s);
+        // The card is not drawn: nothing on it could send a key that is forgotten.
+        assert!(!has_key(&mut s.w.rt, "first-run-chatgpt"));
         assert_eq!(s.w.rt.state().forms.typed("first-key"), None);
     }
 }

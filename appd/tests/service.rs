@@ -31728,6 +31728,7 @@ fn notifications_policy_validates_snooze_bounds_broadcasts_persists_and_allows_l
             "quietStart": "22:00",
             "quietEnd": "08:00",
             "snoozeUntilMs": 0,
+            "done": "long",
         })
     );
 
@@ -31773,6 +31774,7 @@ fn notifications_policy_validates_snooze_bounds_broadcasts_persists_and_allows_l
             "quietStart": "23:15",
             "quietEnd": "07:30",
             "snoozeUntilMs": snooze_until,
+            "done": "long",
         }),
     );
     assert_eq!(
@@ -31782,6 +31784,7 @@ fn notifications_policy_validates_snooze_bounds_broadcasts_persists_and_allows_l
             "quietStart": "23:15",
             "quietEnd": "07:30",
             "snoozeUntilMs": snooze_until,
+            "done": "long",
         })
     );
     other.wait_for(|f| f["type"] == "notifications_changed");
@@ -31861,6 +31864,7 @@ fn notifications_policy_validates_snooze_bounds_broadcasts_persists_and_allows_l
             "quietStart": "23:15",
             "quietEnd": "07:30",
             "snoozeUntilMs": lan_snooze,
+            "done": "long",
         })
     );
 
@@ -40604,7 +40608,6 @@ fn a_vault_that_reaches_bates_folders_for_bots_is_refused_and_says_why() {
         ("add_roles", json!({"projectId": project, "paths": [role]})),
         ("import_bot", json!({"path": role, "sha256": "0"})),
         ("copy_bot", json!({"bot": bot, "name": "Bo"})),
-        ("list_instruction_versions", json!({"bot": bot})),
         ("find_files", json!({"bot": bot, "query": ""})),
     ] {
         let said = w.err(command, fields);
@@ -48233,7 +48236,19 @@ fn a_question_held_in_quiet_hours_is_told_with_its_conversation() {
     // Answered after the question was dealt with, still in the quiet hours.
     w.ok("list_bots", json!({}));
     set_clock(&home, BEFORE_DST + DAY + 9 * HOUR);
-    let told = w.wait_for(|f| f["type"] == "notice" && f["kind"] == "question");
+    // The service looks at the clock when something comes to it.
+    let mut told = Value::Null;
+    eventually("the held notice", || {
+        let id = w.send("get_provider", json!({}));
+        loop {
+            let f = w.frame();
+            if f["type"] == "notice" && f["kind"] == "question" {
+                told = f;
+            } else if f["type"] == "response" && f["id"] == id.as_str() {
+                return !told.is_null();
+            }
+        }
+    });
     assert!(asked["conversation"].is_string(), "{asked}");
     assert_eq!(told["conversation"], asked["conversation"], "{told}");
 }

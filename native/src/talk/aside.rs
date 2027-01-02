@@ -151,7 +151,8 @@ pub(super) fn took_in(app: &mut App) {
     if app.talk.aside.asked.is_none() || answer(app).is_some() {
         return;
     }
-    let why = match app.state.pages.error(KEY) {
+    let pages = &app.state.pages;
+    let why = match pages.error(KEY).filter(|_| !pages.lost(KEY)) {
         Some(why) => why.to_owned(),
         None if app.state.pages.awaits(KEY) => return,
         None => "The connection to the service was lost before the answer came.".to_owned(),

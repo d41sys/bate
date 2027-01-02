@@ -240,6 +240,13 @@ impl Pages {
         self.latest.get(key) == Some(&id)
     }
 
+    /// The request under `key` went, and its answer was lost with the connection.
+    pub fn lost(&self, key: &str) -> bool {
+        self.fetched
+            .get(key)
+            .is_some_and(|f| f.error == Some(Failure::lost()))
+    }
+
     /// Keeps `failure` under `key`, as the answer to a request that got none.
     pub fn refuse(&mut self, key: &str, failure: Failure) {
         self.taken += 1;

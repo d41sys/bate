@@ -7346,6 +7346,8 @@ impl Core {
                 if query.len() > 256 {
                     return Err(bad("`query` may be at most 256 bytes"));
                 }
+                // Its folders must not be read while one of them reaches into the notes vault.
+                self.vault_keeps_out(&bot)?;
                 let mut roots = Vec::new();
                 if let Some(project) = self.project_of(&bot).map_err(internal)? {
                     roots.push(PathBuf::from(project.folder));

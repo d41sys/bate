@@ -121,9 +121,9 @@ pub fn took_in(app: &mut App, act: &mut Act) {
             app.skill_draft = Draft::Here;
             return;
         }
-        (None, Some(why)) => why.to_owned(),
+        (None, Some(why)) if !pages.lost(KEY) => why.to_owned(),
         (None, None) if pages.awaits(KEY) => return,
-        (None, None) => "The connection was lost before the draft came.".to_owned(),
+        _ => "The connection was lost before the draft came.".to_owned(),
     };
     if let Draft::Writing {
         bot, conversation, ..

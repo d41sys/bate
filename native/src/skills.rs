@@ -301,7 +301,9 @@ pub fn opened(app: &mut App) {
             app.forms.set(REVIEW_MD, &markdown);
             let cut = value["cut"].as_bool() == Some(true);
             sheet::open(app, sheet::Ask::Skill(Ask::Review { bot, steps, cut }));
-        } else if let Some(why) = app.state.pages.error(&key) {
+        } else if let Some(why) =
+            (app.state.pages.error(&key)).filter(|_| !app.state.pages.lost(&key))
+        {
             // In a chat there is no page of skills to say it on.
             if app.screen == crate::app::Screen::Addons {
                 app.skills.look_error = Some(why.to_owned());
