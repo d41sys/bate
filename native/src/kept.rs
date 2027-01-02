@@ -2,7 +2,7 @@
 //! those of all bots (`list_kept`), from which each is opened where it was said.
 
 use crate::app::{App, COMPOSER};
-use crate::controls::{self, words};
+use crate::controls::{self, Tip, words};
 use crate::dots::Dotted;
 use crate::forms::{self, Kind};
 use crate::icons::{Glyph, sign};
