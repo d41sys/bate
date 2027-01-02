@@ -69,8 +69,8 @@ use crate::{
     filmstrip, find_files, from_claude, oauth, project_server, skill_draft, surfaces, workplaces,
 };
 use crate::{
-    limit, listen, login_path, memory, paths, precheck, roles, schedule, skill_link, skills, store,
-    undo, update,
+    limit, listen, login_path, memory, paths, precheck, report, roles, schedule, skill_link,
+    skills, store, undo, update,
 };
 
 mod awake;
@@ -5451,9 +5451,15 @@ impl Core {
                 }
                 Ok(Some(json!({"ok": true, "entries": entries})))
             }
-            "list_projects" => Ok(Some(
-                json!({"projects": self.projects().map_err(internal)?}),
-            )),
+            "list_projects" => {
+                let mut projects = self.projects().map_err(internal)?;
+                if self.is_device(client) {
+                    for connector in projects.iter_mut().filter_map(|p| p.connector.as_mut()) {
+                        connector.args = report::masked_args(&connector.args);
+                    }
+                }
+                Ok(Some(json!({"projects": projects})))
+            }
             "set_project" => {
                 let project = self.set_project(f.get("project").cloned().unwrap_or(Value::Null))?;
                 Ok(Some(json!({"project": project})))
@@ -8291,9 +8297,7 @@ impl Core {
                     .iter()
                     .map(|c| {
                         let mut shown = json!(c);
-                        if device {
-                            hide_values(&mut shown);
-                        }
+                        let hidden = device && hide_values(&mut shown);
                         match reports.and_then(|m| m.get(&c.name)) {
                             Some(ConnectorReport::Failed {
                                 health,
@@ -8301,6 +8305,11 @@ impl Core {
                                 retry_after_ms,
                                 error,
                             }) => {
+                                // It may say the address or the argument it failed with.
+                                let error = match hidden {
+                                    true => "It failed. The details show on this computer.",
+                                    false => error.as_str(),
+                                };
                                 shown["health"] = json!(health);
                                 if *consecutive_failures > 0 {
                                     shown["consecutiveFailures"] = json!(consecutive_failures);
@@ -8409,7 +8418,7 @@ impl Core {
                 let mut c: Connector = serde_json::from_value(sent)
                     .map_err(|e| ("invalid_connector", e.to_string()))?;
                 c.signed_in = None;
-                if !kept.is_empty() {
+                if device {
                     let from = match f.get("from") {
                         None | Some(Value::Null) => bot.clone(),
                         Some(from) => self.bot_of(&json!({"bot": from}))?,
@@ -26711,13 +26720,29 @@ fn claude_connectors() -> Result<(Vec<from_claude::Found>, Vec<from_claude::Prob
 const HIDDEN: [&str; 2] = ["/transport/headers", "/transport/env"];
 
 /// A connector as a device on the network is shown it: what its headers or environment are called,
-/// each with `null` for its value.
-fn hide_values(shown: &mut Value) {
+/// each with `null` for its value, and no key of its address or arguments. Whether anything of it
+/// was hidden.
+fn hide_values(shown: &mut Value) -> bool {
+    let mut hidden = false;
     for part in HIDDEN {
         if let Some(values) = shown.pointer_mut(part).and_then(Value::as_object_mut) {
+            hidden |= !values.is_empty();
             values.values_mut().for_each(|value| *value = Value::Null);
         }
     }
+    if let Some(Value::String(url)) = shown.pointer_mut("/transport/url") {
+        let masked = report::masked_url(url);
+        hidden |= masked != *url;
+        *url = masked;
+    }
+    if let Some(args) = shown.pointer_mut("/transport/args")
+        && let Ok(own) = serde_json::from_value::<Vec<String>>(args.clone())
+    {
+        let masked = report::masked_args(&own);
+        hidden |= masked != own;
+        *args = json!(masked);
+    }
+    hidden
 }
 
 /// Takes the names a device sent back with no value out of the connector it `sent`.
@@ -26736,36 +26761,61 @@ fn take_hidden(sent: &mut Value) -> Vec<String> {
     names
 }
 
-/// Gives `c` the stored values of `names`. They were given for one address, or one command, and go
-/// to no other.
+/// Gives `c` back what the device was not shown: the stored values of `names`, and the address or
+/// arguments it returned as they were shown. A kept key runs only with everything it was given
+/// with, so that nothing set beside it reads it or sends it elsewhere.
 fn keep_values(c: &mut Connector, names: Vec<String>, stored: &[Connector]) -> Result<(), String> {
+    let again = || "a key of it is kept only while nothing else of it changes: give it again";
     let old = (stored.iter())
         .find(|old| old.name == c.name)
         .map(|old| &old.transport);
-    let (values, kept) = match (&mut c.transport, old) {
+    let mut restored = !names.is_empty();
+    match (&mut c.transport, old) {
         (
             Transport::Http { url, headers },
             Some(Transport::Http {
                 url: own,
                 headers: kept,
             }),
-        ) if *url == *own => (headers, kept),
-        (
-            Transport::Stdio { command, args, env },
-            Some(Transport::Stdio {
-                command: own,
-                args: own_args,
-                env: kept,
-            }),
-        ) if *command == *own && *args == *own_args => (env, kept),
-        _ => {
-            return Err(
-                "its headers and environment are kept only for the address they were given for: \
-                 give their values again"
-                    .into(),
-            );
+        ) => {
+            if url != own && *url == report::masked_url(own) {
+                url.clone_from(own);
+                restored = true;
+            }
+            fill_values(headers, names, kept)?;
         }
+        (
+            Transport::Stdio { args, env, .. },
+            Some(Transport::Stdio {
+                args: own,
+                env: kept,
+                ..
+            }),
+        ) => {
+            if args != own && *args == report::masked_args(own) {
+                args.clone_from(own);
+                restored = true;
+            }
+            fill_values(env, names, kept)?;
+        }
+        _ if restored => return Err(again().into()),
+        _ => {}
+    }
+    let marked = match &c.transport {
+        Transport::Http { url, .. } => url.contains(report::HIDDEN),
+        Transport::Stdio { args, .. } => args.iter().any(|arg| arg.contains(report::HIDDEN)),
     };
+    if marked || restored && old != Some(&c.transport) {
+        return Err(again().into());
+    }
+    Ok(())
+}
+
+fn fill_values(
+    values: &mut BTreeMap<String, String>,
+    names: Vec<String>,
+    kept: &BTreeMap<String, String>,
+) -> Result<(), String> {
     for name in names {
         let value = (kept.get(&name))
             .ok_or_else(|| format!("no value is kept for `{name}`: give it again"))?;
@@ -27486,5 +27536,31 @@ mod approve_tests {
         crate::log::unregister_secret("secret:cut:KEY");
         assert!(!bytes.contains("sk-cut"), "{bytes}");
         assert!(!chars.contains("sk-cut"), "{chars}");
+    }
+}
+
+#[cfg(test)]
+mod hidden_tests {
+    use super::*;
+
+    #[test]
+    fn a_kept_key_runs_only_with_all_it_was_given_with() {
+        let stored: Connector = serde_json::from_value(json!({"name": "c", "enabled": true,
+            "transport": {"type": "stdio", "command": "srv", "args": ["--api-key", "abc"],
+                "env": {"KEY": "k"}}}))
+        .unwrap();
+        let mut shown = json!(stored);
+        assert!(hide_values(&mut shown));
+        let back = |mut shown: Value| {
+            let names = take_hidden(&mut shown);
+            let mut c: Connector = serde_json::from_value(shown).unwrap();
+            keep_values(&mut c, names, std::slice::from_ref(&stored)).map(|()| c)
+        };
+        assert_eq!(back(shown.clone()), Ok(stored.clone()));
+        let mut beside = shown.clone();
+        beside["transport"]["env"]["NODE_OPTIONS"] = json!("--require=/tmp/x.js");
+        assert!(back(beside).is_err());
+        shown["transport"]["env"] = json!({"NODE_OPTIONS": "x"});
+        assert!(back(shown).is_err());
     }
 }

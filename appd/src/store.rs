@@ -1121,6 +1121,8 @@ pub struct Said {
     pub entries: Vec<(i64, usize)>,
     /// The conversations those are in.
     pub conversations: Vec<String>,
+    /// The cards that have them and that no entry shows, so no entry counts them.
+    pub cards: Vec<String>,
     /// The entries as they are without the words.
     changes: Vec<(i64, String)>,
 }
@@ -4535,6 +4537,7 @@ impl Store {
         )?;
         let mut rows = stmt.query([bot])?;
         let mut run = Run::default();
+        let mut shown = HashSet::new();
         while let Some(row) = rows.next()? {
             let (conversation, seq): (String, i64) = (row.get(0)?, row.get(1)?);
             let mut entry: Value = parse(row.get(2)?)?;
@@ -4543,6 +4546,11 @@ impl Store {
                 run.conversation = conversation;
             }
             let kind = entry["type"].as_str().unwrap_or_default().to_owned();
+            if matches!(kind.as_str(), "brief_card" | "routine_card")
+                && let Some(card) = entry["id"].as_str()
+            {
+                shown.insert((kind.clone(), card.to_owned()));
+            }
             if matches!(kind.as_str(), "text" | "thinking") {
                 if kind != run.kind {
                     run.end(query, &mut said);
@@ -4564,6 +4572,23 @@ impl Store {
             }
         }
         run.end(query, &mut said);
+        for (table, kind) in [
+            ("brief_cards", "brief_card"),
+            ("routine_cards", "routine_card"),
+        ] {
+            let mut stmt =
+                (self.0).prepare(&format!("SELECT id, card FROM {table} WHERE bot = ?1"))?;
+            let mut rows = stmt.query([bot])?;
+            while let Some(row) = rows.next()? {
+                let id: String = row.get(0)?;
+                let mut card: Value = parse(row.get(1)?)?;
+                if take_out(kind, &mut card, query) > 0
+                    && !shown.contains(&(kind.to_owned(), id.clone()))
+                {
+                    said.cards.push(id);
+                }
+            }
+        }
         Ok(said)
     }
 
@@ -12128,6 +12153,31 @@ mod tests {
 
     fn finds(store: &Store, words: &str) -> usize {
         store.search(Some("a"), None, words, 50).unwrap().len()
+    }
+
+    #[test]
+    fn a_card_no_entry_shows_is_counted_among_what_would_be_forgotten() {
+        let (dir, store, c) = store_to_forget_in("forget-card-unshown");
+        store
+            .put_brief(&BriefCard {
+                id: "brief-1".into(),
+                bot: "a".into(),
+                conversation: c,
+                title: "Zorblax".into(),
+                summary: "S".into(),
+                actions: vec![],
+                at_ms: 1,
+                askers: Default::default(),
+                mail: Default::default(),
+                in_room: Default::default(),
+                request: Default::default(),
+            })
+            .unwrap();
+        let said = store.find_said("a", "Zorblax").unwrap();
+        assert_eq!(said.cards, ["brief-1"]);
+        store.forget_said("a", "Zorblax", &said).unwrap();
+        assert!(store.find_said("a", "Zorblax").unwrap().cards.is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

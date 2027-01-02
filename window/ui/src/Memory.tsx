@@ -304,7 +304,7 @@ export function Memory({ target, title }: { target: { bot: string } | { projectI
       {"bot" in target && (
         <details className="deleted">
           <summary>Forget a topic…</summary>
-          <p className="note">Removes matching notes (keeping an earlier version) and redacts matching transcript entries for this bot.</p>
+          <p className="note">Removes matching notes and redacts matching transcript entries for this bot. Earlier versions of the notes are kept and can be restored. Queued messages, drafts, the outbox, titles, mail between bots and the engine's own summaries are not searched.</p>
           <form
             className="find"
             onSubmit={(e) => {

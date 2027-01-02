@@ -1708,7 +1708,7 @@ fn forget_section(cx: &Cx, part: &Part) -> V {
             let mut items = vec![
                 addons::note(
                     k,
-                    "Removes matching notes (keeping an earlier version) and redacts matching transcript entries for this bot.",
+                    "Removes matching notes and redacts matching transcript entries for this bot. Earlier versions of the notes are kept and can be restored. Queued messages, drafts, the outbox, titles, mail between bots and the engine's own summaries are not searched.",
                 )
                 .pad_xy(0.0, SPACE_1),
             ];
