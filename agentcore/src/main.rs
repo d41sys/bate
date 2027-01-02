@@ -169,7 +169,7 @@ struct Engine {
     /// Last model context window reported by a `token` answer.
     last_context: Arc<Mutex<Option<usize>>>,
     auto_route_fast: bool,
-    browser_ctx: Arc<Mutex<Option<proto::risk::BrowserContext>>>,
+    browser_ctx: Arc<Mutex<proto::risk::BrowserPages>>,
     desktop_ctx: Arc<Mutex<std::collections::HashMap<String, proto::risk::DesktopContext>>>,
 }
 
@@ -599,8 +599,9 @@ impl Engine {
                 Err(e) => self.respond(id, Err(e)),
             },
             // A model call, so it runs like a turn: `abort` and `stop` reach it, and the response comes when it is done.
-            Op::Compact => match self.begin_turn(false, TurnMode::Act) {
-                Ok((turn, mut work)) => {
+            Op::Compact { ephemeral } => match self.begin_turn(false, TurnMode::Act) {
+                Ok((mut turn, mut work)) => {
+                    turn.ephemeral = ephemeral;
                     let inputs = self.inputs.clone();
                     thread::spawn(move || {
                         let error = turn.whole().compact_now(&mut work).err();
@@ -777,7 +778,12 @@ impl Engine {
                 output: text,
                 error,
                 images,
+                active_profile,
             } => {
+                if let Some(active) = active_profile {
+                    let mut pages = self.browser_ctx.lock().unwrap_or_else(|e| e.into_inner());
+                    pages.set_active(&active);
+                }
                 let image = images
                     .into_iter()
                     .next()

@@ -245,27 +245,36 @@ public class BateServer extends GhidraScript {
 		return out;
 	}
 
-	private Function function(Program p, String what) {
-		if (what == null || what.isEmpty()) {
-			throw new IllegalArgumentException("function is required");
-		}
-		Address a = null;
-		try {
-			a = p.getAddressFactory().getAddress(what);
-		}
-		catch (Exception e) {
-			// not an address: a name
-		}
-		if (a != null) {
-			Function f = p.getFunctionManager().getFunctionContaining(a);
-			if (f != null) {
-				return f;
-			}
-		}
+	/** The function called `what`, or null. Asked before `what` is read as an address: "add" is one too. */
+	private Function named(Program p, String what) {
 		for (Function f : p.getFunctionManager().getFunctions(true)) {
 			if (f.getName().equals(what)) {
 				return f;
 			}
+		}
+		return null;
+	}
+
+	private Address address(Program p, String what) {
+		try {
+			return p.getAddressFactory().getAddress(what);
+		}
+		catch (Exception e) {
+			return null;
+		}
+	}
+
+	private Function function(Program p, String what) {
+		if (what == null || what.isEmpty()) {
+			throw new IllegalArgumentException("function is required");
+		}
+		Function f = named(p, what);
+		Address a = f == null ? address(p, what) : null;
+		if (a != null) {
+			f = p.getFunctionManager().getFunctionContaining(a);
+		}
+		if (f != null) {
+			return f;
 		}
 		throw new IllegalArgumentException("there is no function " + what);
 	}
@@ -324,15 +333,10 @@ public class BateServer extends GhidraScript {
 		if (what == null || what.isEmpty()) {
 			throw new IllegalArgumentException("target is required");
 		}
-		Address a = null;
-		try {
-			a = p.getAddressFactory().getAddress(what);
-		}
-		catch (Exception e) {
-			// not an address: a name
-		}
+		Function f = named(p, what);
+		Address a = f == null ? address(p, what) : f.getEntryPoint();
 		if (a == null) {
-			a = function(p, what).getEntryPoint();
+			throw new IllegalArgumentException("there is no function " + what);
 		}
 		List<Map<String, Object>> out = new ArrayList<>();
 		for (Reference ref : p.getReferenceManager().getReferencesTo(a)) {

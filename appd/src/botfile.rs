@@ -3,6 +3,7 @@
 //! anywhere, so every part is checked by the rules that apply when the person enters it by
 //! hand, before anything is made. The format is in `PROTOCOL.md`.
 
+use crate::attach::{Forms, export_forms};
 use crate::core::{
     check_avatar, check_bot_name, check_color, check_connector, check_connector_name,
     check_instructions, clean_routine,
@@ -244,6 +245,18 @@ fn plain_url(url: &str) -> String {
     }
 }
 
+/// Whether a part of the address's path may be a key: long, with a digit or a capital in it.
+fn may_hold_key(url: &str) -> bool {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    rest.split('/').skip(1).any(|part| {
+        part.len() >= 12
+            && !part.contains('[')
+            && part
+                .bytes()
+                .any(|b| b.is_ascii_digit() || b.is_ascii_uppercase())
+    })
+}
+
 /// Result of exporting a bot to a `.batebot` file.
 pub struct ExportResult {
     pub path: String,
@@ -258,6 +271,7 @@ pub struct ExportSnapshot {
     profile: Profile,
     routines: Vec<Routine>,
     connectors: Vec<Connector>,
+    marks: Vec<(String, String, String)>,
 }
 
 impl ExportSnapshot {
@@ -266,12 +280,14 @@ impl ExportSnapshot {
         let profile = store.profile(bot).map_err(err)?;
         let routines = store.routines(bot).map_err(err)?;
         let connectors = store.connectors_without_secrets(bot).map_err(err)?;
+        let marks = store.skill_marks(Some(bot)).map_err(err)?;
         Ok(Self {
             bot: bot.to_owned(),
             name: row.name,
             profile,
             routines,
             connectors,
+            marks,
         })
     }
 }
@@ -299,6 +315,7 @@ fn file_of(
         profile,
         routines,
         connectors,
+        marks: _,
     } = snapshot;
     let mut file = BotFile {
         format: FORMAT.into(),
@@ -317,6 +334,7 @@ fn file_of(
             // A routine that only a watch starts reads a connector of this Mac: it does not travel.
             .filter(|r| parts.routines && (r.schedule.is_some() || r.webhook || r.chat))
             .map(|r| FileRoutine {
+                reads_apps: crate::recipes::routine_reads_apps(&r), // first: it reads all of `r`
                 after_miss: r.after_miss.filter(|&a| Some(a) != r.default_after_miss()),
                 name: r.name,
                 prompt: r.prompt,
@@ -328,7 +346,6 @@ fn file_of(
                 dedupe_history: r.dedupe_history,
                 read_only: r.read_only,
                 reads: r.reads,
-                reads_apps: r.reads_apps,
             })
             .collect(),
         notes: match parts.notes {
@@ -390,6 +407,7 @@ pub fn copy_of(asked: CopyOf, secrets: &[(&str, &str)], now: u64) -> Result<Copy
     snapshot.name = name;
     let (bot, about) = (snapshot.bot.clone(), snapshot.profile.about.clone());
     let first = snapshot.connectors.clone();
+    let marks = std::mem::take(&mut snapshot.marks);
     let (file, warnings) = file_of(snapshot, parts, secrets, Some(&mut told))?;
     let mut file = check(file, now)?;
     file.profile.about = about;
@@ -428,14 +446,15 @@ pub fn copy_of(asked: CopyOf, secrets: &[(&str, &str)], now: u64) -> Result<Copy
             bot,
             settings,
             skills,
+            marks,
         },
     })
 }
 
 /// Writes the bot's file to `exports/` in the service's home and gives its path, the
-/// connectors whose command went in with arguments (name and the command line as written),
-/// and any redaction warnings produced while scrubbing secrets. What the import would refuse
-/// is refused here too.
+/// connectors whose command went in with arguments or whose address may hold a key (name and
+/// the command line or address as written), and any redaction warnings produced while scrubbing
+/// secrets. What the import would refuse is refused here too.
 pub fn export_snapshot(
     snapshot: ExportSnapshot,
     notes: bool,
@@ -452,7 +471,10 @@ pub fn export_snapshot(
     let (file, warnings) = file_of(snapshot, all, secrets, None)?;
     // Recomputed after scrubbing so `check[*].command` never leaks scrubbed secrets.
     let to_check: Vec<(String, String)> = (file.connectors.iter())
-        .filter(|c| matches!(&c.address, Address::Stdio { args, .. } if !args.is_empty()))
+        .filter(|c| match &c.address {
+            Address::Stdio { args, .. } => !args.is_empty(),
+            Address::Http { url } => may_hold_key(url),
+        })
         .map(|c| (c.name.clone(), c.address.text()))
         .collect();
     let bytes = serde_json::to_vec_pretty(&file).map_err(err)?;
@@ -523,13 +545,6 @@ impl WarningCollector {
         }
         self.items
     }
-}
-
-#[derive(Default)]
-struct ApiKeyWatermarks {
-    sk_ant_bad_until: usize,
-    sk_proj_bad_until: usize,
-    xox_bad_until: usize,
 }
 
 fn is_word_byte(b: u8) -> bool {
@@ -688,108 +703,6 @@ fn match_aws_access_key(bytes: &[u8], i: usize) -> Option<usize> {
     Some(i + 20)
 }
 
-fn match_github_token(bytes: &[u8], i: usize) -> Option<usize> {
-    if !has_leading_word_boundary(bytes, i) {
-        return None;
-    }
-    let (prefix_len, min_body) = if bytes[i..].starts_with(b"github_pat_") {
-        (11, 22)
-    } else if i + 4 <= bytes.len()
-        && matches!(
-            &bytes[i..i + 4],
-            b"ghp_" | b"gho_" | b"ghu_" | b"ghs_" | b"ghr_"
-        )
-    {
-        (4, 30)
-    } else {
-        return None;
-    };
-    let mut end = i + prefix_len;
-    while end < bytes.len() && is_word_byte(bytes[end]) {
-        end += 1;
-    }
-    (end - (i + prefix_len) >= min_body).then_some(end)
-}
-
-fn match_api_key(bytes: &[u8], i: usize, watermarks: &mut ApiKeyWatermarks) -> Option<usize> {
-    if !has_leading_word_boundary(bytes, i) {
-        return None;
-    }
-    match bytes[i] {
-        b's' => {
-            if i >= watermarks.sk_ant_bad_until && bytes[i..].starts_with(b"sk-ant-api") {
-                let mut end = i + 10;
-                while end < bytes.len() && is_dash_token_byte(bytes[end]) {
-                    end += 1;
-                }
-                if end - (i + 10) >= 20 {
-                    return Some(end);
-                }
-                watermarks.sk_ant_bad_until = end;
-            }
-            if i >= watermarks.sk_proj_bad_until && bytes[i..].starts_with(b"sk-proj-") {
-                let mut end = i + 8;
-                while end < bytes.len() && is_dash_token_byte(bytes[end]) {
-                    end += 1;
-                }
-                if end - (i + 8) >= 20 {
-                    return Some(end);
-                }
-                watermarks.sk_proj_bad_until = end;
-            }
-            if bytes[i..].starts_with(b"sk_live_") {
-                let mut end = i + 8;
-                while end < bytes.len() && bytes[end].is_ascii_alphanumeric() {
-                    end += 1;
-                }
-                if end - (i + 8) >= 16 && has_trailing_word_boundary(bytes, end) {
-                    return Some(end);
-                }
-            }
-            None
-        }
-        b'r' => {
-            if bytes[i..].starts_with(b"rk_live_") {
-                let mut end = i + 8;
-                while end < bytes.len() && bytes[end].is_ascii_alphanumeric() {
-                    end += 1;
-                }
-                if end - (i + 8) >= 16 && has_trailing_word_boundary(bytes, end) {
-                    return Some(end);
-                }
-            }
-            None
-        }
-        b'x' => {
-            if i >= watermarks.xox_bad_until
-                && i + 5 <= bytes.len()
-                && matches!(&bytes[i..i + 5], b"xoxb-" | b"xoxp-" | b"xoxa-" | b"xoxr-")
-            {
-                let mut end = i + 5;
-                while end < bytes.len() && is_dash_token_byte(bytes[end]) {
-                    end += 1;
-                }
-                if end - (i + 5) >= 20 {
-                    return Some(end);
-                }
-                watermarks.xox_bad_until = end;
-            }
-            None
-        }
-        b'A' => {
-            if i + 39 <= bytes.len()
-                && &bytes[i..i + 4] == b"AIza"
-                && bytes[i + 4..i + 39].iter().all(|&b| is_dash_token_byte(b))
-                && (i + 39 == bytes.len() || !is_dash_token_byte(bytes[i + 39]))
-            {
-                return Some(i + 39);
-            }
-            None
-        }
-        _ => None,
-    }
-}
-
 fn match_bearer_token(bytes: &[u8], i: usize) -> Option<(usize, usize)> {
     if !has_leading_word_boundary(bytes, i) || i + 7 > bytes.len() {
         return None;
@@ -858,36 +771,26 @@ fn match_url_credential(text: &str, i: usize) -> Option<(usize, usize)> {
 fn scan_credentials(text: &str, build_redacted: bool) -> (Option<String>, Vec<&'static str>) {
     let bytes = text.as_bytes();
     let mut pem_missing = [false; 8];
-    let mut api_watermarks = ApiKeyWatermarks::default();
     let mut kinds: Vec<&'static str> = Vec::new();
     let mut out: Option<String> = None;
     let mut last_copied = 0usize;
     let mut i = 0usize;
 
     while i < bytes.len() {
-        let matched: Option<(usize, usize, &'static str)> = match bytes[i] {
+        let known = proto::secrets::key_at(bytes, i).map(|(end, kind)| (i, end, kind));
+        let matched: Option<(usize, usize, &'static str)> = known.or_else(|| match bytes[i] {
             b'-' => {
                 match_pem_private_key(text, i, &mut pem_missing).map(|end| (i, end, "private key"))
             }
             b'A' => match_aws_access_key(bytes, i)
                 .map(|end| (i, end, "aws access key"))
-                .or_else(|| {
-                    match_api_key(bytes, i, &mut api_watermarks).map(|end| (i, end, "api key"))
-                })
-                .or_else(|| match_url_credential(text, i).map(|(s, e)| (s, e, "url credential"))),
-            b'g' => match_github_token(bytes, i).map(|end| (i, end, "github token")),
-            b's' | b'x' => {
-                match_api_key(bytes, i, &mut api_watermarks).map(|end| (i, end, "api key"))
-            }
-            b'r' => match_api_key(bytes, i, &mut api_watermarks)
-                .map(|end| (i, end, "api key"))
                 .or_else(|| match_url_credential(text, i).map(|(s, e)| (s, e, "url credential"))),
             b'B' | b'b' => match_bearer_token(bytes, i).map(|(s, e)| (s, e, "bearer token")),
-            b'h' | b'H' | b'p' | b'P' | b'm' | b'M' | b'R' | b'a' => {
+            b'h' | b'H' | b'p' | b'P' | b'm' | b'M' | b'r' | b'R' | b'a' => {
                 match_url_credential(text, i).map(|(s, e)| (s, e, "url credential"))
             }
             _ => None,
-        };
+        });
 
         if let Some((replace_start, replace_end, kind)) = matched {
             if !kinds.contains(&kind) {
@@ -925,14 +828,10 @@ fn detect_credentials(text: &str) -> Vec<&'static str> {
     scan_credentials(text, false).1
 }
 
-fn scrub_field(
-    text: &mut String,
-    section: &str,
-    secrets: &[(&str, &str)],
-    warnings: &mut WarningCollector,
-) {
+fn scrub_field(text: &mut String, section: &str, secrets: &Forms, warnings: &mut WarningCollector) {
     if !secrets.is_empty() {
-        let scrubbed = proto::secrets::scrub(text, secrets);
+        let scrubbed =
+            proto::secrets::replace_forms(text, secrets, |_| "[redacted secret]".to_owned());
         if scrubbed != *text {
             *text = scrubbed;
             warnings.push(format!("Redacted registered secret in {section}"));
@@ -948,6 +847,7 @@ fn scrub_field(
 }
 
 fn scrub_bot_file(file: &mut BotFile, secrets: &[(&str, &str)]) -> Vec<String> {
+    let secrets = &export_forms(secrets);
     let mut warnings = WarningCollector::new();
     scrub_field(
         &mut file.instructions,
@@ -971,11 +871,18 @@ fn scrub_bot_file(file: &mut BotFile, secrets: &[(&str, &str)]) -> Vec<String> {
         scrub_field(&mut routine.prompt, &section, secrets, &mut warnings);
     }
     for connector in &mut file.connectors {
-        if let Address::Stdio { command, args } = &mut connector.address {
-            let section = format!("connectors/{}", short(&connector.name));
-            scrub_field(command, &section, secrets, &mut warnings);
-            for arg in args {
-                scrub_field(arg, &section, secrets, &mut warnings);
+        let section = format!("connectors/{}", short(&connector.name));
+        match &mut connector.address {
+            Address::Stdio { command, args } => {
+                scrub_field(command, &section, secrets, &mut warnings);
+                for arg in args {
+                    scrub_field(arg, &section, secrets, &mut warnings);
+                }
+            }
+            Address::Http { url } => {
+                scrub_field(url, &section, secrets, &mut warnings);
+                // What stands for a key has spaces, which an address has not.
+                *url = url.replace(' ', "-");
             }
         }
     }
@@ -1780,12 +1687,41 @@ fn free_name(name: &str, taken: &[String]) -> String {
         .expect("the numbers do not run out")
 }
 
+/// In the folder of a bot that is not made yet: one that still has it at the next start, and no
+/// row, is what a stop left of an import or a copy.
+const ARRIVING: &str = ".arriving";
+
+/// At the start of the service: removes what a stop left of an import or a copy.
+pub fn sweep(store: &Store) {
+    for entry in fs::read_dir(paths::home().join("bots"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let (dir, id) = (entry.path(), entry.file_name());
+        let mark = dir.join(ARRIVING);
+        if !entry.file_type().is_ok_and(|t| t.is_dir()) || fs::symlink_metadata(&mark).is_err() {
+            continue;
+        }
+        let gone = match store.bot(&id.to_string_lossy()) {
+            Ok(Some(_)) => fs::remove_file(&mark),
+            Ok(None) => fs::remove_dir_all(&dir),
+            Err(_) => continue,
+        };
+        if let Err(e) = gone {
+            crate::log!("{} not cleaned up: {e}", dir.display());
+        }
+    }
+}
+
 /// Writes an imported bot's folder, notes, and skills on a worker thread. On any error, removes
 /// the newly created folder so nothing is left behind.
 pub fn write_import_files(id: &str, file: &Checked) -> Result<(), String> {
     let dir = paths::bot_dir(id);
     let written = (|| {
-        sys::create_private_dir(&dir).map_err(|e| format!("cannot make the bot's folder: {e}"))?;
+        sys::create_private_dir(&dir)
+            .and_then(|()| fs::write(dir.join(ARRIVING), ""))
+            .map_err(|e| format!("cannot make the bot's folder: {e}"))?;
         let place = Place::bot(id);
         for n in &file.notes {
             memory::write(&place, &n.name, n.text.as_bytes())
@@ -1821,7 +1757,19 @@ pub fn commit_import(
         .collect();
     let name = free_name(&file.name, &taken);
     let connectors: Vec<Connector> = file.connectors.iter().map(|(c, _)| c.clone()).collect();
-    store
+    if let Some(like) = like {
+        // The files were read on another thread: what is kept of a skill now may be of others.
+        let now = store.skill_marks(Some(&like.bot)).map_err(err)?;
+        let copied = |(_, name, _): &&(String, String, String)| like.skills.contains(name);
+        if !now
+            .iter()
+            .filter(copied)
+            .eq(like.marks.iter().filter(copied))
+        {
+            return Err("a skill was changed while the bot was copied: copy it again".into());
+        }
+    }
+    let made = store
         .create_bot_with(
             id,
             &name,
@@ -1829,7 +1777,10 @@ pub fn commit_import(
             Some((&file.profile, &file.routines, &connectors)),
             like,
         )
-        .map_err(err)
+        .map_err(err)?;
+    // One that stays is removed at the next start.
+    let _ = fs::remove_file(paths::bot_dir(id).join(ARRIVING));
+    Ok(made)
 }
 
 /// Versioned end-to-end encrypted envelope for a bot snapshot (Wave 24C sync foundation).
@@ -2677,6 +2628,29 @@ mod tests {
     }
 
     #[test]
+    fn a_bot_file_and_a_chat_lose_the_same_keys() {
+        for start in [
+            "sk-",
+            "sk-svcacct-",
+            "sk-ant-oat01-",
+            "sk_live_",
+            "ghp_",
+            "xoxs-",
+            "xapp-",
+            "AIza",
+            "glpat-",
+            "npm_",
+            "pypi-",
+            "hf_",
+        ] {
+            let key = format!("{start}{}", "a1B2".repeat(9));
+            let text = format!("Use {key} here.");
+            assert!(!redact_credentials(&text).0.contains(&key), "{start}");
+            assert!(!crate::attach::redact_credentials(&text).contains(&key));
+        }
+    }
+
+    #[test]
     fn credential_detector_is_linear_time_on_adversarial_inputs() {
         // Adversarial repeated short xox* prefixes, unclosed PEM headers, and repeated URL schemes.
         let xox_noise = ["xox", "b-123 "].concat().repeat(20_000);
@@ -2703,6 +2677,8 @@ mod tests {
 
         bot.instructions = format!("Use {reg_secret} and {gh_tok}.");
         bot.notes[0].text = format!("Remember {reg_secret} and {url_cred}.");
+        // As a text is kept that had the secret in it.
+        bot.notes[1].text = "Sign in with [secret vault].".into();
         bot.skills[0].files[1].text = format!("#!/bin/sh\necho {reg_secret} {api_tok}\n");
         bot.routines[0].prompt = format!("Check {reg_secret} with {aws_tok}.");
         bot.connectors[1].address = Address::Stdio {
@@ -2726,7 +2702,9 @@ mod tests {
                 assert!(!w.contains(secret), "{secret} leaked in warning: {w}");
             }
         }
-        assert!(bot.instructions.contains("[secret vault]"));
+        assert!(bot.instructions.contains("Use [redacted secret] and "));
+        assert_eq!(bot.notes[1].text, "Sign in with [redacted secret].");
+        assert!(!serialized.contains("[secret"), "{serialized}");
         assert!(bot.instructions.contains("[redacted github token]"));
         assert!(
             bot.notes[0]
@@ -3048,6 +3026,38 @@ mod tests {
             redacted.contains("[redacted private key]\ntrailing"),
             "{redacted}"
         );
+    }
+
+    #[test]
+    fn a_copy_is_not_made_of_a_skill_that_changed_while_it_was_read() {
+        let path = std::env::temp_dir().join(format!("appd-copy-skill-{}", sys::random_hex(4)));
+        let store = Store::open(&path).unwrap();
+        store.create_bot("a", "Ada", 1).unwrap();
+        let copy = |id: &str, marks| {
+            let mut file = sample_bot_file();
+            file.routines.clear();
+            file.notes.clear();
+            let like = Like {
+                bot: "a".into(),
+                settings: false,
+                skills: vec!["summarize".into()],
+                marks,
+            };
+            commit_import(&store, id, check(file, 2).unwrap(), 2, Some(&like))
+        };
+        let before = store.skill_marks(Some("a")).unwrap();
+        store.set_skill_off("a", "summarize", true).unwrap();
+        assert!(copy("copy-test-1", before).is_err());
+        assert!(store.bot("copy-test-1").unwrap().is_none());
+        // One that does not come along says nothing.
+        let now = store.skill_marks(Some("a")).unwrap();
+        store.set_skill_off("a", "another", true).unwrap();
+        assert!(copy("copy-test-2", now).is_ok());
+        assert_eq!(store.skills_off("copy-test-2").unwrap(), ["summarize"]);
+        drop(store);
+        for end in ["", "-wal", "-shm"] {
+            let _ = fs::remove_file(format!("{}{end}", path.display()));
+        }
     }
 
     #[test]

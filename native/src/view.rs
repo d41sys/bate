@@ -110,6 +110,8 @@ pub fn view(app: &App, cx: &Cx) -> V {
         .children(crate::meeting::dialog(app, cx, &k))
         .children(lists::open_list(app, cx, &k))
         .children(crate::call_pictures::large(app, cx, &k))
+        .children(crate::table_view::menu(app, cx))
+        .children(crate::table_view::large(app, cx, &k))
         .children(crate::palette::view(app, cx, &k))
 }
 
@@ -1009,6 +1011,9 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> V {
             return s.child(crate::first_run::body(cx, app, k));
         }
         Screen::Today => return s.child(today::view(app, cx, k)),
+        Screen::Usage => return s.child(crate::usage::view(app, cx, k)),
+        Screen::Kept => return s.child(crate::kept::view(app, cx, k)),
+        Screen::Week => return s.child(crate::week::view(app, cx, k)),
         Screen::Several => return s.child(crate::several::view(app, cx, k)),
         Screen::Settings => {
             let topic = app.settings.current.topic();
@@ -1585,7 +1590,7 @@ fn message(app: &App, cx: &Cx, i: usize) -> V {
             }
         }
         Shown::Item(Item::Reply { id, text }) => {
-            let actions = tray(vec![
+            let mut buttons = vec![
                 copy_button(
                     format!("copy-reply-{id}"),
                     "Copy the reply",
@@ -1593,26 +1598,33 @@ fn message(app: &App, cx: &Cx, i: usize) -> V {
                     &k,
                 ),
                 read_button(app, *id, text, &k),
-            ]);
+            ];
+            if !live {
+                buttons.extend(crate::table_view::button(app, *id, text, &k));
+            }
+            buttons.extend(crate::kept::button(app, *id, &k));
+            let actions = tray(buttons);
             let mut said = reply(app, cx, *id, text);
             // Not while it is being written.
             if !live {
                 said = said.selection_action("Comment", talk::passage::comment);
             }
-            inner = inner.child(said);
+            inner = (inner.child(said)).children(crate::kept::ribbon(app, *id, &k));
             // The newest reply's actions are under it, to be seen. While it is still being
             // written the dots under it hold about that room. An older one's lie over its
             // end while it is pointed at, so that reading is not broken by a row of buttons.
             inner = inner.child(if newest && !live {
                 actions.align_self(Align::Start).margin_start(-TRAY_IN)
             } else {
-                actions
-                    .absolute()
-                    .bottom(0.0)
-                    .right(0.0)
+                let over = (actions.absolute().bottom(0.0).right(0.0))
                     .fill(k.bg_soft)
-                    .show_on_hover()
-                    .animate(Motion::ease(FAST))
+                    .animate(Motion::ease(FAST));
+                // The menu of its tables hangs from it.
+                if app.tables.menu_is_open(*id) {
+                    over
+                } else {
+                    over.show_on_hover()
+                }
             });
         }
         Shown::Run { id, parts } => {
@@ -2668,6 +2680,31 @@ fn plan_chip(app: &App, k: &Tokens) -> Option<V> {
     })
 }
 
+/// Talk back and forth, said while it is on: pressed, it is off again.
+fn talk_chip(app: &App, k: &Tokens) -> Option<V> {
+    crate::talk_back::on(app).then(|| {
+        controls::button(
+            k,
+            crate::talk_back::SWITCH.to_owned(),
+            "Talking back and forth",
+            false,
+        )
+        .role(Role::Checkbox)
+        .checked(true)
+        .h(FIELD_H)
+        .pad_xy(SPACE_2, 0.0)
+        .gap(SPACE_1)
+        .radius(RADIUS_PILL)
+        .fill(k.tile_fill())
+        .hover_fill(k.tile_fill_hover())
+        .tip("Talking back and forth: what you say is sent, and the reply is read aloud. Click or press Esc to stop.")
+        .on_press(crate::talk_back::off)
+        .child(sign(Glyph::Speaker, ICON, k.fg))
+        .child(controls::words("Talk", SIZE_SMALL, LEADING_SMALL, k.fg).weight(500))
+        .child(sign(Glyph::X, SIZE_SMALL, k.fg_muted))
+    })
+}
+
 /// `.composer`: the message box at the log's foot.
 fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
     let working = app.working();
@@ -2678,6 +2715,12 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
         "Resume the bot to send a message".to_owned()
     } else if !app.state.questions.is_empty() && !agent {
         "Or say what to do instead: that denies the request".to_owned()
+    } else if crate::talk_back::speaks(app) {
+        "Speaking… Press the microphone to speak yourself".to_owned()
+    } else if crate::talk_back::on(app) && app.voice_active() {
+        "Speak: it is sent when you pause".to_owned()
+    } else if crate::talk_back::on(app) && !working {
+        "Press the microphone to speak, or type".to_owned()
     } else if working && agent {
         "Enter queues it for later".to_owned()
     } else if working {
@@ -2826,7 +2869,12 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
         }
         .key(voice::VOICE_PARTIAL)
         // Under what is typed, whose caret has a room of its own before it.
-        .pad_xy(BOX_WORDS.0 + settings::CARET_ROOM, 0.0)
+        .pad_edges(Edges {
+            top: 0.0,
+            right: BOX_WORDS.0 + settings::CARET_ROOM,
+            bottom: BOX_WORDS.1,
+            left: BOX_WORDS.0 + settings::CARET_ROOM,
+        })
     });
     // With no way to reach a model there is the sign-in instead of the model.
     let model = (!crate::first_run::signs_in(app, bot))
@@ -2836,6 +2884,7 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
     let mut tools = vec![attach];
     tools.extend(add_list);
     tools.extend(plan_chip(app, k).filter(|_| !agent));
+    tools.extend(talk_chip(app, k));
     tools.push(
         row()
             .grow(1.0)
@@ -2869,7 +2918,8 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
 /// The button, and the list it opens.
 fn add_menu(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> (V, Option<V>) {
     let shown = app.forms.is_open(ADD_MENU);
-    let label = "Attach files or a picture, teach a task, plan first or ask aside";
+    let label =
+        "Attach files or a picture, teach a task, plan first, talk back and forth or ask aside";
     let mut button = controls::icon(k, ATTACH, label, Glyph::Plus, false, false)
         .radius(RADIUS_PILL)
         .tip(ATTACH_TIP)
@@ -2920,6 +2970,16 @@ fn add_menu(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> (V, Option<V>) {
                     .on_press(|app: &mut App| app.toggle_plan_mode()),
             );
         }
+        let refused = crate::talk_back::refused(app);
+        items.push(
+            weft::MenuItem::new(match refused {
+                Some(why) => format!("Talk back and forth ({why})"),
+                None => "Talk back and forth".to_owned(),
+            })
+            .checked(crate::talk_back::on(app))
+            .disabled(refused.is_some())
+            .on_press_with(crate::talk_back::toggle),
+        );
         let refused = talk::aside_refused(app);
         items.push(
             weft::MenuItem::new(match refused {

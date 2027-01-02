@@ -286,8 +286,9 @@ fn write_exec_script(path: &Path, content: &str) {
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-/// A stand-in for `codex app-server`: `turn` is what it does once a turn starts. It keeps its
-/// arguments in `args.log` beside it and what it was sent in `in.log`.
+/// A stand-in for `codex app-server`: `turn` is what it does once a turn starts. As a thread
+/// opens it tells what an earlier turn used. It keeps its arguments in `args.log` beside it and
+/// what it was sent in `in.log`.
 fn codex_script(turn: &str) -> String {
     r#"#!/bin/sh
 printf '%s\n' "$*" >> "${0%/*}/args.log"
@@ -296,7 +297,8 @@ while IFS= read -r line; do
   case "$line" in
     *'"method":"initialize"'*) echo '{"id":1,"result":{}}' ;;
     *'"method":"thread/'*)
-      echo '{"id":2,"result":{"thread":{"id":"thread-77"},"approvalPolicy":"untrusted","activePermissionProfile":{"id":"bate-asks"}}}' ;;
+      echo '{"id":2,"result":{"thread":{"id":"thread-77"},"approvalPolicy":"untrusted","activePermissionProfile":{"id":"bate-asks"}}}'
+      echo '{"method":"thread/tokenUsage/updated","params":{"threadId":"thread-77","turnId":"turn-0","tokenUsage":{"total":{"inputTokens":900},"last":{"inputTokens":900,"cachedInputTokens":800,"outputTokens":70}}}}' ;;
     *'"method":"turn/start"'*)
       echo '{"id":3,"result":{"turn":{"id":"turn-1"}}}'
 TURN
@@ -471,13 +473,17 @@ fn cli_engine_codex_app_server_and_multi_turn_resume() {
     write_exec_script(
         &fake,
         &codex_script(
-            r#"echo '{"method":"item/started","params":{"item":{"id":"cmd_1","type":"commandExecution","command":"ls"}}}'
-echo '{"method":"item/completed","params":{"item":{"id":"cmd_1","type":"commandExecution","command":"ls","status":"completed","aggregatedOutput":"a.txt","exitCode":0}}}'
+            r#"echo '{"method":"item/started","params":{"threadId":"thread-77","item":{"id":"cmd_1","type":"commandExecution","command":"ls"}}}'
+echo '{"method":"item/completed","params":{"threadId":"thread-77","item":{"id":"cmd_1","type":"commandExecution","command":"ls","status":"completed","aggregatedOutput":"a.txt","exitCode":0}}}'
+echo '{"method":"item/completed","params":{"threadId":"helper-1","item":{"id":"msg_h","type":"agentMessage","text":"A helper says this to its turn."}}}'
+echo '{"method":"error","params":{"threadId":"helper-1","willRetry":false,"error":{"message":"the helper failed"}}}'
 echo '{"method":"item/agentMessage/delta","params":{"threadId":"thread-77","itemId":"msg_1","delta":"Done "}}'
 echo '{"method":"item/agentMessage/delta","params":{"threadId":"thread-77","itemId":"msg_1","delta":"checking."}}'
-echo '{"method":"item/completed","params":{"item":{"id":"msg_1","type":"agentMessage","text":"Done checking."}}}'
-echo '{"method":"item/completed","params":{"item":{"id":"msg_2","type":"agentMessage","text":" All fine."}}}'
-echo '{"method":"thread/tokenUsage/updated","params":{"threadId":"thread-77","tokenUsage":{"last":{"inputTokens":300,"cachedInputTokens":50,"outputTokens":20}}}}'
+echo '{"method":"item/completed","params":{"threadId":"thread-77","item":{"id":"msg_1","type":"agentMessage","text":"Done checking."}}}'
+echo '{"method":"item/completed","params":{"threadId":"thread-77","item":{"id":"msg_2","type":"agentMessage","text":" All fine."}}}'
+for told in once again; do
+  echo '{"method":"thread/tokenUsage/updated","params":{"threadId":"thread-77","turnId":"turn-1","tokenUsage":{"total":{"inputTokens":1200},"last":{"inputTokens":300,"cachedInputTokens":50,"outputTokens":20}}}}'
+done
 echo '{"method":"turn/completed","params":{"threadId":"thread-77","turn":{"status":"completed"}}}'"#,
         ),
     );
@@ -522,8 +528,10 @@ echo '{"method":"turn/completed","params":{"threadId":"thread-77","turn":{"statu
             _ => {}
         }
     }
+    // What a helper of the turn says or fails at is not the turn's.
     assert_eq!(text, "Done checking. All fine.");
     assert!(tool_ok);
+    // Neither the turn before nor the same count told twice is counted.
     assert_eq!(used, Some((true, 300, 50, 20)));
 
     eng.send(Op::Prompt {
@@ -670,7 +678,8 @@ echo '{"type":"agent_settled"}'"#,
                 reported, tokens, ..
             } => {
                 assert!(reported);
-                assert_eq!(tokens.input, 240);
+                // All the input, the cached part too.
+                assert_eq!(tokens.input, 290);
                 assert_eq!(tokens.cached, 50);
                 assert_eq!(tokens.output, 40);
                 got_usage = true;
@@ -800,7 +809,7 @@ printf '%s\n' '{{"type":"message_end","message":{{"role":"assistant","usage":{{"
                 reported, tokens, ..
             } => {
                 assert!(reported);
-                assert_eq!(tokens.input, 80);
+                assert_eq!(tokens.input, 90);
                 assert_eq!(tokens.cached, 10);
                 assert_eq!(tokens.output, 12);
                 got_usage = true;
@@ -890,7 +899,7 @@ printf '%s\n' "$*" >> "{}"
 printf '%s\n' '{{"type":"tool_use","sessionID":"oc-sess-99","part":{{"callID":"oc_c1","tool":"bash","state":{{"status":"running","input":{{"command":"ls"}}}}}}}}'
 printf '%s\n' '{{"type":"tool_use","sessionID":"oc-sess-99","part":{{"callID":"oc_c1","tool":"bash","state":{{"status":"completed","input":{{"command":"ls"}},"output":"README.md\n"}}}}}}'
 printf '%s\n' '{{"type":"text","sessionID":"oc-sess-99","part":{{"text":"Found README.md."}}}}'
-printf '%s\n' '{{"type":"step_finish","sessionID":"oc-sess-99","part":{{"tokens":{{"input":200,"output":35,"cache":{{"read":60}}}}}}}}'
+printf '%s\n' '{{"type":"step_finish","sessionID":"oc-sess-99","part":{{"tokens":{{"input":200,"output":35,"reasoning":5,"cache":{{"read":60}}}}}}}}'
 printf '%s\n' '{{"type":"step_finish","sessionID":"oc-sess-99","part":{{"tokens":{{"input":50,"output":10,"cache":{{"read":15}}}}}}}}'
 "#,
             args_log.display(),
@@ -950,9 +959,9 @@ printf '%s\n' '{{"type":"step_finish","sessionID":"oc-sess-99","part":{{"tokens"
                 reported, tokens, ..
             } => {
                 assert!(reported);
-                assert_eq!(tokens.input, 250);
+                assert_eq!(tokens.input, 325);
                 assert_eq!(tokens.cached, 75);
-                assert_eq!(tokens.output, 45);
+                assert_eq!(tokens.output, 50);
                 got_usage = true;
             }
             Event::TurnEnd { reason, error } => {
@@ -1250,6 +1259,84 @@ fn prompt_op(text: &str, nonce: &str) -> Op {
         pictures: proto::pictures::Maker::Nobody,
         search: proto::sources::Searcher::Nobody,
     }
+}
+
+/// Runs one turn of the CLI `kind`, for which `script` stands in: the reply, how the turn ended
+/// and its error.
+fn one_turn(kind: &str, script: &str, prompt: Op) -> (String, TurnEnd, Option<String>, TempDir) {
+    let dir = temp_dir(&format!("one-turn-{kind}"));
+    let fake = dir.join("fake.sh");
+    write_exec_script(&fake, script);
+    let fake = fake.to_string_lossy().into_owned();
+    let mut eng = EngineProc::start(&dir, &dir, &["cli", kind, &fake]);
+    eng.send(Op::Start { bot: "b".into() });
+    eng.send(prompt);
+    let mut text = String::new();
+    loop {
+        match eng.next_event() {
+            Event::Response { id, error: Some(e) } => panic!("op {id} failed: {e}"),
+            Event::Text { delta } => text.push_str(&delta),
+            Event::TurnEnd { reason, error } => return (text, reason, error, dir),
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn a_pi_turn_that_answers_after_a_failed_model_call_is_done() {
+    let script = pi_script(
+        r#"printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":"overloaded"}}'
+printf '%s\n' '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"Here it is."}}'
+printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":"stop"}}'
+echo '{"type":"agent_settled"}'"#,
+    );
+    let (text, reason, error, _dir) = one_turn("pi", &script, prompt_op("go", "n1"));
+    assert_eq!(text, "Here it is.");
+    assert_eq!((reason, error), (TurnEnd::Done, None));
+}
+
+#[test]
+fn a_claude_turn_that_fails_with_a_list_of_errors_says_them() {
+    let script = r#"#!/bin/sh
+echo '{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["No conversation found with session ID: s-1"]}'
+exit 1
+"#;
+    let (_, reason, error, _dir) = one_turn("claude", script, prompt_op("go", "n1"));
+    assert_eq!(reason, TurnEnd::Error);
+    let error = error.unwrap();
+    assert!(error.contains("No conversation found"), "{error}");
+}
+
+#[test]
+fn a_cli_that_prints_what_is_not_text_is_read_to_its_end() {
+    // More than a pipe holds comes after it.
+    let script = r#"#!/bin/sh
+printf '\377\n'
+yes filler | head -c 200000
+echo
+echo '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"Still here."}}'
+"#;
+    let (text, reason, error, _dir) = one_turn("omp", script, prompt_op("go", "n1"));
+    assert_eq!(text, "Still here.");
+    assert_eq!((reason, error), (TurnEnd::Done, None));
+}
+
+#[test]
+fn a_cli_is_told_when_the_conversation_is_off_the_record() {
+    let mut prompt = prompt_op("remember my name", "n1");
+    if let Op::Prompt { ephemeral, .. } = &mut prompt {
+        *ephemeral = true;
+    }
+    let done = r#"echo '{"method":"turn/completed","params":{"threadId":"thread-77","turn":{"status":"completed"}}}'"#;
+    let (_, reason, _, dir) = one_turn("codex", &codex_script(done), prompt);
+    assert_eq!(reason, TurnEnd::Done);
+    let turns = sent_lines(&dir, "\"method\":\"turn/start\"");
+    let sent = turns[0]["params"]["input"][0]["text"].as_str().unwrap();
+    assert!(
+        sent.contains("do not save, edit, or delete any memory notes")
+            && sent.ends_with("remember my name"),
+        "{sent}"
+    );
 }
 
 #[test]

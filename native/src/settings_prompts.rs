@@ -33,6 +33,8 @@ pub struct Page {
 struct Form {
     /// The prompt that is changed, none for a new one.
     was: Option<SavedPrompt>,
+    /// What of it is on its way.
+    sent: Option<SavedPrompt>,
     /// Why it was not sent.
     error: Option<String>,
 }
@@ -52,9 +54,20 @@ fn removing() -> String {
     run_key("prompt-delete")
 }
 
-/// The form goes once the service has what was in it.
+/// The form goes once the service has what was in it. Written on in since, it stays, and changes
+/// the prompt that was saved.
 pub fn close_when_saved(app: &mut App) {
-    if app.settings.prompts.form.is_some() && app.state.pages.saves.saved(&saving()) {
+    if !app.state.pages.saves.saved(&saving()) {
+        return;
+    }
+    let Some(form) = &mut app.settings.prompts.form else {
+        return;
+    };
+    let Some(sent) = form.sent.take() else {
+        return;
+    };
+    form.was = Some(sent);
+    if app.forms.as_sent(NAME) && app.forms.as_sent(TEXT) {
         close(app);
     }
 }
@@ -65,7 +78,11 @@ fn open(app: &mut App, was: Option<SavedPrompt>) {
     app.state.pages.saves.edit(&saving());
     app.forms.forget_prefix(&format!("{PROMPTS}:"));
     app.settings.prompts = Page {
-        form: Some(Form { was, error: None }),
+        form: Some(Form {
+            was,
+            sent: None,
+            error: None,
+        }),
         deleting: None,
     };
 }
@@ -93,23 +110,26 @@ fn save(app: &mut App) {
     let text = app.forms.value(TEXT, text).trim().to_owned();
     let asked = match name {
         Ok(_) if text.is_empty() => Err("Write the prompt.".to_owned()),
-        Ok(name) => Ok(match &form.was {
-            Some(was) => json!({"name": name, "text": text, "was": was.name}),
-            None => json!({"name": name, "text": text}),
-        }),
+        Ok(name) => Ok(SavedPrompt { name, text }),
         Err(why) => Err(why),
     };
-    let error = match asked {
-        Ok(fields) => {
+    let (sent, error) = match asked {
+        Ok(prompt) => {
+            let mut fields = json!(prompt);
+            if let Some(was) = &form.was {
+                fields["was"] = json!(was.name);
+            }
+            app.forms.send(&[NAME, TEXT]);
             app.run(&saving(), "set_saved_prompt", fields, &[PROMPTS]);
-            None
+            (Some(prompt), None)
         }
         Err(why) => {
             app.state.pages.saves.clear(&saving());
-            Some(why)
+            (None, Some(why))
         }
     };
     if let Some(form) = &mut app.settings.prompts.form {
+        form.sent = sent;
         form.error = error;
     }
 }

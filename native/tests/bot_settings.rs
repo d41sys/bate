@@ -180,6 +180,64 @@ fn the_bot_form_saves_what_was_typed_and_picked_in_one_set_bot() {
 }
 
 #[test]
+fn what_is_typed_while_the_form_is_saved_stays() {
+    let mut w = settings("b1");
+    replace(&mut w, &k("b1", "instructions"), "Be brief.");
+    w.service.hold("set_bot");
+    press(&mut w, &k("b1", "save"));
+    sent(&w, |r| r["type"] == "set_bot");
+    type_into(&mut w, &k("b1", "instructions"), " Be kind.");
+    w.service.release("set_bot");
+    bot_is(&mut w, |b| b.instructions == "Be brief.");
+    assert_eq!(
+        node(&mut w, &k("b1", "instructions"))["value"],
+        "Be brief. Be kind."
+    );
+}
+
+#[test]
+fn a_secret_typed_on_while_it_is_saved_is_not_taken_away() {
+    let mut w = settings("b1");
+    press(&mut w, &k("b1", "secret-add"));
+    type_into(&mut w, &k("b1", "secret-name"), "shop");
+    type_into(&mut w, &k("b1", "secret-site"), "https://shop.example.net");
+    type_into(&mut w, &k("b1", "secret-value"), "made-up");
+    w.service.hold("put_secret");
+    press(&mut w, &k("b1", "secret-save"));
+    sent(&w, |r| r["type"] == "put_secret");
+    type_into(&mut w, &k("b1", "secret-name"), "-two");
+    w.service.release("put_secret");
+    settle(&mut w.rt, |a| a.state.idle());
+    native::window::rest(&mut w.rt);
+    assert_eq!(node(&mut w, &k("b1", "secret-name"))["value"], "shop-two");
+}
+
+#[test]
+fn a_folder_is_not_removed_from_a_list_that_is_being_saved() {
+    let mut w = settings_where("b1", |service| {
+        service.change(|d| {
+            d.bots[0]["extraFolders"] = json!([
+                {"path": "/Users/alice/one", "readOnly": true},
+                {"path": "/Users/alice/two", "readOnly": true},
+            ]);
+        });
+    });
+    w.service.hold("set_bot");
+    press(&mut w, &k("b1", "extra-folder-remove-0"));
+    sent(&w, |r| r["type"] == "set_bot");
+    assert!(disabled(&mut w, &k("b1", "extra-folder-remove-1")));
+}
+
+#[test]
+fn a_limit_that_was_typed_and_not_saved_is_gone_when_the_page_is_left() {
+    let mut w = settings("b1");
+    let limit = k("b1", "limit-spend");
+    w.rt.update(|app, _| app.forms.set(&limit, "5"));
+    w.rt.update(|app, _| app.go(native::app::Screen::Today));
+    assert_eq!(w.rt.state().forms.typed(&limit), None);
+}
+
+#[test]
 fn a_refused_save_says_why_by_the_form_and_keeps_what_was_typed() {
     let mut w = settings("b1");
     replace(&mut w, &k("b1", "name"), "Maplewood");
@@ -242,6 +300,41 @@ fn the_tokens_say_what_was_used_and_the_limits_are_saved_with_what_they_stop() {
         chosen(&mut w.rt, &k("b1", "limit-stops")),
         "Everything, your messages too"
     );
+    assert!(shows(&mut w.rt, "✓ Saved"));
+    // A number is taken whole, and what is typed now is not saved yet.
+    replace(&mut w, &k("b1", "limit-day"), "10,000,000");
+    assert_eq!(node(&mut w, &k("b1", "limit-day"))["value"], "10000000");
+    assert!(!shows(&mut w.rt, "✓ Saved"));
+    replace(&mut w, &k("b1", "limit-day"), "12345678901");
+    assert_eq!(
+        node(&mut w, &k("b1", "limit-day"))["value"],
+        "10000000",
+        "too long a number is not cut to another one"
+    );
+}
+
+#[test]
+fn a_spending_limit_that_was_typed_and_not_saved_goes_with_the_page() {
+    let mut w = settings("b1");
+    replace(&mut w, &k("b1", "limit-spend"), "9");
+    w.rt.update(|app, _| native::bot_settings::shut(app));
+    native::window::rest(&mut w.rt);
+    assert_eq!(w.rt.state().forms.typed(&k("b1", "limit-spend")), None);
+}
+
+#[test]
+fn an_adapter_is_looked_at_again_when_the_connection_took_the_first_answer() {
+    let mut w = settings("b3");
+    w.service.hold("preview_agent");
+    press(&mut w, &k("b3", "adapter-check-scout-agent"));
+    the_request(&w, "preview_agent");
+    reconnect(&mut w);
+    assert!(shows(
+        &mut w.rt,
+        "The connection to the service was lost before the answer came."
+    ));
+    press(&mut w, &k("b3", "adapter-check-scout-agent"));
+    requests_waiting(&w, "preview_agent", 2);
 }
 
 #[test]
@@ -485,9 +578,10 @@ fn an_export_names_where_the_file_is_and_what_to_look_at_before_sharing_it() {
     saved(&mut w, &k("b1", "export"));
     assert!(shows(&mut w.rt, "Saved to "));
     assert!(shows(&mut w.rt, "/exports/bate-bot-maple.batebot"));
+    assert!(shows(&mut w.rt, "Redacted API key in instructions"));
     assert!(shows(
         &mut w.rt,
-        "Before you share it, check these commands for keys:"
+        "Before you share it, check these commands and addresses for keys:"
     ));
     assert!(shows(&mut w.rt, "tracker"));
     assert!(shows(&mut w.rt, "tracker-mcp --stdio"));
@@ -496,6 +590,22 @@ fn an_export_names_where_the_file_is_and_what_to_look_at_before_sharing_it() {
     press(&mut w, &k("b1", "export"));
     let all = requests_waiting(&w, "export_bot", 2);
     assert_eq!(all[1], json!({"bot": "b1", "notes": false}));
+}
+
+#[test]
+fn an_export_says_what_was_taken_out_of_the_file() {
+    let mut w = settings("b1");
+    w.service.answer(
+        "export_bot",
+        json!({"path": "/exports/maple.batebot", "check": [],
+            "warnings": ["Redacted registered secret in connectors/hosted"]}),
+    );
+    press(&mut w, &k("b1", "export"));
+    saved(&mut w, &k("b1", "export"));
+    assert!(shows(
+        &mut w.rt,
+        "Redacted registered secret in connectors/hosted"
+    ));
 }
 
 #[test]

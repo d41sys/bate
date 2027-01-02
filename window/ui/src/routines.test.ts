@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { afterText, checkText, heldText, pauseReport, reasonClass, runNote, runWord, skipWhy, watchArguments, watchText, watchTools } from "./routines.ts";
-import { dayTime } from "./times.ts";
+import { afterText, allowedRoutine, checkText, heldText, pauseReport, reasonClass, runNote, runWord, scheduleOf, skipWhy, watchArguments, watchText, watchTools } from "./routines.ts";
+import { dayTime, localTime } from "./times.ts";
 
 test("a skipped run says why, and names the connector or the precheck's line", () => {
   assert.equal(skipWhy({ outcome: "skipped" }), undefined);
@@ -46,6 +47,33 @@ test("Pause all and Resume all say which bots they could not change or left paus
   assert.equal(pauseReport({ paused: ["a"], failed: [] }, name), "");
   assert.equal(pauseReport({ paused: [], failed: [{ bot: "b", message: "it cannot be written" }] }, name), "Bo: it cannot be written");
   assert.equal(pauseReport({ resumed: ["a"], kept: ["b"], failed: [] }, name), "Still paused, because you paused it on its own: Bo.");
+});
+
+test("a device's frame has none of the fields the service refuses from it, and keeps the others", () => {
+  const lan = readFileSync(new URL("../../../appd/src/lan.rs", import.meta.url), "utf8");
+  const list = /cmd == "set_routine"\s*&& \(\[([^\]]*)\]/.exec(lan);
+  assert.ok(list, "the list of refused fields was not found in lan.rs");
+  const refused = [...list[1].matchAll(/"(\w+)"/g)].map((m) => m[1]);
+  assert.ok(refused.includes("precheck"));
+  const routine = { id: "a", name: "n", prompt: "p", enabled: true, webhook: false, chat: false, tokenLimit: 5, untilMs: 7 };
+  const stored = { ...routine, ...Object.fromEntries(refused.map((field) => [field, "set"])) };
+  assert.deepEqual(allowedRoutine(stored), routine);
+});
+
+test("a routine that runs once is saved with its moment, and keeps it when that is not changed", () => {
+  const runAtMs = new Date(2026, 10, 21, 9, 30, 15).getTime();
+  const old = { frequency: "once" as const, interval: 1, time: "09:30", timezone: "Europe/Paris", runAtMs };
+  const form = { frequency: "once" as const, interval: 3, time: "09:30", at: localTime(runAtMs) };
+  assert.deepEqual(scheduleOf(form, old), old);
+  const moved = scheduleOf({ ...form, at: "2026-11-22T18:05" }, old);
+  assert.equal(moved.runAtMs, new Date(2026, 10, 22, 18, 5).getTime());
+  assert.equal(moved.interval, 1);
+  assert.equal(moved.time, undefined);
+  assert.throws(() => scheduleOf({ ...form, at: "" }, old), /Choose the day/);
+  const daily = scheduleOf({ ...form, frequency: "daily" }, old);
+  assert.equal(daily.runAtMs, undefined);
+  assert.equal(daily.interval, 3);
+  assert.equal(daily.time, "09:30");
 });
 
 test("the badge of a held routine has the count and the next run, if there is one", () => {

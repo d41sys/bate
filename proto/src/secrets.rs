@@ -245,17 +245,18 @@ where
     if text.is_empty() {
         return String::new();
     }
-    let patterns = scrub_forms(secrets);
-    if patterns.is_empty() {
-        return text.to_owned();
-    }
-    let candidates: Vec<(&str, String)> = patterns
-        .iter()
-        .map(|(form, name)| (form.as_str(), format_marker(name)))
-        .collect();
+    replace_forms(text, &scrub_forms(secrets), format_marker)
+}
+
+/// [`scrub_with_marker`] with the forms made before, for many texts in a row.
+pub fn replace_forms(
+    text: &str,
+    forms: &[(String, &str)],
+    format_marker: impl Fn(&str) -> String,
+) -> String {
     let mut claimed: Vec<bool> = Vec::new();
     let mut spans: Vec<(usize, usize, &str)> = Vec::new();
-    for (form, replacement) in &candidates {
+    for (form, name) in forms {
         let mut pos = 0;
         while let Some(rel) = text[pos..].find(form) {
             let start = pos + rel;
@@ -267,7 +268,7 @@ where
                 for slot in &mut claimed[start..end] {
                     *slot = true;
                 }
-                spans.push((start, end, replacement.as_str()));
+                spans.push((start, end, *name));
                 pos = end;
             } else {
                 let step = text[start..].chars().next().map_or(1, char::len_utf8);
@@ -281,9 +282,9 @@ where
     spans.sort_unstable_by_key(|s| s.0);
     let mut out = String::with_capacity(text.len());
     let mut cursor = 0;
-    for (start, end, replacement) in spans {
+    for (start, end, name) in spans {
         out.push_str(&text[cursor..start]);
-        out.push_str(replacement);
+        out.push_str(&format_marker(name));
         cursor = end;
     }
     out.push_str(&text[cursor..]);
@@ -361,6 +362,49 @@ pub fn saved_note(wanted: &Wanted) -> String {
     )
 }
 
+/// The keys of known makers: how one starts, what it is made of besides letters and digits, the
+/// fewest characters after its start, and what to call it. Every file that leaves Bate is checked
+/// against this one table.
+const KEY_SHAPES: &[(&str, &[u8], usize, &str)] = &[
+    ("github_pat_", b"_", 16, "github token"),
+    ("ghp_", b"_", 16, "github token"),
+    ("gho_", b"_", 16, "github token"),
+    ("ghu_", b"_", 16, "github token"),
+    ("ghs_", b"_", 16, "github token"),
+    ("ghr_", b"_", 16, "github token"),
+    ("sk-", b"-_", 16, "api key"),
+    ("sk_live_", b"", 16, "api key"),
+    ("rk_live_", b"", 16, "api key"),
+    ("xoxb-", b"-", 12, "api key"),
+    ("xoxp-", b"-", 12, "api key"),
+    ("xoxa-", b"-", 12, "api key"),
+    ("xoxr-", b"-", 12, "api key"),
+    ("xoxs-", b"-", 12, "api key"),
+    ("xapp-", b"-", 12, "api key"),
+    ("AIza", b"-_", 20, "api key"),
+    ("glpat-", b"-_", 16, "api key"),
+    ("npm_", b"", 20, "api key"),
+    ("pypi-", b"-_", 20, "api key"),
+    ("hf_", b"", 20, "api key"),
+];
+
+/// Where the key of a known maker that starts at byte `at` of `text` ends, and what to call it;
+/// `None` when none starts there.
+pub fn key_at(text: &[u8], at: usize) -> Option<(usize, &'static str)> {
+    if at > 0 && (text[at - 1].is_ascii_alphanumeric() || text[at - 1] == b'_') {
+        return None;
+    }
+    KEY_SHAPES
+        .iter()
+        .find_map(|&(start, others, fewest, kind)| {
+            let rest = text[at..].strip_prefix(start.as_bytes())?;
+            let long = (rest.iter())
+                .take_while(|b| b.is_ascii_alphanumeric() || others.contains(b))
+                .count();
+            (long >= fewest).then_some((at + start.len() + long, kind))
+        })
+}
+
 /// What a bot is told when the person would not give it.
 pub const REFUSED: &str = "The person refused to give the secret.";
 
@@ -390,6 +434,19 @@ mod tests {
                 !host_allowed(allowed, requested),
                 "expected deny for allowed={allowed:?} requested={requested:?}"
             );
+        }
+    }
+
+    #[test]
+    fn a_key_is_found_where_a_word_starts_and_to_its_end() {
+        for (start, _, fewest, kind) in KEY_SHAPES {
+            let key = format!("{start}{}", "a1".repeat(fewest.div_ceil(2)));
+            let text = format!("k={key}, and more");
+            assert_eq!(key_at(text.as_bytes(), 2), Some((2 + key.len(), *kind)));
+            let word = format!("x{key}");
+            assert_eq!(key_at(word.as_bytes(), 1), None, "{start}");
+            let short = format!("{start}{}", "a".repeat(fewest - 1));
+            assert_eq!(key_at(short.as_bytes(), 0), None, "{start}");
         }
     }
 

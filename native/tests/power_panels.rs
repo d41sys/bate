@@ -603,6 +603,47 @@ fn an_edit_that_meets_a_newer_revision_keeps_what_was_typed_and_is_approved_as_s
     assert_eq!(sent.last().expect("sent")["revision"], 2);
 }
 
+#[test]
+fn an_action_that_failed_says_why_on_its_brief() {
+    let (midnight, _) = made_up_day();
+    let card = |action: Value| json!({"briefs": [brief_card("c", midnight + 1, vec![action])], "runs": [], "spend": []});
+    let (mut w, listed) = today_world(card(brief_action("pending", 1)));
+    w.service
+        .refuse("act_brief", "tool_failed", "the mail server said no");
+    *listed.lock().expect("lock") = card(brief_action("failed", 1));
+    press(&mut w, "today-brief-c-a1-approve");
+    idle(&mut w);
+    w.service.send(json!({"type": "brief_changed", "bot": "b1", "card": brief_card("c", midnight + 1, vec![])}));
+    // Not by the word "Failed": a filter of Today says it all along.
+    for _ in 0..200 {
+        if !has_key(&mut w.rt, "today-brief-c-a1-approve") {
+            break;
+        }
+        w.service.send(json!({"type": "bots_changed"}));
+        idle(&mut w);
+    }
+    assert!(!has_key(&mut w.rt, "today-brief-c-a1-approve"));
+    assert!(shows(&mut w.rt, "the mail server said no"));
+}
+
+#[test]
+fn a_saved_edit_closes_its_editor_when_another_change_was_saved_after_it() {
+    let (midnight, _) = made_up_day();
+    let cards = ["c", "d"].map(|id| brief_card(id, midnight + 1, vec![brief_action("pending", 1)]));
+    let (mut w, _) = today_world(json!({"briefs": cards, "runs": [], "spend": []}));
+    w.service.answer("act_brief", json!({"dispatched": false}));
+    w.service.hold("act_brief");
+    press(&mut w, "today-brief-c-a1-edit");
+    type_into(&mut w, "today-brief-c-a1-field-body", " Cover the pears.");
+    press(&mut w, "today-brief-c-a1-save");
+    press(&mut w, "today-brief-d-a1-dismiss");
+    sent(&w, |r| r["type"] == "act_brief" && r["brief"] == "d");
+    w.service.release("act_brief");
+    idle(&mut w);
+    assert!(!has_key(&mut w.rt, "today-brief-c-a1-field-body"));
+    assert!(has_key(&mut w.rt, "today-brief-c-a1-approve"));
+}
+
 /// One proposed change of a note, as the service shows it.
 fn note_change(id: &str, status: &str, revision: u64, more: Value) -> Value {
     let mut change = json!({"id": id, "bot": "b1", "path": "Projects/plan 2.md",
@@ -783,6 +824,131 @@ fn an_export_is_shown_before_it_is_brought_in_and_an_import_can_be_stopped() {
     assert_eq!(requests_of(&w.service, "stop_import").len(), 1);
     import_stands(&mut w, "failed", 120, Some("the disk is full"));
     assert!(shows(&mut w.rt, "the disk is full"));
+}
+
+#[test]
+fn what_is_said_of_a_file_that_was_let_go_is_not_said_of_the_next() {
+    let mut w = world();
+    w.service.answer("stop_import", json!({}));
+    w.service
+        .refuse("preview_conversations", "stopped", "Stopped by you.");
+    w.service.hold("preview_conversations");
+    press(&mut w, "settings");
+    category(&mut w, "import");
+    let choose = |w: &mut World, path: &str| {
+        press(w, "settings-import-choose");
+        assert!(w.rt.answer_panel(vec![path.into()]));
+        native::window::rest(&mut w.rt);
+    };
+    choose(&mut w, "/Users/made-up/first.zip");
+    sent(&w, |r| r["type"] == "preview_conversations");
+    press(&mut w, "settings-import-stop");
+    w.service.release("preview_conversations");
+    idle(&mut w);
+    assert!(!shows(&mut w.rt, "Stopped by you."));
+    made_up_export(&w);
+    choose(&mut w, "/Users/made-up/second.zip");
+    idle(&mut w);
+    assert!(shows(&mut w.rt, "388 new conversations from ChatGPT"));
+}
+
+#[test]
+fn a_vault_folder_picked_while_another_is_saved_stays() {
+    let mut w = world();
+    w.service.answer_with("check_vault", |_, r| {
+        json!({"path": r["path"], "blockers": [], "losses": [], "warnings": [], "accept": "abc"})
+    });
+    w.service.answer("set_vault", json!({}));
+    press(&mut w, "settings");
+    category(&mut w, "vault");
+    idle(&mut w);
+    choose_vault_folder(&mut w, "/Users/made-up/Vault");
+    w.service.hold("set_vault");
+    press(&mut w, "settings-vault-use");
+    sent(&w, |r| r["type"] == "set_vault");
+    let other = "/Users/made-up/Other";
+    w.rt.update(|app, _| native::settings_vault::chosen(app, std::path::Path::new(other)));
+    settle(&mut w.rt, |a| {
+        let checked = a.state.pages.saves.output("settings:run:vault-check");
+        checked.is_some_and(|v| v["path"] == other)
+    });
+    w.service.release("set_vault");
+    idle(&mut w);
+    press(&mut w, "settings-vault-use");
+    sent(&w, |r| r["type"] == "set_vault" && r["path"] == other);
+}
+
+/// Each of these sends the whole of what it is a part of: one pressed before the one before it is
+/// known would undo it.
+#[test]
+fn a_switch_waits_for_the_one_beside_it() {
+    let mut w = world();
+    w.service.answer(
+        "get_vault",
+        json!({"vault": {"path": "/Users/made-up/Vault", "bots": [], "blocked": null}}),
+    );
+    w.service.answer(
+        "get_awake",
+        json!({"enabled": true, "onBattery": false, "holding": false}),
+    );
+    press(&mut w, "settings");
+    for (section, command, one, other) in [
+        (
+            "vault",
+            "set_vault_bots",
+            "settings-vault-bot-b1",
+            "settings-vault-bot-b2",
+        ),
+        (
+            "general",
+            "set_awake",
+            "settings-awake",
+            "settings-awake-battery",
+        ),
+    ] {
+        category(&mut w, section);
+        idle(&mut w);
+        w.service.answer(command, json!({}));
+        w.service.hold(command);
+        press(&mut w, one);
+        sent(&w, |r| r["type"] == command);
+        let node = node_of(&mut w.rt, other).expect("the switch beside it");
+        assert_eq!(node["disabled"], true, "{other}");
+        w.service.release(command);
+        idle(&mut w);
+        press(&mut w, other);
+    }
+}
+
+#[test]
+fn a_profile_that_was_saved_does_not_shut_the_form_of_another() {
+    let mut w = world();
+    let profile = |id: &str, name: &str| {
+        json!({"id": id, "name": name, "url": "http://127.0.0.1:1234/v1",
+            "defaultModel": "fast-7b", "hasKey": false})
+    };
+    w.service.answer(
+        "list_providers",
+        json!({"providers": [profile("one", "One"), profile("two", "Two")]}),
+    );
+    w.service.answer(
+        "set_provider_profile",
+        json!({"provider": profile("one", "One")}),
+    );
+    press(&mut w, "settings");
+    category(&mut w, "model");
+    idle(&mut w);
+    press(&mut w, "settings-provider-edit-one");
+    w.service.hold("set_provider_profile");
+    press(&mut w, "settings-provider-save");
+    sent(&w, |r| r["type"] == "set_provider_profile");
+    press(&mut w, "settings-provider-cancel");
+    press(&mut w, "settings-provider-edit-two");
+    w.service.release("set_provider_profile");
+    idle(&mut w);
+    native::window::rest(&mut w.rt);
+    let name = node_of(&mut w.rt, settings::PROFILE_NAME).expect("the form is open");
+    assert_eq!(name["value"], "Two");
 }
 
 #[test]

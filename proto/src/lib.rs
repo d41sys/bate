@@ -32,6 +32,7 @@ pub mod projects;
 pub mod prompts;
 pub mod qr;
 pub mod quick;
+pub mod readable;
 pub mod recording;
 pub mod reveal;
 pub mod risk;
@@ -201,8 +202,12 @@ pub enum Op {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         keep_lesson: bool,
     },
-    /// Summarise the working context now.
-    Compact,
+    /// Summarise the working context now. `ephemeral`: as of `Prompt`, so the summary leaves no
+    /// memory note.
+    Compact {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        ephemeral: bool,
+    },
     /// Inspect the open conversation's context breakdown without calling a model or mutating state.
     ContextReport,
     /// Ask one question aside: answered with no tools from what the conversation `session` holds
@@ -274,6 +279,9 @@ pub enum Op {
         error: Option<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         images: Vec<Image>,
+        /// The bot's own browser profile now: an action that names none is done in it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        active_profile: Option<String>,
     },
     /// What came of the open `desktop` request: what the helper saw or did, or why not.
     DesktopResult {
@@ -820,6 +828,12 @@ pub enum Event {
     /// What `note_for_next_run` keeps for the next run of the routine. Not part of the transcript.
     RunNote {
         note: String,
+    },
+    /// What a compaction wanted to keep in the memory note `note` could not be saved there, and
+    /// why. Not part of the transcript.
+    NoteUnsaved {
+        note: String,
+        error: String,
     },
     /// Validated structured output emitted by `final_output` when `Op::Prompt` carries `output_schema`.
     StructuredOutput {

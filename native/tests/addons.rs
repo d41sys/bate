@@ -88,7 +88,71 @@ fn read_only_tools_are_confirmed_and_a_tool_is_blocked_or_let_back() {
     assert_eq!(r["tool"], "docs__delete_page");
 }
 
+#[test]
+fn connectors_of_one_name_and_address_that_differ_have_a_row_each() {
+    let mut w = world();
+    w.service.change(|d| {
+        for (bot, team) in [("b4", "north"), ("b6", "south")] {
+            let one = json!({"name": "wiki", "enabled": true, "transport": {"type": "http",
+                "url": "https://wiki.example.net/mcp", "headers": {"X-Team": team}}});
+            d.addons.connectors.insert(bot.into(), vec![one]);
+        }
+    });
+    press(&mut w, "addons");
+    quiet(&mut w);
+    assert!(has_key(&mut w.rt, "connector-wiki@b4"));
+    assert!(has_key(&mut w.rt, "connector-wiki@b6"));
+}
+
 // ---- Skills -----------------------------------------------------------------------------
+
+#[test]
+fn what_to_look_at_in_a_skill_is_shown_before_it_is_installed() {
+    for (folder, warned) in [("/tmp/storm-watch", true), ("/tmp/greenhouse", false)] {
+        let mut w = on_page("Skills");
+        choose_in_panel(&mut w, "skills-choose", "skills-folder", true, folder);
+        quiet(&mut w);
+        assert!(sheet_is_open(&mut w));
+        assert_eq!(has_key(&mut w.rt, "skill-warnings"), warned, "{folder}");
+        assert_eq!(
+            shows(&mut w.rt, "words that are not shown"),
+            warned,
+            "{folder}"
+        );
+        assert_eq!(count(&mut w, "install_skill"), 0);
+    }
+}
+
+#[test]
+fn two_skills_of_one_name_found_on_this_mac_are_each_looked_at() {
+    let mut w = world();
+    w.service.change(|d| {
+        d.addons.discovered = ["/made-up/one/pruning", "/made-up/two/pruning"]
+            .iter()
+            .map(|path| json!({"name": "pruning", "description": "Prunes.", "path": path}))
+            .collect();
+    });
+    press(&mut w, "addons");
+    go_addons_page(&mut w, "Skills");
+    quiet(&mut w);
+    press(&mut w, "install-discovered-/made-up/two/pruning");
+    let asked = sent(&w, |r| r["type"] == "preview_skill");
+    assert_eq!(asked["path"], "/made-up/two/pruning");
+    assert!(has_key(&mut w.rt, "discovered-skill-/made-up/one/pruning"));
+}
+
+#[test]
+fn a_recording_starts_for_the_one_bot_that_was_chosen() {
+    let mut w = on_page("Skills");
+    press(&mut w, "skills-record");
+    assert!(!has_key(&mut w.rt, "sheet-who-b1"));
+    choose(&mut w, "skills:record:bot", "Quill");
+    assert_eq!(chosen(&mut w.rt, "skills:record:bot"), "Quill");
+    confirm(&mut w);
+    let asked = requests_of(&w.service, "start_recording");
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0]["bot"], "b2");
+}
 
 #[test]
 fn a_skill_of_the_catalog_is_installed_by_the_archive_that_was_shown() {
@@ -310,6 +374,27 @@ fn an_update_says_only_what_it_newly_needs_and_switches_nothing() {
 }
 
 #[test]
+fn a_look_that_comes_late_does_not_take_the_place_of_an_open_sheet() {
+    let mut w = on_page("Workplaces");
+    w.service.hold("preview_workplace");
+    choose_in_panel(
+        &mut w,
+        "workplaces-choose",
+        native::workplaces::FOLDER_PANEL,
+        true,
+        "/tmp/weather-station",
+    );
+    sent(&w, |r| r["type"] == "preview_workplace");
+    press(&mut w, "workplace-tide-tables-more");
+    press(&mut w, "workplace-tide-tables-menu:0");
+    assert!(shows(&mut w.rt, "Remove tide-tables"));
+    w.service.release("preview_workplace");
+    quiet(&mut w);
+    assert!(sheet_is_open(&mut w));
+    assert!(shows(&mut w.rt, "Remove tide-tables"));
+}
+
+#[test]
 fn a_workplace_in_a_folder_is_looked_at_then_installed() {
     let mut w = on_page("Workplaces");
     choose_in_panel(
@@ -428,6 +513,25 @@ fn connectors_of_claude_are_ticked_and_go_to_the_bots_that_have_none_of_the_name
 // ---- Bundles & Recipes ------------------------------------------------------------------
 
 const BUNDLES: &str = "Bundles & Recipes";
+
+#[test]
+fn a_sheet_goes_with_the_page_and_with_what_it_is_about() {
+    let mut w = on_page(BUNDLES);
+    press(&mut w, "bundle-weather-kit-more");
+    press(&mut w, "bundle-weather-kit-menu:0");
+    assert!(w.rt.state().modal());
+    w.rt.update(|app, _| app.go(native::app::Screen::Today));
+    assert!(!w.rt.state().modal(), "the page was left");
+
+    let mut w = on_page(BUNDLES);
+    press(&mut w, "bundle-weather-kit-more");
+    press(&mut w, "bundle-weather-kit-menu:0");
+    assert!(w.rt.state().modal());
+    // It is removed from another window.
+    w.service.answer("list_plugins", json!({"plugins": []}));
+    w.service.send(json!({"type": "plugins_changed"}));
+    settle(&mut w.rt, |a| !a.modal());
+}
 
 #[test]
 fn a_bundle_is_removed_after_the_person_saw_which_bots_lose_it() {

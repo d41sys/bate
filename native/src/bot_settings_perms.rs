@@ -369,11 +369,17 @@ fn open_secret_form(app: &mut App, bot_id: &str) {
     app.forms.set_open(&key(bot_id, "secret-add-open"), true);
 }
 
-fn close_secret_form(app: &mut App, bot_id: &str) {
+/// The fields of the form, by key. Of the value it is only known whether it was written in.
+pub fn secret_fields(bot_id: &str) -> [String; 3] {
+    ["secret-name", "secret-site", "secret-value"].map(|name| key(bot_id, name))
+}
+
+pub fn close_secret_form(app: &mut App, bot_id: &str) {
     forms::wipe_string(&mut app.bot_settings.secret_value);
     app.bot_settings.secret_error = None;
-    app.forms.forget(&key(bot_id, "secret-name"));
-    app.forms.forget(&key(bot_id, "secret-site"));
+    for field in secret_fields(bot_id) {
+        app.forms.forget(&field);
+    }
     app.forms.set_open(&key(bot_id, "secret-add-open"), false);
 }
 
@@ -388,6 +394,8 @@ fn submit_secret_form(app: &mut App, bot_id: &str) {
             let secrets_k = key(bot_id, "secrets");
             let put_k = key(bot_id, "secret-put");
             app.state.pages.saves.edit(&put_k);
+            app.forms
+                .send(&secret_fields(bot_id).each_ref().map(String::as_str));
             app.run(&put_k, "put_secret", fields, &[&secrets_k]);
         }
         Err(why) => {
@@ -498,6 +506,7 @@ pub fn secrets(cx: Ctx<'_>) -> V {
         let b3 = bot_id.clone();
         let b4 = bot_id.clone();
         let b5 = bot_id.clone();
+        let value_key = cx.key("secret-value");
         let mut card = col()
             .key(cx.key("secret-add-form"))
             .pad(SPACE_3)
@@ -540,9 +549,10 @@ pub fn secrets(cx: Ctx<'_>) -> V {
                             &cx.key("secret-value"),
                             "Secret value",
                             &cx.app.bot_settings.secret_value,
-                            |app: &mut App, _, new| {
+                            move |app: &mut App, _, new| {
                                 app.bot_settings.secret_value.clear();
                                 app.bot_settings.secret_value.push_str(new);
+                                app.forms.touch(&value_key);
                             },
                         )
                         .placeholder("Stored in Keychain; never shown again")

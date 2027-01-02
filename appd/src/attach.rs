@@ -1,7 +1,8 @@
 //! Files the user attaches to a message, put in `attachments/` in the bot's folder, and a
 //! chat written out as Markdown.
 
-use crate::{memory, paths};
+use crate::{memory, paths, pdf, sys};
+use proto::dir::Dir;
 use serde_json::Value;
 use std::io::{self, Write};
 
@@ -139,6 +140,7 @@ fn quoted(text: &str) -> String {
 pub enum ExportFormat {
     Markdown,
     Json,
+    Pdf,
 }
 
 /// Options controlling how `export_chat` renders a conversation.
@@ -161,26 +163,27 @@ impl Default for ExportOptions {
 
 const REDACTED: &str = "[redacted]";
 
+/// What an export must not hold, made once for the whole of it: every form of each secret, and
+/// the marker that stands for one already taken out, which has its name.
+pub type Forms<'a> = [(String, &'a str)];
+
+pub fn export_forms<'a>(secrets: &[(&'a str, &'a str)]) -> Vec<(String, &'a str)> {
+    let mut forms = proto::secrets::scrub_forms(secrets);
+    forms.extend((secrets.iter()).map(|&(name, _)| (proto::secrets::marker(name), name)));
+    forms.sort_by_key(|(form, _)| std::cmp::Reverse(form.len()));
+    forms
+}
+
 /// Scrubs all known Keychain secret values (raw, URL-encoded, JSON-escaped, base64-encoded)
 /// and targeted high-signal credential shapes, replacing matches with `[redacted]`.
-pub fn scrub_export_text(text: &str, secrets: &[(&str, &str)]) -> String {
-    let scrubbed = if secrets.is_empty() {
-        text.to_owned()
-    } else {
-        let mut s = proto::secrets::scrub(text, secrets);
-        for (name, _) in secrets {
-            let tag = proto::secrets::marker(name);
-            if s.contains(&tag) {
-                s = s.replace(&tag, REDACTED);
-            }
-        }
-        s
-    };
-    redact_credentials(&scrubbed)
+fn scrub_export_text(text: &str, secrets: &Forms) -> String {
+    redact_credentials(&proto::secrets::replace_forms(text, secrets, |_| {
+        REDACTED.to_owned()
+    }))
 }
 
 /// Recursively scrubs every string inside a JSON value for export.
-fn scrub_export_value(value: &mut Value, secrets: &[(&str, &str)]) {
+fn scrub_export_value(value: &mut Value, secrets: &Forms) {
     match value {
         Value::String(s) => *s = scrub_export_text(s, secrets),
         Value::Array(items) => {
@@ -189,8 +192,9 @@ fn scrub_export_value(value: &mut Value, secrets: &[(&str, &str)]) {
             }
         }
         Value::Object(map) => {
-            for v in map.values_mut() {
-                scrub_export_value(v, secrets);
+            for (key, mut v) in std::mem::take(map) {
+                scrub_export_value(&mut v, secrets);
+                map.insert(scrub_export_text(&key, secrets), v);
             }
         }
         _ => {}
@@ -208,7 +212,6 @@ pub fn redact_credentials(text: &str) -> String {
 fn redact_pem_blocks(text: &str) -> String {
     const BEGIN: &str = "-----BEGIN ";
     const END: &str = "-----END ";
-    const SUFFIX: &str = "PRIVATE KEY-----";
     if !text.contains(BEGIN) {
         return text.to_owned();
     }
@@ -222,12 +225,19 @@ fn redact_pem_blocks(text: &str) -> String {
             .filter(|&end| end <= 80 && !after_begin[..end].contains(['\n', '\r']));
         let is_private_key = header_end.is_some_and(|end| {
             let label = &after_begin[..end];
-            label == "PRIVATE KEY" || label.ends_with(" PRIVATE KEY")
+            label == "PRIVATE KEY"
+                || label.ends_with(" PRIVATE KEY")
+                || label == "PGP PRIVATE KEY BLOCK"
         });
         let Some(end) = header_end.filter(|_| is_private_key) else {
             out.push_str(BEGIN);
             rest = after_begin;
             continue;
+        };
+        let pgp = after_begin[..end].ends_with("BLOCK");
+        let suffix = match pgp {
+            true => "PRIVATE KEY BLOCK-----",
+            false => "PRIVATE KEY-----",
         };
         let body_start = pos + BEGIN.len() + end + "-----".len();
         let body = &rest[body_start..];
@@ -237,10 +247,10 @@ fn redact_pem_blocks(text: &str) -> String {
         while let Some(end_pos) = scan.find(END) {
             let after_end = &scan[end_pos + END.len()..];
             if let Some(tail) = after_end
-                .find(SUFFIX)
+                .find(suffix)
                 .filter(|&t| t <= 80 && !after_end[..t].contains(['\n', '\r']))
             {
-                closing = Some(offset + end_pos + END.len() + tail + SUFFIX.len());
+                closing = Some(offset + end_pos + END.len() + tail + suffix.len());
                 break;
             }
             let step = end_pos + END.len();
@@ -250,6 +260,9 @@ fn redact_pem_blocks(text: &str) -> String {
         out.push_str(REDACTED);
         if let Some(close_end) = closing {
             rest = &body[close_end..];
+        } else if pgp {
+            // Its own head ends with a blank line: where a cut one stops is not known.
+            rest = "";
         } else {
             // Truncated private key block: stop at the first blank line or end of text.
             let stop = body
@@ -368,48 +381,6 @@ fn redact_auth_headers(text: &str) -> String {
     out
 }
 
-#[derive(Clone, Copy)]
-enum TokenCharset {
-    Alnum,
-    AlnumUnderscore,
-    AlnumDash,
-    AlnumDashUnderscore,
-}
-
-impl TokenCharset {
-    fn contains(self, b: u8) -> bool {
-        match self {
-            TokenCharset::Alnum => b.is_ascii_alphanumeric(),
-            TokenCharset::AlnumUnderscore => b.is_ascii_alphanumeric() || b == b'_',
-            TokenCharset::AlnumDash => b.is_ascii_alphanumeric() || b == b'-',
-            TokenCharset::AlnumDashUnderscore => {
-                b.is_ascii_alphanumeric() || b == b'-' || b == b'_'
-            }
-        }
-    }
-}
-
-const PROVIDER_PREFIXES: &[(&[u8], usize, TokenCharset)] = &[
-    (b"github_pat_", 16, TokenCharset::AlnumUnderscore),
-    (b"sk-", 16, TokenCharset::AlnumDashUnderscore),
-    (b"ghp_", 16, TokenCharset::AlnumUnderscore),
-    (b"gho_", 16, TokenCharset::AlnumUnderscore),
-    (b"ghu_", 16, TokenCharset::AlnumUnderscore),
-    (b"ghs_", 16, TokenCharset::AlnumUnderscore),
-    (b"ghr_", 16, TokenCharset::AlnumUnderscore),
-    (b"xoxb-", 12, TokenCharset::AlnumDash),
-    (b"xoxp-", 12, TokenCharset::AlnumDash),
-    (b"xoxa-", 12, TokenCharset::AlnumDash),
-    (b"xoxr-", 12, TokenCharset::AlnumDash),
-    (b"xoxs-", 12, TokenCharset::AlnumDash),
-    (b"xapp-", 12, TokenCharset::AlnumDash),
-    (b"AIza", 20, TokenCharset::AlnumDashUnderscore),
-    (b"glpat-", 16, TokenCharset::AlnumDashUnderscore),
-    (b"npm_", 20, TokenCharset::Alnum),
-    (b"pypi-", 20, TokenCharset::AlnumDashUnderscore),
-    (b"hf_", 20, TokenCharset::Alnum),
-];
-
 fn is_token_boundary_before(bytes: &[u8], pos: usize) -> bool {
     pos == 0 || !(bytes[pos - 1].is_ascii_alphanumeric() || bytes[pos - 1] == b'_')
 }
@@ -434,20 +405,7 @@ fn redact_provider_tokens(text: &str) -> String {
                 i += 20;
                 continue;
             }
-            let mut matched_end = None;
-            for &(prefix, min_tail, charset) in PROVIDER_PREFIXES {
-                if bytes[i..].starts_with(prefix) {
-                    let mut end = i + prefix.len();
-                    while end < bytes.len() && charset.contains(bytes[end]) {
-                        end += 1;
-                    }
-                    if end - (i + prefix.len()) >= min_tail {
-                        matched_end = Some(end);
-                        break;
-                    }
-                }
-            }
-            if let Some(end) = matched_end {
+            if let Some((end, _)) = proto::secrets::key_at(bytes, i) {
                 out.push_str(REDACTED);
                 i = end;
                 continue;
@@ -465,7 +423,7 @@ pub fn markdown_with(
     name: &str,
     history: &[Value],
     opts: ExportOptions,
-    secrets: &[(&str, &str)],
+    secrets: &Forms,
 ) -> String {
     let clean_name = scrub_export_text(name, secrets).replace(['\n', '\r'], " ");
     let mut out = format!("# {clean_name}\n");
@@ -554,7 +512,7 @@ pub fn json_export(
     conversation: &str,
     history: &[Value],
     opts: ExportOptions,
-    secrets: &[(&str, &str)],
+    secrets: &Forms,
     now_ms: u64,
 ) -> Value {
     let mut entries: Vec<Value> = Vec::new();
@@ -746,7 +704,7 @@ pub fn json_export(
 }
 
 /// Writes the scrubbed chat export to `exports/` in the service's home with `0o600` permissions
-/// and returns its path.
+/// and returns its path. It gets its name only when it is whole.
 pub fn export_with(
     bot: &str,
     name: &str,
@@ -756,10 +714,9 @@ pub fn export_with(
     secrets: &[(&str, &str)],
     now_ms: u64,
 ) -> io::Result<String> {
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-
     let dir = paths::home().join("exports");
-    crate::sys::create_private_dir(&dir)?;
+    sys::create_private_dir(&dir)?;
+    let secrets = &export_forms(secrets);
     let (ext, bytes) = match opts.format {
         ExportFormat::Markdown => (
             "md",
@@ -771,30 +728,38 @@ pub fn export_with(
             body.push(b'\n');
             ("json", body)
         }
-    };
-    let mut at = now_ms;
-    loop {
-        let path = dir.join(format!("bate-chat-{bot}-{at}.{ext}"));
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&path)
-        {
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => at += 1,
-            Ok(mut file) => {
-                let written = file
-                    .write_all(&bytes)
-                    .and_then(|()| file.set_permissions(std::fs::Permissions::from_mode(0o600)));
-                if let Err(e) = written {
-                    let _ = std::fs::remove_file(&path);
-                    return Err(e);
-                }
-                return Ok(path.to_string_lossy().into_owned());
-            }
-            Err(e) => return Err(e),
+        ExportFormat::Pdf => {
+            let text = markdown_with(name, history, opts, secrets);
+            let date = jiff::Timestamp::from_millisecond(now_ms as i64)
+                .map_err(io::Error::other)?
+                .to_zoned(jiff::tz::TimeZone::system())
+                .strftime("%-d %B %Y")
+                .to_string();
+            let clean = |text: &str| scrub_export_text(text, secrets);
+            (
+                "pdf",
+                pdf::of_chat(&text, &date, &clean).map_err(io::Error::other)?,
+            )
         }
+    };
+    let folder = Dir::open(&dir)?;
+    let part = format!(".bate-tmp-{}", sys::random_hex(8));
+    let written = folder.create(&part).and_then(|mut file| {
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        let mut at = now_ms;
+        loop {
+            let name = format!("bate-chat-{bot}-{at}.{ext}");
+            match folder.rename_new(&part, &name) {
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => at += 1,
+                renamed => return renamed.map(|()| dir.join(name)),
+            }
+        }
+    });
+    if written.is_err() {
+        let _ = folder.remove(&part);
     }
+    Ok(written?.to_string_lossy().into_owned())
 }
 
 #[cfg(test)]
@@ -826,6 +791,16 @@ mod tests {
         ]
         .concat();
         let keychain_val = format!("kc-{}-val", "secret".repeat(3));
+        let body = "Q".repeat(32);
+        for end in ["-----END PGP PRIVATE KEY BLOCK-----\nafter", ""] {
+            let begin = ["-----BEGIN PGP ", "PRIVATE KEY BLOCK-----"].concat();
+            let cleaned = redact_credentials(&format!("x\n{begin}\nVersion: 1\n\n{body}\n{end}"));
+            assert!(!cleaned.contains(&body), "{cleaned}");
+            assert_eq!(cleaned.ends_with("\nafter"), !end.is_empty(), "{cleaned}");
+        }
+        let mut keyed = serde_json::json!({"args": {&keychain_val: 1}});
+        scrub_export_value(&mut keyed, &[(keychain_val.clone(), "mykey")]);
+        assert!(!keyed.to_string().contains(&keychain_val), "{keyed}");
 
         let input = format!(
             "Hello café 日本語! sk-nav bearer of news\n\
@@ -834,7 +809,7 @@ mod tests {
              {fake_pem}\n\
              saved={keychain_val}"
         );
-        let cleaned = scrub_export_text(&input, &[("mykey", &keychain_val)]);
+        let cleaned = scrub_export_text(&input, &export_forms(&[("mykey", &keychain_val)]));
         for leaked in [
             &fake_sk,
             &fake_gh,

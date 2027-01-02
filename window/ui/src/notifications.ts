@@ -10,6 +10,14 @@ export type NotificationPolicy = {
   snoozeUntilMs: number;
 };
 
+export type QuietHours = Pick<NotificationPolicy, "quietStart" | "quietEnd">;
+/**
+ * What the boxes of the quiet hours show once the service has `next`. `had`: what they showed when nothing was typed in
+ * them, or what was just saved from them; words typed since stay.
+ */
+export const quietBoxes = (typed: QuietHours, had: QuietHours, next: QuietHours): QuietHours =>
+  typed.quietStart === had.quietStart && typed.quietEnd === had.quietEnd ? { quietStart: next.quietStart, quietEnd: next.quietEnd } : typed;
+
 export const ONE_HOUR_MS = 3_600_000;
 
 export function isNotificationLevel(value: string): value is NotificationLevel {

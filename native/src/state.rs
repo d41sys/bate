@@ -18,6 +18,9 @@ use serde_json::{Map, Value, json};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt;
 
+/// Why what waited for the connection that ended did not come to anything.
+const LOST_CONNECTION: &str = "the connection to the service was lost";
+
 /// The protocol the window speaks.
 const PROTOCOL: u64 = 1;
 /// How many of a conversation's newest entries `open_bot` is asked for.
@@ -277,6 +280,9 @@ pub struct State {
     pub queue: Vec<Queued>,
     /// Whether the open bot's queue is paused after an `abort` until resumed (`resume_queue`).
     pub queue_paused: bool,
+    /// The replies of the open conversation that the person keeps, by the number of their first
+    /// entry.
+    pub kept_replies: Vec<i64>,
     /// Last unsent draft fetched from the service for the open conversation (`open_bot` / `get_draft`).
     pub draft: Option<String>,
     /// Monotonic counter bumped whenever the service delivers a draft for the open conversation.
@@ -725,6 +731,7 @@ pub enum ExportFormat {
     #[default]
     Markdown,
     Json,
+    Pdf,
 }
 
 impl ExportFormat {
@@ -732,6 +739,7 @@ impl ExportFormat {
         match self {
             ExportFormat::Markdown => "markdown",
             ExportFormat::Json => "json",
+            ExportFormat::Pdf => "pdf",
         }
     }
 }
@@ -795,6 +803,8 @@ struct Opened {
     queue: Vec<Queued>,
     #[serde(default)]
     queue_paused: bool,
+    #[serde(default)]
+    kept: Vec<i64>,
     #[serde(default)]
     draft: Option<String>,
 }
@@ -982,6 +992,7 @@ impl State {
             questions: Vec::new(),
             queue: Vec::new(),
             queue_paused: false,
+            kept_replies: Vec::new(),
             draft: None,
             draft_synced: 0,
             context_report: None,
@@ -1111,6 +1122,11 @@ impl State {
         let bot = frame["bot"].as_str().map(str::to_owned);
         match frame["type"].as_str() {
             Some("hello") => self.service_hello(frame),
+            // The bridge's own line (`bridge::ENDED`).
+            Some("connection_ended") => {
+                self.connection_ended();
+                Vec::new()
+            }
             Some("bots_changed") => vec![self.ask_bots()],
             Some("projects_changed") => vec![self.ask_bots(), self.ask_projects()],
             Some("conversations_changed") => match bot {
@@ -1119,6 +1135,17 @@ impl State {
                 }
                 _ => Vec::new(),
             },
+            Some("kept_changed") => {
+                let here = self.open.as_ref().is_some_and(|open| {
+                    bot.as_deref() == Some(&open.bot)
+                        && open.conversation.as_deref() == frame["conversation"].as_str()
+                });
+                if here {
+                    let kept = frame["kept"].as_array().into_iter().flatten();
+                    self.kept_replies = kept.filter_map(Value::as_i64).collect();
+                }
+                Vec::new()
+            }
             Some("history_changed") => {
                 // Only the conversation that is open: its entries were removed, so read it again.
                 let same = self.open.as_ref().is_some_and(|open| {
@@ -1248,6 +1275,7 @@ impl State {
         self.questions.clear();
         self.queue.clear();
         self.queue_paused = false;
+        self.kept_replies.clear();
         self.draft = None;
         self.context_report = None;
         self.context_report_loading = false;
@@ -1256,6 +1284,8 @@ impl State {
         self.latest.remove(&Slot::Open);
         self.latest.remove(&Slot::ContextReport);
         self.latest.remove(&Slot::Draft);
+        // The new one that was asked for before is not where the person is going now.
+        (self.asked).retain(|_, asked| !matches!(asked, Asked::NewConversation { .. }));
         self.show_kept(bot, conversation);
         if self.connection != Connection::Connected {
             return Vec::new();
@@ -1353,6 +1383,7 @@ impl State {
         self.questions.clear();
         self.queue.clear();
         self.queue_paused = false;
+        self.kept_replies.clear();
         self.draft = None;
         self.context_report = None;
         self.context_report_loading = false;
@@ -1980,6 +2011,18 @@ impl State {
         vec![self.request(Asked::Other, "archive_conversations", fields)]
     }
 
+    /// The person keeps the reply `seq` of the open conversation, or lets go of it.
+    pub fn keep_reply(&mut self, seq: i64, on: bool) -> Vec<String> {
+        let Some((open, conversation)) = self
+            .connected_open()
+            .and_then(|open| Some((open.bot.clone(), open.conversation.clone()?)))
+        else {
+            return Vec::new();
+        };
+        let fields = json!({"bot": open, "conversation": conversation, "seq": seq, "on": on});
+        vec![self.request(Asked::Other, "keep_reply", fields)]
+    }
+
     /// The person saves the open conversation as a file; where it went comes in `saved`.
     pub fn export_chat(&mut self) -> Vec<String> {
         let Some(open) = self.connected_open() else {
@@ -2259,6 +2302,20 @@ impl State {
         Some(fields)
     }
 
+    /// The service takes no line as long as `line`, which did not go: its request is refused.
+    pub fn too_long(&mut self, line: &str) -> Vec<String> {
+        #[derive(Deserialize)]
+        struct Sent {
+            id: u64,
+        }
+        let Ok(Sent { id }) = serde_json::from_str(line) else {
+            return Vec::new();
+        };
+        let refusal = json!({"type": "response", "id": id, "success": false, "code": "too_large",
+            "error": "this is too long for the service"});
+        self.line(&refusal.to_string())
+    }
+
     /// A request line with the next id; the id is remembered with what it is for.
     fn request(&mut self, asked: Asked, command: &str, fields: Value) -> String {
         self.next_id += 1;
@@ -2327,6 +2384,17 @@ impl State {
         Some(self.fetch(&resource))
     }
 
+    /// What is watched of these `commands` is asked for again: it changes with the day, of which
+    /// the service says nothing.
+    pub fn ask_again(&mut self, commands: &[&str]) -> Vec<String> {
+        if self.connection != Connection::Connected {
+            return Vec::new();
+        }
+        let mut stale = self.pages.watched();
+        stale.retain(|r| commands.contains(&r.command));
+        stale.iter().map(|resource| self.fetch(resource)).collect()
+    }
+
     fn fetch(&mut self, resource: &Resource) -> String {
         let asked = Asked::Fetch {
             key: resource.key.clone(),
@@ -2359,9 +2427,10 @@ impl State {
     }
 
     /// A request whose reply is kept under `key` but that is asked only when the screen says so
-    /// (a search, a file of a change): the newest wins.
+    /// (a search, a file of a change): the newest wins. Failed at once while there is no connection.
     pub fn read_now(&mut self, key: &str, command: &'static str, fields: Value) -> Vec<String> {
         if self.connection != Connection::Connected {
+            self.pages.failed(key, Failure::unsent());
             return Vec::new();
         }
         self.pages.saves.clear(key);
@@ -2391,15 +2460,11 @@ impl State {
         opens: bool,
     ) -> Vec<String> {
         if self.connection != Connection::Connected {
-            let failure = Failure {
-                message: "there is no connection to the service".to_owned(),
-                code: "unavailable".to_owned(),
-            };
-            self.pages.saves.failed(key, failure);
+            self.pages.saves.start(key);
+            self.pages.saves.failed(key, Failure::unsent());
             return Vec::new();
         }
         self.pages.saves.start(key);
-        self.pages.saves.clear(key);
         let asked = Asked::Run {
             key: key.to_owned(),
             then: then.iter().map(|s| (*s).to_owned()).collect(),
@@ -2421,6 +2486,39 @@ impl State {
         self.request(Asked::Open, "open_bot", fields)
     }
 
+    /// The connection ended: nothing asked on it is answered any more.
+    fn connection_ended(&mut self) {
+        self.connection = Connection::Connecting;
+        let from = self.lost.len();
+        for (_, asked) in std::mem::take(&mut self.asked) {
+            match asked {
+                Asked::Send(message) | Asked::Prompt(message) => self.lost.push(message),
+                Asked::Rewind { follow } => self.lost.push(follow.message),
+                Asked::SaveDraft(place) => {
+                    self.unsaved.insert(place);
+                }
+                _ => {}
+            }
+        }
+        self.lost[from..].sort_by_key(|m| m.id);
+        self.latest.clear();
+        self.pages.reset();
+        self.opening = false;
+        self.paging = false;
+        if std::mem::take(&mut self.context_report_loading) {
+            self.context_report_error = Some(LOST_CONNECTION.to_owned());
+        }
+        self.live.clear();
+        self.answering.clear();
+        // A file on its way was lost with the connection.
+        self.transfers.clear();
+        for file in &mut self.files {
+            if file.path.is_none() && file.error.is_none() && !file.held {
+                file.error = Some(LOST_CONNECTION.to_owned());
+            }
+        }
+    }
+
     /// The service's own `hello`, which starts every connection, the first and each one after it.
     fn service_hello(&mut self, frame: &Value) -> Vec<String> {
         if let Some(protocols) = frame["protocols"].as_array()
@@ -2429,38 +2527,13 @@ impl State {
             self.error = Some("the service does not speak this window's protocol".to_owned());
             return Vec::new();
         }
-        // Nothing asked on the old connection is answered on this one.
-        self.connection = Connection::Connecting;
+        self.connection_ended();
         self.service_version = frame
             .get("version")
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|v| !v.is_empty())
             .map(str::to_owned);
-        let from = self.lost.len();
-        self.lost
-            .extend(self.asked.drain().filter_map(|(_, asked)| match asked {
-                Asked::Send(message) | Asked::Prompt(message) => Some(message),
-                Asked::Rewind { follow } => Some(follow.message),
-                Asked::SaveDraft(place) => {
-                    self.unsaved.insert(place);
-                    None
-                }
-                _ => None,
-            }));
-        self.lost[from..].sort_by_key(|m| m.id);
-        self.latest.clear();
-        self.pages.reset();
-        self.opening = false;
-        self.live.clear();
-        self.answering.clear();
-        // A file on its way was lost with the connection.
-        self.transfers.clear();
-        for file in &mut self.files {
-            if file.path.is_none() && file.error.is_none() && !file.held {
-                file.error = Some("the connection to the service was lost".to_owned());
-            }
-        }
         self.error = None;
         vec![self.request(Asked::Hello, "hello", json!({"protocol": PROTOCOL}))]
     }
@@ -2530,9 +2603,10 @@ impl State {
                 // The file says so itself, and the next one goes.
                 Asked::Attach { id } => {
                     self.fail_file(*id, text);
-                    if self.transfers.front().is_some_and(|t| t.id == *id) {
-                        self.transfers.pop_front();
+                    if self.transfers.front().is_none_or(|t| t.id != *id) {
+                        return Vec::new();
                     }
+                    self.transfers.pop_front();
                     return self.send_part().into_iter().collect();
                 }
                 Asked::Picture { id } => {
@@ -2816,7 +2890,12 @@ impl State {
             }
             Asked::Attach { id } => {
                 if self.transfers.front().is_none_or(|t| t.id != id) {
-                    return Vec::new();
+                    // Its bot was left: the service need not keep the parts it has.
+                    let upload = (self.read::<Stored>("attach", data)).and_then(|r| r.upload);
+                    return upload.map_or_else(Vec::new, |upload| {
+                        let fields = json!({"upload": upload, "cancel": true});
+                        vec![self.request(Asked::Quiet, "attach", fields)]
+                    });
                 }
                 let Some(reply) = self.read::<Stored>("attach", data) else {
                     return Vec::new();
@@ -2953,8 +3032,10 @@ impl State {
             questions,
             queue,
             queue_paused,
+            kept,
             draft,
         } = opened;
+        self.kept_replies = kept;
         // What came while the reply was awaited may be in it or not.
         for (of, row) in std::mem::take(&mut self.live) {
             if of == conversation && row.seq > history.last {
@@ -3230,7 +3311,10 @@ impl State {
                 }
                 _ => {}
             }
-            chat::push(&mut self.items, &row);
+            // What it changes may be on a page that is not read yet.
+            if !chat::push_placed(&mut self.items, &row) && chat::is_late(&row) && self.more {
+                self.late.push(row);
+            }
             self.revision += 1;
         }
     }
@@ -4163,6 +4247,31 @@ mod tests {
     }
 
     #[test]
+    fn what_was_asked_when_the_connection_went_has_failed_and_what_is_watched_is_asked_again() {
+        let mut state = opened();
+        state.run("change", "set_bot", json!({"bot": "b1"}), &[]);
+        state.read_now("look", "preview_agent", json!({}));
+        state.watch(Resource::new("list", "list_routines", json!({}), &[]));
+
+        let sent = state.line(r#"{"type":"hello","app":"appd","protocols":[1],"pid":8}"#);
+        assert!(!state.pages.saves.busy("change"));
+        assert!(state.pages.saves.error("change").is_some());
+        assert!(state.pages.error("look").is_some());
+        assert_eq!(state.pages.error("list"), None);
+
+        // What is asked before the service is there again is not sent, and has failed too.
+        assert!(
+            state
+                .read_now("early", "preview_agent", json!({}))
+                .is_empty()
+        );
+        assert!(state.pages.error("early").is_some());
+
+        let asked = state.line(&ok(&request(&sent[0]), json!({"protocol": 1})));
+        assert!(commands(&asked).contains(&"list_routines".to_owned()));
+    }
+
+    #[test]
     fn a_service_that_does_not_speak_protocol_1_is_not_answered() {
         let mut state = State::new();
         assert!(
@@ -4380,5 +4489,82 @@ mod tests {
         assert_eq!(resume["bot"], "b1");
         state.line(&ok(&resume, json!({"queuePaused": false})));
         assert!(!state.queue_paused);
+    }
+
+    #[test]
+    fn what_waits_for_an_answer_when_the_connection_ends_has_failed() {
+        let mut state = opened();
+        // The same change went once before: that answer is not this one's.
+        let first = state.run("room:send", "send_room", json!({"text": "one"}), &[]);
+        state.line(&ok(&request(&first[0]), json!({"sent": 1})));
+        assert!(state.pages.saves.saved("room:send"));
+        state.run("room:send", "send_room", json!({"text": "two"}), &[]);
+        state.read_now("found", "search", json!({"query": "pears"}));
+        state.watch(Resource::new("list", "list_kept", json!({}), &[]));
+
+        assert!(state.line(crate::bridge::ENDED).is_empty());
+        assert_eq!(state.connection, Connection::Connecting);
+        let lost = Some("The connection to the service was lost before the answer came.");
+        let changed = Some(
+            "The connection to the service was lost before the answer came. What you asked for may have been done.",
+        );
+        let saves = &state.pages.saves;
+        assert!(!saves.busy("room:send") && !saves.saved("room:send"));
+        assert_eq!(saves.error("room:send"), changed);
+        assert_eq!(saves.output("room:send"), None);
+        assert_eq!(state.pages.error("found"), lost);
+        // This one is asked for again by itself.
+        assert_eq!(state.pages.error("list"), None);
+
+        // What is asked from now on is refused at once.
+        assert!(state.run("other", "send_room", json!({}), &[]).is_empty());
+        assert!(state.read_now("more", "search", json!({})).is_empty());
+        assert!(state.pages.saves.error("other").is_some());
+        assert!(state.pages.error("more").is_some());
+    }
+
+    #[test]
+    fn a_new_conversation_that_is_made_late_does_not_take_the_place_of_the_one_opened_since() {
+        let mut state = connected();
+        state.open("b1", None);
+        let made = find(&state.new_conversation(), "new_conversation");
+        state.open("b1", Some("c5"));
+        assert!(!state.making());
+        assert!(
+            state
+                .line(&ok(&made, json!({"conversation": "c9"})))
+                .is_empty()
+        );
+        let open = state.open.as_ref().and_then(|o| o.conversation.as_deref());
+        assert_eq!(open, Some("c5"));
+    }
+
+    #[test]
+    fn a_file_whose_bot_was_left_half_way_is_given_up_at_the_service_too() {
+        let mut state = opened();
+        let id = state.add_file("big.bin");
+        let part = find(
+            &state.upload(id, vec![7; crate::attach::PART * 3]),
+            "attach",
+        );
+        state.open("b2", None);
+        let lines = state.line(&ok(&part, json!({"upload": "u1"})));
+        let cancel = find(&lines, "attach");
+        assert_eq!(cancel["upload"], "u1");
+        assert_eq!(cancel["cancel"], true);
+    }
+
+    #[test]
+    fn pictures_whose_call_is_on_an_older_page_are_on_it_once_that_is_read() {
+        let mut state = opened_with_more();
+        let pictures = json!({"type": "tool_pictures", "call": "t1", "frames": ["f1"]});
+        state.line(&row("c1", 9, pictures));
+        let ask = find(&state.older(), "open_bot");
+        state.line(&ok(&ask, history("c1", older_page())));
+        let calls = state.items.iter().filter_map(|item| match item {
+            Item::Tool(call) => Some(call.pictures.len()),
+            _ => None,
+        });
+        assert_eq!(calls.collect::<Vec<_>>(), [1]);
     }
 }

@@ -50,8 +50,15 @@ pub enum CallAsker {
 /// What a `vault` call's thread found.
 pub enum VaultFound {
     Said(Result<String, String>),
-    /// A proposal: the note as it is, and the bytes proposed.
-    Note(Vault, Result<Look, String>, Vec<u8>),
+    /// A proposal: the note as it is, the bytes proposed, and who proposed it.
+    Note(Vault, Result<Look, String>, Vec<u8>, Proposer),
+}
+
+/// What a proposal came from, as it was when the call arrived.
+pub struct Proposer {
+    conversation: String,
+    /// The turn; `None` for a call from outside one.
+    turn: Option<String>,
 }
 
 /// One proposal as a `list_proposals` thread saw it: as stored, as it is now, and its diff.
@@ -767,6 +774,14 @@ impl Core {
                 return self.answer_vault(bot, asker, Err(why));
             }
         }
+        let Some(conversation) = self.conversation_asking(bot, &asker) else {
+            return self.answer_vault(bot, asker, Err("the bot stopped".into()));
+        };
+        let turn = match &asker {
+            CallAsker::Bridge { reply, .. } if reply.turn().is_none() => None,
+            _ => self.engines.get(bot).and_then(|r| r.turn_id.clone()),
+        };
+        let from = Proposer { conversation, turn };
         let (bot, tx) = (bot.to_owned(), self.tx.clone());
         thread::spawn(move || {
             let found = match call {
@@ -780,11 +795,12 @@ impl Core {
                     VaultFound::Said(read)
                 }
                 VaultCall::Propose(path, content) => {
+                    crate::vault::gate(false, "propose");
                     let look = match only_new {
                         true => look_for_a_new_note(&vault, &path),
                         false => vault.look(&path),
                     };
-                    VaultFound::Note(vault, look, content.into_bytes())
+                    VaultFound::Note(vault, look, content.into_bytes(), from)
                 }
             };
             let _ = tx.send(Msg::VaultAnswered { bot, asker, found });
@@ -794,14 +810,24 @@ impl Core {
     pub(super) fn on_vault_answered(&mut self, bot: &str, asker: CallAsker, found: VaultFound) {
         let result = match found {
             VaultFound::Said(result) => result,
-            VaultFound::Note(vault, look, content) => self
-                .conversation_asking(bot, &asker)
-                .ok_or_else(|| "the bot stopped".to_owned())
-                .and_then(|conversation| {
-                    self.propose_note(bot, &vault, conversation, look?, content)
-                }),
+            VaultFound::Note(vault, look, content, from) => self
+                .still_proposes(bot, &from)
+                .and_then(|()| self.propose_note(bot, &vault, from.conversation, look?, content)),
         };
         self.answer_vault(bot, asker, result);
+    }
+
+    /// Refuses a proposal whose turn or conversation went while the note was read.
+    fn still_proposes(&self, bot: &str, from: &Proposer) -> Result<(), String> {
+        let runs = |r: &Running| !r.aborted && r.turn_id == from.turn;
+        if from.turn.is_some() && !self.engines.get(bot).is_some_and(runs) {
+            return Err("the turn that proposed it has ended".into());
+        }
+        match self.store.conversation(&from.conversation) {
+            Ok(Some(_)) => Ok(()),
+            Ok(None) => Err("the conversation it came from was deleted".into()),
+            Err(e) => Err(format!("the conversation was not read: {e}")),
+        }
     }
 
     /// The conversation a `vault` call came from, while the bot runs.

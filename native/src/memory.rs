@@ -150,10 +150,14 @@ struct Pending {
 #[derive(Debug, Clone)]
 struct Moving {
     key: String,
+    /// The note that was open when it was sent; empty for a new one.
+    from: String,
     name: String,
     text: String,
     /// The replies the list had when the save began.
     replies: u64,
+    /// The editor was given something else to show since.
+    left: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -161,6 +165,8 @@ struct ForgetPreview {
     text: String,
     removed_notes: Vec<String>,
     redacted_transcripts: u64,
+    /// What the service has to find again for these to be forgotten.
+    revision: String,
 }
 
 #[derive(Debug, Clone)]
@@ -359,6 +365,9 @@ fn put(app: &mut App, id: &str, open: Option<String>, name: &str, text: &str, sa
     t.restored = false;
     t.done.clear();
     t.error = None;
+    if let Some(moving) = &mut t.moving {
+        moving.left = true;
+    }
 }
 
 fn clear_editor(app: &mut App, id: &str) {
@@ -420,6 +429,10 @@ fn watch_lists(app: &mut App, which: &Which) {
 pub fn sync(app: &mut App) {
     for which in shown(app) {
         let id = which.id();
+        // The bot's project came, or changed, while the page is open.
+        if !app.state.pages.is_watched(&list_key(&id)) {
+            watch_lists(app, &which);
+        }
         let notes = notes_of(app, &id);
         if let Some(notes) = &notes {
             for n in notes {
@@ -462,7 +475,16 @@ fn sync_read(app: &mut App, id: &str) {
     let key = read_key(id);
     if let Some(v) = app.state.pages.get(&key) {
         let text = v["text"].as_str().unwrap_or_default().to_owned();
-        target(app, id).reading = None;
+        let unsaved = is_unsaved(app, id);
+        let t = target(app, id);
+        t.reading = None;
+        // What was typed while it was read stays.
+        if unsaved {
+            if t.open.as_deref() == Some(name.as_str()) {
+                t.saved = text;
+            }
+            return;
+        }
         put(app, id, Some(name), "", &text, &text);
         // The editor is of the note just opened: its own name is the file's.
         let open = app.memory.targets[id].open.clone().unwrap_or_default();
@@ -514,10 +536,20 @@ fn sync_moving(app: &mut App, id: &str) {
         t.moving = None;
         t.error = Some((t.open.clone().unwrap_or_default(), why));
     } else if saves.output(&m.key).is_some() && app.state.pages.replies(&list_key(id)) > m.replies {
-        target(app, id).moving = None;
-        put(app, id, Some(m.name.clone()), &m.name, &m.text, &m.text);
+        let left = m.left;
+        let renamed = m.from.is_empty() && typed_name(app, id) != m.name;
+        let typed = typed_text(app, id).to_owned();
+        let t = target(app, id);
+        t.moving = None;
+        // The editor was shut, or is of another note by now.
+        if left || t.open.as_deref() != Some(m.from.as_str()) || renamed {
+            return;
+        }
+        put(app, id, Some(m.name.clone()), &m.name, &typed, &m.text);
         target(app, id).done = m.name;
-        focus_later(app, text_key(id));
+        if typed == m.text {
+            focus_later(app, text_key(id));
+        }
     }
 }
 
@@ -531,10 +563,16 @@ fn sync_forget(app: &mut App, id: &str) {
         return;
     };
     let saves = &app.state.pages.saves;
-    if let Some(why) = saves.error(&pending.key).map(str::to_owned) {
+    if let Some(failure) = saves.failure(&pending.key).cloned() {
         let t = target(app, id);
         t.forget_pending = None;
-        t.forget_error = why;
+        let shown_again = matches!(failure.code.as_str(), "stale_revision" | "not_all_deleted");
+        if shown_again && !pending.dry_run {
+            // What was shown is not what there is now.
+            t.forget_preview = None;
+            forget_request(app, &which_of(id), true);
+        }
+        target(app, id).forget_error = failure.message;
     } else if let Some(out) = saves.output(&pending.key).cloned() {
         let removed_notes: Vec<String> = out["removedNotes"]
             .as_array()
@@ -552,15 +590,17 @@ fn sync_forget(app: &mut App, id: &str) {
                 text: pending.text,
                 removed_notes,
                 redacted_transcripts,
+                revision: out["revision"].as_str().unwrap_or_default().to_owned(),
             });
         } else {
             let open = app.memory.targets[id].open.clone();
             if let Some(open) = open
                 && removed_notes.iter().any(|n| n == &open)
+                && !is_unsaved(app, id)
             {
                 clear_editor(app, id);
             }
-            app.forms.set(&forget_key(id), "");
+            app.forms.took(&forget_key(id));
             let t = target(app, id);
             t.forget_pending = None;
             t.forget_preview = None;
@@ -701,7 +741,7 @@ fn save(app: &mut App, which: &Which) {
     let name = if open.is_empty() {
         typed_name(app, &id).to_owned()
     } else {
-        open
+        open.clone()
     };
     let text = typed_text(app, &id).to_owned();
     let replies = app.state.pages.replies(&list_key(&id));
@@ -712,9 +752,11 @@ fn save(app: &mut App, which: &Which) {
     let key = format!("memory:{id}:save:{}", t.serial);
     t.moving = Some(Moving {
         key: key.clone(),
+        from: open,
         name: name.clone(),
         text: text.clone(),
         replies,
+        left: false,
     });
     let then = stale(app, &id);
     let then: Vec<&str> = then.iter().map(String::as_str).collect();
@@ -778,8 +820,8 @@ fn forget_request(app: &mut App, which: &Which, dry_run: bool) {
     {
         return;
     }
-    let text = if dry_run {
-        typed_forget(app, &id).trim().to_owned()
+    let (text, revision) = if dry_run {
+        (typed_forget(app, &id).trim().to_owned(), None)
     } else {
         let Some(preview) = app
             .memory
@@ -792,7 +834,7 @@ fn forget_request(app: &mut App, which: &Which, dry_run: bool) {
         if preview.removed_notes.is_empty() && preview.redacted_transcripts == 0 {
             return;
         }
-        preview.text.clone()
+        (preview.text.clone(), Some(preview.revision.clone()))
     };
     if text.is_empty() || text.len() > 200 {
         return;
@@ -810,10 +852,11 @@ fn forget_request(app: &mut App, which: &Which, dry_run: bool) {
         text: text.clone(),
         dry_run,
     });
-    let fields = json!({"bot": bot, "text": text, "dryRun": dry_run});
+    let fields = json!({"bot": bot, "text": text, "dryRun": dry_run, "revision": revision});
     if dry_run {
         app.run(&key, "forget_memory", fields, &[]);
     } else {
+        app.forms.send(&[&forget_key(&id)]);
         let then = stale(app, &id);
         let then: Vec<&str> = then.iter().map(String::as_str).collect();
         app.run(&key, "forget_memory", fields, &then);
@@ -1699,7 +1742,7 @@ fn forget_section(cx: &Cx, part: &Part) -> V {
             let mut items = vec![
                 addons::note(
                     k,
-                    "Removes matching notes (keeping an earlier version) and redacts matching transcript entries for this bot.",
+                    "Removes matching notes and redacts matching transcript entries for this bot. Earlier versions of the notes are kept and can be restored. Queued messages, drafts, the outbox, titles, mail between bots and the engine's own summaries are not searched.",
                 )
                 .pad_xy(0.0, SPACE_1),
             ];
@@ -1751,6 +1794,12 @@ fn forget_section(cx: &Cx, part: &Part) -> V {
                     .child(field)
                     .child(preview_btn),
             );
+            if trimmed.len() > 200 {
+                items.push(
+                    addons::error_line(k, "This topic is too long. Use fewer words.")
+                        .pad_xy(0.0, SPACE_1),
+                );
+            }
 
             if let Some(t) = t {
                 if !t.forget_error.is_empty() {

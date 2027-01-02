@@ -37,6 +37,7 @@ fn save_hosts(app: &mut App) {
     };
     let typed = hosts_typed(app, &bot);
     let hosts: Vec<&str> = host_lines(&typed);
+    app.forms.send(&[&key(&bot.id, "hosts")]);
     run(
         app,
         &bot.id,
@@ -73,6 +74,7 @@ fn add_extra_folder(app: &mut App) {
         read_only: !app.bot_settings.extra_folder_writable,
         ..Default::default()
     });
+    app.forms.send(&[&path_key]);
     save_extra_folders(app, &bot.id, &next);
 }
 
@@ -104,7 +106,9 @@ fn extra_folders_rows(cx: Ctx<'_>) -> Vec<V> {
     };
     let typed = cx.typed("extra-folder-path", "");
     let read_only = !cx.app.bot_settings.extra_folder_writable;
-    let can_add = enabled && !typed.trim().is_empty();
+    // The whole list is sent: a second change before the first is known would undo it.
+    let free = !cx.app.state.pages.saves.busy(&cx.key("extra-folders"));
+    let can_add = enabled && free && !typed.trim().is_empty();
 
     let mut content = col().gap(SPACE_2);
     for (idx, folder) in folders.iter().enumerate() {
@@ -119,7 +123,7 @@ fn extra_folders_rows(cx: Ctx<'_>) -> Vec<V> {
             "Remove",
             Kind::Danger,
             true,
-            true,
+            free,
         )
         .on_press(move |app: &mut App| remove_extra_folder(app, idx));
         content = content.child(

@@ -29,8 +29,8 @@ pub struct Page {
     bot: String,
     /// What was said once one was installed, and to which bot.
     done: Option<(String, String)>,
-    /// The bot the running install is for.
-    installing: String,
+    /// The job and the bot the running install is for.
+    installing: Option<(String, String)>,
 }
 
 pub fn resource() -> Resource {
@@ -60,8 +60,12 @@ pub fn sync(app: &mut App) {
             .output(INSTALL)
             .map(plugins::installed_notice);
         app.state.pages.saves.edit(INSTALL);
-        app.jobs.open = None;
-        app.jobs.done = said.map(|said| (std::mem::take(&mut app.jobs.installing), said));
+        let installed = app.jobs.installing.take();
+        // The terms of another job may be open by now.
+        if app.jobs.open == installed {
+            close(app);
+        }
+        app.jobs.done = installed.map(|(_, bot)| bot).zip(said);
     }
 }
 
@@ -102,7 +106,7 @@ fn install(app: &mut App, bot: &str, recipe: &str, grant: &[String], send: bool)
     if send {
         plugins::add_chat(app, CHAT_FIELD, bot, &mut fields);
     }
-    app.jobs.installing = bot.to_owned();
+    app.jobs.installing = Some((recipe.to_owned(), bot.to_owned()));
     app.jobs.done = None;
     app.state.pages.saves.edit(INSTALL);
     app.run(INSTALL, "install_recipe", fields, &[LISTED]);

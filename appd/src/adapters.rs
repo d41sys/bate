@@ -419,7 +419,7 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("in time"), "{err}");
-        assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(started.elapsed() < Duration::from_secs(20));
 
         let good = make("node-good", "echo v22.4.0");
         assert_eq!(

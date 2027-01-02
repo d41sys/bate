@@ -193,16 +193,14 @@ fn tile(app: &App, k: &Tokens, change: &Change, main: bool) -> V {
 }
 
 /// Every line of the difference: what is approved is what is written.
-fn difference(k: &Tokens, id: &str, diff: &str) -> V {
+pub fn difference(k: &Tokens, id: &str, diff: &str) -> V {
     let rows = diff::parse(diff);
     let numbers = gutter(&rows);
     let lines = rows.iter().enumerate().map(|(n, r)| {
         if r.kind == Line::Hunk {
-            return row().w_full().pad_xy(SPACE_2, 0.0).fill(k.bg_soft).child(
-                mono(&r.text, SIZE_SMALL, LEADING_SMALL, k.fg_muted)
-                    .w(0.0)
-                    .grow(1.0),
-            );
+            // Where lines are left out between two parts. Its numbers are for a program.
+            let dots = mono("\u{22ef}", SIZE_SMALL, LEADING_SMALL, k.fg_muted);
+            return row().pad_xy(SPACE_2, 0.0).children((n > 0).then_some(dots));
         }
         let (sign, fill) = match r.kind {
             Line::Add => ("+", Some(k.diff_add)),

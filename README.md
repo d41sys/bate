@@ -17,8 +17,10 @@ Early development. A version is released when it is on the [releases page](../..
 
 What the code does today:
 
-- **Routines:** a bot runs on a schedule, owned by the background service. What waits for you is on one page, Today. One question can go to several bots at once, and their answers stand side by side.
+- **Routines:** a bot runs on a schedule, owned by the background service. What waits for you is on one page, Today. Another, Week ahead, shows when each one runs in the next seven days. One question can go to several bots at once, and their answers stand side by side.
 - **Coming up:** Today shows the next events of your calendar, once you turn that on, and a bot prepares you for one when you ask.
+- **Usage:** one page says what your bots used and about what it cost, per day, by bot, by model and by what started the work.
+- **Kept replies:** press Keep under a good answer. All of them are on one page, with a search, and each opens where it was said.
 - **Briefs:** a bot proposes actions on a card, such as a reply to a mail. Each one runs only when you approve it.
 - **Study:** from a Brief, a Study bot works on the topic with you and proposes a note for your notes vault.
 - **Connectors:** a bot uses MCP servers, over standard input and output or over HTTP.
@@ -30,7 +32,7 @@ What the code does today:
 - **Dictate into any app:** hold a key and speak; the words, recognized on this Mac, go where the cursor is. Off until you turn it on.
 - **Other ways in:** chat apps, and a page for other devices on the local network, which is off until you turn it on.
 - **Undo:** a bot's file change can be put back.
-- **Voice:** hold a key to talk instead of typing.
+- **Voice:** hold a key to talk instead of typing, or talk back and forth: what you say is sent, the reply is read aloud, and it listens again.
 
 [`docs/architecture.md`](docs/architecture.md) shows how the parts fit together. [`evals/`](evals/README.md) measures the engine: an offline scorecard that runs in CI, and 20 tasks run against a live model.
 

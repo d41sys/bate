@@ -227,6 +227,9 @@ pub fn profile_badge(profile: Option<&str>) -> Option<String> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Do {
     Today,
+    Usage,
+    Kept,
+    Week,
     Several,
     Project(String),
     Bot(String),
@@ -434,6 +437,9 @@ pub fn choices(bots: &[Bot], projects: &[Project], front: Front<'_>) -> Vec<Choi
         ));
     }
     all.push(Choice::new("Pages", "Today", Do::Today));
+    all.push(Choice::new("Pages", "Usage", Do::Usage));
+    all.push(Choice::new("Pages", "Kept replies", Do::Kept));
+    all.push(Choice::new("Pages", "Week ahead", Do::Week));
     all.push(Choice::new("Pages", "Ask several bots…", Do::Several));
     all.push(Choice::new("Pages", "App settings", Do::AppSettings).keys("⌘,"));
     all.push(Choice::new(
@@ -568,10 +574,14 @@ pub fn to_remember(c: &Choice) -> Option<String> {
 pub struct Preview {
     pub name: String,
     pub instructions_length: u64,
+    /// How its instructions start, with what hides in them marked.
+    pub instructions_preview: String,
     pub skills: Vec<PreviewSkill>,
     pub routines: Vec<PreviewRoutine>,
     pub notes: u64,
     pub connectors: Vec<PreviewConnector>,
+    /// What to look at before the bot is made.
+    pub warnings: Vec<String>,
     pub sha256: String,
 }
 

@@ -199,6 +199,8 @@ fn pause_over(app: &mut App) {
     if let Some(found) = nav::search_words(&app.palette.query) {
         let found = found.to_owned();
         app.read_now(SEARCH, "search", json!({"text": found, "limit": LIMIT}));
+        // With no connection it is refused at once.
+        searched(app);
     }
 }
 
@@ -212,6 +214,11 @@ pub fn after_lines(app: &mut App) {
             app.state.pages.saves.clear(key);
         }
     }
+    searched(app);
+}
+
+/// The search that was asked for gives its hits or says why it could not.
+fn searched(app: &mut App) {
     if !app.palette.searching {
         return;
     }
@@ -367,6 +374,9 @@ pub fn run_it(app: &mut App, act: &mut Act, run: Do) {
             }
         }
         Do::Today => app.go(Screen::Today),
+        Do::Usage => app.go(Screen::Usage),
+        Do::Kept => app.go(Screen::Kept),
+        Do::Week => app.go(Screen::Week),
         Do::Several => app.go(Screen::Several),
         Do::AppSettings => app.go(Screen::Settings),
         Do::Section(id) => {

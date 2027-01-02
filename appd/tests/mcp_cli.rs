@@ -476,6 +476,38 @@ fn live_mcp_stdio_handshake_read_approval_gating_and_secret_scrubbing() {
     assert_eq!(verify_res["result"]["isError"], false);
     assert_eq!(verify_res["result"]["content"][0]["text"], "approved text");
 
+    // A note it writes over keeps its earlier text, and one marked read-only stays as it is.
+    let locked = "---\nread_only: true\n---\nas it was";
+    win.ok(
+        "write_memory",
+        json!({"bot": bot, "name": "locked.md", "text": locked}),
+    );
+    for (id, name, refused) in [(10, "gated.md", false), (11, "locked.md", true)] {
+        mcp.write_json(&json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "tools/call",
+            "params": {"name": "memory_write", "arguments": {"name": name, "text": "newer text"}}
+        }));
+        let asked = win.wait_question(&bot);
+        win.ok(
+            "answer",
+            json!({"bot": bot, "question": asked["question"], "choice": "Approve"}),
+        );
+        let wrote = mcp.read_json();
+        assert_eq!(wrote["result"]["isError"], refused, "{wrote}");
+    }
+    let versions = win.ok(
+        "list_memory_versions",
+        json!({"bot": bot, "name": "gated.md"}),
+    )["versions"]
+        .clone();
+    assert_eq!(versions.as_array().unwrap().len(), 1, "{versions}");
+    assert_eq!(versions[0]["by"], "bot");
+    assert_eq!(versions[0]["bytes"], "approved text".len());
+    let kept = home.path().join(format!("bots/{bot}/memory/locked.md"));
+    assert_eq!(std::fs::read_to_string(kept).unwrap(), locked);
+
     let status = mcp.close_and_wait();
     assert!(status.success(), "mcp serve exited with {status}");
 
@@ -592,16 +624,17 @@ fn live_cli_browser_routes_through_approval_gate() {
 
     let child = home
         .appd_cmd()
-        .args(["browser", "--bot", &bot, "--json", "click", "1"])
+        .args(["browser", "--bot", &bot, "--json", "press", "Enter"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
 
-    // Default BrowserAct level is Ask, so `appd browser click 1` must raise a real approval card.
+    // Default BrowserAct level is Ask, so `appd browser press Enter` must raise a real approval card. It
+    // names no element: a number on a page that was not read is refused before anyone is asked.
     let q = win.wait_question(&bot);
     assert_eq!(q["kind"], "browser_act");
-    assert_eq!(q["target"], "browser_act:click");
+    assert_eq!(q["target"], "browser_act:press");
     assert_eq!(q["mcpBridge"], true);
     let qid = q["question"].as_str().unwrap().to_owned();
     win.ok(

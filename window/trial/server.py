@@ -25,6 +25,7 @@ What the bot sent, its buttons with their callback_data too, is in telegram.log.
 The Messages history, which Bate Helper reads, is stand-ins/messages.db.
 """
 
+import errno
 import json
 import re
 import sqlite3
@@ -251,7 +252,13 @@ def main():
     make_messages()
     kept = FOLDER / "port"
     port = int(kept.read_text()) if kept.exists() else 0
-    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    try:
+        server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    except OSError as error:
+        if error.errno != errno.EADDRINUSE:
+            raise
+        # Another program has it now; `trial.sh` starts the service anew with the new address.
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     kept.write_text(str(server.server_address[1]))
     server.serve_forever()
 

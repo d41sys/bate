@@ -306,6 +306,12 @@ TOOLS = [
 ]
 
 
+def fenced(text: str) -> str:
+    """`text`, which a page wrote, between marks it cannot write itself."""
+    safe = re.sub("UNTRUSTED_WEB_DATA", "UNTRUSTED WEB DATA", text, flags=re.IGNORECASE)
+    return f"<<<UNTRUSTED_WEB_DATA>>>\n{safe}\n<<<END_UNTRUSTED_WEB_DATA>>>"
+
+
 def handle(msg: dict):
     mid = msg.get("id")
     method = msg.get("method", "")
@@ -319,7 +325,7 @@ def handle(msg: dict):
             "result": {
                 "protocolVersion": "2025-06-18",
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "bate-plugin-browser", "version": "1.0.0"},
+                "serverInfo": {"name": "bate-plugin-browser", "version": "1.0.1"},
             },
         }
     if method == "ping":
@@ -340,7 +346,7 @@ def handle(msg: dict):
                     if not url:
                         raise ValueError("browser_read action 'open' requires 'url'")
                     res = page_watch_hash(url)
-                    text = f"<<<UNTRUSTED_WEB_DATA>>>\nURL: {res['url']}\nSHA256: {res['sha256']}\n\n{res['snippet']}\n<<<END_UNTRUSTED_WEB_DATA>>>"
+                    text = fenced(f"URL: {res['url']}\nSHA256: {res['sha256']}\n\n{res['snippet']}")
                 elif action in READ_CDP_ACTIONS:
                     text = call_appd_browser(action, args)
                 else:

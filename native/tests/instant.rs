@@ -791,3 +791,56 @@ fn an_answer_says_that_it_is_taken_moves_no_button_and_can_be_given_again_when_r
     let service = &w.service;
     settle(&mut w.rt, |_| requests_of(service, "answer").len() == 2);
 }
+
+#[test]
+fn words_typed_before_a_draft_is_read_do_not_replace_it_when_the_person_goes_on() {
+    let mut w = opened("b2");
+    w.service
+        .change(|d| drop(d.drafts.insert("c-b1".to_owned(), "A thought".to_owned())));
+    w.service.hold("open_bot");
+    w.rt.update(|app, _| {
+        app.open("b1");
+        app.type_composer("Something else");
+        app.open("b2");
+    });
+    w.service.release("open_bot");
+    settle(&mut w.rt, |a| a.state.loaded && a.state.idle());
+    w.service
+        .change(|d| assert_eq!(d.drafts.get("c-b1").map(String::as_str), Some("A thought")));
+    press(&mut w, "bot-b1");
+    settle(&mut w.rt, |a| a.state.loaded && a.state.idle());
+    assert_eq!(w.rt.state().text, "A thought\n\nSomething else");
+}
+
+#[test]
+fn a_text_too_long_for_a_draft_is_in_the_box_again_when_its_conversation_is() {
+    let mut w = opened("b1");
+    drafted(&mut w, "The log:");
+    let long = format!("The log:\n{}", "a line of it\n".repeat(8000));
+    w.rt.update(|app, _| app.type_composer(&long));
+    press(&mut w, "bot-b2");
+    settle(&mut w.rt, |a| a.state.loaded && a.state.idle());
+    assert_eq!(w.rt.state().text, "");
+    press(&mut w, "bot-b1");
+    settle(&mut w.rt, |a| a.state.loaded && a.state.idle());
+    assert!(w.rt.state().text == long, "it is there, once");
+}
+
+#[test]
+fn a_message_too_long_to_go_stays_in_the_box_and_takes_nothing_away() {
+    let mut w = opened("b1");
+    let long = "a \"quoted\" line\n".repeat(80_000);
+    w.rt.update(|app, act| {
+        app.edit("n2", "An older message", act);
+        app.type_composer(&long);
+        assert!(!app.submit(false));
+        assert!(app.state.error.is_some());
+        assert!(app.text == long && app.editing.is_some());
+        app.cancel_edit();
+        app.type_composer(&long);
+        assert!(!app.submit(false));
+        assert!(app.text == long);
+        assert!(app.state.idle());
+    });
+    assert!(requests_of(&w.service, "rewind").is_empty());
+}

@@ -33,7 +33,7 @@ What every change to this repo follows, whoever makes it. `PROTOCOL.md` says wha
 
 ## The gate
 
-The checks are packs, `make pack-<name>` in the `Makefile`: `page`, `proto`, `engine`, `engine-linux`, `service`, `helper`, `window`, and `build` (every crate compiles together). CI runs `pack-rules` for every change, and the packs that `ci/packs.py` picks for the files it touches: those of the part itself, and those of a part that leans on it for what is permitted or secret. Nothing runs them all, also not `main` or a release. A draft runs nothing. A merge runs the packs again only when `main` had moved on since the branch was checked.
+The checks are packs, `make pack-<name>` in the `Makefile`: `page`, `proto`, `engine`, `engine-linux`, `service`, `scripts`, `helper`, `window`, and `build` (every crate compiles together). CI runs `pack-rules` for every change, and the packs that `ci/packs.py` picks for the files it touches: those of the part itself, and those of a part that leans on it for what is permitted or secret. Nothing runs them all, also not `main` or a release. A draft runs nothing. A merge runs the packs again only when `main` had moved on since the branch was checked.
 
 The job `check` is the result of the run. Packs are not run on the laptop, but on GitHub Actions, once for a batch (below). Locally, `cargo fmt --all` (it rewrites the files), `cargo build` and the one test you work on are fine.
 

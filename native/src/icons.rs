@@ -30,6 +30,9 @@ pub enum Glyph {
     Plus,
     Check,
     Pin,
+    Bookmark,
+    /// Filled: what it is on is kept.
+    BookmarkFull,
     Ellipsis,
     Eye,
     EyeOff,
@@ -53,6 +56,7 @@ pub enum Glyph {
     Devices,
     Info,
     Panel,
+    Table,
 }
 
 const ALL: &[Glyph] = &[
@@ -77,6 +81,8 @@ const ALL: &[Glyph] = &[
     Glyph::Plus,
     Glyph::Check,
     Glyph::Pin,
+    Glyph::Bookmark,
+    Glyph::BookmarkFull,
     Glyph::Ellipsis,
     Glyph::Eye,
     Glyph::EyeOff,
@@ -100,6 +106,7 @@ const ALL: &[Glyph] = &[
     Glyph::Devices,
     Glyph::Info,
     Glyph::Panel,
+    Glyph::Table,
 ];
 
 impl Glyph {
@@ -126,6 +133,8 @@ impl Glyph {
             Glyph::Plus => "plus",
             Glyph::Check => "check",
             Glyph::Pin => "pin",
+            Glyph::Bookmark => "bookmark",
+            Glyph::BookmarkFull => "bookmark-full",
             Glyph::Ellipsis => "ellipsis",
             Glyph::Eye => "eye",
             Glyph::EyeOff => "eye-off",
@@ -149,6 +158,7 @@ impl Glyph {
             Glyph::Devices => "devices",
             Glyph::Info => "info",
             Glyph::Panel => "panel",
+            Glyph::Table => "table",
         }
     }
 
@@ -161,7 +171,14 @@ impl Glyph {
         if self == Glyph::Panel {
             return "<rect x=\"2.5\" y=\"3.5\" width=\"19\" height=\"17\" rx=\"4\"/><path d=\"M15 3.5v17\"/>";
         }
-        let name = self.name();
+        // Nor has it a table that is not a piece of furniture.
+        if self == Glyph::Table {
+            return "<rect x=\"2.5\" y=\"3.5\" width=\"19\" height=\"17\" rx=\"4\"/><path d=\"M2.5 9.5h19M2.5 15h19M9.5 9.5v11\"/>";
+        }
+        let name = match self {
+            Glyph::BookmarkFull => Glyph::Bookmark.name(),
+            _ => self.name(),
+        };
         SOLAR_GLYPHS
             .iter()
             .find_map(|(k, v)| (*k == name).then_some(*v))
@@ -169,8 +186,12 @@ impl Glyph {
     }
 
     fn svg(self) -> String {
+        let fill = match self {
+            Glyph::BookmarkFull => "#000",
+            _ => "none",
+        };
         format!(
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" \
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"{fill}\" \
              stroke=\"#000\" stroke-width=\"{SOLAR_STROKE}\" stroke-linecap=\"round\" \
              stroke-linejoin=\"round\">{}</svg>",
             self.body()

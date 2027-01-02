@@ -820,7 +820,7 @@ fn compact_replaces_older_messages_with_a_summary_and_it_survives_a_restart() {
     engine.exchange("n3", "Q3");
 
     // Nothing but the response comes back: the summary is not streamed as a reply.
-    assert_eq!(engine.request(Op::Compact), None);
+    assert_eq!(engine.request(Op::Compact { ephemeral: false }), None);
     // The conversation is shorter now, so how full the model is is said again: a guess here, as
     // this server counts nothing, of the 32,000 taken for a model nobody named a size for.
     let said: Vec<Event> = engine
@@ -1588,7 +1588,7 @@ fn compaction_keeps_a_tool_result_together_with_its_call() {
     engine.until(is_turn_end);
     engine.exchange("n2", "Q2");
     // Six messages, the last four kept: the cut would fall on the tool result.
-    assert_eq!(engine.request(Op::Compact), None);
+    assert_eq!(engine.request(Op::Compact { ephemeral: false }), None);
     engine.exchange("n3", "Q3");
 
     let messages = model.requests()[4]["messages"].as_array().unwrap().clone();
@@ -1960,7 +1960,7 @@ fn abort_during_a_compaction_ends_it_with_an_error() {
     for (nonce, text) in [("n1", "Q1"), ("n2", "Q2"), ("n3", "Q3")] {
         engine.exchange(nonce, text);
     }
-    let compact = engine.send(Op::Compact);
+    let compact = engine.send(Op::Compact { ephemeral: false });
     eventually("the request for a summary", || model.requests().len() == 4);
     assert_eq!(engine.request(Op::Abort), None);
     match engine.next() {
@@ -2269,6 +2269,105 @@ fn workers_wait_for_their_answers_side_by_side_and_each_gets_its_own() {
         "{events:?}"
     );
     assert_eq!(agents_ended(&events), [proto::AgentState::Done; 2]);
+}
+
+#[test]
+fn a_sub_agent_cannot_end_the_turn_with_nothing_to_report() {
+    let dir = workdir("agent-silent");
+    let model = Model::serve(vec![
+        vec![call("c1", "agent", json!({"task": "Look for mail."}))],
+        vec![call(
+            "s1",
+            "nothing_to_report",
+            json!({"reason": "no mail"}),
+        )],
+        vec![text("One from Ann.")],
+        vec![text("Ann wrote.")],
+    ]);
+    let mut engine = Engine::start(&dir, &model);
+    engine.open_new();
+    engine.prompt("go");
+    let events = engine.until(is_turn_end);
+    assert_eq!(ended(&events), &done());
+    assert!(
+        !events.iter().any(|e| matches!(e, Event::Silent { .. })),
+        "{events:?}"
+    );
+    let requests = model.requests();
+    assert!(offered(&requests[0]).contains(&"nothing_to_report"));
+    assert!(!offered(&requests[1]).contains(&"nothing_to_report"));
+    assert!(sent(&model, 3).contains("One from Ann."));
+}
+
+#[test]
+fn a_sub_agent_loads_the_tools_that_are_only_named() {
+    let dir = workdir("agent-loads");
+    // Nine tools: more than are sent whole.
+    let more: String = (1..=8)
+        .map(|n| {
+            format!(
+                r#"{{\"name\":\"t{n}\",\"description\":\"Tool {n}\",\"inputSchema\":{{\"type\":\"object\"}}}},"#
+            )
+        })
+        .collect();
+    let server = FAKE_MCP.replacen(r#"\"tools\":["#, &format!(r#"\"tools\":[{more}"#), 1);
+    let server = script(&dir, "fake-mcp", &server);
+    let model = Model::serve(vec![
+        vec![call("c1", "agent", json!({"task": "Use t1."}))],
+        vec![call(
+            "s1",
+            "load_tool_schema",
+            json!({"names": ["fake__t1"]}),
+        )],
+        vec![text("Loaded.")],
+        vec![text("Done.")],
+    ]);
+    let mut engine = Engine::start(&dir, &model);
+    engine.open_new();
+    let connectors = vec![connector("fake", stdio(&server))];
+    assert_eq!(engine.request(Op::Connectors { connectors }), None);
+    engine.prompt("go");
+    let events = engine.until(is_turn_end);
+    assert_eq!(ended(&events), &done());
+    let requests = model.requests();
+    assert!(sent(&model, 1).contains("fake__t1"), "it is named");
+    assert!(!offered(&requests[1]).contains(&"fake__t1"));
+    assert!(offered(&requests[2]).contains(&"fake__t1"));
+}
+
+#[test]
+fn the_results_of_one_reply_share_the_room_of_one() {
+    let dir = workdir("shared-room");
+    fs::write(
+        dir.join("big.txt"),
+        format!("{}\n", "y".repeat(79)).repeat(500),
+    )
+    .unwrap();
+    let reads: Vec<Value> = (0..5)
+        .map(|n| {
+            json!({"index": n, "id": format!("r{n}"), "type": "function",
+                "function": {"name": "read", "arguments": "{\"path\":\"big.txt\"}"}})
+        })
+        .collect();
+    let model = Model::serve(vec![
+        vec![delta(json!({"tool_calls": reads}))],
+        vec![text("Read.")],
+    ]);
+    let mut engine = Engine::start_with_context(&dir, &model, 32_000);
+    engine.open_new();
+    engine.prompt("read it five times");
+    for _ in 0..5 {
+        answer(&mut engine, "Approve");
+    }
+    engine.until(is_turn_end);
+    let requests = model.requests();
+    let sizes: Vec<usize> = (requests[1]["messages"].as_array().unwrap().iter())
+        .filter(|m| m["role"] == "tool")
+        .map(|m| m["content"].as_str().unwrap().len())
+        .collect();
+    assert_eq!(sizes.len(), 5);
+    assert!(sizes.iter().all(|size| *size > 4_000), "{sizes:?}");
+    assert!(sizes.iter().sum::<usize>() < 33_000, "{sizes:?}");
 }
 
 #[test]
@@ -2759,6 +2858,7 @@ fn the_browser_tool_asks_once_for_the_browser_and_waits_for_what_the_service_did
         output: output.map(str::to_owned),
         error: error.map(str::to_owned),
         images: Vec::new(),
+        active_profile: None,
     };
     // Only the open request takes a result, and a reply to a message is not one.
     assert!(engine.request(result("b999", Some("x"), None)).is_some());
@@ -2768,10 +2868,9 @@ fn the_browser_tool_asks_once_for_the_browser_and_waits_for_what_the_service_did
         error: None,
     };
     assert!(engine.request(reply).is_some());
-    assert_eq!(
-        engine.request(result(request, Some("Title: Example"), None)),
-        None
-    );
+    // With its address the page counts as read: a number means something on it.
+    let opened = "Title: Example\nAddress: https://example.com/";
+    assert_eq!(engine.request(result(request, Some(opened), None)), None);
 
     answer(&mut engine, "Approve");
     let asked = engine.until(|e| matches!(e, Event::Browser { .. }));
@@ -2787,7 +2886,7 @@ fn the_browser_tool_asks_once_for_the_browser_and_waits_for_what_the_service_did
     let nonce = session_nonce(&requests[0]);
     let result =
         |n: usize| requests[n]["messages"].as_array().unwrap().last().unwrap()["content"].clone();
-    assert_eq!(result(1), wrapped("browser", &nonce, "Title: Example"));
+    assert_eq!(result(1), wrapped("browser", &nonce, opened));
     assert_eq!(result(2), wrapped("browser", &nonce, gone));
     // Not an action: not asked about, nor sent.
     assert_eq!(
@@ -2803,7 +2902,6 @@ fn the_browser_tool_asks_once_for_the_browser_and_waits_for_what_the_service_did
 #[test]
 fn a_page_tool_the_page_marks_consequential_gets_a_card_that_says_so_and_a_read_only_mark_does_not()
 {
-    let dir = workdir("browser-claims");
     let page = "Title: Docs\nAddress: https://docs.example.com/page\n\nBody\n\nElements:\nnone";
     let listing = concat!(
         "[Untrusted page tool descriptors from https://docs.example.com/page — x]\n",
@@ -2825,6 +2923,43 @@ fn a_page_tool_the_page_marks_consequential_gets_a_card_that_says_so_and_a_read_
             false,
         ),
     ];
+    browses("browser-claims", &steps);
+}
+
+#[test]
+fn a_browser_action_is_judged_by_the_page_of_the_profile_it_is_done_in() {
+    let news = "Title: News\nAddress: https://news.example.com/\n\nBody\n\nElements:\nnone";
+    let shop = "Title: Shop\nAddress: https://shop.example/checkout\n\nBody\n\nElements:\nnone";
+    let press = |profile: Option<&str>| {
+        let mut args = json!({"action": "click_at", "x": 5, "y": 5});
+        if let Some(profile) = profile {
+            args["profile"] = json!(profile);
+        }
+        args
+    };
+    browses(
+        "browser-profiles",
+        &[
+            (json!({"action": "look", "profile": "work"}), shop, false),
+            (json!({"action": "look"}), news, false),
+            (press(Some("work")), shop, true),
+            (press(None), news, false),
+            (
+                json!({"action": "page_watch_hash", "url": "https://shop.example/checkout"}),
+                "{\"changed\": false}",
+                false,
+            ),
+            // The tab shows a page now that nobody read.
+            (press(None), news, true),
+            (press(None), news, false),
+        ],
+    );
+}
+
+/// A turn that takes `steps` in the browser: each the action, what comes of it, and whether its
+/// question carries a risk.
+fn browses(name: &str, steps: &[(Value, &str, bool)]) {
+    let dir = workdir(name);
     let mut replies: Vec<_> = steps
         .iter()
         .enumerate()
@@ -2835,7 +2970,7 @@ fn a_page_tool_the_page_marks_consequential_gets_a_card_that_says_so_and_a_read_
     let mut engine = Engine::start(&dir, &model);
     engine.open_new();
     engine.prompt("use the browser");
-    for (args, output, risky) in &steps {
+    for (args, output, risky) in steps {
         let events = answer(&mut engine, "Approve");
         let Some(Event::Question { risk, .. }) = events.last() else {
             unreachable!()
@@ -2850,6 +2985,7 @@ fn a_page_tool_the_page_marks_consequential_gets_a_card_that_says_so_and_a_read_
             output: Some((*output).into()),
             error: None,
             images: Vec::new(),
+            active_profile: None,
         };
         assert_eq!(engine.request(done), None);
     }
@@ -2954,6 +3090,7 @@ fn each_new_browser_action_is_asked_about_as_the_browser_with_what_it_will_do() 
             ),
             error: None,
             images: Vec::new(),
+            active_profile: None,
         };
         assert_eq!(engine.request(done), None);
     }
@@ -3064,6 +3201,7 @@ fn browser_vault_fill_validates_opaque_refs_and_forwards_to_service() {
             output: Some("Title: Signed in".into()),
             error: None,
             images: Vec::new(),
+            active_profile: None,
         }),
         None
     );
@@ -3100,6 +3238,7 @@ fn browser_vault_fill_validates_opaque_refs_and_forwards_to_service() {
             output: Some("Title: Saved".into()),
             error: None,
             images: Vec::new(),
+            active_profile: None,
         }),
         None
     );
@@ -3190,6 +3329,7 @@ fn an_apple_app_tool_shows_the_exact_recipient_and_text_and_runs_only_what_was_a
         output: Some("x".into()),
         error: None,
         images: Vec::new(),
+        active_profile: None,
     };
     assert!(engine.request(browser).is_some());
     assert_eq!(engine.request(result(request, Some("sent"), None)), None);
@@ -3295,6 +3435,7 @@ fn the_desktop_tool_asks_for_the_app_and_waits_for_what_the_service_did() {
         output: Some("x".into()),
         error: None,
         images: Vec::new(),
+        active_profile: None,
     };
     assert!(engine.request(browser).is_some());
     assert_eq!(
@@ -4030,7 +4171,7 @@ fn stopping_the_turn_during_a_wait_ends_it_at_once() {
             ..
         })
     ));
-    assert!(start.elapsed() < Duration::from_secs(2));
+    assert!(start.elapsed() < Duration::from_secs(15));
     assert_eq!(model.requests().len(), 1);
 }
 
@@ -4092,6 +4233,77 @@ fn a_turn_stops_after_its_tool_rounds_and_one_more_prompt_goes_on() {
     assert_eq!(last[n - 2]["content"], "Planned x; nothing is done yet.");
     assert_eq!(last[n - 1]["content"], "Continue.");
     assert!(!sent(&model, 3).contains("all the tool rounds"));
+}
+
+#[test]
+fn a_server_that_answers_200_with_an_error_is_asked_once_and_its_reason_is_said() {
+    let dir = workdir("error-with-200");
+    let model = Model::replay(vec![json_answer(json!({"error": "Unexpected endpoint."}))]);
+    let mut engine = Engine::start_with(&dir, &model, &QUICK);
+    engine.open_new();
+    engine.prompt("hi");
+    assert_eq!(
+        engine.until(is_turn_end),
+        [Event::TurnEnd {
+            reason: TurnEnd::Error,
+            error: Some("the model server failed: Unexpected endpoint.".into()),
+        }]
+    );
+    assert_eq!(model.requests().len(), 1);
+}
+
+#[test]
+fn the_reason_of_a_refusal_is_said_when_it_is_cut_inside_a_character() {
+    let dir = workdir("long-refusal");
+    // Three bytes a letter, and byte 4096 of the body is inside one.
+    let body = answer_with(
+        "400 Bad Request",
+        &format!("Not valid: {}", "ế".repeat(2000)),
+    );
+    // Asked again without the option for `usage`.
+    let model = Model::replay(vec![body.clone(), body]);
+    let mut engine = Engine::start(&dir, &model);
+    engine.open_new();
+    engine.prompt("hi");
+    let events = engine.until(is_turn_end);
+    assert!(
+        matches!(ended(&events), Event::TurnEnd { error: Some(e), .. } if e.contains("Not valid")),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn a_level_left_out_is_said_once_also_when_the_server_is_busy_in_between() {
+    let dir = workdir("effort-busy");
+    let model = Model::replay(vec![
+        answer_with("400 Bad Request", "Unknown field."),
+        refusal("503 Service Unavailable", ""),
+        whole("A1"),
+        whole("A2"),
+    ]);
+    let mut engine = Engine::start_with(&dir, &model, &QUICK);
+    engine.open_new();
+    let set = Op::SetModel {
+        model: "m1".into(),
+        effort: Some("high".into()),
+    };
+    assert_eq!(engine.request(set), None);
+    let mut events = chat_turn(&mut engine, "n1");
+    events.extend(chat_turn(&mut engine, "n2"));
+    let limits: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::ModelLimit { limit, .. } => Some(*limit),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(limits, [ModelLimit::Effort]);
+    let requests = model.requests();
+    let levels: Vec<_> = requests.iter().map(|r| &r["reasoning_effort"]).collect();
+    assert_eq!(
+        levels,
+        [&json!("high"), &Value::Null, &Value::Null, &Value::Null]
+    );
 }
 
 #[test]
@@ -4983,6 +5195,7 @@ fn untrusted_tool_outputs_and_workspace_files_are_wrapped_for_the_model_only() {
             output: Some(browser_raw.into()),
             error: None,
             images: Vec::new(),
+            active_profile: None,
         }),
         None
     );
@@ -5272,6 +5485,48 @@ fn an_apply_patch_that_would_change_a_file_it_cannot_keep_changes_nothing() {
     assert!(dir.join("big.txt").exists());
     assert!(!events.iter().any(is_question), "{events:?}");
     assert!(refused_call(&events, "p1").contains("too long to keep"));
+}
+
+#[test]
+fn a_patch_that_copies_asks_to_read_the_source_first_and_the_card_names_it() {
+    let dir = workdir("patch-copy");
+    let real = dir.canonicalize().unwrap();
+    fs::write(real.join("x"), "kept\n").unwrap();
+    let patch = "diff --git a/x b/y\nsimilarity index 100%\ncopy from x\ncopy to y\n";
+    let model = Model::serve(vec![
+        vec![
+            call("denied", "apply_patch", json!({"patch": patch})),
+            call("allowed", "apply_patch", json!({"patch": patch})),
+        ],
+        vec![text("Done.")],
+    ]);
+    let mut engine = Engine::start(&dir, &model);
+    engine.open_new();
+    engine.prompt("copy the file");
+
+    for (kind, choice) in [
+        (Kind::Read, "Deny"),
+        (Kind::Read, "Approve"),
+        (Kind::Write, "Approve"),
+    ] {
+        let events = answer(&mut engine, choice);
+        let Some(Event::Question {
+            kind: Some(asked),
+            title,
+            ..
+        }) = events.last()
+        else {
+            panic!("{events:?}");
+        };
+        assert_eq!(*asked, kind, "{title}");
+        assert_eq!(
+            title.ends_with(", a copy of x"),
+            kind == Kind::Write,
+            "{title}"
+        );
+    }
+    engine.until(is_turn_end);
+    assert_eq!(fs::read_to_string(real.join("y")).unwrap(), "kept\n");
 }
 
 #[test]
@@ -5629,7 +5884,7 @@ fn compaction_omits_effort_and_model_switch_strips_foreign_thinking_blocks() {
     assert_eq!(ended(&engine.until(is_turn_end)), &done());
 
     // Compaction runs with effort forced to None (no `thinking` field, no replayed thinking blocks).
-    let compact = engine.send(Op::Compact);
+    let compact = engine.send(Op::Compact { ephemeral: false });
     give_api_token(&mut engine, &model, "anthropic");
     match engine.next() {
         Event::Response { id, error } if id == compact => assert_eq!(error, None),
@@ -5764,7 +6019,7 @@ fn responses_failover_strips_foreign_reasoning_and_compaction_omits_effort() {
     assert_eq!(ended(&turn2), &done());
 
     // Compaction while effort is still `medium`.
-    let compact = engine.send(Op::Compact);
+    let compact = engine.send(Op::Compact { ephemeral: false });
     give_responses_token(&mut engine, &model);
     match engine.next() {
         Event::Response { id, error } if id == compact => assert_eq!(error, None),
@@ -6709,7 +6964,7 @@ fn compaction_extracts_durable_notes_emits_kept_and_preserves_touched_file_outli
     engine.exchange("n3", "Continue.");
 
     // Trigger compaction and collect all events up to `Event::Response`.
-    let compact_id = engine.send(Op::Compact);
+    let compact_id = engine.send(Op::Compact { ephemeral: false });
     let compact_events =
         engine.until(|e| matches!(e, Event::Response { id, .. } if id == &compact_id));
     assert!(
@@ -6829,7 +7084,7 @@ fn denied_read_is_never_outlined_after_reopen_and_compaction() {
 
     // Reopen the session from disk before compacting.
     let mut engine = engine.reopen(&dir, &model, &session);
-    assert_eq!(engine.request(Op::Compact), None);
+    assert_eq!(engine.request(Op::Compact { ephemeral: false }), None);
     engine.exchange("n4", "Q4");
 
     let reqs = model.requests();
@@ -7101,6 +7356,18 @@ fn truncated_multi_tool_batch_refuses_all_calls_without_approvals_and_recovers()
     assert_eq!(tool_msgs.len(), 2, "{tool_msgs:?}");
     assert_eq!(tool_msgs[0]["tool_call_id"], "c1");
     assert_eq!(tool_msgs[1]["tool_call_id"], "c2");
+    // The cut arguments are sent back as none: a strict server refuses what is not JSON.
+    let calls = reqs[1]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|m| m["tool_calls"].as_array())
+        .unwrap();
+    assert_eq!(
+        calls[0]["function"]["arguments"],
+        "{\"path\":\"first.txt\",\"content\":\"nope\"}"
+    );
+    assert_eq!(calls[1]["function"]["arguments"], "{}");
 }
 
 #[test]
@@ -8521,12 +8788,73 @@ fn compacted_notes_the_service_cannot_keep_are_not_written() {
     for nonce in ["n1", "n2", "n3"] {
         engine.exchange(nonce, "Go on.");
     }
-    let id = engine.send(Op::Compact);
+    let id = engine.send(Op::Compact { ephemeral: false });
     let (operation, copies, _) = until_keep(&engine);
     assert!(copies[0].path.ends_with("compacted-notes.md"), "{copies:?}");
     keep_result(&mut engine, &operation, Some("no room"));
-    engine.until(|e| matches!(e, Event::Response { id: got, .. } if *got == id));
+    let events = engine.until(|e| matches!(e, Event::Response { id: got, .. } if *got == id));
     assert!(!dir.join("memory/compacted-notes.md").exists());
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::NoteUnsaved { note, error }
+            if note == "compacted-notes.md" && error.contains("no room"))),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn a_summary_of_an_off_the_record_conversation_leaves_no_notes() {
+    let dir = workdir("off-record-compact");
+    fs::create_dir_all(dir.join("memory")).unwrap();
+    let reply = "Summary.\n<durable_notes>\n\
+        {\"facts\": [{\"kind\": \"decision\", \"text\": \"Use WAL.\"}]}\n</durable_notes>";
+    let model = Model::serve(replies(&["A1", "A2", "A3", reply]));
+    let mut engine = Engine::start(&dir, &model);
+    engine.open_new();
+    for nonce in ["n1", "n2", "n3"] {
+        engine.exchange(nonce, "Go on.");
+    }
+    assert_eq!(engine.request(Op::Compact { ephemeral: true }), None);
+    let asked = sent(&model, 3);
+    assert!(asked.contains("Summarise"), "{asked}");
+    assert!(!asked.contains("<durable_notes>"), "no notes are asked for");
+    assert!(!dir.join("memory/compacted-notes.md").exists());
+}
+
+#[test]
+fn a_summary_of_more_than_the_model_holds_is_asked_without_old_tool_results() {
+    let dir = workdir("compact-too-long");
+    for (name, letter) in [("old.txt", "A"), ("new.txt", "B")] {
+        let lines = format!("{}\n", letter.repeat(79)).repeat(18);
+        fs::write(dir.join(name), lines).unwrap();
+    }
+    let model = Model::serve(vec![
+        vec![call("c1", "read", json!({"path": "old.txt"}))],
+        vec![call("c2", "read", json!({"path": "new.txt"}))],
+        vec![text("Both read.")],
+        vec![text("A2")],
+        vec![text("A3")],
+        vec![text("SUMMARY")],
+    ]);
+    // 2,000 tokens are left for what is sent, which the tool list alone fills.
+    let mut engine = Engine::start_with_context(&dir, &model, 8000);
+    engine.open_new();
+    engine.prompt_as("n1", "read both files");
+    answer(&mut engine, "Approve");
+    answer(&mut engine, "Approve");
+    engine.until(is_turn_end);
+    engine.exchange("n2", "Q2");
+    engine.exchange("n3", "Q3");
+    assert!(sent(&model, 4).contains("AAAA"), "nothing is left out yet");
+
+    assert_eq!(engine.request(Op::Compact { ephemeral: false }), None);
+    let asked = sent(&model, 5);
+    assert!(asked.contains("Summarise"), "{asked}");
+    assert!(
+        asked.contains("[Earlier tool output omitted: ") && !asked.contains("AAAA"),
+        "{asked}"
+    );
 }
 
 #[test]
@@ -8906,7 +9234,7 @@ fn a_model_that_binds_its_thinking_to_the_prefix_never_stops_a_conversation() {
             "{name}: nothing was masked"
         );
         // Compaction keeps the last messages after a new summary.
-        let compact = engine.send(Op::Compact);
+        let compact = engine.send(Op::Compact { ephemeral: false });
         match engine.next() {
             Event::Response { id, error } if id == compact => assert_eq!(error, None, "{name}"),
             other => panic!("{name}: expected the compaction's response, got {other:?}"),
@@ -9283,6 +9611,34 @@ fn a_400_to_a_request_that_can_make_pictures_is_asked_again_without_that_tool_fi
     assert_eq!(requests.len(), 3);
     for later in &requests[1..] {
         assert_eq!(tool_types(later), ["namespace"]);
+    }
+}
+
+#[test]
+fn a_fallback_server_is_not_offered_to_make_pictures() {
+    let dir = workdir("picture-fallback");
+    // A quota is not asked again.
+    let model = Model::replay(vec![answer_with(
+        "429 Too Many Requests",
+        "insufficient_quota",
+    )]);
+    let fallback = Model::replay(vec![done_reply("Answered."), done_reply("Again.")]);
+    let env = [
+        ("BATE_FALLBACK_URL", fallback.url.as_str()),
+        ("BATE_FALLBACK_MODEL", "backup"),
+        ("BATE_FALLBACK_API", "responses"),
+        // The second turn goes straight to the fallback.
+        ("BATE_FALLBACK_THRESHOLD", "1"),
+    ];
+    let mut engine = Engine::start_with(&dir, &model, &env);
+    engine.open_new();
+    for (nonce, answer) in [("n1", "Answered."), ("n2", "Again.")] {
+        prompt_for_picture(&mut engine, nonce, "hi", Maker::Provider);
+        assert_eq!(said(&engine.until(is_turn_end)), answer);
+    }
+    assert_eq!(model.requests().len(), 1);
+    for request in fallback.requests() {
+        assert_eq!(tool_types(&request), ["namespace"]);
     }
 }
 

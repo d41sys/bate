@@ -32,7 +32,8 @@ done
 # The engine listens to a recording with the speech models in the app, in a sandbox and with no
 # network: a sentence of the system's voice comes back as its words.
 heard=$(mktemp -d)
-trap 'rm -rf -- "$heard"' EXIT INT TERM
+trap 'rm -rf -- "$heard"' EXIT
+trap 'exit 1' HUP INT TERM
 say -v Samantha -o "$heard/said.m4a" "The meeting starts at nine. Please send the report on Friday." || fail "the system voice said nothing"
 "$app/Contents/MacOS/agentcore" __document recording < "$heard/said.m4a" > "$heard/words" || fail "the engine did not listen to a recording: $(cat "$heard/words")"
 grep -qi 'report' "$heard/words" || fail "the engine did not hear what was said: $(cat "$heard/words")"
@@ -47,6 +48,14 @@ done
 
 plutil -lint "$app/Contents/Info.plist" > /dev/null
 plutil -lint "$app/Contents/Library/LaunchAgents/com.oursnever.bate.appd.plist" > /dev/null
+
+# The helpers are of the same version and build as the app.
+launchctl plist "$app/Contents/MacOS/bate-voice" > "$heard/voice.plist" || fail "the voice helper has no Info.plist"
+for key in CFBundleShortVersionString CFBundleVersion; do
+    want=$(plutil -extract "$key" raw -o - "$app/Contents/Info.plist")
+    [ "$(plutil -extract "$key" raw -o - "$app/Contents/Helpers/Bate Helper.app/Contents/Info.plist")" = "$want" ] || fail "$key of Bate Helper is not the app's"
+    grep -Fq "$want" "$heard/voice.plist" || fail "$key of the voice helper is not the app's"
+done
 
 codesign --verify --strict --deep --verbose=2 "$app"
 

@@ -1,0 +1,18 @@
+# The window in which a conversation is saved as a file, with each of its three formats. Light, then dark.
+# Run it with `--scale 1`.
+size 900 720
+settle
+press conversation-chip
+settle
+press foot-export
+settle
+snapshot native-export-light
+press export-format:2
+settle
+snapshot native-export-pdf-light
+hover export-confirm
+settle
+snapshot native-export-hovered-light
+dark on
+settle
+snapshot native-export-pdf-dark

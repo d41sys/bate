@@ -446,6 +446,8 @@ pub struct View {
     serial: u64,
     /// The last action took words the person wrote.
     with_text: bool,
+    /// The field whose words are on their way: they stay in it until the program took them.
+    writing: Option<String>,
 }
 
 fn act_key(app: &App) -> String {
@@ -492,6 +494,12 @@ pub fn follow(app: &mut App) {
     let Some((project, uri)) = shown(app) else {
         return;
     };
+    if !app.state.pages.saves.busy(&act_key(app))
+        && let Some(field) = app.projects.pane.view.writing.take()
+        && result(app).is_some_and(|(ok, _)| ok)
+    {
+        app.forms.took(&field);
+    }
     let Some(p) = part(app) else {
         return;
     };
@@ -706,8 +714,9 @@ fn tools(cx: &Cx, app: &App, k: &Tokens, p: &Part) -> V {
             let (tool, target, field) = (a.tool.clone(), selected.clone(), key.clone());
             let submit = move |app: &mut App| {
                 let words = app.forms.value(&field, "").to_owned();
+                app.forms.send(&[&field]);
                 act(app, &tool, target_of(app, &target), Some(words));
-                app.forms.forget(&field);
+                app.projects.pane.view.writing = Some(field.clone());
             };
             let submit2 = submit.clone();
             r = r.child(

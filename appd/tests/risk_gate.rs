@@ -208,6 +208,9 @@ while True:
             send({{'id': mid, 'result': {{'result': {{'value': 1}}}}}})
         elif expr == 'document.readyState':
             send({{'id': mid, 'result': {{'result': {{'value': 'complete'}}}}}})
+        elif 'window.__bateDescribe(e) : null' in expr:
+            # What is asked before an action: whether the page is still the one that was read.
+            send({{'id': mid, 'result': {{'result': {{'value': {{'url': page_url, 'element': None}}}}}}}})
         elif 'e.click()' in expr:
             with open(CLICKS_LOG, 'a', encoding='utf-8') as f:
                 f.write(f'click {{page_url}}\n')

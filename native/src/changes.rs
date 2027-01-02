@@ -57,7 +57,8 @@ pub const GRIP: &str = "pane-grip";
 pub const RELOAD: &str = "changes-reload";
 const LIST: &str = "changes:list";
 const FILES: &str = "changes:file:";
-const SEND: &str = "changes:send";
+/// Not one of the pane's own keys: a send goes on when the pane is closed.
+const SEND: &str = "send-changes";
 const COMPOSE: &str = "changes:compose:";
 const TURN_PREVIEW_KEY: &str = "turn-undo:preview";
 const TURN_UNDO_KEY: &str = "turn-undo:run";
@@ -139,7 +140,8 @@ pub struct Page {
     comments: HashMap<String, Vec<Comment>>,
     store: Option<PathBuf>,
     made: u64,
-    sending: bool,
+    /// The comments on their way to the bot: the conversation they are of, and their ids.
+    sending: Option<(String, Vec<String>)>,
     sent: bool,
     failed: Option<String>,
     undo_pending: Option<String>,
@@ -202,10 +204,12 @@ impl Page {
 
     /// The comments of the open conversation are now `kept`.
     fn keep(&mut self, kept: Vec<Comment>) {
-        let Some(subject) = self.open.clone() else {
-            return;
-        };
-        let id = subject.id();
+        if let Some(subject) = &self.open {
+            self.keep_of(subject.id(), kept);
+        }
+    }
+
+    fn keep_of(&mut self, id: String, kept: Vec<Comment>) {
         if let Some(file) = self.file_of(&id) {
             if kept.is_empty() {
                 let _ = std::fs::remove_file(file);
@@ -307,6 +311,7 @@ pub fn close(app: &mut App) {
         turn_undo_pending,
         turn_undo_error,
         turn_undo_notice,
+        sending,
     ) = (
         page.want,
         page.store.take(),
@@ -320,6 +325,7 @@ pub fn close(app: &mut App) {
         page.turn_undo_pending.take(),
         page.turn_undo_error.take(),
         page.turn_undo_notice.take(),
+        page.sending.take(),
     );
     *page = Page {
         want,
@@ -334,6 +340,7 @@ pub fn close(app: &mut App) {
         turn_undo_pending,
         turn_undo_error,
         turn_undo_notice,
+        sending,
         epoch: page.epoch + 1,
         made: page.made,
         ..Page::default()
@@ -362,7 +369,10 @@ pub fn forget(app: &mut App) {
 /// True when it did one.
 pub fn escape(app: &mut App) -> bool {
     if app.changes.turn_undo_id.is_some() {
-        cancel_turn_undo(app);
+        // While it runs the card stays, as by its Cancel: it says how that went.
+        if app.changes.turn_undo_pending.is_none() {
+            cancel_turn_undo(app);
+        }
         return true;
     }
     let page = &mut app.changes;
@@ -450,21 +460,27 @@ pub fn after(app: &mut App) {
             app.changes.turn_undo_notice = Some(format!("Undid {reverted} {noun} from that turn."));
         }
     }
-    let Some(subject) = app.changes.open.clone() else {
-        return;
-    };
-    if app.changes.sending && !app.state.pages.saves.busy(SEND) {
+    if !app.state.pages.saves.busy(SEND)
+        && let Some((of, went)) = app.changes.sending.take()
+    {
         let page = &mut app.changes;
-        page.sending = false;
+        let here = page.open.as_ref().is_some_and(|open| open.id() == of);
         match app.state.pages.saves.error(SEND) {
-            Some(why) => page.failed = Some(why.to_owned()),
+            Some(why) if here => page.failed = Some(why.to_owned()),
+            Some(_) => {}
             None => {
-                page.keep(Vec::new());
-                page.sent = true;
+                // What was added since was not in the message.
+                let mut left = page.comments.get(&of).cloned().unwrap_or_default();
+                left.retain(|comment| !went.contains(&comment.id));
+                page.keep_of(of, left);
+                page.sent = here;
                 page.failed = None;
             }
         }
     }
+    let Some(subject) = app.changes.open.clone() else {
+        return;
+    };
     let paths = files_of(app)
         .iter()
         .filter_map(|f| f["path"].as_str().map(str::to_owned))
@@ -1543,7 +1559,7 @@ fn comments(app: &App, k: &Tokens) -> V {
     if let Some(why) = &page.failed {
         section = section.child(error(k, why));
     }
-    let send = if page.sending {
+    let send = if page.sending.is_some() {
         controls::busy(k, "changes-send", "Send comments to the bot", false)
     } else {
         controls::action(
@@ -1562,7 +1578,7 @@ fn comments(app: &App, k: &Tokens) -> V {
         "Discard",
         controls::Kind::Fill,
         false,
-        !page.sending,
+        page.sending.is_none(),
     )
     .on_press(|app: &mut App| app.changes.keep(Vec::new()));
     section.child(
@@ -1631,7 +1647,8 @@ fn send_comments(app: &mut App) {
     let mut fields = subject.fields();
     fields["nonce"] = json!(app.nonce());
     fields["text"] = json!(message);
-    app.changes.sending = true;
+    let went = app.changes.comments().iter().map(|c| c.id.clone());
+    app.changes.sending = Some((subject.id(), went.collect()));
     app.changes.sent = false;
     app.changes.failed = None;
     app.run(SEND, "prompt", fields, &[]);
@@ -1771,12 +1788,25 @@ pub fn turn_undo_panel(app: &App, k: &Tokens) -> Option<V> {
             .fill(k.bg_soft)
             .child(words("Undo turn changes", SIZE_UI, LEADING, k.fg).weight(WEIGHT_STRONG));
         if app.changes.turn_undo_loading {
-            card = card.child(words(
-                "Checking affected files…",
-                SIZE_SMALL,
-                LEADING_SMALL,
-                k.fg_muted,
-            ));
+            card = card
+                .child(words(
+                    "Checking affected files…",
+                    SIZE_SMALL,
+                    LEADING_SMALL,
+                    k.fg_muted,
+                ))
+                .child(
+                    row().child(
+                        controls::ghost(
+                            k,
+                            "turn-undo-cancel".to_owned(),
+                            "Cancel",
+                            "Cancel",
+                            false,
+                        )
+                        .on_press(|app: &mut App| cancel_turn_undo(app)),
+                    ),
+                );
         } else if let Some(preview) = &app.changes.turn_undo_preview {
             let mut list = col()
                 .key("turn-undo-files")

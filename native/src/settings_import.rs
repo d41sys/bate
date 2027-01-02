@@ -23,8 +23,9 @@ const PICKED: &str = "settings:import:path";
 /// The bot the conversations go to; empty: a new one.
 const INTO: &str = "settings:import:into";
 
-fn look_key() -> String {
-    run_key("import-look")
+/// Of each file its own: what is said of one that was let go is not said of the next.
+fn look_key(path: &str) -> String {
+    run_key(&format!("import-look:{path}"))
 }
 
 fn start_key() -> String {
@@ -79,7 +80,7 @@ pub fn chosen(app: &mut App, path: &std::path::Path) {
     app.state.pages.saves.edit(&start_key());
     app.forms.set(PICKED, &path);
     app.run(
-        &look_key(),
+        &look_key(&path),
         "preview_conversations",
         json!({"path": path}),
         &[],
@@ -88,7 +89,7 @@ pub fn chosen(app: &mut App, path: &std::path::Path) {
 
 /// Nothing stays picked once the service took the import on.
 pub fn forget_when_saved(app: &mut App) {
-    if app.state.pages.saves.saved(&start_key()) {
+    if app.state.pages.saves.saved(&start_key()) && app.forms.as_sent(PICKED) {
         forget(app);
     }
 }
@@ -248,6 +249,7 @@ fn picked(app: &App, cx: &Cx, k: &Tokens, seen: Seen) -> Vec<V> {
                 "" => fields["newBot"] = json!(new_bot),
                 bot => fields["bot"] = json!(bot),
             }
+            app.forms.send(&[PICKED]);
             app.run(&start_key(), "import_conversations", fields, &[IMPORT]);
         })
     };
@@ -341,13 +343,14 @@ pub fn group(app: &App, cx: &Cx, k: &Tokens) -> V {
     rows.extend(load_problem(app, k, IMPORT));
     if let Some(Read { import }) = app.state.pages.value::<Read>(IMPORT) {
         let saves = &app.state.pages.saves;
-        let seen = (app.forms.typed(PICKED))
-            .filter(|_| saves.error(&look_key()).is_none())
-            .and_then(|_| saves.output(&look_key()))
+        let look = app.forms.typed(PICKED).map(look_key);
+        let seen = (look.as_ref())
+            .filter(|key| saves.error(key).is_none())
+            .and_then(|key| saves.output(key))
             .and_then(|out| Seen::deserialize(out).ok());
         let body = match (import, seen) {
             (Some(now), _) if now.state == "running" => running(app, k, &now),
-            _ if saves.busy(&look_key()) => vec![buttons(vec![
+            _ if look.as_ref().is_some_and(|key| saves.busy(key)) => vec![buttons(vec![
                 controls::busy(k, "settings-import-choose", "Reading the file…", false),
                 stop_button(k).on_press(|app: &mut App| {
                     forget(app);
@@ -360,8 +363,8 @@ pub fn group(app: &App, cx: &Cx, k: &Tokens) -> V {
         };
         let mut body = col().children(body);
         // A look that was stopped has no file any more, and nothing to say.
-        if app.forms.typed(PICKED).is_some() {
-            body = with_error(app, k, body, &look_key());
+        if let Some(key) = &look {
+            body = with_error(app, k, body, key);
         }
         rows.push(with_error(app, k, body, &start_key()));
     }

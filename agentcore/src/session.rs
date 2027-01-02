@@ -43,7 +43,7 @@ pub struct Session {
     /// Recently touched files (`read`, `write`, `edit`, `apply_patch`), capped at 24 paths.
     pub touched_files: BTreeSet<PathBuf>,
     touched_order: VecDeque<PathBuf>,
-    /// Conditional memory notes already injected into this conversation (injected at most once).
+    /// Conditional memory notes the model has been given since the last summary: each once.
     pub injected_memory: HashSet<String>,
 }
 
@@ -97,6 +97,7 @@ fn replay_full(text: &str) -> Replayed {
             Some("compaction") => {
                 let kept = line["kept"].as_u64().unwrap_or(0) as usize;
                 summarise(&mut messages, line["summary"].as_str().unwrap_or(""), kept);
+                injected_memory.clear();
             }
             Some("rewind_lesson") => {
                 messages.push(json!({
@@ -224,16 +225,21 @@ fn path_of(dir: &Path, id: &str) -> io::Result<PathBuf> {
     Ok(dir.join(".agentcore/sessions").join(format!("{id}.jsonl")))
 }
 
-/// The tool calls in `messages` that have no result, each once.
+/// The tool calls of the last reply with any that have no result, each once. Only what comes
+/// after that reply answers them: a server may give the calls of each reply the same ids.
 fn unanswered(messages: &[Value]) -> Vec<String> {
-    let answered: HashSet<&str> = messages
+    let calls_of = |m: &Value| m["tool_calls"].as_array().is_some_and(|c| !c.is_empty());
+    let Some(last) = messages.iter().rposition(calls_of) else {
+        return Vec::new();
+    };
+    let answered: HashSet<&str> = messages[last + 1..]
         .iter()
         .filter_map(|m| m["tool_call_id"].as_str())
         .collect();
     let mut seen = HashSet::new();
-    messages
-        .iter()
-        .filter_map(|m| m["tool_calls"].as_array())
+    messages[last]["tool_calls"]
+        .as_array()
+        .into_iter()
         .flatten()
         .filter_map(|c| c["id"].as_str())
         .filter(|id| !id.is_empty() && !answered.contains(id) && seen.insert(*id))
@@ -367,6 +373,7 @@ impl Session {
         self.write(&json!({"mark": "compaction", "summary": summary, "kept": kept}))?;
         self.sync()?;
         summarise(&mut self.messages, summary, kept);
+        self.injected_memory.clear();
         self.bytes = size(&self.messages);
         self.measured = None;
         Ok(())
@@ -772,6 +779,46 @@ mod tests {
             .filter_map(|m| m["tool_call_id"].as_str())
             .collect();
         assert_eq!(tool_ids, vec!["c2", "c1", "c3"]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_call_cut_short_is_closed_though_an_earlier_reply_used_its_id() {
+        let dir =
+            std::env::temp_dir().join(format!("agentcore-session-same-id-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut s = Session::create(&dir).unwrap();
+        let call = json!({"role": "assistant", "content": "", "tool_calls": [
+            {"id": "c1", "type": "function", "function": {"name": "read", "arguments": "{}"}}
+        ]});
+        s.push(call.clone()).unwrap();
+        s.push(json!({"role": "tool", "tool_call_id": "c1", "content": "ok"}))
+            .unwrap();
+        s.push(call).unwrap();
+
+        assert_eq!(s.close_interrupted().unwrap(), ["c1"]);
+        assert_eq!(s.messages.last().unwrap()["content"], INTERRUPTED);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_note_given_once_may_be_given_again_after_a_summary() {
+        let dir = std::env::temp_dir().join(format!(
+            "agentcore-session-note-again-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let mut s = Session::create(&dir).unwrap();
+        s.push(json!({"role": "user", "content": "Q"})).unwrap();
+        s.mark_injected_memory("memory/a.md").unwrap();
+        s.compact("short", 0).unwrap();
+        assert!(s.injected_memory.is_empty());
+        // One given after the summary is not given twice, and the file says so too.
+        s.mark_injected_memory("memory/b.md").unwrap();
+        let id = s.id.clone();
+        drop(s);
+        let s = Session::open(&dir, &id).unwrap();
+        assert_eq!(s.injected_memory, HashSet::from(["memory/b.md".to_owned()]));
         fs::remove_dir_all(&dir).unwrap();
     }
 

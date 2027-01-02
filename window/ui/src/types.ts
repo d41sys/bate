@@ -123,8 +123,8 @@ export type Connector = {
   name: string;
   enabled: boolean;
   transport:
-    | { type: "http"; url: string; headers?: Record<string, string> }
-    | { type: "stdio"; command: string; args?: string[]; env?: Record<string, string> };
+    | { type: "http"; url: string; headers?: Record<string, string | null> }
+    | { type: "stdio"; command: string; args?: string[]; env?: Record<string, string | null> };
   oauth?: boolean;
   clientId?: string;
   signedIn?: boolean;

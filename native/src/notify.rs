@@ -7,11 +7,12 @@
 //! and nothing is posted: [`Quiet`] does nothing, [`Dock`] is macOS's own (a notification needs
 //! the app to be in a bundle, and with none it posts nothing and says so).
 
-use crate::app::App;
+use crate::app::{App, one_after_other};
 use crate::chat::Question;
+use crate::resource::Failure;
 use crate::reveal::has_hidden;
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 use weft::Act;
 
@@ -26,6 +27,8 @@ pub struct Policy {
     pub quiet_start: String,
     pub quiet_end: String,
     pub snooze_until_ms: u64,
+    /// Of which finished turns the person is told: `never`, `long` or `always`.
+    pub done: String,
 }
 
 impl Default for Policy {
@@ -35,6 +38,7 @@ impl Default for Policy {
             quiet_start: "22:00".to_owned(),
             quiet_end: "08:00".to_owned(),
             snooze_until_ms: 0,
+            done: "long".to_owned(),
         }
     }
 }
@@ -84,13 +88,13 @@ pub fn allows_approval(policy: &Policy, now_ms: i64, local_minutes: u16) -> bool
     !in_quiet_hours(policy, local_minutes)
 }
 
-/// What a notification for a waiting question says, and whether it has the buttons "Allow once"
-/// and "Deny".
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What a notification says, and whether it has the buttons "Allow once" and "Deny", or Reply.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Notice {
     pub title: String,
     pub body: String,
     pub actions: bool,
+    pub reply: bool,
 }
 
 /// The kinds that are asked about once and may be granted. Not here: `apple_change` (a send or
@@ -128,7 +132,7 @@ pub fn notice_for(bot: &str, q: &Question) -> Notice {
             title: "A bot needs you".to_owned(),
             body: "Open Bate to read what it asks: some characters in it cannot be seen."
                 .to_owned(),
-            actions: false,
+            ..Notice::default()
         };
     }
     // A secret is typed in the card, never answered from a notification; the why is the bot's
@@ -140,7 +144,7 @@ pub fn notice_for(bot: &str, q: &Question) -> Notice {
                 "{bot} asks for a secret for {}. Open Bate to give or refuse it.",
                 secret.site
             ),
-            actions: false,
+            ..Notice::default()
         };
     }
     let target = crate::ask::named(target);
@@ -167,6 +171,7 @@ pub fn notice_for(bot: &str, q: &Question) -> Notice {
             && q.kind.as_deref().is_some_and(|k| BUTTONS_FOR.contains(&k))
             && plain("Approve")
             && plain("Deny"),
+        reply: false,
     }
 }
 
@@ -201,12 +206,22 @@ impl Post {
 /// The buttons' own identifiers.
 pub const ALLOW: &str = "allow";
 pub const DENY: &str = "deny";
+pub const REPLY: &str = "reply";
 
 /// What a person did with a notification.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Click {
-    /// The body: show the bot.
-    Open { bot: String },
+    /// The body: show the bot, at the conversation the notification is about.
+    Open {
+        bot: String,
+        conversation: Option<String>,
+    },
+    /// Reply, and the words the person wrote there.
+    Reply {
+        bot: String,
+        conversation: String,
+        text: String,
+    },
     /// A button: only "Approve" and "Deny", never "Always" or "Conversation".
     Answer {
         bot: String,
@@ -217,28 +232,33 @@ pub enum Click {
 }
 
 impl Click {
-    /// What `action` of the notification `identifier` is: a button answers, the body (or any
-    /// other action) opens the bot. None when the identifier names no bot.
-    pub fn of(identifier: &str, action: &str) -> Option<Click> {
+    /// What `action` of the notification `identifier` is: a button answers, Reply sends what was
+    /// `typed`, the body (or any other action) opens the bot. None when the identifier names no bot.
+    pub fn of(identifier: &str, action: &str, typed: &str) -> Option<Click> {
         let mut parts = identifier.splitn(3, '\n');
         let (bot, conversation, question) = (parts.next()?, parts.next(), parts.next());
         if !is_id(bot) {
             return None;
         }
+        let bot = bot.to_owned();
+        let conversation = conversation.filter(|c| is_id(c)).map(str::to_owned);
         let choice = match action {
             ALLOW => "Approve",
             DENY => "Deny",
-            _ => {
-                return Some(Click::Open {
-                    bot: bot.to_owned(),
+            REPLY if !typed.trim().is_empty() => {
+                return Some(Click::Reply {
+                    bot,
+                    conversation: conversation?,
+                    text: typed.trim().to_owned(),
                 });
             }
+            _ => return Some(Click::Open { bot, conversation }),
         };
-        let (conversation, question) = (conversation?, question?);
-        (is_id(conversation) && !question.is_empty()).then(|| Click::Answer {
-            bot: bot.to_owned(),
-            conversation: conversation.to_owned(),
-            question: question.to_owned(),
+        let question = question.filter(|q| !q.is_empty())?.to_owned();
+        Some(Click::Answer {
+            bot,
+            conversation: conversation?,
+            question,
             choice,
         })
     }
@@ -257,8 +277,9 @@ pub trait Notifier {
     }
     /// What a click on a notification does: `on_click` is called on any thread.
     fn listen(&self, on_click: Arc<dyn Fn(Click) + Send + Sync>);
-    /// Tells `on_change` when the window comes to the front (`true`: the app became active, the
-    /// window became key or visible) and when it stops being (`false`). Called on any thread.
+    /// Tells `on_change` when Bate comes to the front (`true`: the app became active, or a window of
+    /// it became key or visible while it is) and when it stops being (`false`). Called on any
+    /// thread.
     fn watch_front(&self, on_change: Arc<dyn Fn(bool) + Send + Sync>);
     /// Tells `on_away` when the person cannot see the screen any more: it is locked, the Mac or
     /// its screens go to sleep, or another user's session comes to the front. Called on any
@@ -294,6 +315,7 @@ pub struct Recorder {
     front: Arc<Mutex<bool>>,
     clicked: Arc<Mutex<Option<Handler>>>,
     fronted: Arc<Mutex<Option<Fronted>>>,
+    away: Arc<Mutex<Option<Away>>>,
 }
 
 /// The app in front, as a [`Recorder`] says it.
@@ -301,6 +323,8 @@ pub const FRONT_PID: i32 = 501;
 
 /// What is told when the window comes to the front or leaves it.
 type Fronted = Arc<dyn Fn(bool) + Send + Sync>;
+/// What is told when the person cannot see the screen any more.
+type Away = Arc<dyn Fn() + Send + Sync>;
 
 impl Recorder {
     /// The notifications posted so far, in order.
@@ -325,9 +349,24 @@ impl Recorder {
         }
     }
 
+    /// The screen is locked.
+    pub fn go_away(&self) {
+        let call = self.away.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        call.expect("the window listens for it")();
+    }
+
     /// The person clicks a notification (`action` is its body, or "allow" or "deny").
     pub fn click(&self, identifier: &str, action: &str) {
-        let click = Click::of(identifier, action).expect("the identifier names a bot");
+        self.act(identifier, action, "");
+    }
+
+    /// The person writes `text` into a notification's Reply.
+    pub fn reply(&self, identifier: &str, text: &str) {
+        self.act(identifier, REPLY, text);
+    }
+
+    fn act(&self, identifier: &str, action: &str, typed: &str) {
+        let click = Click::of(identifier, action, typed).expect("the identifier names a bot");
         let call = self
             .clicked
             .lock()
@@ -362,6 +401,10 @@ impl Notifier for Recorder {
     fn watch_front(&self, on_change: Fronted) {
         *self.fronted.lock().unwrap_or_else(|e| e.into_inner()) = Some(on_change);
     }
+
+    fn watch_away(&self, on_away: Away) {
+        *self.away.lock().unwrap_or_else(|e| e.into_inner()) = Some(on_away);
+    }
 }
 
 /// What the window keeps of what it told the system.
@@ -369,6 +412,37 @@ impl Notifier for Recorder {
 pub struct Page {
     /// The count the Dock shows, once it has been set.
     badge: Option<usize>,
+    /// The replies written in a notification that the service has not answered yet.
+    sent: Vec<Reply>,
+    /// Those it did not take: each goes into the message box of its conversation.
+    unsent: Vec<Reply>,
+    /// Those on their way into the draft of a conversation that is not open.
+    saving: Vec<Reply>,
+    /// The buttons pressed in a notification that the service has not answered yet.
+    answers: Vec<Answer>,
+}
+
+/// What a person chose with a notification's button.
+#[derive(Debug)]
+struct Answer {
+    /// What its outcome is kept under; none while it waits for the connection.
+    key: Option<String>,
+    bot: String,
+    conversation: String,
+    question: String,
+    choice: &'static str,
+}
+
+/// What a person wrote into a notification's Reply.
+#[derive(Debug)]
+struct Reply {
+    /// What its outcome is kept under.
+    key: String,
+    bot: String,
+    conversation: String,
+    text: String,
+    /// The service does not take it into the draft: it waits here until the conversation is open.
+    only_here: bool,
 }
 
 impl Page {
@@ -441,8 +515,11 @@ fn told(app: &App, line: &str) -> bool {
         bot: String,
         title: String,
         message: String,
+        #[serde(default)]
+        conversation: String,
     }
-    const KINDS: [&str; 5] = [
+    const KINDS: [&str; 6] = [
+        "done",
         "routine_failed",
         "routine_missed",
         "routine_limit",
@@ -458,22 +535,34 @@ fn told(app: &App, line: &str) -> bool {
     if app.shell.notifier.frontmost() {
         return true;
     }
-    let (title, body) = if has_hidden([frame.title.as_str(), frame.message.as_str()]) {
+    let done = frame.kind == "done";
+    let hidden = has_hidden([frame.title.as_str(), frame.message.as_str()]);
+    let (title, body) = if hidden {
         let body = "Open Bate to read it: some characters in it cannot be seen.";
-        ("A bot needs you".to_owned(), body.to_owned())
+        let title = if done {
+            "A bot is done"
+        } else {
+            "A bot needs you"
+        };
+        (title.to_owned(), body.to_owned())
     } else {
         (frame.title, frame.message)
     };
-    // The routine or the question told of again takes the place of its older banner.
-    let question = format!("{}: {title}", frame.kind);
+    // The routine or the question told of again takes the place of its older banner, and so does
+    // the next turn of a conversation.
+    let question = match done {
+        true => frame.kind,
+        false => format!("{}: {title}", frame.kind),
+    };
     let _ = app.shell.notifier.post(&Post {
         bot: frame.bot,
-        conversation: String::new(),
+        conversation: frame.conversation,
         question,
         notice: Notice {
             title,
             body,
             actions: false,
+            reply: done && !hidden,
         },
     });
     true
@@ -482,6 +571,8 @@ fn told(app: &App, line: &str) -> bool {
 /// The Dock's badge follows what waits for the person (Today's "Needs you"): set when the count changes, and once the service has said. It is the application's
 /// (`Act::set_badge`), so it holds with no window open.
 pub fn after_lines(app: &mut App, act: &mut Act) {
+    follow_replies(app);
+    follow_answers(app);
     if app.state.attention.is_none() {
         return;
     }
@@ -496,20 +587,187 @@ pub fn after_lines(app: &mut App, act: &mut Act) {
     }
 }
 
+/// What a request under `key` came to: none while it is on its way, else why it failed, if it did.
+/// Nothing is said of one that was on its way when the connection went.
+fn outcome(app: &mut App, key: &str) -> Option<Result<(), Failure>> {
+    let saves = &mut app.state.pages.saves;
+    if saves.busy(key) {
+        return None;
+    }
+    let failed = saves.failure(key).cloned();
+    let answered = saves.output(key).is_some();
+    saves.clear(key);
+    saves.forget_output(key);
+    Some(match failed {
+        Some(failure) => Err(failure),
+        None if answered => Ok(()),
+        None => Err(Failure {
+            code: "unavailable".to_owned(),
+            message: "the connection to the service was lost".to_owned(),
+        }),
+    })
+}
+
+/// What became of the replies written in notifications. One the service did not take is told, and
+/// its words go to the message box of their conversation ([`words_back`]).
+fn follow_replies(app: &mut App) {
+    for reply in std::mem::take(&mut app.shell.notices.sent) {
+        match outcome(app, &reply.key) {
+            None => app.shell.notices.sent.push(reply),
+            Some(Ok(())) => {}
+            Some(Err(why)) => {
+                let body = format!("It goes into the message box of that chat. {}", why.message);
+                let of = (&*reply.bot, &*reply.conversation);
+                tell_of(app, of, "reply", "may not have reached", body);
+                app.shell.notices.unsent.push(reply);
+            }
+        }
+    }
+    for reply in std::mem::take(&mut app.shell.notices.saving) {
+        match outcome(app, &reply.key) {
+            None => app.shell.notices.saving.push(reply),
+            Some(Ok(())) => {}
+            Some(Err(why)) if ["no_such_bot", "no_such_conversation"].contains(&&*why.code) => {
+                let body = format!("That chat was deleted. You wrote: {}", reply.text);
+                let of = (&*reply.bot, &*reply.conversation);
+                tell_of(app, of, "reply", "did not reach", body);
+            }
+            // Saved or not: twice is better than not at all.
+            Some(Err(why)) if why.code == "unavailable" => app.shell.notices.unsent.push(reply),
+            Some(Err(_)) => app.shell.notices.unsent.push(Reply {
+                only_here: true,
+                ..reply
+            }),
+        }
+    }
+    words_back(app);
+}
+
+/// The buttons pressed in notifications: each answers its question once there is a connection. One
+/// that did not reach the bot is told, and not sent again: the question may have been answered.
+fn follow_answers(app: &mut App) {
+    for mut answer in std::mem::take(&mut app.shell.notices.answers) {
+        let Some(key) = answer.key.clone() else {
+            // The card of the question may have been pressed meanwhile.
+            if app.state.answered(&answer.question).is_some() {
+                continue;
+            }
+            if app.connected() {
+                let key = format!("notify:{}", app.nonce());
+                let fields = json!({"bot": answer.bot, "conversation": answer.conversation,
+                    "question": answer.question, "choice": answer.choice});
+                app.run(&key, "answer", fields, &[]);
+                answer.key = Some(key);
+            }
+            app.shell.notices.answers.push(answer);
+            continue;
+        };
+        match outcome(app, &key) {
+            None => app.shell.notices.answers.push(answer),
+            Some(Ok(())) => {}
+            Some(Err(why)) => {
+                let body = format!(
+                    "Open the chat to see whether it still asks. {}",
+                    why.message
+                );
+                let of = (&*answer.bot, &*answer.conversation);
+                tell_of(app, of, "answer", "may not have reached", body);
+            }
+        }
+    }
+}
+
+/// Posts that `what` the person gave in a notification did not get to the bot of `(bot,
+/// conversation)`, as far as is known (`how`).
+fn tell_of(app: &App, (bot, conversation): (&str, &str), what: &str, how: &str, body: String) {
+    let bots = &app.state.bots;
+    let name = (bots.iter().find(|b| b.id == bot)).map_or("the bot", |b| &b.name);
+    let _ = app.shell.notifier.post(&Post {
+        bot: bot.to_owned(),
+        conversation: conversation.to_owned(),
+        question: what.to_owned(),
+        notice: Notice {
+            title: format!("Your {what} {how} {name}"),
+            body,
+            ..Notice::default()
+        },
+    });
+}
+
+/// The replies that were not taken: into the message box of the open conversation, once it is its
+/// box, and else after the draft the service keeps of theirs, so that they outlive this window.
+pub fn words_back(app: &mut App) {
+    for mut reply in std::mem::take(&mut app.shell.notices.unsent) {
+        let open = app.state.open.as_ref();
+        if open.and_then(|o| o.conversation.as_ref()) == Some(&reply.conversation) {
+            if app.box_is_of_open() {
+                let text = one_after_other(app.text.trim_end(), &reply.text);
+                app.type_composer(&text);
+            } else {
+                app.shell.notices.unsent.push(reply);
+            }
+        } else if reply.only_here || !app.connected() {
+            app.shell.notices.unsent.push(reply);
+        } else {
+            reply.key = format!("notify:{}", app.nonce());
+            let fields = json!({"bot": reply.bot, "conversation": reply.conversation,
+                "text": reply.text, "append": true});
+            app.run(&reply.key, "set_draft", fields, &[]);
+            app.shell.notices.saving.push(reply);
+        }
+    }
+}
+
 /// A click on a notification: the body shows the bot; a button answers its question.
 pub fn clicked(app: &mut App, act: &mut Act, click: Click) {
     match click {
         // The body shows the bot, in a window: the application runs on with none open.
-        Click::Open { bot } => {
-            app.open(&bot);
+        Click::Open { bot, conversation } => {
+            match conversation {
+                Some(conversation) => app.open_conversation(&bot, &conversation),
+                None => app.open(&bot),
+            }
+            follow_replies(app);
             act.show_main_window();
+        }
+        Click::Reply {
+            bot,
+            conversation,
+            text,
+        } => {
+            let nonce = app.nonce();
+            let key = format!("notify:{nonce}");
+            app.run(
+                &key,
+                "prompt",
+                json!({"bot": bot, "conversation": conversation, "nonce": nonce, "text": text}),
+                &[],
+            );
+            app.shell.notices.sent.push(Reply {
+                key,
+                bot,
+                conversation,
+                text,
+                only_here: false,
+            });
+            // Before the first connection it is refused at once.
+            follow_replies(app);
         }
         Click::Answer {
             bot,
             conversation,
             question,
             choice,
-        } => app.answer_in(&bot, &conversation, &question, choice),
+        } => {
+            app.shell.notices.answers.push(Answer {
+                key: None,
+                bot,
+                conversation,
+                question,
+                choice,
+            });
+            follow_answers(app);
+        }
     }
 }
 
@@ -519,7 +777,7 @@ pub use system::Dock;
 /// The Mac's notification centre and Dock tile.
 #[cfg(target_os = "macos")]
 mod system {
-    use super::{ALLOW, Click, DENY, Notifier, Post};
+    use super::{ALLOW, Click, DENY, Notifier, Post, REPLY};
     use block2::{DynBlock, RcBlock};
     use objc2::rc::Retained;
     use objc2::runtime::{Bool, ProtocolObject};
@@ -539,7 +797,8 @@ mod system {
     use objc2_user_notifications::{
         UNAuthorizationOptions, UNMutableNotificationContent, UNNotificationAction,
         UNNotificationActionOptions, UNNotificationCategory, UNNotificationCategoryOptions,
-        UNNotificationRequest, UNNotificationResponse, UNUserNotificationCenter,
+        UNNotificationRequest, UNNotificationResponse, UNTextInputNotificationAction,
+        UNTextInputNotificationResponse, UNUserNotificationCenter,
         UNUserNotificationCenterDelegate,
     };
     use std::ptr::NonNull;
@@ -549,6 +808,8 @@ mod system {
 
     /// The category of a notification with buttons.
     const CATEGORY: &str = "bate.question";
+    /// The category of one that can be answered with words.
+    const DONE: &str = "bate.done";
 
     struct Ivars {
         on_click: OnClick,
@@ -575,7 +836,10 @@ mod system {
             ) {
                 let id = response.notification().request().identifier().to_string();
                 let action = response.actionIdentifier().to_string();
-                if let Some(click) = Click::of(&id, &action) {
+                let typed = response
+                    .downcast_ref::<UNTextInputNotificationResponse>()
+                    .map_or_else(String::new, |r| r.userText().to_string());
+                if let Some(click) = Click::of(&id, &action, &typed) {
                     (self.ivars().on_click)(click);
                 }
                 done.call(());
@@ -626,7 +890,11 @@ mod system {
             }
             let id = post.identifier();
             let (title, body) = (post.notice.title.clone(), post.notice.body.clone());
-            let actions = post.notice.actions;
+            let category = match (post.notice.actions, post.notice.reply) {
+                (true, _) => Some(CATEGORY),
+                (false, true) => Some(DONE),
+                (false, false) => None,
+            };
             let granted = RcBlock::new(move |granted: Bool, _error: *mut NSError| {
                 if !granted.as_bool() {
                     return;
@@ -634,8 +902,8 @@ mod system {
                 let content = UNMutableNotificationContent::new();
                 content.setTitle(&NSString::from_str(&title));
                 content.setBody(&NSString::from_str(&body));
-                if actions {
-                    content.setCategoryIdentifier(&NSString::from_str(CATEGORY));
+                if let Some(category) = category {
+                    content.setCategoryIdentifier(&NSString::from_str(category));
                 }
                 let request = UNNotificationRequest::requestWithIdentifier_content_trigger(
                     &NSString::from_str(&id),
@@ -668,13 +936,14 @@ mod system {
         fn watch_front(&self, on_change: Arc<dyn Fn(bool) + Send + Sync>) {
             let center = NSNotificationCenter::defaultCenter();
             // A window that becomes visible again (un-minimized, uncovered) counts as coming
-            // back; the center keeps each observer for the life of the program.
+            // back, if Bate is in front: Quick Ask's panel has the keys over another app. The
+            // center keeps each observer for the life of the program.
             // SAFETY: these are AppKit's notification names, constants of the framework.
             let kinds: [(&objc2_foundation::NSNotificationName, Option<bool>); 5] = unsafe {
                 [
                     (NSApplicationDidBecomeActiveNotification, Some(true)),
                     (NSApplicationDidResignActiveNotification, Some(false)),
-                    (NSWindowDidBecomeKeyNotification, Some(true)),
+                    (NSWindowDidBecomeKeyNotification, None),
                     (NSWindowDidResignKeyNotification, Some(false)),
                     (NSWindowDidChangeOcclusionStateNotification, None),
                 ]
@@ -682,7 +951,7 @@ mod system {
             for (name, front) in kinds {
                 let on_change = on_change.clone();
                 let block = RcBlock::new(move |_: NonNull<NSNotification>| {
-                    // An occlusion change says only that visibility moved: the app is asked.
+                    // The other changes do not say whether Bate is in front: the app is asked.
                     let front = front.unwrap_or_else(|| {
                         MainThreadMarker::new()
                             .is_some_and(|main| NSApplication::sharedApplication(main).isActive())
@@ -770,14 +1039,25 @@ mod system {
                 button(ALLOW, "Allow once", UNNotificationActionOptions::empty()),
                 button(DENY, "Deny", UNNotificationActionOptions::Destructive),
             ]);
-            let category =
+            let reply = UNTextInputNotificationAction::actionWithIdentifier_title_options_textInputButtonTitle_textInputPlaceholder(
+                &NSString::from_str(REPLY),
+                &NSString::from_str("Reply"),
+                UNNotificationActionOptions::empty(),
+                &NSString::from_str("Send"),
+                &NSString::from_str("Next message"),
+            );
+            let category = |id: &str, actions: &NSArray<UNNotificationAction>| {
                 UNNotificationCategory::categoryWithIdentifier_actions_intentIdentifiers_options(
-                    &NSString::from_str(CATEGORY),
-                    &actions,
+                    &NSString::from_str(id),
+                    actions,
                     &NSArray::new(),
                     UNNotificationCategoryOptions::empty(),
-                );
-            center.setNotificationCategories(&NSSet::from_retained_slice(&[category]));
+                )
+            };
+            center.setNotificationCategories(&NSSet::from_retained_slice(&[
+                category(CATEGORY, &actions),
+                category(DONE, &NSArray::from_retained_slice(&[reply.into_super()])),
+            ]));
         }
     }
 }
@@ -913,7 +1193,7 @@ mod tests {
     fn a_button_answers_that_question_with_allow_once_or_deny_and_nothing_else() {
         let id = "b1\nc9\nq\nwith a line break";
         assert_eq!(
-            Click::of(id, ALLOW),
+            Click::of(id, ALLOW, "words"),
             Some(Click::Answer {
                 bot: "b1".to_owned(),
                 conversation: "c9".to_owned(),
@@ -922,7 +1202,7 @@ mod tests {
             })
         );
         assert!(matches!(
-            Click::of(id, DENY),
+            Click::of(id, DENY, "words"),
             Some(Click::Answer { choice: "Deny", .. })
         ));
         // The body (a click), a button of the system's, and any other word open the bot.
@@ -933,16 +1213,30 @@ mod tests {
             "",
         ] {
             assert_eq!(
-                Click::of(id, action),
+                Click::of(id, action, "words"),
                 Some(Click::Open {
-                    bot: "b1".to_owned()
+                    bot: "b1".to_owned(),
+                    conversation: Some("c9".to_owned()),
                 }),
                 "{action:?}"
             );
         }
+        // Words are sent to that conversation; without any, it is opened.
+        assert_eq!(
+            Click::of(id, REPLY, " yes\n"),
+            Some(Click::Reply {
+                bot: "b1".to_owned(),
+                conversation: "c9".to_owned(),
+                text: "yes".to_owned(),
+            })
+        );
+        assert!(matches!(
+            Click::of(id, REPLY, " "),
+            Some(Click::Open { .. })
+        ));
         // An identifier that does not name a bot, a conversation and a question answers nothing.
         for bad in ["b1\nc9", "b1\nc9\n", "a'b\nc9\nq1", "b1\nc 9\nq1", ""] {
-            assert_eq!(Click::of(bad, ALLOW), None, "{bad:?}");
+            assert_eq!(Click::of(bad, ALLOW, "words"), None, "{bad:?}");
         }
     }
 
@@ -952,7 +1246,7 @@ mod tests {
         for refused in ["", "a'b", "a b", "a\nb", "a);alert(1", &"a".repeat(65)] {
             assert!(!is_id(refused), "{refused:?}");
         }
-        assert_eq!(Click::of("a'b\nq", "x"), None);
-        assert_eq!(Click::of("", "x"), None);
+        assert_eq!(Click::of("a'b\nq", "x", "words"), None);
+        assert_eq!(Click::of("", "x", "words"), None);
     }
 }

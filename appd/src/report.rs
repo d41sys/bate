@@ -4,11 +4,12 @@
 //! `env` and header entries, the number of arguments, and a URL's scheme and host.
 //! Logs are scrubbed of every such stored value, of what follows a word that
 //! announces a secret (`token=…`, `Authorization: …`), and of PEM blocks.
-//! Conversations are not included.
+//! Conversations are not included, nor is what a routine's run answered.
 
 use crate::store::Store;
 use crate::{keychain, paths, sys};
 use proto::connectors::Transport;
+use proto::routines::RoutineRun;
 use serde_json::{Value, json};
 use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
@@ -103,13 +104,18 @@ pub fn gather(store: &Store) -> io::Result<(Value, Vec<String>)> {
                         secrets.push(value.clone());
                         secrets.extend(value.lines().map(str::to_owned));
                     }
+                    let mut before = "";
                     for arg in args {
-                        // `--key=abc`: the value alone may be logged; a short bare argument is a word.
+                        // `--key=abc`: the value alone may be logged; a short bare argument is a
+                        // word, unless it is what `--key` before it announces.
                         match arg.split_once('=') {
                             Some((_, value)) => secrets.extend([arg.clone(), value.to_owned()]),
-                            None if arg.len() >= MIN_WORD => secrets.push(arg.clone()),
+                            None if arg.len() >= MIN_WORD || announces(before) => {
+                                secrets.push(arg.clone());
+                            }
                             None => {}
                         }
+                        before = arg;
                     }
                     json!({"type": "stdio", "command": command, "args": args.len(),
                         "env": env.keys().collect::<Vec<_>>()})
@@ -137,15 +143,21 @@ pub fn gather(store: &Store) -> io::Result<(Value, Vec<String>)> {
             };
             connectors.push(json!({"name": c.name, "enabled": c.enabled, "transport": transport}));
         }
-        let routines: Vec<Value> = store
-            .routines(&bot.id)
-            .map_err(io::Error::other)?
-            .into_iter()
-            .map(|r| {
-                json!({"id": r.id, "enabled": r.enabled, "schedule": r.schedule,
-                    "anchor": r.anchor, "nextRunMs": r.next_run_ms, "lastRun": r.last_run})
-            })
-            .collect();
+        let mut routines = Vec::new();
+        for r in store.routines(&bot.id).map_err(io::Error::other)? {
+            if r.has_webhook_secret
+                && let Some(id) = &r.id
+                && let Some(signing) =
+                    keychain::get_webhook_secret(&bot.id, id).map_err(io::Error::other)?
+            {
+                secrets.push(signing);
+            }
+            let shown = json!({"id": r.id, "enabled": r.enabled, "schedule": r.schedule,
+                "anchor": r.anchor, "nextRunMs": r.next_run_ms,
+                "lastRun": r.last_run.as_ref().map(run_facts)});
+            routines.push(shown);
+            secrets.extend(r.hook_token);
+        }
         bots.push(json!({"id": bot.id, "createdAt": bot.created_at,
             "routines": routines, "connectors": connectors}));
     }
@@ -162,6 +174,60 @@ pub fn gather(store: &Store) -> io::Result<(Value, Vec<String>)> {
     secrets.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
     secrets.dedup();
     Ok((settings, secrets))
+}
+
+/// What a report says of a run: nothing the bot, a check or a server wrote.
+fn run_facts(run: &RoutineRun) -> Value {
+    json!({"atMs": run.at_ms, "dueAtMs": run.due_at_ms, "endedAtMs": run.ended_at_ms,
+        "outcome": run.outcome, "reason": run.reason, "by": run.by, "tokens": run.tokens,
+        "missedCount": run.missed_count, "firstMissedAtMs": run.first_missed_at_ms})
+}
+
+/// Whether `arg` is a flag whose value is a secret (`--api-key`).
+fn announces(arg: &str) -> bool {
+    let lower = arg.to_ascii_lowercase();
+    lower.starts_with('-') && NAMES.iter().any(|name| lower.ends_with(name))
+}
+
+/// Stands where a key was in what a device on the network is shown.
+pub const HIDDEN: &str = "[hidden]";
+
+/// `url` as a device may see it: as it is, or where it goes alone if the rest may hold a key.
+pub fn masked_url(url: &str) -> String {
+    let (address, parts) = url_parts(url);
+    match parts.iter().all(String::is_empty) {
+        true => url.to_owned(),
+        false => format!("{address}/{HIDDEN}"),
+    }
+}
+
+/// A command's arguments as a device may see them, with what may be a key taken out.
+pub fn masked_args(args: &[String]) -> Vec<String> {
+    let mut before = "";
+    let mask = args.iter().map(|arg| {
+        let announced = announces(before);
+        before = arg;
+        if announced {
+            return HIDDEN.to_owned();
+        }
+        match arg.split_once('=') {
+            Some((name, value)) if !name.contains("://") && !value.is_empty() => {
+                match value.contains("://") {
+                    true => format!("{name}={}", masked_url(value)),
+                    false => format!("{name}={HIDDEN}"),
+                }
+            }
+            _ if arg.contains("://") => masked_url(arg),
+            // A long bare word may be a key; a flag, a package or a path is not taken for one.
+            _ if scrub_line(arg) != *arg
+                || arg.len() >= MIN_WORD && !arg.starts_with(['-', '@', '/', '~', '.']) =>
+            {
+                HIDDEN.to_owned()
+            }
+            _ => arg.clone(),
+        }
+    });
+    mask.collect()
 }
 
 /// Adds a bot site secret and its form/URI percent-encoded forms, skipping short values
@@ -576,11 +642,18 @@ fn scrub_line(line: &str) -> String {
             .copied()
             .filter(|b| b"\"'".contains(b));
         let end = match quote {
-            // To the closing quote, or the backslash that escapes it.
-            Some(q) => bytes[start..line_end]
-                .iter()
-                .position(|b| *b == q || *b == b'\\')
-                .map_or(line_end, |n| start + n),
+            // To the closing quote, which is escaped as often as the opening one: a quote in the
+            // value is escaped once more.
+            Some(q) => {
+                let slashes = |at: usize| {
+                    let before = bytes[..at].iter().rev();
+                    before.take_while(|b| **b == b'\\').count()
+                };
+                let escaped = slashes(start - 1);
+                (start..line_end)
+                    .find(|&at| bytes[at] == q && slashes(at) % (2 * (escaped + 1)) == escaped)
+                    .map_or(line_end, |at| at - escaped)
+            }
             None if WHOLE_LINE.contains(name) => line_end,
             None => bytes[start..line_end]
                 .iter()
@@ -601,6 +674,37 @@ fn scrub_line(line: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_device_is_shown_no_key_of_an_address_or_an_argument() {
+        for url in [
+            "https://u:hunter22@mcp.example.com/mcp",
+            "https://mcp.example.com/mcp?api_key=abc",
+        ] {
+            assert_eq!(masked_url(url), "https://mcp.example.com/[hidden]");
+        }
+        let plain = "https://mcp.example.com/mcp";
+        assert_eq!(masked_url(plain), plain);
+        let args = [
+            "-y",
+            "@scope/server-name",
+            "--api-key",
+            "abc",
+            "--token=abc",
+            "sk-0123456789abcdef",
+        ];
+        assert_eq!(
+            masked_args(&args.map(str::to_owned)),
+            [
+                "-y",
+                "@scope/server-name",
+                "--api-key",
+                "[hidden]",
+                "--token=[hidden]",
+                "[hidden]"
+            ]
+        );
+    }
 
     #[test]
     fn known_secrets_and_announced_ones_are_removed_and_the_rest_is_kept() {
@@ -639,6 +743,14 @@ mod tests {
             (
                 r#"password="correct horse battery" ok"#,
                 r#"password="[removed]" ok"#,
+            ),
+            (
+                r#"{"password": "ab\"cd\\", "n": 1}"#,
+                r#"{"password": "[removed]", "n": 1}"#,
+            ),
+            (
+                r#"sent {\"token\":\"a\\\"b\"} ok"#,
+                r#"sent {\"token\":\"[removed]\"} ok"#,
             ),
             ("password=a,b;c next", "password=[removed] next"),
             ("token:\tabc", "token:\t[removed]"),
@@ -916,6 +1028,45 @@ mod tests {
         assert!(log_text.contains("harmless-report-marker"), "{log_text}");
         let parsed: Value = serde_json::from_str(&settings_text).unwrap();
         assert_eq!(parsed["bots"][0]["connectors"][0]["name"], "linear");
+    }
+
+    #[test]
+    fn a_report_says_when_and_how_a_routine_ran_but_not_what_was_written() {
+        let env = EnvGuard::new("run");
+        let store = Store::open(&env.dir.join("app.db")).unwrap();
+        store.create_bot("b1", "Ada", 1).unwrap();
+        let routine = serde_json::from_value(json!({
+            "id": "r1", "name": "Mail", "prompt": "Read the mail.", "enabled": true,
+            "webhook": true, "hookToken": "hook-token-1", "hasWebhookSecret": true,
+            "lastRun": {"atMs": 5, "outcome": "done", "runId": "run-words", "endedAtMs": 9,
+                "reason": "precheck", "detail": "detail-words", "error": "error-words",
+                "tokens": {"input": 3, "output": 4},
+                "structuredOutput": {"summary": "answer-words"}},
+        }))
+        .unwrap();
+        store
+            .set_routine_webhook_secret("b1", "r1", "signing-words")
+            .unwrap();
+        store.put_routine("b1", &routine).unwrap();
+        let mut connector = http_oauth_connector("files");
+        connector.oauth = false;
+        connector.transport = Transport::Stdio {
+            command: "npx".into(),
+            args: vec!["serve".into(), "--api-key".into(), "k-12345".into()],
+            env: std::collections::BTreeMap::new(),
+        };
+        store.put_connector("b1", &connector).unwrap();
+
+        let (settings, secrets) = gather(&store).unwrap();
+        let run = &settings["bots"][0]["routines"][0]["lastRun"];
+        assert_eq!(run["outcome"], "done");
+        assert_eq!((&run["atMs"], &run["endedAtMs"]), (&json!(5), &json!(9)));
+        assert_eq!(run["tokens"]["output"], 4);
+        assert!(!settings.to_string().contains("-words"), "{settings}");
+        for secret in ["hook-token-1", "signing-words", "k-12345"] {
+            assert!(secrets.iter().any(|s| s == secret), "{secret}");
+        }
+        assert!(!secrets.iter().any(|s| s == "serve"));
     }
 
     #[cfg(debug_assertions)]

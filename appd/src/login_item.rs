@@ -700,7 +700,7 @@ mod tests {
 
         // Sibling atomic staging directory with trap cleanup; verification runs before swap.
         assert!(script.contains("mktemp -d"));
-        assert!(script.contains("trap 'rm -rf \"$stage\"' EXIT INT TERM"));
+        assert!(script.contains("trap 'rm -rf \"$stage\"' EXIT"));
         let verify_pos = script
             .find("codesign --verify --strict --deep")
             .expect("verify step present");

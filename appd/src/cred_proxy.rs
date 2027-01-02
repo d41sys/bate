@@ -377,6 +377,19 @@ impl CredProxy {
         before - table.len()
     }
 
+    /// Revokes the grants of `bot` of which `stale` is true for the label of a secret they swap
+    /// in and the origin they send it to.
+    pub fn revoke_where(&self, bot: &str, stale: impl Fn(&str, &str) -> bool) {
+        let mut table = self.grants.write().unwrap_or_else(|e| e.into_inner());
+        table.retain(|_, grant| {
+            let extra = grant.extra_headers.iter().map(|e| &e.secret_name);
+            grant.bot != bot
+                || !std::iter::once(&grant.secret_name)
+                    .chain(extra)
+                    .any(|label| stale(label, &grant.upstream_origin))
+        });
+    }
+
     /// Revokes one grant by id. Returns `true` if a grant was removed.
     #[cfg(test)]
     pub fn revoke_grant(&self, grant_id: &str) -> bool {
@@ -403,7 +416,7 @@ impl Drop for CredProxy {
 }
 
 /// How long the accept loop waits after `failures` accept errors in a row.
-fn accept_backoff(failures: u32) -> Duration {
+pub(crate) fn accept_backoff(failures: u32) -> Duration {
     Duration::from_millis(10u64 << failures.saturating_sub(1).min(7)).min(Duration::from_secs(1))
 }
 
@@ -642,10 +655,8 @@ fn format_swapped_header(scheme_prefix: Option<&str>, resolved_secret: &str) -> 
     match scheme_prefix {
         Some(scheme) => {
             let prefix_with_space = format!("{scheme} ");
-            if resolved_secret.len() >= prefix_with_space.len()
-                && resolved_secret[..prefix_with_space.len()]
-                    .eq_ignore_ascii_case(&prefix_with_space)
-            {
+            let begin = resolved_secret.get(..prefix_with_space.len());
+            if begin.is_some_and(|begin| begin.eq_ignore_ascii_case(&prefix_with_space)) {
                 resolved_secret.to_owned()
             } else {
                 format!("{scheme} {resolved_secret}")
@@ -1223,6 +1234,16 @@ fn handle_connection(stream: &TcpStream, ctx: &ProxyCtx) {
         }
         resolved_extras.push((extra.header_name.clone(), wire_value));
     }
+    // A grant is revoked before its key is changed for another server's: one that is gone by now
+    // may have read the new key.
+    let revoked = {
+        let table = ctx.grants.read().unwrap_or_else(|e| e.into_inner());
+        !table.contains_key(grant_id)
+    };
+    if revoked {
+        write_error(stream, 403, "forbidden");
+        return;
+    }
 
     // 5. Build outbound request with ureq, replacing ONLY the allowed placeholder header(s).
     let response = match forward_upstream(
@@ -1409,6 +1430,8 @@ fn forward_upstream(
         let lower = name.to_ascii_lowercase();
         if is_hop_by_hop_header(&lower)
             || lower == primary_lower
+            // Only an encoding that is undone here can be scrubbed: the HTTP client names its own.
+            || lower == "accept-encoding"
             || extra_wire_headers
                 .iter()
                 .any(|(en, _)| en.eq_ignore_ascii_case(&lower))
@@ -1658,6 +1681,7 @@ mod tests {
              Host: 127.0.0.1:{}\r\n\
              Authorization: Bearer {}\r\n\
              Content-Type: application/json\r\n\
+             Accept-Encoding: br\r\n\
              Content-Length: {}\r\n\r\n{}",
             grant.grant_id,
             proxy.port(),
@@ -1673,6 +1697,11 @@ mod tests {
         assert_eq!(seen.len(), 1);
         assert_eq!(seen[0].method, "POST");
         assert_eq!(seen[0].target, "/v1/mcp?mode=1");
+        // An answer in an encoding that is not undone here could not be scrubbed.
+        assert!(
+            !(seen[0].headers.iter())
+                .any(|(k, v)| k.eq_ignore_ascii_case("accept-encoding") && v.contains("br"))
+        );
         assert_eq!(seen[0].body, payload);
         let upstream_auth = seen[0]
             .headers
@@ -1704,6 +1733,51 @@ mod tests {
             .map(|(_, v)| v.as_str())
             .unwrap();
         assert_eq!(mcp_sess, "sess-42");
+    }
+
+    #[test]
+    fn a_key_changed_for_another_server_while_a_request_is_on_its_way_is_not_sent_to_the_old_one() {
+        let upstream = MockUpstream::start(|_| (200, Vec::new(), b"ok".to_vec()));
+        let proxy = Arc::new(
+            CredProxy::start_with_policy(Policy {
+                https_only: false,
+                enforce_ssrf: false,
+            })
+            .unwrap(),
+        );
+        let spec = |secret_name: &str, upstream_origin: String, resolver| GrantSpec {
+            bot: "bot-a".into(),
+            secret_name: secret_name.into(),
+            upstream_origin,
+            allowed_hosts: vec!["127.0.0.1".into()],
+            header_name: "Authorization".into(),
+            resolver,
+            extra_headers: Vec::new(),
+        };
+        let (core, old) = (Arc::downgrade(&proxy), upstream.origin());
+        let changing: SecretResolver = Arc::new(move || {
+            let proxy = core.upgrade().expect("the test holds it");
+            proxy.revoke_where("bot-a", |name, to| name == "k" && to == old);
+            Ok("the-new-key".into())
+        });
+        let grant = proxy
+            .register_grant(spec("k", upstream.origin(), changing))
+            .unwrap();
+        proxy
+            .register_grant(spec("other", upstream.origin(), resolver_of("x")))
+            .unwrap();
+        let req = format!(
+            "GET /proxy/{}/x HTTP/1.1\r\n\
+             Host: 127.0.0.1:{}\r\n\
+             Authorization: Bearer {}\r\n\r\n",
+            grant.grant_id,
+            proxy.port(),
+            grant.placeholder
+        );
+        let (status, _, body) = raw_request(proxy.port(), &req);
+        assert_eq!(status, 403, "{body}");
+        assert_eq!(upstream.seen_count(), 0);
+        assert_eq!(proxy.grant_count(), 1, "only the one of that secret goes");
     }
 
     #[test]
@@ -2357,6 +2431,19 @@ mod tests {
         assert!(!proxy.revoke_grant(&b.grant_id));
         assert!(proxy.revoke_grant(&a.grant_id));
         assert!(proxy.revoke_grant(&other_bot.grant_id));
+    }
+
+    #[test]
+    fn a_credential_of_any_characters_is_put_after_its_scheme() {
+        let dots = "\u{2022}".repeat(8);
+        assert_eq!(
+            format_swapped_header(Some("Bearer"), &dots),
+            format!("Bearer {dots}")
+        );
+        assert_eq!(
+            format_swapped_header(Some("Bearer"), "bearer x"),
+            "bearer x"
+        );
     }
 
     #[test]

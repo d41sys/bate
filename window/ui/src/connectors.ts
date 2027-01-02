@@ -88,16 +88,16 @@ export function parseHeaderLines(text: string): KvParseResult {
 }
 
 /** Formats a key-value map as sorted lines for editing. */
-export function formatKvLines(record: Record<string, string> | undefined, sep: "=" | ": "): string {
+export function formatKvLines(record: Record<string, string | null> | undefined, sep: "=" | ": "): string {
   if (!record) return "";
   return Object.keys(record)
     .sort()
-    .map((key) => `${key}${sep}${record[key]}`)
+    .map((key) => `${key}${sep}${record[key] ?? ""}`)
     .join("\n");
 }
 
 /** Returns only sorted key names (never values) for display in summaries. */
-export function maskedKvSummary(record: Record<string, string> | undefined): string {
+export function maskedKvSummary(record: Record<string, string | null> | undefined): string {
   if (!record) return "";
   return Object.keys(record).sort().join(", ");
 }

@@ -40,14 +40,17 @@ def read_imessage_recent(limit: int = 10) -> list:
             "SELECT m.ROWID, COALESCE(h.id, ''), COALESCE(m.text, '') "
             "FROM message m LEFT JOIN handle h ON m.handle_id = h.ROWID "
             "WHERE m.text IS NOT NULL AND m.text != '' "
-            "ORDER BY m.ROWID DESC LIMIT ?",
-            (max(1, min(limit, 50)),),
+            "ORDER BY m.ROWID DESC"
         )
+        wanted = max(1, min(limit, 50))
         rows = []
-        for rowid, handle, text in cur.fetchall():
+        # Counted after the others' messages are left out: many of them would leave none.
+        for rowid, handle, text in cur:
             if handle.strip().lower() not in allow:
                 continue
             rows.append({"id": rowid, "sender": handle, "text": text[:1000]})
+            if len(rows) == wanted:
+                break
         return rows
     finally:
         conn.close()
@@ -81,11 +84,14 @@ def send_telegram(chat_id: str, text: str) -> str:
     allow = require_owner_allowlist()
     if str(chat_id).strip().lower() not in allow:
         raise ValueError("recipient is not in owner allowlist")
+    # Telegram counts in UTF-16 units.
+    if len(text.encode("utf-16-le")) // 2 > 4096:
+        raise ValueError("nothing was sent: Telegram takes at most 4096 characters in a message")
     token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     if not token:
         raise ValueError("TELEGRAM_BOT_TOKEN is not injected by vault")
     base = os.environ.get("BATE_TELEGRAM_API", "https://api.telegram.org")
-    payload = json.dumps({"chat_id": chat_id, "text": text[:4000]}).encode("utf-8")
+    payload = json.dumps({"chat_id": chat_id, "text": text}).encode("utf-8")
     req = urllib.request.Request(
         f"{base}/bot{token}/sendMessage",
         data=payload,
@@ -142,7 +148,7 @@ def handle(msg: dict):
             "result": {
                 "protocolVersion": "2025-06-18",
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "bate-plugin-messaging", "version": "1.0.0"},
+                "serverInfo": {"name": "bate-plugin-messaging", "version": "1.0.1"},
             },
         }
     if method == "ping":

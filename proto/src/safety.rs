@@ -1395,9 +1395,16 @@ pub fn check_credential_path_with_home(path: &Path, home: Option<&Path>) -> Resu
 
 fn credential_guard(path: &Path, home: Option<&Path>, recursive: bool) -> Result<(), String> {
     let expanded = expand_tilde(path, home);
-    let resolved = resolve_path(&expanded);
+    // As it is named too: a credential folder may itself be a link to somewhere else.
+    let named = Some(normalize_lexical(&expanded)).filter(|p| p.is_absolute());
+    let asked: Vec<PathBuf> = (named.into_iter())
+        .chain([resolve_path(&expanded)])
+        .map(first_name)
+        .collect();
     let hits = |blocked: &Path| {
-        path_is_inside(&resolved, blocked) || (recursive && path_is_inside(blocked, &resolved))
+        asked.iter().any(|path| {
+            path_is_inside(path, blocked) || (recursive && path_is_inside(blocked, path))
+        })
     };
 
     for sys in SYSTEM_CREDENTIAL_PATHS {
@@ -1411,8 +1418,7 @@ fn credential_guard(path: &Path, home: Option<&Path>, recursive: bool) -> Result
     if let Some(home_dir) = home {
         let canon_home = resolve_path(home_dir);
         for rel in HOME_CREDENTIAL_PATHS {
-            let blocked = canon_home.join(rel);
-            if hits(&blocked) {
+            if hits(&canon_home.join(rel)) || hits(&home_dir.join(rel)) {
                 return Err(format!(
                     "Refused by credential-folder guard: access to ~/{rel} is not allowed"
                 ));
@@ -1430,6 +1436,14 @@ fn credential_guard(path: &Path, home: Option<&Path>, recursive: bool) -> Result
     }
 
     Ok(())
+}
+
+/// `/Users/…` for its second name on the data volume, `/System/Volumes/Data/Users/…`.
+fn first_name(path: PathBuf) -> PathBuf {
+    match path.strip_prefix("/System/Volumes/Data") {
+        Ok(rest) => Path::new("/").join(rest),
+        Err(_) => path,
+    }
 }
 
 /// Expands a leading `~` or `~/...` path component against `home`.

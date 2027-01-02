@@ -10,13 +10,14 @@ import { CopyButton, Markdown, web } from "./Markdown.ts";
 import { QuestionCard } from "./Question.tsx";
 import { answerCommand } from "./secret.ts";
 import { canRead, hush, readable, speak } from "./speech.ts";
+import { isUncertain, messageOf, taken } from "./drafts.ts";
 import { clock, day, dayTime, greeting, took } from "./times.ts";
 import type { Bot, QueuedPrompt } from "./types.ts";
 import { ArrowDown, ArrowUp, CalendarClock, Circle, CircleAlert, CircleCheck, CircleDot, Clock, Eye, FileText, GitFork, ListChecks, Mic, Paperclip, PenLine, Pencil, Plus, RotateCcw, type SolarIcon, Square, Volume2, X } from "./icons.ts";
-import { upload } from "./upload.ts";
+import { attachFiles, drafts, useBox, useSending } from "./useBox.ts";
 import { useLater } from "./useLater.ts";
 
-type Opened = { history: Row[]; more: boolean; questions: Question[]; queue: QueuedPrompt[] };
+type Opened = { history: Row[]; more: boolean; questions: Question[]; queue: QueuedPrompt[]; queuePaused?: boolean; draft?: string; kept: number[] };
 
 /** Entries asked for at a time; a reply is many of them (one per delta). */
 const PAGE = 2000;
@@ -66,6 +67,9 @@ export function Chat({ bot, bots, go, conversation, onFork, jump, find = false, 
 }) {
   // Prompts the service holds until the bot is free, in the order they go.
   const [waiting, setWaiting] = useState<QueuedPrompt[]>([]);
+  const [kept, setKept] = useState<number[]>([]);
+  // The bot was stopped while prompts waited: they go when the person says so.
+  const [held, setHeld] = useState(false);
   // Turns the bot set for itself, still waiting for their time.
   const { later } = useLater(bot.id, conversation);
   const [items, setItems] = useState<Item[]>([]);
@@ -114,23 +118,26 @@ export function Chat({ bot, bots, go, conversation, onFork, jump, find = false, 
       return next;
     });
   };
-  const [text, setText] = useState(start);
+  const place = { bot: bot.id, conversation };
+  const { text, files, editing } = useBox(place);
   // The first message is the box's start once: not again when another conversation is shown.
   useEffect(() => {
-    if (start) started();
+    if (!start) return;
+    drafts.offer(place, start);
+    started();
   }, []);
+  useEffect(() => () => drafts.leave(place), [bot.id, conversation]);
   const [error, setError] = useState("");
   const [compacted, setCompacted] = useState(false);
-  const [sending, setSending] = useState(false);
+  const [acting, setSending] = useState(false);
+  // A message that was sent from another mount of this box counts until it is answered.
+  const sending = useSending(place) || acting;
   // State is only read again at the next render; a second click in the same moment must see it now.
   const inFlight = useRef(false);
-  const [files, setFiles] = useState<{ id: string; name: string; path?: string; error?: string }[]>([]);
   const picker = useRef<HTMLInputElement>(null);
   const box = useRef<HTMLTextAreaElement>(null);
   // The reply being read aloud.
   const [reading, setReading] = useState<number>();
-  // The prompt being edited: sending goes back to just before it first.
-  const [editing, setEditing] = useState<string>();
   // Every entry loaded so far, oldest first; an older page goes in front and the chat is built anew.
   const entries = useRef<Row[]>([]);
   const oldest = useRef<number>(undefined);
@@ -202,6 +209,7 @@ export function Chat({ bot, bots, go, conversation, onFork, jump, find = false, 
     let liveQuestions: Question[] | undefined;
     let closedQuestions: Set<string> | undefined;
     let stoppedDuringOpen = false;
+    const said = (queue: QueuedPrompt[]) => [...entries.current.flatMap(({ entry }) => (entry.type === "prompt" ? [entry] : [])), ...queue];
     const open = () => {
       const mine = ++openSeq;
       live = [];
@@ -231,6 +239,9 @@ export function Chat({ bot, bots, go, conversation, onFork, jump, find = false, 
         setQuestions(openQuestions);
         prunePending(openQuestions);
         setWaiting(d.queue);
+        setKept(d.kept);
+        setHeld(!!d.queuePaused);
+        drafts.came(place, d.draft ?? "", said(d.queue));
         looked();
       }, (e) => {
         if (gone || mine !== openSeq) return;
@@ -249,6 +260,7 @@ export function Chat({ bot, bots, go, conversation, onFork, jump, find = false, 
         loading = false;
         if (gone || before !== oldest.current) return false;
         entries.current = [...d.history, ...entries.current];
+        drafts.older(place, d.history.flatMap(({ entry }) => (entry.type === "prompt" ? [entry] : [])));
         oldest.current = d.history[0]?.seq ?? before;
         hasMore.current = d.more;
         setMore(d.more);
@@ -267,8 +279,21 @@ export function Chat({ bot, bots, go, conversation, onFork, jump, find = false, 
     };
     opened.current = open();
     const stop = listen((frame) => {
+      if (frame.bot !== bot.id) return;
+      // Whether prompts are held is the bot's: word of any of its conversations may be about it.
+      if (frame.type === "queue_changed") {
+        request<{ queue: QueuedPrompt[]; queuePaused?: boolean }>("list_queue", { bot: bot.id, conversation }).then(
+          (d) => {
+            if (gone) return;
+            setWaiting(d.queue);
+            setHeld(!!d.queuePaused);
+          },
+          (e: Error) => gone || setError(e.message),
+        );
+        return;
+      }
       // A frame of another conversation of this bot is not this chat's.
-      if (frame.bot !== bot.id || (frame.conversation !== undefined && frame.conversation !== conversation)) return;
+      if (frame.conversation !== undefined && frame.conversation !== conversation) return;
       if (frame.type === "transcript") {
         const entry = frame.entry as Entry;
         const row = { seq: frame.seq as number, at: frame.at as number | undefined, entry };
@@ -283,6 +308,7 @@ export function Chat({ bot, bots, go, conversation, onFork, jump, find = false, 
           closedQuestions?.delete(entry.question);
           setQuestions((qs) => upsertQuestion(qs, entry));
         }
+        if (entry.type === "prompt") drafts.said(place, entry);
         if (entry.type === "turn_end") looked();
       } else if (frame.type === "question_closed") {
         const id = String(frame.question);
@@ -296,11 +322,18 @@ export function Chat({ bot, bots, go, conversation, onFork, jump, find = false, 
         }
         clearAllPending();
         setQuestions([]);
-      } else if (frame.type === "queue_changed") {
-        request<{ queue: QueuedPrompt[] }>("list_queue", { bot: bot.id, conversation }).then(
-          (d) => gone || setWaiting(d.queue),
-          (e: Error) => gone || setError(e.message),
+      } else if (frame.type === "draft_changed") {
+        if (drafts.saving(place)) return;
+        // A draft that went away may have been sent: the queue says what waits.
+        Promise.all([
+          request<{ draft: string }>("get_draft", { bot: bot.id, conversation }),
+          request<{ queue: QueuedPrompt[] }>("list_queue", { bot: bot.id, conversation }),
+        ]).then(
+          ([{ draft }, { queue }]) => gone || drafts.came(place, draft, said(queue)),
+          () => {},
         );
+      } else if (frame.type === "kept_changed") {
+        setKept(frame.kept as number[]);
       } else if (frame.type === "history_changed") {
         open();
       }
@@ -455,21 +488,9 @@ export function Chat({ bot, bots, go, conversation, onFork, jump, find = false, 
       removeEventListener("keydown", onChord, true);
     };
   }, [bot.busy, bot.id, conversation, asked?.question]);
-  // One file at a time: the service takes only a few at once from a window.
-  const queue = useRef<Promise<unknown>>(Promise.resolve());
-  const attach = (list: Iterable<File>) => {
-    for (const file of list) {
-      const id = crypto.randomUUID();
-      setFiles((fs) => [...fs, { id, name: file.name }]);
-      queue.current = queue.current.then(() => upload(bot.id, file)).then(
-        (path) => setFiles((fs) => fs.map((f) => (f.id === id ? { ...f, path } : f))),
-        (e: Error) => setFiles((fs) => fs.map((f) => (f.id === id ? { ...f, error: e.message } : f))),
-      );
-    }
-  };
+  const attach = (list: Iterable<File>) => attachFiles(place, list);
   const uploading = files.some((f) => !f.path && !f.error);
-  const attached = files.flatMap((f) => (f.path ? [`- ${f.path}`] : []));
-  const message = [text.trim(), attached.length ? `Attached:\n${attached.join("\n")}` : ""].filter(Boolean).join("\n\n");
+  const message = messageOf({ text, files });
   /** One change to the chat at a time; what it was is kept if it fails. */
   const once = async (work: () => Promise<unknown>) => {
     if (bot.busy || inFlight.current) return;
@@ -485,25 +506,29 @@ export function Chat({ bot, bots, go, conversation, onFork, jump, find = false, 
       setSending(false);
     }
   };
-  const prompt = (words: string, nonce: string = crypto.randomUUID(), mode?: Interrupted["mode"]) => request("prompt", { bot: bot.id, conversation, nonce, text: words, mode });
+  /** Whether the service took it now, and dropped the draft with it. */
+  const prompt = (words: string, nonce: string, mode?: Interrupted["mode"]) =>
+    request<{ duplicate?: boolean; uncertain?: boolean }>("prompt", { bot: bot.id, conversation, nonce, text: words, mode }).then(taken);
   const retry = (item: { nonce: string; text: string }) =>
     once(async () => {
       await request("rewind", { bot: bot.id, conversation, entry: item.nonce, fork: false });
       // The message is gone from the chat now: if it cannot be sent again, it is not lost.
-      await prompt(item.text).catch((e) => {
-        setText(item.text);
+      const nonce = crypto.randomUUID();
+      await prompt(item.text, nonce).catch((e) => {
+        drafts.offer(place, item.text, nonce);
         throw e;
       });
+      drafts.again(place);
     });
   const fork = (item: { nonce: string; text: string }) =>
     once(async () => {
       const made = await request<{ conversation?: string }>("rewind", { bot: bot.id, conversation, entry: item.nonce, fork: true });
-      setEditing(undefined);
-      setText(item.text);
-      if (made.conversation) onFork(made.conversation);
+      if (!made.conversation) return;
+      drafts.offer({ bot: bot.id, conversation: made.conversation }, item.text);
+      onFork(made.conversation);
     });
   // The nonce is of the turn's end: pressed in two windows, it is one prompt.
-  const proceed = (end: number, interrupted?: Interrupted) => once(() => prompt(interrupted ? GO_ON : "Continue.", `continue-${conversation}-${end}`, interrupted?.mode));
+  const proceed = (end: number, interrupted?: Interrupted) => once(() => prompt(interrupted ? GO_ON : "Continue.", `continue-${conversation}-${end}`, interrupted?.mode).then(() => drafts.again(place)));
   const compact = () =>
     once(async () => {
       await request("compact", { bot: bot.id, conversation });
@@ -517,25 +542,24 @@ export function Chat({ bot, bots, go, conversation, onFork, jump, find = false, 
   /** `steer`: into the turn that runs; otherwise a prompt, which the service queues while the bot is busy. */
   const send = async (steer = false) => {
     // The text stays until the service has it.
-    if (!message || uploading || signIn || bot.paused || (bot.busy && editing) || inFlight.current) return;
+    if (!message || uploading || signIn || bot.paused || (bot.busy && editing) || inFlight.current || drafts.sending(place)) return;
     inFlight.current = true;
     setSending(true);
+    const sent = drafts.begin(place, message);
     try {
       // A message while a card is open denies it: "not this, do that". The bot reads it as a steer.
       const instead = questions.length > 0 && !bot.agent?.length;
       for (const q of questions) if (q.options.includes("Deny")) await answer(q, "Deny");
       if (editing) {
         await request("rewind", { bot: bot.id, conversation, entry: editing, fork: false });
-        // Gone from the chat: a second try only sends.
-        setEditing(undefined);
+        drafts.rewound(place);
       }
-      await (steer || instead ? request("steer", { bot: bot.id, conversation, text: message }) : prompt(message));
-      setText("");
+      const dropsDraft = steer || instead ? await request("steer", { bot: bot.id, conversation, text: message }).then(() => false) : await prompt(message, sent.nonce);
+      drafts.accepted(place, sent, dropsDraft);
       setCompacted(false);
-      setFiles([]);
-      setEditing(undefined);
       setError("");
     } catch (e) {
+      drafts.refused(place, isUncertain(e));
       setError((e as Error).message);
     } finally {
       inFlight.current = false;
@@ -647,16 +671,14 @@ export function Chat({ bot, bots, go, conversation, onFork, jump, find = false, 
                     proceed={onlyRead ? undefined : proceed}
                     latest={row.index === lastSaid}
                     fork={fork}
+                    kept={kept.includes(item.id)}
                     reading={reading === item.id}
                     read={canRead ? read : undefined}
                     stopReading={stopReading}
                     open={showFile}
                     changes={showChanges}
                     bot={bot.id}
-                    edit={(item) => {
-                      setEditing(item.nonce);
-                      setText(item.text);
-                    }}
+                    edit={(item) => drafts.edit(place, item)}
                   />
                 )}
               </div>
@@ -702,17 +724,23 @@ export function Chat({ bot, bots, go, conversation, onFork, jump, find = false, 
           {editing && (
             <li>
               Editing a message: sending replaces it and what followed.{" "}
-              <button type="button" onClick={() => { setEditing(undefined); setText(""); }}>Cancel</button>
+              <button type="button" onClick={() => drafts.cancelEdit(place)}>Cancel</button>
             </li>
           )}
           {files.map((f) => (
             <li key={f.id}>
               <Paperclip />
               {f.name} {f.error ? `: ${f.error}` : f.path ? "" : "…"}
-              <button type="button" aria-label={`Remove ${f.name}`} onClick={() => setFiles((fs) => fs.filter((x) => x.id !== f.id))}><X /></button>
+              <button type="button" aria-label={`Remove ${f.name}`} onClick={() => drafts.detach(place, f.id)}><X /></button>
             </li>
           ))}
         </ul>
+      )}
+      {held && waiting.length > 0 && (
+        <p className="banner actions" role="status">
+          Queue paused. Waiting messages go when you resume.
+          <button type="button" className="small" disabled={bot.paused} onClick={() => run(request("resume_queue", { bot: bot.id }).then(() => setHeld(false)))}>Resume queue</button>
+        </p>
       )}
       {waiting.length > 0 && (
         <ol className="queue" aria-label="Waiting to be sent">
@@ -743,7 +771,7 @@ export function Chat({ bot, bots, go, conversation, onFork, jump, find = false, 
           aria-label="Message"
           placeholder={dropping ? "Drop the files here to attach them" : bot.paused ? "Resume the bot to send a message" : bot.busy ? (bot.agent?.length ? "Enter queues it for when the bot is done" : "Enter queues it for when the bot is done, ⌥Enter steers the turn now") : asked ? "Or say what to do instead: that denies the request" : `Message ${bot.name}`}
           value={text}
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => drafts.type(place, e.target.value)}
           onPaste={(e) => {
             if (e.clipboardData.files.length) {
               e.preventDefault();
@@ -801,7 +829,7 @@ export function Chat({ bot, bots, go, conversation, onFork, jump, find = false, 
       {fresh && (
         <div className="prompts">
           {STARTERS.map(([label, words, Icon]) => (
-            <button key={label} type="button" onClick={() => { setText(words); box.current?.focus(); }}><Icon />{label}</button>
+            <button key={label} type="button" onClick={() => { drafts.type(place, words); box.current?.focus(); }}><Icon />{label}</button>
           ))}
         </div>
       )}
@@ -828,6 +856,8 @@ type Actions = {
   changes?: () => void;
   /** The bot's id: what Undo names. */
   bot: string;
+  /** The person keeps this reply; it is done in the Mac's own window. */
+  kept: boolean;
   /** Whether this reply is being read aloud; `read` is missing where the page can't speak. */
   reading: boolean;
   read?: (id: number, text: string) => void;
@@ -841,12 +871,12 @@ type Actions = {
   setFold: (open: boolean) => void;
 };
 
-function Row({ item, busy, working, since, firstOfDay, chosen, setFold, fixed, retry, again, edit, fork, proceed, latest, open, changes, bot, reading, read, stopReading }: { item: Shown; working: boolean } & Actions) {
+function Row({ item, busy, working, since, firstOfDay, chosen, setFold, fixed, retry, again, edit, fork, proceed, latest, open, changes, bot, kept, reading, read, stopReading }: { item: Shown; working: boolean } & Actions) {
   switch (item.kind) {
     case "user":
       return <Said item={item} busy={busy} fixed={fixed} retry={retry} edit={edit} fork={fork} firstOfDay={firstOfDay} chosen={chosen} setFold={setFold} />;
     case "reply":
-      return <Reply item={item} busy={busy} open={open} reading={reading} read={read} stopReading={stopReading} />;
+      return <Reply item={item} busy={busy} open={open} kept={kept} reading={reading} read={read} stopReading={stopReading} />;
     case "run":
       return <Run parts={item.parts} live={working} bot={bot} changes={changes} chosen={chosen} setFold={setFold} />;
     case "plan":
@@ -1053,10 +1083,11 @@ function Undo({ part, bot }: { part: Extract<Part, { kind: "tool" }>; bot: strin
   );
 }
 
-function Reply({ item, busy, open, reading, read, stopReading }: {
+function Reply({ item, busy, open, kept, reading, read, stopReading }: {
   item: Extract<Item, { kind: "reply" }>;
   busy: boolean;
   open?: (path: string) => void;
+  kept: boolean;
   reading: boolean;
   read?: (id: number, text: string) => void;
   stopReading: () => void;
@@ -1067,6 +1098,7 @@ function Reply({ item, busy, open, reading, read, stopReading }: {
       <div ref={text} className="bubble">
         <Markdown text={item.text} open={open} />
       </div>
+      {kept && <small className="note">Kept</small>}
       <div className="actions">
         <CopyButton label="Copy the reply" text={() => item.text} />
         {read &&

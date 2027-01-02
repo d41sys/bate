@@ -99,6 +99,9 @@ pub fn bot_label(app: &App, id: &str) -> String {
 #[derive(Default)]
 pub struct Page {
     pub dialog: Option<Dialog>,
+    /// How many requests the dialogs made: each has a key of its own, so that a late answer to one
+    /// dialog is not taken for the next one's.
+    asks: u64,
     pub room: crate::room::Page,
     pub settings: crate::project_settings::Page,
     pub pane: crate::pane::Page,
@@ -154,7 +157,6 @@ pub struct Dialog {
     job: Option<Job>,
     /// A role file that is being read, by the key of its request.
     reading: Option<String>,
-    serial: u64,
 }
 
 impl Dialog {
@@ -183,7 +185,6 @@ pub fn open_dialog(app: &mut App, project: Option<&Project>, prefix: &'static st
         error: String::new(),
         job: None,
         reading: None,
-        serial: 0,
     });
     app.forms.forget_prefix(&format!("{prefix}dialog:"));
 }
@@ -272,9 +273,13 @@ fn add_role(app: &mut App, path: &str) {
     {
         return;
     }
-    d.serial += 1;
-    let key = format!("{}dialog:role:{}", d.prefix, d.serial);
+    app.projects.asks += 1;
+    let key = format!("{}dialog:role:{}", d.prefix, app.projects.asks);
     d.reading = Some(key.clone());
+    let field = d.key("rolepath");
+    if app.forms.value(&field, "").trim() == path {
+        app.forms.send(&[&field]);
+    }
     app.run(&key, "read_roles", json!({"paths": [path]}), &[]);
 }
 
@@ -285,8 +290,8 @@ fn add_shipped(app: &mut App, shipped: &str) {
     if d.full() {
         return;
     }
-    d.serial += 1;
-    let key = format!("{}dialog:role:{}", d.prefix, d.serial);
+    app.projects.asks += 1;
+    let key = format!("{}dialog:role:{}", d.prefix, app.projects.asks);
     d.reading = Some(key.clone());
     app.run(&key, "read_roles", json!({"shipped": [shipped]}), &[]);
 }
@@ -403,8 +408,8 @@ pub fn advance(app: &mut App) {
         let saved = d.made.clone().expect("the project is made");
         if let Some(f) = d.fresh.iter().find(|f| f.role.is_none()) {
             let name = f.name.clone();
-            d.serial += 1;
-            let key = format!("{}dialog:run:{}", d.prefix, d.serial);
+            app.projects.asks += 1;
+            let key = format!("{}dialog:run:{}", d.prefix, app.projects.asks);
             d.job = Some(Job::Making(key.clone()));
             app.run(&key, "create_bot", json!({"name": name}), &[]);
             continue;
@@ -422,8 +427,8 @@ pub fn advance(app: &mut App) {
         let shipped: Vec<&str> = roles.iter().filter_map(|r| r.shipped.as_deref()).collect();
         let fields =
             json!({"projectId": saved.id, "paths": paths, "shipped": shipped, "raise": d.raise});
-        d.serial += 1;
-        let key = format!("{}dialog:run:{}", d.prefix, d.serial);
+        app.projects.asks += 1;
+        let key = format!("{}dialog:run:{}", d.prefix, app.projects.asks);
         d.job = Some(Job::Roles(key.clone()));
         app.run(&key, "add_roles", fields, &[]);
     }
@@ -434,8 +439,8 @@ fn set_project_step(app: &mut App, project: Value, adding: bool) {
     let Some(d) = &mut app.projects.dialog else {
         return;
     };
-    d.serial += 1;
-    let key = format!("{}dialog:run:{}", d.prefix, d.serial);
+    app.projects.asks += 1;
+    let key = format!("{}dialog:run:{}", d.prefix, app.projects.asks);
     d.job = Some(if adding {
         Job::Adding(key.clone())
     } else {
@@ -486,7 +491,10 @@ fn read_role(app: &mut App) {
             raises: strings(&role["raises"]),
         }),
     };
-    app.forms.forget(&format!("{prefix}dialog:rolepath"));
+    // A ready-made role came from no path: one that is being written stays.
+    if !role["shipped"].is_string() {
+        app.forms.took(&format!("{prefix}dialog:rolepath"));
+    }
     if let Some(d) = &mut app.projects.dialog {
         d.reading = None;
         d.error.clear();

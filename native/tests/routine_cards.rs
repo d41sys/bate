@@ -170,6 +170,26 @@ fn an_empty_conversation_offers_the_jobs_the_bot_has_not_and_installs_one_in_two
 }
 
 #[test]
+fn an_install_that_went_leaves_the_terms_of_another_job_open() {
+    let mut w = fresh(recipes(&[]));
+    press(&mut w, "jobs-morning-brief-set-up");
+    w.service.hold("install_recipe");
+    press(&mut w, "jobs-morning-brief-install");
+    sent(&w, |r| r["type"] == "install_recipe");
+    press(&mut w, "jobs-research-scout-set-up");
+    type_into(&mut w, "jobs:answer", "Which plums keep best?");
+    w.service.release("install_recipe");
+    settle(&mut w.rt, |a| a.state.idle());
+    rest(&mut w.rt);
+    w.rt.finish_rows();
+    assert!(has_key(&mut w.rt, "jobs-research-scout-install"));
+    assert_eq!(
+        w.rt.state().forms.typed("jobs:answer"),
+        Some("Which plums keep best?")
+    );
+}
+
+#[test]
 fn a_new_address_is_asked_about_before_it_takes_the_place_of_the_old_one() {
     let mut w = world();
     w.service.answer(

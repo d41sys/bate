@@ -97,8 +97,15 @@ pub fn shut(app: &mut App) {
         return;
     };
     app.forms.set_open(&key(&id, "confirm-delete"), false);
+    crate::bot_versions::close(app, &id);
     crate::meeting::unsure(app);
-    for name in ["limit-day", "limit-month", "limit-stops", "limit-handover"] {
+    for name in [
+        "limit-day",
+        "limit-month",
+        "limit-spend",
+        "limit-stops",
+        "limit-handover",
+    ] {
         app.forms.forget(&key(&id, name));
     }
 }
@@ -187,6 +194,12 @@ pub fn sync(app: &mut App) {
         return;
     }
     let saves = &mut app.state.pages.saves;
+    if saves.saved(&key(&bot.id, "versions-back")) {
+        // Said once: the list may be opened again.
+        saves.edit(&key(&bot.id, "versions-back"));
+        crate::bot_versions::close(app, &bot.id);
+    }
+    let saves = &mut app.state.pages.saves;
     if app.bot_settings.ask.is_some() && saves.saved(&key(&bot.id, "adapter")) {
         saves.edit(&key(&bot.id, "adapter"));
         app.bot_settings.ask = None;
@@ -196,32 +209,43 @@ pub fn sync(app: &mut App) {
         return;
     };
     if before.look != now.look {
-        for name in ["name", "instructions", "about", "avatar", "color", "rounds"] {
-            app.forms.forget(&key(&bot.id, name));
+        for name in look::LOOK_FIELDS {
+            app.forms.give_way(&key(&bot.id, name));
         }
     }
     if before.hosts != now.hosts {
-        app.forms.forget(&key(&bot.id, "hosts"));
+        app.forms.give_way(&key(&bot.id, "hosts"));
     }
     if before.agent != now.agent {
-        app.forms.forget(&key(&bot.id, "agent"));
-        app.forms.set_open(&key(&bot.id, "other"), false);
+        let typed = key(&bot.id, "agent");
+        app.forms.give_way(&typed);
+        if app.forms.typed(&typed).is_none() {
+            app.forms.set_open(&key(&bot.id, "other"), false);
+        }
     }
     if before.fast_model != now.fast_model {
-        app.forms.forget(&key(&bot.id, "fast-model-custom"));
-        app.forms.set_open(&key(&bot.id, "fast-model-other"), false);
+        let typed = key(&bot.id, "fast-model-custom");
+        app.forms.give_way(&typed);
+        if app.forms.typed(&typed).is_none() {
+            app.forms.set_open(&key(&bot.id, "fast-model-other"), false);
+        }
     }
     if app.state.pages.saves.saved(&key(&bot.id, "secret-put")) {
         app.state.pages.saves.edit(&key(&bot.id, "secret-put"));
-        forms::wipe_string(&mut app.bot_settings.secret_value);
-        app.bot_settings.secret_error = None;
-        app.forms.forget(&key(&bot.id, "secret-name"));
-        app.forms.forget(&key(&bot.id, "secret-site"));
-        app.forms.set_open(&key(&bot.id, "secret-add-open"), false);
+        // The form may be another by now, or be written on in.
+        if perms::secret_fields(&bot.id)
+            .iter()
+            .all(|field| app.forms.as_sent(field))
+        {
+            perms::close_secret_form(app, &bot.id);
+        }
     }
     if before.extra_folders != now.extra_folders {
-        app.forms.forget(&key(&bot.id, "extra-folder-path"));
-        app.bot_settings.extra_folder_writable = false;
+        let typed = key(&bot.id, "extra-folder-path");
+        app.forms.give_way(&typed);
+        if app.forms.typed(&typed).is_none() {
+            app.bot_settings.extra_folder_writable = false;
+        }
     }
 }
 

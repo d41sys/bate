@@ -101,6 +101,21 @@ const NETWORK: &str = r#"
   (global-name "com.apple.nehelper"))
 "#;
 
+/// Added for a program of the service that only looks at a folder a bot may write: it changes
+/// nothing, connects to nothing and starts no other program, whatever it finds in the folder.
+// As above, a plain deny leaves the sockets that were allowed by name: they are denied by name.
+const LOOK: &str = r#"
+(deny file-write* (subpath "/"))
+(allow file-write* (literal "/dev/null"))
+(deny network*)
+(deny network-outbound (remote unix-socket (subpath (param "FOLDER"))))
+(deny network-outbound (remote unix-socket
+  (path-literal "/private/var/run/mDNSResponder") (path-literal "/private/var/run/syslog")))
+(deny mach-lookup)
+(deny process-exec*)
+(allow process-exec (literal (param "ENGINE")))
+"#;
+
 /// Where a limited process may connect, and how it is told to use it.
 pub struct Egress<'a> {
     /// The service's proxy (`egress`).
@@ -232,7 +247,9 @@ const SENSITIVE_SEGMENTS: &[&[&str]] = &[
 const WRITE_PROTECTED: &[&[&str]] = &[
     &[".git", "hooks"],
     &[".git", "config"],
+    &[".git", "commondir"],
     &[".git", "modules", "*", "hooks"],
+    &[".git", "modules", "*", "config"],
     &[".envrc"],
     &[".zshrc"],
     &[".zprofile"],
@@ -477,7 +494,8 @@ fn resolve_extra_folder_with_homes(
 ///
 /// The denials come after every grant (the last matching rule wins, and one folder may hold
 /// another): credential places inside a folder stay unreadable, and in a read-write folder the
-/// entries in [`WRITE_PROTECTED`] stay unwritable, including ones made later.
+/// entries in [`WRITE_PROTECTED`] stay unwritable, including ones made later. Neither these, nor
+/// the credential places, nor a `.git` entry can be moved away.
 pub fn extra_folder_rules(folders: &[ExtraFolder]) -> Result<String, String> {
     let mut rules = String::new();
     let mut validated_paths = Vec::with_capacity(folders.len());
@@ -493,8 +511,23 @@ pub fn extra_folder_rules(folders: &[ExtraFolder]) -> Result<String, String> {
     for (folder, validated) in folders.iter().zip(&validated_paths) {
         for name in credential_names() {
             deny_entry(&mut rules, "file-read*", validated, &[name], true);
+            if !folder.read_only {
+                // Under another name it would be read.
+                deny_entry(&mut rules, "file-write-unlink", validated, &[name], true);
+            }
         }
         if !folder.read_only {
+            // The `.git` entry itself, and not what is in it: what it leads to stays what it was.
+            // So no `.git` file is written, which would name other hooks and settings, and with it
+            // no worktree is made inside the folder. Removing such a file is allowed, for
+            // `git worktree remove`.
+            let git = format!("^{}/(.*/)?\\.git$", escape_regex(validated));
+            let git = escape_sbpl_string(&git);
+            let _ = writeln!(rules, "(deny file-write* (regex \"{git}\"))");
+            let _ = writeln!(
+                rules,
+                "(allow file-write-unlink (require-all (regex \"{git}\") (vnode-type REGULAR-FILE)))"
+            );
             for segments in WRITE_PROTECTED {
                 deny_entry(&mut rules, "file-write*", validated, segments, true);
             }
@@ -730,11 +763,6 @@ fn sandbox_command_with_extra(
     }
     let extra_file_rules = extra_read_file_rules(&resolved_read_files).map_err(io::Error::other)?;
     let tmp = prepare_tmp(&folder)?;
-    let param = |name: &str, path: &Path| {
-        let mut param = OsString::from(format!("{name}="));
-        param.push(path);
-        param
-    };
     // Without one, the program again: the sandbox needs a value, and that is let through anyway.
     let read = read.map_or(Ok(program.clone()), real_path)?;
     let mut policy = LandlockPolicy::for_bot(&program, &folder, &work, Some(&read), egress)
@@ -795,6 +823,35 @@ fn sandbox_command_with_extra(
         for name in proto::safety::PROXY_ENV {
             command.env(name, &proxy);
         }
+    }
+    command.arg(&program);
+    Ok(command)
+}
+
+/// A parameter of a sandbox profile, as `sandbox-exec -D` takes it.
+fn param(name: &str, path: &Path) -> OsString {
+    let mut param = OsString::from(format!("{name}="));
+    param.push(path);
+    param
+}
+
+/// The command that starts `program` to look at `folder` (see [`LOOK`]), with an empty
+/// environment. There is no way to have it without the sandbox.
+pub fn look(program: &Path, folder: &Path) -> io::Result<Command> {
+    let home = paths::home();
+    let app = real_path(&home).unwrap_or(home);
+    let (program, folder) = (real_path(program)?, real_path(folder)?);
+    let mut command = Command::new("/usr/bin/sandbox-exec");
+    command.env_clear().arg("-p").arg([PROFILE, LOOK].concat());
+    for (name, path) in [
+        ("FOLDER", &folder),
+        ("WORK", &folder),
+        ("APP", &app),
+        ("READ", &program),
+        ("SPEECH", &program),
+        ("ENGINE", &program),
+    ] {
+        command.arg("-D").arg(param(name, path));
     }
     command.arg(&program);
     Ok(command)
@@ -1123,6 +1180,36 @@ mod tests {
         }
         // With no home known, the whole disk is still refused.
         assert!(super::refused(Path::new("/"), None, &app).is_some());
+    }
+
+    #[test]
+    fn a_program_that_looks_at_a_folder_changes_connects_to_and_starts_nothing() {
+        let dir = TempDir::new("look");
+        let folder = dir.join("bot");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("a"), "one\n").unwrap();
+        fs::write(dir.join("other"), "two\n").unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let script = format!(
+            "read l < a; echo \"$l\"; echo x > made; /usr/bin/touch touched; \
+             read l < ../other && echo \"$l\"; (exec 3<>/dev/tcp/127.0.0.1/{port}) && echo in"
+        );
+        let out = look(Path::new("/bin/bash"), &folder)
+            .unwrap()
+            .args(["-c", &script])
+            .current_dir(&folder)
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "one\n",
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!folder.join("made").exists() && !folder.join("touched").exists());
+        assert!(listener.accept().is_err());
     }
 
     #[test]
@@ -1559,11 +1646,13 @@ for name in [
         );
         assert!(combined.starts_with(grants), "grants come before denials");
         let denials = &combined[grants.len()..];
-        assert!(!denials.contains("(allow"));
+        // The one thing given back: a `.git` file can be removed.
+        assert_eq!(denials.matches("(allow").count(), 1, "{denials}");
         // Write denials only for the read-write folder.
+        // Each protected place, and the `.git` of the folder itself.
         assert_eq!(
             denials.matches("deny file-write*").count(),
-            WRITE_PROTECTED.len()
+            WRITE_PROTECTED.len() + 1
         );
         assert!(!denials.contains("deny file-write* (regex \"^/Users/alice/ref"));
     }
@@ -1637,8 +1726,38 @@ for name in [
         )));
         assert!(!sh(&format!("mkdir -p '{}'", at("later/.git/hooks"))));
         assert!(sh(&format!("echo ok > '{}'", at("pkg/lib.rs"))));
-        // Credentials inside the folder are unreadable.
+        // What a `.git` entry leads to stays what it was.
+        for script in [
+            format!("mv '{}' '{}'", at(".git"), at("g")),
+            format!("echo x > '{}'", at(".git/commondir")),
+            format!("echo x > '{}'", at(".git/modules/sub/config")),
+            format!("echo x > '{}'", at("later/.git")),
+        ] {
+            assert!(!sh(&script), "{script}");
+        }
+        // A `.git` file, as a worktree has one: nothing takes its place, and it can be removed.
+        fs::create_dir_all(rw.join("wt")).unwrap();
+        fs::write(rw.join("wt/.git"), "gitdir: real\n").unwrap();
+        fs::write(rw.join("evil"), "gitdir: evil\n").unwrap();
+        for script in [
+            format!("mv -f '{}' '{}'", at("evil"), at("wt/.git")),
+            format!("echo x > '{}'", at("wt/.git")),
+        ] {
+            assert!(!sh(&script), "{script}");
+            assert_eq!(
+                fs::read_to_string(rw.join("wt/.git")).unwrap(),
+                "gitdir: real\n",
+                "{script}"
+            );
+        }
+        assert!(sh(&format!("rm '{}'", at("wt/.git"))));
+        // Credentials inside the folder are unreadable, under another name too; the rest of the
+        // work on them goes on.
         assert!(!sh(&format!("cat '{}'", at(".ssh/id"))));
+        assert!(!sh(&format!("mv '{}' '{}'", at(".ssh"), at("s"))));
+        assert!(rw.join(".ssh/id").exists());
+        assert!(sh(&format!("echo A=1 > '{}'", at("later/.env"))));
+        assert!(!sh(&format!("mv '{}' '{}'", at("later/.env"), at("e"))));
         assert!(sh(&format!("cat '{}'", at(".git/config"))));
     }
 

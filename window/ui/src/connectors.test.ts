@@ -84,6 +84,7 @@ test("maskedKvSummary returns only sorted key names and never exposes values", (
   assert.ok(!summary.includes(hiddenB));
   assert.equal(maskedKvSummary(undefined), "");
   assert.equal(maskedKvSummary({}), "");
+  assert.equal(maskedKvSummary({ "X-Key": null }), "X-Key");
 });
 
 test("buildConnectorPayload includes env, headers, and clientId only when non-empty", () => {

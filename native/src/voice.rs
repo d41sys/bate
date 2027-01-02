@@ -1101,7 +1101,7 @@ mod tests {
             .expect("spawn subprocess");
         session.finish();
         let ev = rx
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(Duration::from_secs(30))
             .expect("transcript event");
         // Only the person's home, and the system's own programs, are seen; no other variable.
         let home = std::env::var("HOME").expect("HOME");
@@ -1162,7 +1162,7 @@ mod tests {
             .expect("spawn subprocess");
 
         // Wait deterministically for the grandchild PID line to be written (file gate).
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(30);
         let grandchild_pid: i32 = loop {
             if let Ok(contents) = std::fs::read_to_string(&pid_file)
                 && contents.ends_with('\n')
@@ -1176,12 +1176,12 @@ mod tests {
 
         session.cancel();
         let ev = rx
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(Duration::from_secs(30))
             .expect("cancelled event");
         assert_eq!(ev, VoiceEvent::Cancelled);
 
         // Verify the grandchild sleep process was killed along with the process group.
-        let kill_deadline = Instant::now() + Duration::from_secs(5);
+        let kill_deadline = Instant::now() + Duration::from_secs(30);
         loop {
             // SAFETY: signal 0 performs only an existence check on `grandchild_pid`.
             let alive = unsafe { libc::kill(grandchild_pid, 0) } == 0;

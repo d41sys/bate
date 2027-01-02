@@ -12,8 +12,10 @@ use proto::dir::Dir;
 use ring::aead::{self, Aad, CHACHA20_POLY1305, LessSafeKey, UnboundKey};
 use ring::digest;
 use serde::{Deserialize, Serialize};
+use std::ffi::OsStr;
 use std::fs::{self, File, FileTimes, OpenOptions, Permissions};
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
@@ -393,8 +395,66 @@ impl Drop for Gone {
     }
 }
 
+/// The start of the name of a backup's own folder in `staging`.
+const MAKING: &str = "backup-";
+
+/// The file that `path` is written as until it is whole. `staging` keeps where it is, for
+/// [`drop_parts`].
+fn part_of(staging: &Path, path: &Path) -> io::Result<Gone> {
+    let part = path.with_extension(format!("{ENDING}.part"));
+    fs::write(staging.join("part"), part.as_os_str().as_bytes())?;
+    Ok(Gone(part))
+}
+
+/// At the start of the service, before `staging` is emptied: a stop in the middle of a backup left
+/// a part of it in the person's folder.
+pub fn drop_parts(home: &Path) {
+    for left in fs::read_dir(home.join("staging"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        // Other folders in there hold files from elsewhere, which may have any name.
+        if left.file_name().as_bytes().starts_with(MAKING.as_bytes())
+            && let Ok(part) = fs::read(left.path().join("part"))
+        {
+            let _ = fs::remove_file(OsStr::from_bytes(&part));
+        }
+    }
+}
+
 /// Writes all there is to a new file in `folder`, and reads it back.
 pub fn make(home: &Path, folder: &Path, password: &str, now: u64) -> Result<Made, Failed> {
+    make_while(home, folder, password, now, || {})
+}
+
+/// `meanwhile` is called each time the database was copied and the files were not yet.
+fn make_while(
+    home: &Path,
+    folder: &Path,
+    password: &str,
+    now: u64,
+    mut meanwhile: impl FnMut(),
+) -> Result<Made, Failed> {
+    for _ in 0..3 {
+        if let Some(made) = make_once(home, folder, password, now, &mut meanwhile)? {
+            return Ok(made);
+        }
+    }
+    Err(failed(
+        "a skill was changed each time",
+        "make the backup again",
+    ))
+}
+
+/// `None`: a skill was changed while its files were read.
+fn make_once(
+    home: &Path,
+    folder: &Path,
+    password: &str,
+    now: u64,
+    meanwhile: &mut impl FnMut(),
+) -> Result<Option<Made>, Failed> {
     if password.chars().count() < MIN_PASSWORD {
         return Err((
             "bad_request",
@@ -411,12 +471,13 @@ pub fn make(home: &Path, folder: &Path, password: &str, now: u64) -> Result<Made
     }
     let staging = Gone(
         home.join("staging")
-            .join(format!("backup-{}", sys::random_hex(8))),
+            .join(format!("{MAKING}{}", sys::random_hex(8))),
     );
     sys::create_private_dir(&staging.0).map_err(|e| failed("no room was made", e))?;
     let db = staging.0.join(DB);
     let (bots, conversations) =
         store::copy_without_secrets(&home.join(DB), &db).map_err(|e| failed("the chats", e))?;
+    meanwhile();
     let about = About {
         id: sys::random_hex(16),
         at: now,
@@ -430,8 +491,8 @@ pub fn make(home: &Path, folder: &Path, password: &str, now: u64) -> Result<Made
     if fs::symlink_metadata(&path).is_ok() {
         return Err(failed("there is a file of that name", path.display()));
     }
-    let part = Gone(path.with_extension(format!("{ENDING}.part")));
     let not_written = |e: io::Error| failed("the backup could not be written", e);
+    let part = part_of(&staging.0, &path).map_err(not_written)?;
     let out = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -459,6 +520,14 @@ pub fn make(home: &Path, folder: &Path, password: &str, now: u64) -> Result<Made
         Ok((sum, writing.left_out, writing.names))
     })()
     .map_err(not_written)?;
+    // A skill that came after the database was copied would come back on, and as the person's own.
+    let marks = |db: &Path| {
+        (store::Store::open_readonly(db).and_then(|store| store.skill_marks(None)))
+            .map_err(|e| failed("the chats", e))
+    };
+    if marks(&home.join(DB))? != marks(&db)? {
+        return Ok(None);
+    }
     let (reading, _) = Opening::new(&part.0, password)?;
     let read = reading.each(|file, entry| match entry {
         Entry::File { .. } => file.bytes(io::sink()),
@@ -469,13 +538,13 @@ pub fn make(home: &Path, folder: &Path, password: &str, now: u64) -> Result<Made
     }
     fs::rename(&part.0, &path).map_err(not_written)?;
     let bytes = fs::metadata(&path).map_err(not_written)?.len();
-    Ok(Made {
+    Ok(Some(Made {
         path: path.to_string_lossy().into_owned(),
         bytes,
         about,
         left_out,
         left_out_names,
-    })
+    }))
 }
 
 /// `Bate 2026-07-01 at 09.30.05.batebackup`, in the time of this Mac.
@@ -653,6 +722,18 @@ struct Ready {
 pub fn unpack(home: &Path, path: &Path, password: &str, id: &str, now: u64) -> Result<(), Failed> {
     let place = home.join(PLACE);
     let cannot = |e: io::Error| failed("the backup could not be unpacked", e);
+    // The file is not pressed: what comes out of it is as large.
+    let needed = fs::metadata(path).map_err(cannot)?.len();
+    let free = free_at(home).map_err(cannot)?;
+    if needed > free {
+        let gb = |bytes: u64| format!("{:.1} GB", bytes as f64 / 1e9);
+        let why = format!(
+            "it takes {}, and {} are free on this disk",
+            gb(needed),
+            gb(free)
+        );
+        return Err(failed("the backup could not be unpacked", why));
+    }
     clear(&place).map_err(cannot)?;
     sys::create_private_dir(&place).map_err(cannot)?;
     let unpacked = unpack_in(home, &place, path, password, id, now);
@@ -660,6 +741,19 @@ pub fn unpack(home: &Path, path: &Path, password: &str, id: &str, now: u64) -> R
         let _ = clear(&place);
     }
     unpacked
+}
+
+/// The bytes that can still be written on the disk of `path`.
+fn free_at(path: &Path) -> io::Result<u64> {
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+    let mut disk = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: both pointers are good for the call, which fills `disk` when it gives 0.
+    if unsafe { libc::statvfs(path.as_ptr(), disk.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the call gave 0, so it is filled.
+    let disk = unsafe { disk.assume_init() };
+    Ok(u64::from(disk.f_bavail) * disk.f_frsize)
 }
 
 fn unpack_in(
@@ -833,9 +927,9 @@ pub fn finish(home: &Path, now: u64) -> io::Result<()> {
         }
         (None, moved, waiting) => {
             let begun = moved.is_some();
-            let state = moved.or(waiting).expect("one of the two");
+            let mut state = moved.or(waiting).expect("one of the two");
             let aside = home.join(&state.aside);
-            let done = (|| {
+            let done = (|| -> io::Result<()> {
                 if !begun {
                     sys::create_private_dir(&aside)?;
                     move_all(&data(home)?, home, &aside)?;
@@ -845,15 +939,23 @@ pub fn finish(home: &Path, now: u64) -> io::Result<()> {
                 // Not what else is in there: the home may have the like of it (a copy of the
                 // database before its form changed, what the Finder leaves).
                 move_all(&data(&new)?, &new, home)?;
-                match state.from {
-                    // Only now that they have changed places: what is cut is said once.
-                    Some(_) => store::unlink_keys_at(&home.join(DB), &aside.join(DB))
-                        .map_err(io::Error::other),
-                    None => Ok(state.again.clone()),
-                }
+                // Only now that they have changed places (a key may have changed since a backup
+                // was unpacked), and named before they are cut: one that is cut is not found
+                // again after a stop.
+                let its_own = state.from.is_some();
+                let unlink = |cut| {
+                    store::unlink_keys_at(&home.join(DB), &aside.join(DB), its_own, cut)
+                        .map_err(io::Error::other)
+                };
+                let mut found = unlink(false)?;
+                found.retain(|name| !state.again.contains(name));
+                state.again.append(&mut found);
+                say(&moving, &state)?;
+                unlink(true)?;
+                Ok(())
             })();
             match done {
-                Ok(again) => {
+                Ok(()) => {
                     log!(
                         "restored from a backup; what was there is in {}",
                         aside.display()
@@ -861,7 +963,7 @@ pub fn finish(home: &Path, now: u64) -> io::Result<()> {
                     let told = serde_json::json!({
                         "at": now, "made": state.made, "aside": aside,
                         "asideAt": now, "asideRestored": state.from.is_some(),
-                        "again": again, "wentBack": state.from.is_some(),
+                        "again": state.again, "wentBack": state.from.is_some(),
                     });
                     say(&home.join(TOLD), &told)?;
                     return clear(&place);
@@ -1107,6 +1209,11 @@ mod tests {
             assert_eq!(why.0, code, "{what}");
             assert!(!to.join(PLACE).exists(), "{what}");
         }
+        // Larger than any disk, and nothing of it is written.
+        let path = out.0.join("changed");
+        File::create(&path).unwrap().set_len(1 << 50).unwrap();
+        let why = unpack(&to, &path, PASSWORD, &made.about.id, 7).unwrap_err();
+        assert!(why.1.contains("free on this disk"), "{why:?}");
         let path = Path::new(&made.path);
         let wrong = unpack(&to, path, "another one", &made.about.id, 7).unwrap_err();
         assert_eq!(wrong.0, "wrong_password");
@@ -1349,6 +1456,120 @@ mod tests {
     }
 
     #[test]
+    fn what_a_stop_left_of_a_backup_goes_at_the_next_start() {
+        let (home, out) = (home("part", ""), home("part-out", ""));
+        let _all = (Gone(home.clone()), Gone(out.clone()));
+        let (ours, theirs) = (
+            home.join("staging").join(format!("{MAKING}1")),
+            home.join("staging/skill-1"),
+        );
+        fs::create_dir_all(&ours).unwrap();
+        fs::create_dir_all(&theirs).unwrap();
+        let part = part_of(&ours, &out.join("Bate.batebackup")).unwrap();
+        fs::write(&part.0, "x").unwrap();
+        let left = part.0.clone();
+        // As a stop does: nothing cleans up.
+        std::mem::forget(part);
+        // A file of that name from elsewhere names no backup.
+        let note = out.join("bots/b1/notes.md");
+        fs::write(theirs.join("part"), note.as_os_str().as_bytes()).unwrap();
+        drop_parts(&home);
+        assert!(!left.exists());
+        assert!(note.exists());
+    }
+
+    #[test]
+    fn a_skill_that_comes_while_a_backup_is_made_is_in_it_as_it_is_here() {
+        let (from, to, out) = (
+            home("skill", "new"),
+            home("skill-to", "mine"),
+            home("skill-out", ""),
+        );
+        let _all = (Gone(from.clone()), Gone(to.clone()), Gone(out.clone()));
+        let db = from.join(DB);
+        (Store::open(&db).unwrap().create_bot("b1", "Ada", 1)).unwrap();
+        let mut copies = 0;
+        let made = make_while(&from, &out, PASSWORD, 5, || {
+            copies += 1;
+            if copies == 1 {
+                let skill = from.join("bots/b1/skills/late");
+                fs::create_dir_all(&skill).unwrap();
+                fs::write(skill.join("SKILL.md"), "x").unwrap();
+                (Store::open_writer(&db).unwrap())
+                    .set_skill_off("b1", "late", true)
+                    .unwrap();
+            }
+        })
+        .unwrap();
+        unpack(&to, Path::new(&made.path), PASSWORD, &made.about.id, 7).unwrap();
+        finish(&to, 8).unwrap();
+        assert!(to.join("bots/b1/skills/late/SKILL.md").exists());
+        let store = Store::open(&to.join(DB)).unwrap();
+        assert_eq!(store.skills_off("b1").unwrap(), ["late"]);
+    }
+
+    #[test]
+    fn a_webhook_answers_at_the_address_it_has_now_after_a_restore() {
+        use crate::keychain::with_test_keychain;
+        let (from, to, out) = (
+            home("hook", "new"),
+            home("hook-to", "mine"),
+            home("hook-out", ""),
+        );
+        let _all = (Gone(from.clone()), Gone(to.clone()), Gone(out.clone()));
+        let hook = |home: &Path, token: &str| {
+            let store = Store::open(&home.join(DB)).unwrap();
+            store.create_bot("b1", "Ada", 1).unwrap();
+            let routine = proto::routines::Routine {
+                id: Some("r1".into()),
+                name: "Brief".into(),
+                prompt: "Go.".into(),
+                enabled: true,
+                webhook: true,
+                hook_token: Some(token.into()),
+                ..Default::default()
+            };
+            store.put_routine("b1", &routine).unwrap();
+        };
+        with_test_keychain(out.join("keychain"), || {
+            hook(&from, "given-up");
+            let made = make(&from, &out, PASSWORD, 5).unwrap();
+            hook(&to, "in-use");
+            unpack(&to, Path::new(&made.path), PASSWORD, &made.about.id, 7).unwrap();
+            finish(&to, 8).unwrap();
+            let store = Store::open(&to.join(DB)).unwrap();
+            assert!(store.routine_by_hook_token("given-up").unwrap().is_none());
+            assert!(store.routine_by_hook_token("in-use").unwrap().is_some());
+        });
+    }
+
+    #[test]
+    fn a_key_changed_after_a_backup_was_unpacked_does_not_go_to_its_server() {
+        use crate::keychain::with_test_keychain;
+        let (from, to, out) = (
+            home("late-key", "new"),
+            home("late-key-to", "mine"),
+            home("late-key-out", ""),
+        );
+        let _all = (Gone(from.clone()), Gone(to.clone()), Gone(out.clone()));
+        let set = |home: &Path, url: &str, key: &str| {
+            let store = Store::open(&home.join(DB)).unwrap();
+            store.set_provider(url, Some(key)).unwrap();
+        };
+        with_test_keychain(out.join("keychain"), || {
+            set(&from, "https://one.example/v1", "ONE");
+            let made = make(&from, &out, PASSWORD, 5).unwrap();
+            set(&to, "https://one.example/v1", "ONE");
+            unpack(&to, Path::new(&made.path), PASSWORD, &made.about.id, 7).unwrap();
+            set(&to, "https://two.example/v1", "TWO");
+            finish(&to, 8).unwrap();
+            let store = Store::open(&to.join(DB)).unwrap();
+            assert!(store.provider().unwrap().is_none());
+            assert_eq!(told(&to)["again"][0], "the model server", "{}", told(&to));
+        });
+    }
+
+    #[test]
     fn a_key_of_this_mac_does_not_go_to_the_server_of_a_backup() {
         use crate::keychain::{self, with_test_keychain};
         let (from, to, out) = (
@@ -1414,6 +1635,53 @@ mod tests {
                 told(&to)["again"].as_array().unwrap().is_empty(),
                 "{}",
                 told(&to)
+            );
+            drop(store);
+
+            // One that the Keychain did not take is in the file, and is that file's own. The stop
+            // is after the keys were cut, before it was said.
+            let sql = |file: &Path, sql: &str| {
+                let db = rusqlite::Connection::open(file).unwrap();
+                db.execute(sql, []).unwrap();
+            };
+            let other = PathBuf::from(told_of(&to, "aside"));
+            sql(&to.join(DB), "UPDATE providers SET key = 'STUCK'");
+            sql(
+                &other.join(DB),
+                "INSERT INTO providers(id, url) VALUES (1, 'https://one.example/v1')",
+            );
+            go_back(&to, 11).unwrap();
+            fs::remove_file(to.join(TOLD)).unwrap();
+            fs::create_dir(to.join(TOLD)).unwrap();
+            assert!(finish(&to, 12).is_err());
+            fs::remove_dir(to.join(TOLD)).unwrap();
+            finish(&to, 13).unwrap();
+            assert!(
+                Store::open(&to.join(DB))
+                    .unwrap()
+                    .provider()
+                    .unwrap()
+                    .is_none()
+            );
+            assert_eq!(told(&to)["again"][0], "the model server", "{}", told(&to));
+            (Store::open(&to.join(DB)).unwrap())
+                .set_provider("https://one.example/v1", Some("KEY"))
+                .unwrap();
+            go_back(&to, 14).unwrap();
+            finish(&to, 15).unwrap();
+            let (url, key) = (Store::open(&to.join(DB)).unwrap().provider().unwrap()).unwrap();
+            assert_eq!(
+                (url.as_str(), key.as_deref()),
+                ("https://two.example/v1", Some("STUCK"))
+            );
+            go_back(&to, 16).unwrap();
+            finish(&to, 17).unwrap();
+            assert!(
+                Store::open(&to.join(DB))
+                    .unwrap()
+                    .provider()
+                    .unwrap()
+                    .is_none()
             );
         });
     }

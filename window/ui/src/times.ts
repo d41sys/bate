@@ -10,6 +10,14 @@ export const EVERY: Partial<Record<Frequency, string>> = {
   yearly: "years",
 };
 
+/** `ms` as the value of a `datetime-local` field, in this device's zone; empty when there is none. */
+export function localTime(ms?: number): string {
+  if (!ms) return "";
+  const at = new Date(ms);
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `${String(at.getFullYear()).padStart(4, "0")}-${two(at.getMonth() + 1)}-${two(at.getDate())}T${two(at.getHours())}:${two(at.getMinutes())}`;
+}
+
 /** When a routine runs, in words. */
 export function when(r: Pick<Routine, "schedule">, now = Date.now()): string {
   const s = r.schedule;

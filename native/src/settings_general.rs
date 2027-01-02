@@ -36,6 +36,9 @@ pub fn group(app: &App, k: &Tokens) -> V {
     rows.extend(loading(app, k, AWAKE));
     rows.extend(pages.error(AWAKE).map(|why| forms::error(k, why)));
     if let Some(awake) = pages.value::<Awake>(AWAKE) {
+        // Each switch sends both: a second press before the first is known would undo it.
+        let busy = |what| pages.saves.busy(&run_key(what));
+        let able = !busy("awake") && !busy("awake-battery");
         let keep = forms::setting(
             k,
             "Keep this Mac awake",
@@ -51,7 +54,7 @@ pub fn group(app: &App, k: &Tokens) -> V {
                     "settings-awake",
                     "Keep this Mac awake",
                     awake.enabled,
-                    true,
+                    able,
                     move |app: &mut App| set(app, "awake", !awake.enabled, awake.on_battery),
                 )],
             ),
@@ -70,7 +73,7 @@ pub fn group(app: &App, k: &Tokens) -> V {
                     "settings-awake-battery",
                     "Also on battery",
                     awake.on_battery,
-                    awake.enabled,
+                    awake.enabled && able,
                     move |app: &mut App| {
                         set(app, "awake-battery", awake.enabled, !awake.on_battery)
                     },

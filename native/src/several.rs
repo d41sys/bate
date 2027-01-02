@@ -80,6 +80,9 @@ fn send(app: &mut App) {
         return;
     }
     let text = app.forms.value(TEXT, "").trim().to_owned();
+    if !app.may_send(&text) {
+        return;
+    }
     let bots = (chosen(app).into_iter())
         .map(|bot| (bot, app.nonce()))
         .collect();

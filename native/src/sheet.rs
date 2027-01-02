@@ -148,6 +148,9 @@ fn doing(app: &App, ask: &Ask) -> Option<Content> {
 
 /// Opens the sheet of `ask` over the page.
 pub fn open(app: &mut App, ask: Ask) {
+    // What was asked to be looked at is shown in a sheet of its own, not in the place of this one.
+    skills::stop_looking(app);
+    workplaces::stop_looking(app);
     let ticked = doing(app, &ask)
         .and_then(|c| c.who)
         .map(|w| w.ticked)
@@ -171,6 +174,29 @@ pub fn close(app: &mut App) -> bool {
         crate::skill_draft::closed(app);
     }
     was.is_some()
+}
+
+/// A sheet whose add-on was removed elsewhere is closed: it would show nothing and still be in the
+/// way of every key. A skill's always has something to show, which may be many files.
+pub fn close_when_gone(app: &mut App) {
+    let gone = (app.addons.sheet.as_ref())
+        .filter(|open| open.job.is_none() && !matches!(open.ask, Ask::Skill(_)))
+        .is_some_and(|open| doing(app, &open.ask).is_none());
+    if gone {
+        close(app);
+    }
+}
+
+/// The page of Add-ons is left, and the sheet over it with it. What a bot was shown to do stays:
+/// it is had once, and its sheet needs nothing of the page.
+pub fn leave(app: &mut App) {
+    let kept = matches!(
+        app.addons.sheet.as_ref().map(|open| &open.ask),
+        Some(Ask::Skill(skills::Ask::Review { .. }))
+    );
+    if !kept {
+        close(app);
+    }
 }
 
 /// Whether a try is on its way.

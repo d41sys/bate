@@ -318,7 +318,7 @@ def analyse_one(path, name):
         if isinstance(res, dict) and isinstance(res.get("program"), str) and res["program"]:
             imported_name = res["program"]
         state = {"state": "ready", "error": ""}
-    except Failed as e:
+    except Exception as e:  # a full disk, a launcher that is not there: the next one is still analysed
         state = {"state": "failed", "error": str(e)[:500]}
     with lock:
         if imported_name != name:

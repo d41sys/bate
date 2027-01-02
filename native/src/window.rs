@@ -67,7 +67,14 @@ pub fn prepare(rt: &mut Runtime<App>) {
             app.drawer = false;
         }
         app.side.fit(window.size.w);
+        app.shell.focused = window.focused;
         app.maybe_mark_seen();
+    });
+    // The first window is there still when it is closed, and nobody sits at it.
+    rt.on_close_request(|app: &mut App, _| {
+        app.shell.focused = false;
+        crate::talk_back::shut(app);
+        true
     });
     rt.on_file_choice(|app: &mut App, _, choice| app.file_chosen(choice));
     rt.on_quit(crate::meeting::may_quit);
@@ -221,7 +228,9 @@ fn keep(app: &mut App) {
 /// ⇧⌘N, and New window of the palette: another window of the app, with its own connection to the
 /// service, and nothing open in it.
 pub fn new_window(app: &mut App, act: &mut Act) {
-    app.palette.windows.retain(|w| w.is_open());
+    let Some(opener) = app.proxy().cloned() else {
+        return;
+    };
     let mut sibling = app.sibling();
     if app.palette.home.is_some() {
         sibling.settings.poll_every(crate::settings::POLL);
@@ -231,8 +240,24 @@ pub fn new_window(app: &mut App, act: &mut Act) {
     let id = window.id();
     window.runtime().update(|app, _| app.window = Some(id));
     prepare(&mut window.runtime());
+    window.runtime().on_close_request(move |app: &mut App, _| {
+        app.flush_draft();
+        opener.send(let_go);
+        true
+    });
     act.open_window(&window);
     app.palette.windows.push(window);
+}
+
+/// Drops the windows that were closed: that ends their connections and their microphones. The
+/// runtime that opened one holds it too, until it is asked to close it.
+pub(crate) fn let_go(app: &mut App, act: &mut Act) {
+    for window in app.palette.windows.extract_if(.., |w| !w.is_open()) {
+        act.close_window(window.id());
+    }
+    if let Some(panel) = app.shell.quick.take_closed() {
+        act.close_window(panel.id());
+    }
 }
 
 /// The one font system of the runtimes made here. A picture with no window is drawn by one
@@ -379,6 +404,8 @@ struct Asked {
     shell: bool,
     /// Three bots were asked for pictures.
     pictures: bool,
+    /// Three bots answered with tables.
+    tables: bool,
     /// A dictation that has already heard some words, to look at.
     voice: bool,
     /// A made-up recorder, for a meeting.
@@ -404,6 +431,7 @@ fn ask(args: impl IntoIterator<Item = String>) -> Result<Asked, String> {
         calendar: None,
         secret: false,
         pictures: false,
+        tables: false,
         queue_paused: false,
         bot_settings: false,
         bot_pages: false,
@@ -435,6 +463,7 @@ fn ask(args: impl IntoIterator<Item = String>) -> Result<Asked, String> {
             }
             "--secret" => asked.secret = true,
             "--pictures" => asked.pictures = true,
+            "--tables" => asked.tables = true,
             "--queue-paused" => asked.queue_paused = true,
             "--bot-settings" => asked.bot_settings = true,
             "--bot-pages" => asked.bot_pages = true,
@@ -496,6 +525,7 @@ fn default_snapshots(script: &Path) -> PathBuf {
 /// - `--meeting`: a meeting can be recorded, by a recorder that hears nothing;
 /// - `--changes`: in the made-up world Maple wrote files that can be undone.
 /// - `--pictures`: Wren and Sedge made pictures, and Moss could not.
+/// - `--tables`: Wren, Sedge and Moss answered with tables: two, a wide one and a long one.
 /// - `--today`: the made-up service has a Brief, runs and spend for Today, and no bot is asked for,
 ///   so the window is on its first screen.
 /// - `--undelivered N`: `--today` with N things that did not reach a chat.
@@ -539,6 +569,9 @@ pub fn main(args: impl IntoIterator<Item = String>) -> Result<(), String> {
         }
         if asked.pictures {
             crate::made_pictures_made_up::install(&service);
+        }
+        if asked.tables {
+            crate::tables_made_up::install(&service);
         }
         if asked.bot_settings {
             crate::bot_settings_made_up::install(&service);

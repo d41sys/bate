@@ -17,7 +17,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -796,10 +796,11 @@ fn parse_ipv4_lenient(host: &str) -> Option<Ipv4Addr> {
     let mut nums = Vec::with_capacity(parts.len());
     for part in &parts {
         let n = if let Some(hex) = part.strip_prefix("0x") {
-            if hex.is_empty() {
-                return None;
+            match hex {
+                // Browsers read a bare `0x` as 0.
+                "" => 0,
+                hex => u64::from_str_radix(hex, 16).ok()?,
             }
-            u64::from_str_radix(hex, 16).ok()?
         } else if let Some(oct) = part.strip_prefix('0').filter(|s| !s.is_empty()) {
             u64::from_str_radix(oct, 8).ok()?
         } else {
@@ -998,6 +999,49 @@ pub fn redact(text: &str, secrets: &[Secret]) -> String {
     )
 }
 
+/// Ends each text that a page script had to cut (`CLIP_JS`): what stands before it may end in
+/// the first part of a secret, which [`redact`] does not know.
+const CUT: char = '\u{E000}';
+
+/// `clip(s, n)` for page scripts: the first `n` characters of `s`, with [`CUT`] when that is not
+/// all of it.
+const CLIP_JS: &str = "const clip = (s, n) => s.length > n ? s.slice(0, n) + '\\uE000' : s;";
+
+/// `text` from a page script without its [`CUT`]s, and without what stands before one and begins
+/// a secret. The secrets that are whole are left for [`redact`].
+fn uncut(text: &str, secrets: &[Secret]) -> String {
+    let mut parts = text.split(CUT);
+    let last = parts.next_back().unwrap_or("");
+    let mut out = String::with_capacity(text.len());
+    let mut forms = None;
+    for part in parts {
+        let forms = forms.get_or_insert_with(|| {
+            proto::secrets::scrub_forms(secrets.iter().map(|s| (s.name.as_str(), s.value.as_str())))
+        });
+        // The forms are in the order of their length, the longest first.
+        let longest = forms.first().map_or(0, |(form, _)| form.len());
+        let end = part
+            .char_indices()
+            .map(|(at, _)| at)
+            .filter(|at| part.len() - at <= longest)
+            .find(|&at| forms.iter().any(|(form, _)| form.starts_with(&part[at..])))
+            .unwrap_or(part.len());
+        out.push_str(&part[..end]);
+    }
+    out.push_str(last);
+    out
+}
+
+/// [`uncut`] and [`redact`] for every text in what a page script returned.
+fn clean_value(value: &mut Value, secrets: &[Secret]) {
+    match value {
+        Value::String(text) => *text = redact(&uncut(text, secrets), secrets),
+        Value::Array(items) => items.iter_mut().for_each(|v| clean_value(v, secrets)),
+        Value::Object(map) => map.values_mut().for_each(|v| clean_value(v, secrets)),
+        _ => {}
+    }
+}
+
 /// Timeout (ms) for probing the page's tool descriptors on the active tab.
 pub const PAGE_TOOLS_PROBE_TIMEOUT_MS: u64 = 5_000;
 /// Timeout (ms) for invoking a page tool on the active tab.
@@ -1135,7 +1179,8 @@ pub fn page_tools_probe_script(timeout_ms: u64) -> String {
   if (location.protocol !== 'http:' && location.protocol !== 'https:') {{
     return {{ available: false, notWebPage: true, url: '' }};
   }}
-  const url = String(location.href || '').slice(0, 2000);
+  {CLIP_JS}
+  const url = clip(String(location.href || ''), 2000);
   const origin = String(location.origin || '');
   {helpers}
   const race = (p) => Promise.race([
@@ -1154,16 +1199,16 @@ pub fn page_tools_probe_script(timeout_ms: u64) -> String {
       out.push(null);
       continue;
     }}
-    const name = typeof item.name === 'string' ? item.name.slice(0, {max_name_plus}) : null;
-    const desc = typeof item.description === 'string' ? item.description.slice(0, {max_desc_plus}) : '';
-    const title = typeof item.title === 'string' ? item.title.slice(0, {max_name_plus}) : '';
+    const name = typeof item.name === 'string' ? clip(item.name, {max_name_plus}) : null;
+    const desc = typeof item.description === 'string' ? clip(item.description, {max_desc_plus}) : '';
+    const title = typeof item.title === 'string' ? clip(item.title, {max_name_plus}) : '';
     let schema = null;
     const rawSchema = item.inputSchema !== undefined ? item.inputSchema
       : (item.parameters !== undefined ? item.parameters : item.schema);
     if (rawSchema !== undefined && rawSchema !== null) {{
       try {{
         const s = typeof rawSchema === 'string' ? rawSchema : JSON.stringify(rawSchema);
-        if (typeof s === 'string') schema = s.slice(0, {max_schema_plus});
+        if (typeof s === 'string') schema = clip(s, {max_schema_plus});
       }} catch (_) {{
         schema = null;
       }}
@@ -1435,7 +1480,8 @@ pub fn call_page_tool_script(
   if (location.protocol !== 'http:' && location.protocol !== 'https:') {{
     return {{ ok: false, url: '', error: 'The page is not a web page (http or https).' }};
   }}
-  const urlNow = () => String(location.href || '').slice(0, 2000);
+  {CLIP_JS}
+  const urlNow = () => clip(String(location.href || ''), 2000);
   const expected = {origin_json};
   if (location.origin !== expected) {{
     return {{ ok: false, url: urlNow(), changed: 'before' }};
@@ -1450,12 +1496,12 @@ pub fn call_page_tool_script(
   ]);
   const serialize = (val) => {{
     if (val === undefined || val === null) return '';
-    if (typeof val === 'string') return val.slice(0, {max_out_plus});
+    if (typeof val === 'string') return clip(val, {max_out_plus});
     try {{
       const s = JSON.stringify(val);
-      return typeof s === 'string' ? s.slice(0, {max_out_plus}) : String(val).slice(0, {max_out_plus});
+      return clip(typeof s === 'string' ? s : String(val), {max_out_plus});
     }} catch (_) {{
-      return String(val).slice(0, {max_out_plus});
+      return clip(String(val), {max_out_plus});
     }}
   }};
   const schemaOf = (t) => {{
@@ -1514,7 +1560,7 @@ pub fn call_page_tool_script(
       return {{ ok: false, url: urlNow(), changed: 'after' }};
     }}
     const msg = err && typeof err.message === 'string' ? err.message : String(err || 'page tool failed');
-    return {{ ok: false, url: urlNow(), error: msg.slice(0, 1000) }};
+    return {{ ok: false, url: urlNow(), error: clip(msg, 1000) }};
   }}
 }})()"#,
         helpers = PAGE_TOOL_JS_HELPERS,
@@ -1667,8 +1713,11 @@ pub struct Job {
     pub cancelled: Arc<AtomicBool>,
     /// Set by the browser when the action failed before it touched the page.
     pub not_sent: Arc<AtomicBool>,
-    /// The page a person approved this action on: it runs only while the page still is that.
+    /// The page this action was judged or approved on: it runs only while the page still is that.
     pub shown: Option<Shown>,
+    /// For an action a person was asked about while nobody had read the page:
+    /// [`Handle::last_run`] at that moment. It runs only while the browser has done nothing since.
+    pub unread_since: Option<u64>,
     /// The hosts an opening may end on (a redirect is followed to these only); `None`: any.
     pub within: Option<Vec<String>>,
     /// Asked once the browser is ready to act: an approved action may have been taken back
@@ -1679,39 +1728,22 @@ pub struct Job {
     pub secrets: Vec<Secret>,
 }
 
-/// What a person was shown of the page an approved action acts on.
+/// The page an action was judged by, as the bot and the person were shown it.
 pub struct Shown {
     /// The address, as `look` gave it. Empty: the page was never read.
     pub url: String,
-    /// The element the action names, by its number and as `look` listed it.
+    /// The element the action names, by its number and as `look` listed it: only for an action a
+    /// person approved.
     pub element: Option<(u32, String)>,
-}
-
-impl Shown {
-    /// A statement of a page script, placed right before it acts on the element `e`: nothing
-    /// of the page runs between the check and the act.
-    fn guard(shown: Option<&Shown>) -> String {
-        let Some(shown) = shown else {
-            return String::new();
-        };
-        let quoted = |s: &str| serde_json::to_string(s).expect("a string");
-        let element = shown
-            .element
-            .as_ref()
-            .map_or_else(String::new, |(_, desc)| {
-                format!(" || window.__bateDescribe(e) !== {}", quoted(desc))
-            });
-        format!(
-            "if (location.href.slice(0, 2000) !== {}{element}) return '{CHANGED}';",
-            quoted(&shown.url)
-        )
-    }
 }
 
 /// What a guarded page script returns when the page is not the one shown.
 const CHANGED: &str = "changed";
-const CHANGED_ERROR: &str =
-    "The page changed after the person approved this, so nothing was done. Read the page again.";
+const CHANGED_ERROR: &str = "The page is not the one last read any more, so nothing was done. Read the page again (`look`).";
+const DONE_SINCE: &str = "The browser did something else after the person was asked about this, so nothing was done. Read the page (`look`) and ask again.";
+
+/// Numbers what browsers did, never twice: a browser started anew repeats none of another's.
+static RUNS: AtomicU64 = AtomicU64::new(0);
 
 enum Work {
     Act(Box<Job>),
@@ -1735,6 +1767,7 @@ pub struct Handle {
     taken: Arc<AtomicBool>,
     recording: Arc<AtomicBool>,
     waits: Arc<AtomicBool>,
+    last_run: Arc<AtomicU64>,
     steps: Arc<Mutex<Vec<RecordedStep>>>,
     chrome_gone: ChromeGone,
     thread: Arc<Mutex<Option<thread::JoinHandle<()>>>>,
@@ -1763,6 +1796,7 @@ impl Handle {
         let waits = Arc::new(AtomicBool::new(false));
         let steps = Arc::new(Mutex::new(Vec::new()));
         let chrome_gone = ChromeGone::default();
+        let last_run = Arc::new(AtomicU64::new(0));
         let profile_name = profile
             .file_name()
             .and_then(|n| n.to_str())
@@ -1776,6 +1810,7 @@ impl Handle {
             taken: taken.clone(),
             recording: recording.clone(),
             waits: waits.clone(),
+            last_run: last_run.clone(),
             steps: steps.clone(),
             chrome_gone: chrome_gone.clone(),
             proxy,
@@ -1789,6 +1824,7 @@ impl Handle {
             taken,
             recording,
             waits,
+            last_run,
             steps,
             chrome_gone,
             thread: Arc::new(Mutex::new(Some(handle))),
@@ -1797,6 +1833,12 @@ impl Handle {
 
     pub fn act(&self, job: Job) {
         let _ = self.work.send(Work::Act(Box::new(job)));
+    }
+
+    /// The number of what this browser did last, the person's having it included; 0 while it did
+    /// nothing.
+    pub fn last_run(&self) -> u64 {
+        self.last_run.load(Ordering::SeqCst)
     }
 
     /// Whether the user has the browser.
@@ -2121,6 +2163,8 @@ struct Chrome {
     next: u64,
     /// The page's DevTools session, once attached.
     page: Option<String>,
+    /// The tab `page` is the session of.
+    target: Option<String>,
     /// Cached `WORLD` isolated execution context for `page`, updated by the reader thread.
     world: Arc<Mutex<WorldState>>,
     /// Set while the service itself presses a key: Chrome makes that a person's input.
@@ -2141,6 +2185,7 @@ struct Browser {
     taken: Arc<AtomicBool>,
     recording: Arc<AtomicBool>,
     waits: Arc<AtomicBool>,
+    last_run: Arc<AtomicU64>,
     steps: Arc<Mutex<Vec<RecordedStep>>>,
     chrome_gone: ChromeGone,
     proxy: Option<u16>,
@@ -2159,6 +2204,8 @@ impl Browser {
             bot: self.bot.clone(),
             generation: job.generation,
             request: job.request,
+            profile: self.profile_name.clone(),
+            unread: false,
             result: Err(redact(&error, &job.secrets)),
         });
     }
@@ -2210,6 +2257,8 @@ impl Browser {
                 }
                 Ok(Work::HandBack) => {
                     self.last_used = Instant::now();
+                    // The person may have gone anywhere with it.
+                    self.ran();
                     if !self.taken.load(Ordering::SeqCst)
                         && let Some((job, _)) = waiting.take()
                     {
@@ -2230,6 +2279,7 @@ impl Browser {
                 Ok(Work::StartRecording { url, reply }) => {
                     self.last_used = Instant::now();
                     let result = self.begin_recording(url.as_deref());
+                    self.ran();
                     let _ = reply.send(result);
                 }
                 Ok(Work::Flush(reply)) => {
@@ -2261,19 +2311,9 @@ impl Browser {
         self.hibernate();
     }
 
-    /// Persists open tab URLs and shuts down idle Chrome cleanly (wiping ephemeral profiles).
+    /// Shuts down idle Chrome cleanly (wiping ephemeral profiles).
     fn hibernate(&mut self) {
-        if let Some(mut chrome) = self.chrome.take() {
-            if self.profile_name != "ephemeral"
-                && let Ok(tabs) = chrome.list_tab_urls()
-                && !tabs.is_empty()
-            {
-                let tabs_file = self.profile.with_extension("tabs.json");
-                let _ = crate::sys::write_private_atomic(
-                    &tabs_file,
-                    json!({"tabs": tabs}).to_string().as_bytes(),
-                );
-            }
+        if let Some(chrome) = self.chrome.take() {
             chrome.close_gracefully();
             if self.profile_name == "ephemeral" {
                 let _ = std::fs::remove_dir_all(&self.profile);
@@ -2319,6 +2359,12 @@ impl Browser {
         Ok(())
     }
 
+    /// The page may be another now, whether what was done succeeded or not.
+    fn ran(&self) {
+        let number = RUNS.fetch_add(1, Ordering::SeqCst) + 1;
+        self.last_run.store(number, Ordering::SeqCst);
+    }
+
     fn run(&mut self, mut job: Job) {
         if job.cancelled.load(Ordering::SeqCst) {
             return;
@@ -2330,10 +2376,18 @@ impl Browser {
                 out
             })
             .map_err(|why| redact(&why, &job.secrets));
+        // Before the answer is sent: who hears it finds the number moved.
+        self.ran();
+        let unread = matches!(
+            job.action,
+            Action::PageWatchHash { .. } | Action::CloseTab(_)
+        ) && !job.not_sent.load(Ordering::SeqCst);
         let _ = self.tx.send(Msg::Browsed {
             bot: self.bot.clone(),
             generation: job.generation,
             request: job.request,
+            profile: self.profile_name.clone(),
+            unread,
             result,
         });
     }
@@ -2344,6 +2398,10 @@ impl Browser {
             not_sent.store(true, Ordering::SeqCst);
             why
         };
+        let last = self.last_run.load(Ordering::SeqCst);
+        if job.unread_since.is_some_and(|asked| asked != last) {
+            return Err(unsent(DONE_SINCE.into()));
+        }
         let page = self.page().map_err(unsent)?;
         let chrome = self.chrome.as_mut().expect("`page` started it");
         if let Some(may_run) = job.may_run.take() {
@@ -2383,8 +2441,7 @@ impl Browser {
         let program = program().ok_or(
             "No Chrome or Chromium is installed in /Applications, so there is no browser. Bate does not install one.",
         )?;
-        prepare_profile_dir(&self.profile)?;
-        recover_stale_lock(&self.profile)?;
+        ready_profile(&self.profile, &self.profile_name)?;
         // Until Chrome has its ends and they are closed here, no other program may start:
         // it would keep them, and with them the whole browser.
         let spawning = crate::sys::SPAWN.lock().unwrap_or_else(|e| e.into_inner());
@@ -2602,6 +2659,7 @@ impl Chrome {
             gone,
             next: 0,
             page: None,
+            target: None,
             world,
             acting,
         }
@@ -2615,6 +2673,7 @@ impl Chrome {
     /// Clears the attached page session and its cached isolated world so `page()` reattaches.
     fn reset_page(&mut self) {
         self.page = None;
+        self.target = None;
         self.world
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -2746,18 +2805,7 @@ impl Chrome {
                     .to_owned()
             }
         };
-        let attached = self.call(
-            None,
-            "Target.attachToTarget",
-            json!({"targetId": target, "flatten": true}),
-        )?;
-        let page = attached["sessionId"]
-            .as_str()
-            .ok_or("the page could not be used")?
-            .to_owned();
-        self.watch(&page)?;
-        self.page = Some(page.clone());
-        Ok(page)
+        self.attach_tab(&target, "the page could not be used")
     }
 
     /// Sets up the page of session `page`: the user's clicks and keys take the browser over, and
@@ -2801,6 +2849,7 @@ impl Chrome {
         let page = attached["sessionId"].as_str().ok_or(failed)?.to_owned();
         self.watch(&page)?;
         self.page = Some(page.clone());
+        self.target = Some(target.to_owned());
         Ok(page)
     }
 
@@ -2932,6 +2981,41 @@ impl Chrome {
         Ok(result["result"]["value"].clone())
     }
 
+    /// Whether the page still is the one `shown`, both as the bot sees them. If so: a statement
+    /// of a page script that says it again, placed right before the script acts on the element
+    /// `e`, so that nothing of the page runs between the check and the act.
+    fn as_shown(
+        &mut self,
+        page: &str,
+        shown: &Shown,
+        secrets: &[Secret],
+    ) -> Result<Option<String>, String> {
+        let n = shown.element.as_ref().map_or(0, |(n, _)| *n);
+        let now = self.eval(page, &format!("(() => {{ {CLIP_JS} const e = (window.__bate || [])[{n} - 1]; return {{url: clip(location.href, 2000), element: e && e.isConnected ? window.__bateDescribe(e) : null}}; }})()"))?;
+        // What `look` gave had its secrets hidden: the same is done here before they are compared.
+        let same = |live: &str, seen: &str| redact(&uncut(live, secrets), secrets).trim() == seen;
+        let quoted = |s: &str| serde_json::to_string(s).expect("a string");
+        let href = now["url"].as_str().unwrap_or("");
+        if !same(href, &shown.url) {
+            return Ok(None);
+        }
+        let mut differs = format!(
+            "location.href.slice(0, 2000) !== {}",
+            quoted(href.trim_end_matches(CUT))
+        );
+        // An element that is gone is for the action itself to say.
+        if let (Some((_, seen)), Some(live)) = (&shown.element, now["element"].as_str()) {
+            if !same(live, seen) {
+                return Ok(None);
+            }
+            differs.push_str(&format!(
+                " || window.__bateDescribe(e) !== {}",
+                quoted(live)
+            ));
+        }
+        Ok(Some(format!("if ({differs}) return '{CHANGED}';")))
+    }
+
     /// Waits for the page's next frame, at most a second (a page that is not drawn has none):
     /// the page's scroll events are sent in it, so they have run before the page is read.
     fn frame(&mut self, page: &str) -> Result<(), String> {
@@ -3005,15 +3089,13 @@ impl Chrome {
             job.not_sent.store(true, Ordering::SeqCst);
             why
         };
-        let same_page = Shown::guard(shown);
-        if let Some(shown) = shown
-            && self
-                .eval(page, "location.href.slice(0, 2000)")
+        let same_page = match shown {
+            None => String::new(),
+            Some(shown) => self
+                .as_shown(page, shown, secrets)
                 .map_err(unsent)?
-                != shown.url.as_str()
-        {
-            return Err(unsent(CHANGED_ERROR.into()));
-        }
+                .ok_or_else(|| unsent(CHANGED_ERROR.into()))?,
+        };
         match action {
             Action::Open(url) => {
                 check_page_url(url, allow_local_urls()).map_err(unsent)?;
@@ -3034,7 +3116,7 @@ impl Chrome {
                     return Err("No picture was taken: this page holds or is for a secret, which the picture could show. Use `look` instead.".into());
                 }
                 // `look` also numbers the elements that the Set-of-Mark overlays show.
-                let text = self.look(page)?;
+                let text = self.look(page, secrets)?;
                 if *som {
                     let _ = self.eval(
                         page,
@@ -3254,11 +3336,11 @@ impl Chrome {
             }
             Action::Select { element, option } => {
                 let option = serde_json::to_string(option).expect("a string");
-                let done = self.eval(page, &format!("(() => {{ const e = (window.__bate || [])[{element} - 1]; if (!e || !e.isConnected) return null; if (!(e instanceof HTMLSelectElement) || e.multiple) return 'Element {element} is not a dropdown.'; const norm = s => s.trim().replace(/\\s+/g, ' '); const o = [...e.options].find(o => norm(o.text) === norm({option})); if (!o) return 'Element {element} has no option with that text. Its options: ' + [...e.options].map(o => norm(o.text)).join(' | ').slice(0, 500); if (o.disabled) return 'That option is disabled.'; e.focus(); {same_page} o.selected = true; e.dispatchEvent(new Event('input', {{bubbles: true}})); e.dispatchEvent(new Event('change', {{bubbles: true}})); return 'ok'; }})()"))?;
+                let done = self.eval(page, &format!("(() => {{ {CLIP_JS} const e = (window.__bate || [])[{element} - 1]; if (!e || !e.isConnected) return null; if (!(e instanceof HTMLSelectElement) || e.multiple) return 'Element {element} is not a dropdown.'; const norm = s => s.trim().replace(/\\s+/g, ' '); const o = [...e.options].find(o => norm(o.text) === norm({option})); if (!o) return 'Element {element} has no option with that text. Its options: ' + clip([...e.options].map(o => norm(o.text)).join(' | '), 500); if (o.disabled) return 'That option is disabled.'; e.focus(); {same_page} o.selected = true; e.dispatchEvent(new Event('input', {{bubbles: true}})); e.dispatchEvent(new Event('change', {{bubbles: true}})); return 'ok'; }})()"))?;
                 match done.as_str() {
                     Some("ok") => {}
                     Some(CHANGED) => return Err(unsent(CHANGED_ERROR.into())),
-                    Some(why) => return Err(unsent(why.to_owned())),
+                    Some(why) => return Err(unsent(uncut(why, secrets))),
                     None => return Err(unsent(gone(*element))),
                 }
                 thread::sleep(Duration::from_millis(300));
@@ -3331,7 +3413,7 @@ impl Chrome {
                 let new_page = self.attach_tab(&target, "could not attach new tab")?;
                 self.settle(&new_page);
                 self.landed(&new_page)?;
-                return self.look(&new_page).map(Output::from);
+                return self.look(&new_page, secrets).map(Output::from);
             }
             Action::SwitchTab(idx) => {
                 let tabs = self.list_tab_urls()?;
@@ -3341,7 +3423,7 @@ impl Chrome {
                 let _ = self.call(None, "Target.activateTarget", json!({"targetId": target}));
                 let new_page = self.attach_tab(target, "could not switch tab")?;
                 self.landed(&new_page)?;
-                return self.look(&new_page).map(Output::from);
+                return self.look(&new_page, secrets).map(Output::from);
             }
             Action::CloseTab(idx) => {
                 let tabs = self.list_tab_urls()?;
@@ -3349,7 +3431,10 @@ impl Chrome {
                     return Err(format!("there is no tab {idx} ({} tabs open)", tabs.len()));
                 };
                 self.call(None, "Target.closeTarget", json!({"targetId": target}))?;
-                self.reset_page();
+                // With another tab closed, the bot stays in the one it is in.
+                if self.target.as_deref() == Some(target.as_str()) {
+                    self.reset_page();
+                }
                 return Ok(format!("Closed tab {idx}.").into());
             }
             Action::PageWatchHash { url, selector } => {
@@ -3387,7 +3472,8 @@ impl Chrome {
                 self.web_page(page)?;
                 self.landed(page)?;
                 let script = page_tools_probe_script(PAGE_TOOLS_PROBE_TIMEOUT_MS);
-                let raw = self.eval_main(page, &script, PAGE_TOOLS_PROBE_TIMEOUT_MS + 2_000)?;
+                let mut raw = self.eval_main(page, &script, PAGE_TOOLS_PROBE_TIMEOUT_MS + 2_000)?;
+                clean_value(&mut raw, secrets);
                 let snapshot = parse_page_tools_payload(&raw)?;
                 return Ok(format_page_tools_output(&snapshot).into());
             }
@@ -3420,7 +3506,8 @@ impl Chrome {
                     *confirmed,
                     PAGE_TOOL_CALL_TIMEOUT_MS,
                 );
-                let raw = self.eval_main(page, &script, PAGE_TOOL_CALL_TIMEOUT_MS + 2_000)?;
+                let mut raw = self.eval_main(page, &script, PAGE_TOOL_CALL_TIMEOUT_MS + 2_000)?;
+                clean_value(&mut raw, secrets);
                 // The script stops before the tool for either of these.
                 let stopped = raw["askAgain"] == true || raw["changed"] == "before";
                 let output = parse_call_page_tool_result(name, &raw)
@@ -3431,24 +3518,25 @@ impl Chrome {
         self.settle(page);
         self.landed(page)?;
         Ok(Output {
-            text: self.look(page)?,
+            text: self.look(page, secrets)?,
             images: Vec::new(),
         })
     }
 
     /// The page as the bot sees it; the elements it may act on are numbered.
-    fn look(&mut self, page: &str) -> Result<String, String> {
+    fn look(&mut self, page: &str, secrets: &[Secret]) -> Result<String, String> {
         let seen = self.eval(page, &format!("(() => {{
+            {CLIP_JS}
             if (!['http:', 'https:', 'about:'].includes(location.protocol)) return null;
             const all = [...document.querySelectorAll('a[href], button, input, textarea, select, summary, [role=button], [role=link], [contenteditable=true]')];
             const shown = all.filter(e => {{ const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && !e.disabled && e.type !== 'hidden'; }}).slice(0, {MAX_ELEMENTS});
             window.__bate = shown;
-            window.__bateDescribe = e => `${{kind(e)}} \"${{name(e)}}\"`;
+            window.__bateDescribe = e => `${{kind(e)}} \"${{clip(name(e), 80)}}\"`;
             const secret = e => e.type === 'password' || e.autocomplete === 'one-time-code' || (window.__bateSecret && window.__bateSecret.has(e)) === true;
-            const name = e => (e.getAttribute('aria-label') || (secret(e) ? '' : (e.innerText || e.value)) || e.placeholder || e.title || e.name || e.getAttribute('href') || '').trim().replace(/\\s+/g, ' ').slice(0, 80);
+            const name = e => (e.getAttribute('aria-label') || (secret(e) ? '' : (e.innerText || e.value)) || e.placeholder || e.title || e.name || e.getAttribute('href') || '').trim().replace(/\\s+/g, ' ');
             const kind = e => e.tagName === 'A' ? 'link' : e.tagName === 'SELECT' ? 'select' + (e.multiple || !e.selectedOptions.length ? '' : ' (' + e.selectedOptions[0].text.trim().replace(/\\s+/g, ' ') + ')') : e.tagName === 'TEXTAREA' || e.isContentEditable ? 'field' : e.tagName === 'INPUT' ? (['submit', 'button', 'reset', 'image'].includes(e.type) ? 'button' : ['checkbox', 'radio'].includes(e.type) ? e.type + (e.checked ? ' (checked)' : '') : secret(e) ? 'password field' : 'field') : 'button';
             const text = (document.body ? document.body.innerText : '').replace(/\\n{{3,}}/g, '\\n\\n');
-            return {{title: document.title.slice(0, 300), url: location.href.slice(0, 2000), text: text.slice(0, {MAX_TEXT}), cut: text.length > {MAX_TEXT},
+            return {{title: clip(document.title, 300), url: clip(location.href, 2000), text: clip(text, {MAX_TEXT}), cut: text.length > {MAX_TEXT},
                 elements: shown.map((e, i) => `[${{i + 1}}] ${{window.__bateDescribe(e)}}`).join('\\n')}};
         }})()"))?;
         if seen.is_null() {
@@ -3457,20 +3545,21 @@ impl Chrome {
                     .into(),
             );
         }
-        let text = seen["text"].as_str().unwrap_or("");
+        let said = |key: &str| uncut(seen[key].as_str().unwrap_or(""), secrets);
+        let text = said("text");
         let cut = if seen["cut"] == true {
             "\n[the rest of the text is left out]"
         } else {
             ""
         };
-        let elements = match seen["elements"].as_str().unwrap_or("") {
-            "" => "none",
+        let elements = match said("elements") {
+            list if list.is_empty() => "none".to_owned(),
             list => list,
         };
         Ok(format!(
             "Title: {}\nAddress: {}\n\n{text}{cut}\n\nElements:\n{elements}",
-            seen["title"].as_str().unwrap_or(""),
-            seen["url"].as_str().unwrap_or(""),
+            said("title"),
+            said("url"),
         ))
     }
 }
@@ -3590,13 +3679,44 @@ pub(crate) fn prepare_profile_dir(profile_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Makes the folder of profile `name` ready for a browser that starts on it. A temporary one
+/// starts empty, also when the last browser on it ended without being closed.
+fn ready_profile(profile_dir: &Path, name: &str) -> Result<(), String> {
+    prepare_profile_dir(profile_dir)?;
+    recover_stale_lock(profile_dir)?;
+    // Earlier versions kept the addresses of the open tabs beside the folder; nothing reads them.
+    let _ = std::fs::remove_file(profile_dir.with_extension("tabs.json"));
+    if name == "ephemeral" {
+        std::fs::remove_dir_all(profile_dir)
+            .map_err(|e| format!("cannot empty the browser's temporary folder: {e}"))?;
+        prepare_profile_dir(profile_dir)?;
+    }
+    Ok(())
+}
+
+/// Whether the live process `pid` is the browser that holds the profile: a process id is given
+/// again, after a restart of the Mac above all.
+fn holds_profile(profile_dir: &Path, pid: libc::pid_t) -> bool {
+    let browser = proto::desktop::pid_exe(pid).is_some_and(|exe| {
+        let name = exe.file_name();
+        name.is_some()
+            && (name == Some("Google Chrome".as_ref())
+                || name == Some("Chromium".as_ref())
+                || name == program().as_deref().and_then(Path::file_name))
+    });
+    let socket = profile_dir.join("SingletonSocket");
+    browser
+        || std::fs::read_link(&socket)
+            .is_ok_and(|to| std::os::unix::net::UnixStream::connect(profile_dir.join(to)).is_ok())
+}
+
 /// Inspects Chromium's `SingletonLock` inside `profile_dir` before spawning Chrome.
 ///
 /// On Unix/macOS, `SingletonLock` is a symlink targeting `<hostname>-<pid>`. If the referenced
-/// process is dead (`kill(pid, 0)` returns `ESRCH`), stale `SingletonLock`, `SingletonCookie`,
-/// and `SingletonSocket` entries are removed so crashed sessions recover automatically. If the
-/// process is still alive (or owned by another user), the lock is preserved and an actionable
-/// error is returned.
+/// process is dead (`kill(pid, 0)` returns `ESRCH`) or is no browser (see [`holds_profile`]),
+/// stale `SingletonLock`, `SingletonCookie`, and `SingletonSocket` entries are removed so crashed
+/// sessions recover automatically. Otherwise the lock is preserved and an actionable error is
+/// returned.
 pub(crate) fn recover_stale_lock(profile_dir: &Path) -> Result<(), String> {
     let lock_path = profile_dir.join("SingletonLock");
     let meta = match std::fs::symlink_metadata(&lock_path) {
@@ -3624,13 +3744,15 @@ pub(crate) fn recover_stale_lock(profile_dir: &Path) -> Result<(), String> {
         })?;
     // SAFETY: `pid > 0` checked above; signal 0 probes existence without delivering a signal.
     let rc = unsafe { libc::kill(pid, 0) };
-    if rc == 0 {
+    let why = (rc != 0).then(io::Error::last_os_error);
+    let held = holds_profile(profile_dir, pid);
+    if rc == 0 && held {
         return Err(format!(
             "this browser profile is already open in Chrome (pid {pid}); close that browser window first or switch to another profile"
         ));
     }
-    match io::Error::last_os_error().raw_os_error() {
-        Some(libc::ESRCH) => {
+    match why.and_then(|e| e.raw_os_error()) {
+        code if code == Some(libc::ESRCH) || !held => {
             for name in ["SingletonLock", "SingletonCookie", "SingletonSocket"] {
                 let p = profile_dir.join(name);
                 if let Err(e) = std::fs::remove_file(&p)
@@ -3987,16 +4109,29 @@ mod tests {
         assert!(!cookie.exists());
         assert!(!socket.exists());
 
-        // Live PID (our own test process) must NOT be clobbered and must return an error.
+        // A live process that is no browser and answers for none: the number was given again.
         let live_pid = std::process::id();
-        symlink(format!("mac.local-{live_pid}"), &lock).unwrap();
+        let held = format!("mac.local-{live_pid}");
+        let at = format!("/tmp/bate-lock-{live_pid}.sock");
+        let _ = std::fs::remove_file(&at);
+        symlink(&held, &lock).unwrap();
+        symlink(&at, &socket).unwrap();
+        recover_stale_lock(&prof).unwrap();
+        assert!(std::fs::symlink_metadata(&lock).is_err());
+        assert!(std::fs::symlink_metadata(&socket).is_err());
+
+        // One that answers on the profile's socket must NOT be clobbered.
+        let answers = std::os::unix::net::UnixListener::bind(&at).unwrap();
+        symlink(&held, &lock).unwrap();
         std::fs::write(&cookie, "live-cookie").unwrap();
-        std::fs::write(&socket, "live-socket").unwrap();
+        symlink(&at, &socket).unwrap();
         let err = recover_stale_lock(&prof).unwrap_err();
         assert!(err.contains(&live_pid.to_string()), "{err}");
         assert!(std::fs::symlink_metadata(&lock).is_ok());
         assert!(cookie.exists());
         assert!(socket.exists());
+        drop(answers);
+        std::fs::remove_file(&at).unwrap();
 
         // Non-positive PID targets are safely refused without probing process groups.
         std::fs::remove_file(&lock).unwrap();
@@ -4005,6 +4140,44 @@ mod tests {
         assert!(std::fs::symlink_metadata(&lock).is_ok());
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_temporary_profile_is_empty_when_its_browser_starts_and_another_keeps_what_it_has() {
+        let root = temp_dir("ready");
+        for (name, kept) in [("ephemeral", false), ("work", true)] {
+            let prof = profile_dir(&root, "bot1", name).unwrap();
+            ready_profile(&prof, name).unwrap();
+            std::fs::write(prof.join("Cookies"), "signed in").unwrap();
+            ready_profile(&prof, name).unwrap();
+            assert!(prof.is_dir());
+            assert_eq!(prof.join("Cookies").exists(), kept, "{name}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_text_cut_by_a_page_script_does_not_end_in_a_part_of_a_secret() {
+        let secrets = [Secret {
+            name: "pin".into(),
+            site: "a.test".into(),
+            profile: String::new(),
+            value: "hunter2!x".into(),
+        }];
+        let shown = |text: &str| redact(&uncut(text, &secrets), &secrets);
+        assert_eq!(shown("say hunter2\u{E000}"), "say ");
+        assert_eq!(shown("say hunter2%21\u{E000}"), "say ");
+        // Each cut text of a list, and the rest as it is.
+        assert_eq!(
+            shown("[1] button \"ok hunt\u{E000}\"\n[2] link \"hunters\""),
+            "[1] button \"ok \"\n[2] link \"hunters\""
+        );
+        assert_eq!(shown("hunter2!x and more\u{E000}"), "[secret pin] and more");
+        assert_eq!(shown("say hunter2"), "say hunter2");
+
+        let mut raw = json!({"ok": true, "tools": [{"name": "a hunter\u{E000}"}]});
+        clean_value(&mut raw, &secrets);
+        assert_eq!(raw, json!({"ok": true, "tools": [{"name": "a "}]}));
     }
 
     #[test]
@@ -4180,6 +4353,7 @@ mod tests {
             "http://127.255.255.254/",
             "http://127.1/",
             "http://2130706433/",
+            "http://0x/",
             "http://0x7f000001/",
             "http://0x7f.0.0.1/",
             "http://0177.0.0.1/",
@@ -4237,6 +4411,7 @@ mod tests {
             shown: None,
             within: None,
             may_run: None,
+            unread_since: None,
             secrets: Vec::new(),
         };
 

@@ -328,7 +328,16 @@ pub fn tokens(cx: Ctx<'_>) -> V {
                 .hint("Tokens for each piece of work this bot hands to another, with what that bot hands on. It stops bots on Bate\u{2019}s own engine; an installed agent cannot be stopped part way. Empty: no limit.")
                 .control(handover),
         );
-        let valid = fields(cx.app, &cx.bot.id, &usage).is_some();
+        let held = fields(cx.app, &cx.bot.id, &usage);
+        let valid = held.is_some();
+        let kept = json!({
+            "bot": cx.bot.id,
+            "day": usage.limit.day,
+            "month": usage.limit.month,
+            "stops": usage.limit.stops,
+            "handover": usage.limit.handover,
+            "dailySpendCents": usage.spend.daily_cap_cents,
+        });
         let mut buttons = vec![
             forms::action(
                 k,
@@ -340,7 +349,10 @@ pub fn tokens(cx: Ctx<'_>) -> V {
             )
             .on_press(|app: &mut App| save(app)),
         ];
-        buttons.extend(saved_by(cx, "limits"));
+        // Not beside a box that holds something else by now.
+        if held == Some(kept) {
+            buttons.extend(saved_by(cx, "limits"));
+        }
         buttons.extend(forms::failure(cx.app, k, &cx.key("limits")));
         rows.push(forms::actions(buttons).pad_xy(0.0, SPACE_2));
     }

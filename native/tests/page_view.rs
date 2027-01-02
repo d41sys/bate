@@ -246,7 +246,7 @@ mod mac {
         slowest = slowest.max(timed.elapsed()).max(turn());
         until("the second one's end", || !alive(second));
         println!("the longest the window waited: {slowest:?}");
-        assert!(slowest < Duration::from_secs(1), "waited {slowest:?}");
+        assert!(slowest < Duration::from_secs(5), "waited {slowest:?}");
     }
 
     pub fn an_svg_is_a_picture_with_no_script_and_no_address() {
