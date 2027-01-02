@@ -36118,8 +36118,165 @@ fn a_bridge_browser_call_runs_in_the_profile_it_names_and_only_on_a_page_that_wa
         "answer",
         json!({"bot": bot, "question": first, "choice": "Approve"}),
     );
-    assert_refused(&waiting.join().unwrap(), "read after the person was asked");
+    assert_refused(&waiting.join().unwrap(), "after the person was asked");
     assert_eq!(bought(), 1);
+}
+
+/// A Chrome that only says what the service asks of it. An address with `/broken` opens and then
+/// cannot be read; one with `/held/<name>` opens once the FIFO `release-<name>` is written to. Every
+/// mouse event is written to `clicks`.
+fn stand_in_chrome(home: &Home) -> (PathBuf, PathBuf) {
+    let clicks = home.join("clicks");
+    let script = r#"#!/usr/bin/env python3
+import json, os
+HOME = os.path.dirname(os.path.abspath(__file__))
+r, w = os.fdopen(3, 'rb', buffering=0), os.fdopen(4, 'wb', buffering=0)
+url, buf = 'about:blank', bytearray()
+while True:
+    b = r.read(1)
+    if not b:
+        break
+    if b != b'\0':
+        buf.extend(b)
+        continue
+    msg = json.loads(buf.decode())
+    buf.clear()
+    method, params, result, error = msg['method'], msg.get('params') or {}, {}, None
+    if method == 'Target.getTargets':
+        result = {'targetInfos': [{'targetId': 't1', 'type': 'page'}]}
+    elif method == 'Target.attachToTarget':
+        result = {'sessionId': 's1'}
+    elif method == 'Page.getFrameTree':
+        result = {'frameTree': {'frame': {'id': 'f1'}}}
+    elif method == 'Page.createIsolatedWorld':
+        result = {'executionContextId': 1}
+    elif method == 'Page.navigate':
+        url = params['url']
+        if '/held/' in url:
+            name = url.rsplit('/', 1)[1]
+            gate = os.path.join(HOME, 'release-' + name)
+            os.mkfifo(gate)
+            open(os.path.join(HOME, 'held-' + name), 'w').close()
+            # Blocks until the test writes to it.
+            open(gate).read()
+    elif method == 'Input.dispatchMouseEvent':
+        with open(os.path.join(HOME, 'clicks'), 'a') as f:
+            f.write(url + '\n')
+    elif method == 'Runtime.evaluate':
+        expr = params['expression']
+        value = None
+        if expr == '1':
+            value = 1
+        elif expr == 'document.readyState':
+            value = 'complete'
+        elif expr == 'location.href':
+            value = url
+        elif expr.startswith('location.protocol'):
+            value = url.startswith('http')
+        elif 'querySelectorAll' in expr:
+            if '/broken' in url:
+                error = {'message': 'the page could not be read'}
+            value = {'title': 'Shop', 'url': url, 'text': '', 'cut': False, 'elements': ''}
+        result = {'result': {'value': value}}
+    reply = {'id': msg['id'], 'error': error} if error else {'id': msg['id'], 'result': result}
+    w.write(json.dumps(reply).encode() + b'\0')
+"#;
+    let chrome = home.join("stand-in-chrome");
+    fs::write(&chrome, script).unwrap();
+    fs::set_permissions(&chrome, fs::Permissions::from_mode(0o755)).unwrap();
+    (chrome, clicks)
+}
+
+#[test]
+fn an_approval_about_no_page_does_nothing_once_the_browser_has_done_something_since() {
+    let home = home("unread-card");
+    let (chrome, clicks) = stand_in_chrome(&home);
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("APPD_CHROME", &chrome);
+    });
+    let mut w = Window::connect(&home);
+    let (bot, bridge) = bridged_bot(&mut w, &home);
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "browser_read", "level": "always"}),
+    );
+    // Approves every card but `left` until `done`.
+    let approve_until = |w: &mut Window, left: &str, done: &dyn Fn() -> bool| {
+        let mut answered: Vec<Value> = Vec::new();
+        eventually("the browser gets there", || {
+            for card in questions(w, &bot) {
+                let id = card["question"].clone();
+                if id != left && !answered.contains(&id) {
+                    w.ok(
+                        "answer",
+                        json!({"bot": bot, "question": id, "choice": "Approve"}),
+                    );
+                    answered.push(id);
+                }
+            }
+            done()
+        });
+    };
+    let approve = |w: &mut Window, question: &str| {
+        w.ok(
+            "answer",
+            json!({"bot": bot, "question": question, "choice": "Approve"}),
+        );
+    };
+    let open = |path: &str, profile: &str| {
+        let url = format!("https://shop.example/{path}");
+        let args = json!({"action": "open", "url": url, "profile": profile});
+        call_in_background(&bridge, "browser", args)
+    };
+    // A click by its place on a page nobody read: asked about, as about no page.
+    let click = |profile: &str| {
+        let args = json!({"action": "click_at", "x": 20, "y": 15, "profile": profile});
+        call_in_background(&bridge, "browser", args)
+    };
+    let held = |name: &str| home.join(format!("held-{name}")).exists();
+    let release = |name: &str| fs::write(home.join(format!("release-{name}")), "").unwrap();
+    let refused = "after the person was asked";
+
+    // An opening that failed after it showed the page.
+    let clicking = click("failed");
+    let asked = card(&mut w, &bot);
+    let opening = open("broken", "failed");
+    approve_until(&mut w, &asked, &|| opening.is_finished());
+    let opened = opening.join().unwrap();
+    assert_eq!(opened["isError"], true, "{opened}");
+    approve(&mut w, &asked);
+    assert_refused(&clicking.join().unwrap(), refused);
+
+    // An opening asked for after the card and still under way when the card is answered.
+    let clicking = click("under-way");
+    let asked = card(&mut w, &bot);
+    let opening = open("held/after", "under-way");
+    approve_until(&mut w, &asked, &|| held("after"));
+    approve(&mut w, &asked);
+    release("after");
+    assert_refused(&clicking.join().unwrap(), refused);
+    opening.join().unwrap();
+
+    // One that was already under way when the card was made.
+    let opening = open("held/before", "already");
+    approve_until(&mut w, "", &|| held("before"));
+    let clicking = click("already");
+    let asked = card(&mut w, &bot);
+    approve(&mut w, &asked);
+    release("before");
+    assert_refused(&clicking.join().unwrap(), refused);
+    opening.join().unwrap();
+    assert!(!clicks.exists(), "{:?}", fs::read_to_string(&clicks));
+
+    // Nothing happened since this card: what the person allowed is done.
+    let opening = open("broken", "untouched");
+    approve_until(&mut w, "", &|| opening.is_finished());
+    opening.join().unwrap();
+    let clicking = click("untouched");
+    approve_until(&mut w, "", &|| clicking.is_finished());
+    let clicked = clicking.join().unwrap();
+    assert!(clicks.exists(), "{clicked}");
 }
 
 #[test]

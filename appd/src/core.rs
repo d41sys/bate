@@ -1253,9 +1253,6 @@ fn clean_hosts(hosts: Vec<String>) -> Result<Vec<String>, String> {
     Ok(clean)
 }
 
-/// The channel a request names.
-const PAGE_READ_SINCE: &str = "The page was read after the person was asked about this, so nothing was done. Read it (`look`) and ask again.";
-
 const LOST_CHAT_MESSAGES: &str = "Bate restarted before the bot could answer the messages you sent while it was busy. Send them again.";
 
 fn kind_of(f: &Value) -> Result<&'static str, Refusal> {
@@ -2123,6 +2120,8 @@ struct McpPending {
     reading: Option<u64>,
     /// The page the card was made from, for an action on a page.
     page: Option<browser::Shown>,
+    /// [`browser::Job::unread_since`] of that action.
+    unread_since: Option<u64>,
     reply: McpReply,
 }
 
@@ -2134,6 +2133,8 @@ struct Shown {
     reading: Option<u64>,
     /// The page the call was judged by, as it was read when it came in: it runs on that one only.
     page: Option<browser::Shown>,
+    /// [`browser::Job::unread_since`], for a call a person was asked about.
+    unread_since: Option<u64>,
 }
 
 /// An in-flight async browser call initiated by an MCP tool call.
@@ -16229,7 +16230,8 @@ impl Core {
                 confirmed: act.risk == Risk::High,
                 // `check_as_shown` found just now that the card says what this reading does.
                 reading: self.desktop_reading(bot, &tool, &arguments),
-                page: None, // a Brief's page is the one of its card
+                page: None,         // a Brief's page is the one of its card
+                unread_since: None, // and it is read again before it runs
             };
             self.run_mcp_bridge_tool(bot, &card.conversation, tool, arguments, reply, shown);
             return Ok(());
@@ -16298,6 +16300,7 @@ impl Core {
             cancelled: Arc::default(),
             not_sent: Arc::default(),
             shown: None,
+            unread_since: None,
             within: None,
             may_run: None,
             secrets,
@@ -16479,6 +16482,24 @@ impl Core {
     ) -> Option<browser::Shown> {
         (self.shown_page(bot, args))
             .filter(|page| !page.url.is_empty() || named_element(args).is_some())
+    }
+
+    /// For an action on a page that nobody read: what its browser did last. The person is asked
+    /// about no page, so the action runs only if the browser did nothing since.
+    fn unread_since(
+        &self,
+        bot: &str,
+        tool: &str,
+        arguments: &serde_json::Map<String, Value>,
+    ) -> Option<u64> {
+        if tool != "browser" || !self.shown_page(bot, arguments)?.url.is_empty() {
+            return None;
+        }
+        let browser = match self.other_profile(bot, arguments).ok()? {
+            None => self.browsers.get(bot),
+            Some(profile) => self.profile_browsers.get(&(bot.to_owned(), profile)),
+        };
+        Some(browser.map_or(0, browser::Handle::last_run))
     }
 
     fn mcp_risk(
@@ -17127,6 +17148,7 @@ impl Core {
                     confirmed: false,
                     reading,
                     page,
+                    unread_since: None,
                 };
                 self.run_mcp_bridge_tool(&bot, &conversation, tool, arguments, reply, shown);
             }
@@ -17187,6 +17209,7 @@ impl Core {
                 if reply.turn().is_some() {
                     self.tell_chat_of_card(&bot, &title, false);
                 }
+                let unread_since = self.unread_since(&bot, &tool, &arguments);
                 reply.set_waiting(true);
                 self.mcp_pending.insert(
                     qid,
@@ -17201,6 +17224,7 @@ impl Core {
                         risk,
                         reading,
                         page,
+                        unread_since,
                         reply,
                     },
                 );
@@ -17366,18 +17390,6 @@ impl Core {
                 self.refused(bot, &call_id);
             }
             self.finish_mcp_bridge(bot, conversation, call_id, refusal, pending.reply);
-        } else if pending.page.is_none()
-            && self
-                .mcp_page(bot, &pending.tool, &pending.arguments)
-                .is_some()
-        {
-            // The card was made about a page nobody had read, and there is one now: not what
-            // the person was asked about.
-            let call_id = format!("mcp-{}", sys::random_hex(6));
-            let args = pending.arguments;
-            self.record_bridge_call(bot, conversation, &call_id, &pending.tool, args);
-            let refusal = mcp_refusal(&pending.tool, PAGE_READ_SINCE.into());
-            self.finish_mcp_bridge(bot, conversation, call_id, refusal, pending.reply);
         } else {
             // A card that carried a risk was answered `Approve` just now: that is a person
             // approving this very call.
@@ -17385,6 +17397,7 @@ impl Core {
                 confirmed: pending.risk.is_some(),
                 reading: pending.reading,
                 page: pending.page,
+                unread_since: pending.unread_since,
             };
             self.run_mcp_bridge_tool(
                 bot,
@@ -17410,6 +17423,7 @@ impl Core {
             confirmed,
             reading,
             page,
+            unread_since,
         }: Shown,
     ) {
         let call_id = format!("mcp-{}", sys::random_hex(6));
@@ -17606,6 +17620,7 @@ impl Core {
                             cancelled,
                             not_sent,
                             shown,
+                            unread_since,
                             within,
                             may_run,
                             secrets,
@@ -18152,6 +18167,7 @@ impl Core {
                 risk: None,
                 reading: None,
                 page: None,
+                unread_since: None,
                 reply,
             },
         );
@@ -19235,6 +19251,7 @@ impl Core {
             cancelled,
             not_sent: Arc::default(),
             shown,
+            unread_since: None, // the engine's calls are one at a time
             within: None,
             may_run: None,
             secrets,
@@ -19277,8 +19294,22 @@ impl Core {
         bot: &str,
         args: &serde_json::Map<String, Value>,
     ) -> Result<Option<String>, String> {
+        let other = self.other_profile(bot, args)?;
+        match &other {
+            None => self.start_browser(bot)?,
+            Some(profile_name) => self.start_browser_profile(bot, profile_name)?,
+        }
+        Ok(other)
+    }
+
+    /// The profile that the browser action `args` names, when it is not the bot's own.
+    fn other_profile(
+        &self,
+        bot: &str,
+        args: &serde_json::Map<String, Value>,
+    ) -> Result<Option<String>, String> {
         let named = args.get("profile").and_then(Value::as_str);
-        let other = match named.filter(|p| !p.is_empty()) {
+        Ok(match named.filter(|p| !p.is_empty()) {
             None => None,
             Some(raw) => {
                 let slug = proto::browser::normalize_profile(raw)?;
@@ -19288,12 +19319,7 @@ impl Core {
                     .map_err(|e| format!("the bot's browser profile could not be read: {e}"))?;
                 (slug != active).then_some(slug)
             }
-        };
-        match &other {
-            None => self.start_browser(bot)?,
-            Some(profile_name) => self.start_browser_profile(bot, profile_name)?,
-        }
-        Ok(other)
+        })
     }
 
     /// The browser [`Self::start_browser_for`] started.

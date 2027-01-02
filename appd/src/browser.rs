@@ -17,7 +17,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -1715,6 +1715,9 @@ pub struct Job {
     pub not_sent: Arc<AtomicBool>,
     /// The page this action was judged or approved on: it runs only while the page still is that.
     pub shown: Option<Shown>,
+    /// For an action a person was asked about while nobody had read the page:
+    /// [`Handle::last_run`] at that moment. It runs only while the browser has done nothing since.
+    pub unread_since: Option<u64>,
     /// The hosts an opening may end on (a redirect is followed to these only); `None`: any.
     pub within: Option<Vec<String>>,
     /// Asked once the browser is ready to act: an approved action may have been taken back
@@ -1737,6 +1740,10 @@ pub struct Shown {
 /// What a guarded page script returns when the page is not the one shown.
 const CHANGED: &str = "changed";
 const CHANGED_ERROR: &str = "The page is not the one last read any more, so nothing was done. Read the page again (`look`).";
+const DONE_SINCE: &str = "The browser did something else after the person was asked about this, so nothing was done. Read the page (`look`) and ask again.";
+
+/// Numbers what browsers did, never twice: a browser started anew repeats none of another's.
+static RUNS: AtomicU64 = AtomicU64::new(0);
 
 enum Work {
     Act(Box<Job>),
@@ -1760,6 +1767,7 @@ pub struct Handle {
     taken: Arc<AtomicBool>,
     recording: Arc<AtomicBool>,
     waits: Arc<AtomicBool>,
+    last_run: Arc<AtomicU64>,
     steps: Arc<Mutex<Vec<RecordedStep>>>,
     chrome_gone: ChromeGone,
     thread: Arc<Mutex<Option<thread::JoinHandle<()>>>>,
@@ -1788,6 +1796,7 @@ impl Handle {
         let waits = Arc::new(AtomicBool::new(false));
         let steps = Arc::new(Mutex::new(Vec::new()));
         let chrome_gone = ChromeGone::default();
+        let last_run = Arc::new(AtomicU64::new(0));
         let profile_name = profile
             .file_name()
             .and_then(|n| n.to_str())
@@ -1801,6 +1810,7 @@ impl Handle {
             taken: taken.clone(),
             recording: recording.clone(),
             waits: waits.clone(),
+            last_run: last_run.clone(),
             steps: steps.clone(),
             chrome_gone: chrome_gone.clone(),
             proxy,
@@ -1814,6 +1824,7 @@ impl Handle {
             taken,
             recording,
             waits,
+            last_run,
             steps,
             chrome_gone,
             thread: Arc::new(Mutex::new(Some(handle))),
@@ -1822,6 +1833,12 @@ impl Handle {
 
     pub fn act(&self, job: Job) {
         let _ = self.work.send(Work::Act(Box::new(job)));
+    }
+
+    /// The number of what this browser did last, the person's having it included; 0 while it did
+    /// nothing.
+    pub fn last_run(&self) -> u64 {
+        self.last_run.load(Ordering::SeqCst)
     }
 
     /// Whether the user has the browser.
@@ -2168,6 +2185,7 @@ struct Browser {
     taken: Arc<AtomicBool>,
     recording: Arc<AtomicBool>,
     waits: Arc<AtomicBool>,
+    last_run: Arc<AtomicU64>,
     steps: Arc<Mutex<Vec<RecordedStep>>>,
     chrome_gone: ChromeGone,
     proxy: Option<u16>,
@@ -2239,6 +2257,8 @@ impl Browser {
                 }
                 Ok(Work::HandBack) => {
                     self.last_used = Instant::now();
+                    // The person may have gone anywhere with it.
+                    self.ran();
                     if !self.taken.load(Ordering::SeqCst)
                         && let Some((job, _)) = waiting.take()
                     {
@@ -2259,6 +2279,7 @@ impl Browser {
                 Ok(Work::StartRecording { url, reply }) => {
                     self.last_used = Instant::now();
                     let result = self.begin_recording(url.as_deref());
+                    self.ran();
                     let _ = reply.send(result);
                 }
                 Ok(Work::Flush(reply)) => {
@@ -2338,6 +2359,12 @@ impl Browser {
         Ok(())
     }
 
+    /// The page may be another now, whether what was done succeeded or not.
+    fn ran(&self) {
+        let number = RUNS.fetch_add(1, Ordering::SeqCst) + 1;
+        self.last_run.store(number, Ordering::SeqCst);
+    }
+
     fn run(&mut self, mut job: Job) {
         if job.cancelled.load(Ordering::SeqCst) {
             return;
@@ -2349,6 +2376,8 @@ impl Browser {
                 out
             })
             .map_err(|why| redact(&why, &job.secrets));
+        // Before the answer is sent: who hears it finds the number moved.
+        self.ran();
         let unread = matches!(
             job.action,
             Action::PageWatchHash { .. } | Action::CloseTab(_)
@@ -2369,6 +2398,10 @@ impl Browser {
             not_sent.store(true, Ordering::SeqCst);
             why
         };
+        let last = self.last_run.load(Ordering::SeqCst);
+        if job.unread_since.is_some_and(|asked| asked != last) {
+            return Err(unsent(DONE_SINCE.into()));
+        }
         let page = self.page().map_err(unsent)?;
         let chrome = self.chrome.as_mut().expect("`page` started it");
         if let Some(may_run) = job.may_run.take() {
@@ -4378,6 +4411,7 @@ mod tests {
             shown: None,
             within: None,
             may_run: None,
+            unread_since: None,
             secrets: Vec::new(),
         };
 
