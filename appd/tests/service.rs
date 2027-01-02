@@ -7739,7 +7739,9 @@ fn call_agent_bridge((url, auth): &(String, String), request: Value) -> (u16, St
         .body(request.to_string())
         .unwrap();
     let config = ureq::Agent::config_builder()
-        .timeout_global(Some(TIMEOUT))
+        // A browser call may start a real Chrome first, which the service itself gives
+        // `TIMEOUT` for each step of: this is for what never answers.
+        .timeout_global(Some(6 * TIMEOUT))
         .proxy(None)
         .build();
     let mut response = ureq::Agent::from(config).run(request).unwrap();
@@ -36068,7 +36070,7 @@ fn a_bridge_browser_call_runs_in_the_profile_it_names_and_only_on_a_page_that_wa
     let browse = |w: &mut Window, args: Value, left: &str| {
         let call = call_in_background(&bridge, "browser", args);
         let mut cards: Vec<Value> = Vec::new();
-        eventually("the browser call ends", || {
+        within(6 * TIMEOUT, "the browser call ends", || {
             for card in questions(w, &bot) {
                 let id = card["question"].clone();
                 if id != left && cards.iter().all(|c| c["question"] != id) {
