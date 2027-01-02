@@ -17006,7 +17006,7 @@ fn a_copy_of_a_bot_has_its_instructions_model_and_limits_and_no_permission_key_o
     for name in ["words", "drawn"] {
         db.execute(
             "INSERT INTO skill_sources(bot, name, repository, folder, commit_id, unverified) VALUES (?1, ?2, 'ada/skills', ?2, 'c0ffee', 1)",
-            [&bot, name],
+            [bot.as_str(), name],
         )
         .unwrap();
     }
