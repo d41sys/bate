@@ -17,6 +17,34 @@ const MAX_URL_LEN: usize = 4096;
 pub struct Agent {
     inner: ureq::Agent,
     max_redirects: u32,
+    /// The only hosts it asks, each with its port when that is not the usual one; empty: any.
+    only: Vec<String>,
+}
+
+/// An answer, its body not read yet.
+pub type Response = ureq::http::Response<ureq::Body>;
+
+/// What a refusal says of an address that is not on the list of [`Agent::only`].
+pub const ELSEWHERE: &str = "leads to a host that is not asked";
+
+impl Agent {
+    /// The same agent, which asks `hosts` and no other, also after a redirect.
+    pub fn only(mut self, hosts: Vec<String>) -> Agent {
+        self.only = hosts;
+        self
+    }
+
+    fn may_ask(&self, url: &str) -> Result<(), String> {
+        let asked = |uri: ureq::http::Uri| {
+            uri.authority()
+                .is_some_and(|a| self.only.iter().any(|h| a.as_str().eq_ignore_ascii_case(h)))
+        };
+        if self.only.is_empty() || url.parse().is_ok_and(asked) {
+            Ok(())
+        } else {
+            Err(format!("{url:?} {ELSEWHERE}"))
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -37,6 +65,7 @@ pub fn agent(redirects: u32, total: Duration) -> Agent {
     Agent {
         inner: ureq::Agent::new_with_config(config),
         max_redirects: redirects,
+        only: Vec::new(),
     }
 }
 
@@ -328,7 +357,18 @@ fn resolve_location(base: &str, location: &str) -> Result<String, String> {
     })
 }
 
-fn get_following(agent: &Agent, url: &str) -> Result<ureq::http::Response<ureq::Body>, String> {
+fn get_following(agent: &Agent, url: &str) -> Result<Response, String> {
+    let response = get(agent, url, None)?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(format!("cannot download {url}: http status: {status}"));
+    }
+    Ok(response)
+}
+
+/// What `url` answers with, whatever its status, once the redirects are followed. `accept` is the
+/// form it is asked for in.
+pub fn get(agent: &Agent, url: &str, accept: Option<&str>) -> Result<Response, String> {
     let initial = parse_url(url)?;
     if !initial.https && !initial.loopback {
         return Err(format!("{url:?} must be an https address"));
@@ -339,16 +379,16 @@ fn get_following(agent: &Agent, url: &str) -> Result<ureq::http::Response<ureq::
     let mut hops = 0u32;
 
     loop {
-        let response = agent
-            .inner
-            .get(&current)
+        agent.may_ask(&current)?;
+        let mut request = agent.inner.get(&current);
+        if let Some(accept) = accept {
+            request = request.header("accept", accept);
+        }
+        let response = request
             .call()
             .map_err(|e| format!("cannot download {current}: {e}"))?;
         let status = response.status();
         if !status.is_redirection() {
-            if !status.is_success() {
-                return Err(format!("cannot download {current}: http status: {status}"));
-            }
             return Ok(response);
         }
         let followable = matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308);
@@ -377,8 +417,12 @@ fn get_following(agent: &Agent, url: &str) -> Result<ureq::http::Response<ureq::
 
 /// Reads the body of `url` into memory; more than `max` bytes is an error.
 pub fn to_vec(agent: &Agent, url: &str, max: u64) -> Result<Vec<u8>, String> {
+    read(get_following(agent, url)?, max)
+}
+
+/// The body of `response`; more than `max` bytes is an error.
+pub fn read(response: Response, max: u64) -> Result<Vec<u8>, String> {
     let too_big = || format!("the download is larger than the {max} bytes it may be");
-    let response = get_following(agent, url)?;
     let mut body = response.into_body();
     if body.content_length().is_some_and(|n| n > max) {
         return Err(too_big());
@@ -409,11 +453,20 @@ pub fn to_file(
     url: &str,
     max: u64,
     path: &Path,
+    progress: impl FnMut(u64),
+) -> Result<Got, String> {
+    save(get_following(agent, url)?, max, path, progress)
+}
+
+/// [`to_file`] for an answer that is here.
+pub fn save(
+    response: Response,
+    max: u64,
+    path: &Path,
     mut progress: impl FnMut(u64),
 ) -> Result<Got, String> {
     let err = |what: &str, e: &dyn std::fmt::Display| format!("{what}: {e}");
     let too_big = || format!("the download is larger than the {max} bytes it may be");
-    let response = get_following(agent, url)?;
     let mut body = response.into_body();
     if body.content_length().is_some_and(|n| n > max) {
         return Err(too_big());

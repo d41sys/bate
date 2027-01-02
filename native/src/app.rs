@@ -74,6 +74,8 @@ pub enum Screen {
     Routines,
     /// The open bot's notes (and its project's).
     Memory,
+    /// What the open bot made or changed.
+    Files,
     /// The open bot's Channels.
     Channels,
     /// The open project's Room.
@@ -116,6 +118,7 @@ impl Screen {
             Screen::Projects => Some("projects:"),
             Screen::Routines => Some("routines:"),
             Screen::Memory | Screen::ProjectMemory => Some("memory:"),
+            Screen::Files => Some("files:"),
             Screen::Channels => Some("channels:"),
             Screen::Room => Some("room:"),
             Screen::ProjectBots => Some("pbots:"),
@@ -131,6 +134,7 @@ impl Screen {
             Screen::Chat
                 | Screen::Routines
                 | Screen::Memory
+                | Screen::Files
                 | Screen::Channels
                 | Screen::BotSettings
         )
@@ -262,6 +266,8 @@ pub struct App {
     pub today: crate::today::Page,
     pub usage: crate::usage::Page,
     pub kept: crate::kept::Page,
+    /// The next events of the calendars of this Mac, on Today.
+    pub coming_up: crate::coming_up::Page,
     /// The Brief actions whose editor is open.
     pub brief_editors: crate::brief::Editors,
     /// The Brief card of Today whose Start Study is open.
@@ -298,6 +304,7 @@ pub struct App {
     pub plugins: crate::plugins::Page,
     pub changes: crate::changes::Page,
     pub turn_files: crate::turn_files::Page,
+    pub files: crate::files::Page,
     /// The meeting that is recorded, and the recordings that wait to be used.
     pub meeting: crate::meeting::Page,
     pub filmstrip: crate::filmstrip::Page,
@@ -442,6 +449,7 @@ impl App {
             today: Default::default(),
             usage: Default::default(),
             kept: Default::default(),
+            coming_up: Default::default(),
             brief_editors: Default::default(),
             study: None,
             editing: None,
@@ -465,6 +473,7 @@ impl App {
             plugins: Default::default(),
             changes: Default::default(),
             turn_files: Default::default(),
+            files: Default::default(),
             meeting: Default::default(),
             filmstrip: Default::default(),
             call_pictures: Default::default(),
@@ -523,6 +532,7 @@ impl App {
             app.projects.pane.view_with(viewer);
         }
         app.windows = self.windows.clone();
+        app.coming_up.share(&self.coming_up);
         app.shell.talk.show(self.shell.talk.shown());
         app.shell.anywhere.key.show(self.shell.anywhere.key.shown());
         app.meeting.shared = self.meeting.shared.clone();
@@ -678,6 +688,9 @@ impl App {
         crate::turn_files::follow(self);
         crate::meeting::follow(self);
         crate::talk_back::follow(self, act);
+        if self.screen == Screen::Files {
+            crate::files::sync(self);
+        }
         if self.screen == Screen::BotSettings {
             crate::bot_settings::sync(self);
         }
@@ -737,7 +750,7 @@ impl App {
         if let Some(words) = self.state.compose.take() {
             self.editing = None;
             self.type_composer(&words);
-            act.focus(COMPOSER);
+            self.focus_box(act);
         }
         if let Some((bot, conversation)) = self.state.forked.take() {
             self.switch(&bot, &conversation);
@@ -745,7 +758,7 @@ impl App {
         if self.panel.is_some() {
             self.state.forget_returned();
         } else if self.take_returned() {
-            act.focus(COMPOSER);
+            self.focus_box(act);
         }
         if std::mem::take(&mut self.to_end) {
             crate::talk::to_end(self, act);
@@ -832,6 +845,7 @@ impl App {
             self.now = system_ms();
         }
         crate::today::follow(self);
+        crate::coming_up::again(self);
     }
 
     /// The screen wants `resource` kept as the service says it is (`State::watch`).
@@ -939,7 +953,7 @@ impl App {
     }
 
     /// The person opens `bot` from its row or by a key: the page of a bot that is in the panel
-    /// (Routines, Memory, Channels, Settings) stays open, as the new bot's.
+    /// (Routines, Memory, Files, Channels, Settings) stays open, as the new bot's.
     pub fn open_keeping_page(&mut self, bot: &str) {
         self.drawer = false;
         let page = if self.screen.of_bot() {
@@ -1038,7 +1052,11 @@ impl App {
         self.drawer = false;
         let needs_bot = matches!(
             to,
-            Screen::BotSettings | Screen::Routines | Screen::Memory | Screen::Channels
+            Screen::BotSettings
+                | Screen::Routines
+                | Screen::Memory
+                | Screen::Files
+                | Screen::Channels
         ) && self.state.open.is_none();
         // A page that is asked for comes out from under the changes or a shown file.
         if to.in_panel() && !needs_bot {
@@ -1076,6 +1094,7 @@ impl App {
             Screen::Projects => crate::projects::enter(self),
             Screen::Routines => crate::routines::enter(self),
             Screen::Memory => crate::memory::enter(self),
+            Screen::Files => crate::files::enter(self),
             Screen::Channels => crate::channels::enter(self),
             Screen::Room | Screen::Several => Vec::new(),
             Screen::ProjectBots => crate::project_bots::enter(self),
@@ -1184,6 +1203,18 @@ impl App {
         self.leave_for_chat();
         let requests = self.state.new_conversation();
         self.start_anew(requests);
+    }
+
+    /// A new conversation with `bot` with `words` in its box, not sent; what was written in
+    /// another stays its draft. Nothing, and false, while the service is not there.
+    pub fn new_conversation_with(&mut self, bot: &str, words: &str) -> bool {
+        if !self.connected() {
+            return false;
+        }
+        self.open(bot);
+        self.new_conversation();
+        self.type_composer(&one_after_other(&self.text, words));
+        true
     }
 
     /// Starts a new temporary (ephemeral) off-the-record conversation with the open bot.
@@ -1501,11 +1532,20 @@ impl App {
         }
         self.state.items.iter().rev().find_map(|item| match item {
             Item::User(said) => Some(
-                (!said.past && crate::handover::carried(&said.nonce).is_none())
+                (!said.past && !said.only_reads && crate::handover::carried(&said.nonce).is_none())
                     .then(|| (said.nonce.clone(), said.text.clone())),
             ),
             _ => None,
         })?
+    }
+
+    /// Whether the newest turn is a run that only reads: no turn that may act goes on with it.
+    pub fn last_only_read(&self) -> bool {
+        let said = self.state.items.iter().rev().find_map(|item| match item {
+            Item::User(said) => Some(said.only_reads),
+            _ => None,
+        });
+        said == Some(true)
     }
 
     /// Continue, after a turn that stopped at its step limit, or that was `interrupted`: that one
@@ -1761,37 +1801,39 @@ impl App {
     /// Files are attached to the next message: each is read off this thread, then sent one at a
     /// time. One that is too big, or is not a file, says so in the list.
     pub fn attach(&mut self, paths: Vec<PathBuf>) {
-        let Some(proxy) = self.proxy.get().cloned() else {
-            return;
-        };
-        if self.state.open.is_none() {
+        if self.proxy.get().is_none() || self.state.open.is_none() {
             return;
         }
-        // Read one after the other on a thread of their own, so that they go up in the order they
-        // were attached in.
-        let mut reading = Vec::new();
+        let good = self.list_files(paths);
+        self.read_files(good);
+    }
+
+    /// Puts each file in the list of what is attached. Gives those that can go; the others say in
+    /// the list why not.
+    pub(crate) fn list_files(&mut self, paths: Vec<PathBuf>) -> Vec<(u64, PathBuf)> {
+        let mut good = Vec::new();
         for path in paths {
-            let name = path
-                .file_name()
-                .map_or_else(|| "file".to_owned(), |n| n.to_string_lossy().into_owned());
+            let name = attach::name_of(&path);
             let id = self.state.add_file(&name);
-            match std::fs::metadata(&path) {
-                Ok(m) if !m.is_file() => self.state.fail_file(id, "this is not a file"),
-                Ok(m) if m.len() > attach::most(&name) => {
-                    let most = attach::most(&name) >> 20;
-                    self.state
-                        .fail_file(id, &format!("a file may be at most {most} MiB"));
-                }
-                Err(e) => self.state.fail_file(id, &e.to_string()),
-                Ok(_) => reading.push((id, path)),
+            match attach::check(&path, &name) {
+                Ok(()) => good.push((id, path)),
+                Err(why) => self.state.fail_file(id, &why),
             }
         }
-        if reading.is_empty() {
+        good
+    }
+
+    /// Reads the files one after the other on a thread of their own, so that they go up in the
+    /// order they were attached in.
+    pub(crate) fn read_files(&self, files: Vec<(u64, PathBuf)>) {
+        let Some(proxy) = self.proxy.get().cloned().filter(|_| !files.is_empty()) else {
             return;
-        }
+        };
         std::thread::spawn(move || {
-            for (id, path) in reading {
-                let bytes = std::fs::read(&path).map_err(|e| e.to_string());
+            for (id, path) in files {
+                // Since it was listed it may have grown, or gone.
+                let bytes = attach::check(&path, &attach::name_of(&path))
+                    .and_then(|()| std::fs::read(&path).map_err(|e| e.to_string()));
                 proxy.send(move |app: &mut App, _| app.file_read(id, bytes));
             }
         });
@@ -1805,6 +1847,7 @@ impl App {
             }
             Err(e) => self.state.fail_file(id, &e),
         }
+        crate::quick_ask::go_on(self);
     }
 
     // ---- Read aloud ----
@@ -2020,6 +2063,14 @@ impl App {
         if let Some(transcript) = transcript.filter(|heard| !heard.is_empty()) {
             let words = crate::voice::append_transcript(&self.text, &transcript);
             self.type_composer(&words);
+            self.focus_box(act);
+        }
+    }
+
+    /// Words came into the message box by themselves. Behind a dialog it does not take the focus:
+    /// Enter meant for the dialog would send them.
+    fn focus_box(&self, act: &mut Act) {
+        if !crate::palette::covered(self) {
             act.focus(COMPOSER);
             crate::talk_back::written(self);
         }

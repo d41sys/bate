@@ -466,7 +466,17 @@ pub fn tool(k: &Tokens, key: String, label: &str, glyph: Glyph, disabled: bool) 
 /// A few views of one thing, one of them shown: [`weft_kit::Segmented`] on a fill that is seen on
 /// a sheet and on the window's ground, with no line round it or round the chosen one.
 pub fn segments(k: &Tokens, of: weft_kit::Segmented<App>) -> V {
+    segments_of(k, of, SPACE_3)
+}
+
+/// The same where there is little room: each is as wide as its words, with less air beside them.
+pub fn snug_segments(k: &Tokens, of: weft_kit::Segmented<App>) -> V {
+    segments_of(k, of.equal(false), SPACE_2)
+}
+
+fn segments_of(k: &Tokens, of: weft_kit::Segmented<App>, air: f32) -> V {
     let mut t = theme(k.scheme);
+    t.spacing.s3 = air;
     // Not `k`, whose fills are other ones on the ground.
     let of_sheet = Tokens::of(k.scheme);
     if k.scheme.is_dark() {

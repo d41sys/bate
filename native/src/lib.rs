@@ -57,6 +57,8 @@ pub mod changes;
 pub mod claude_key;
 pub mod claude_plan;
 #[cfg(feature = "gui")]
+pub mod coming_up;
+#[cfg(feature = "gui")]
 pub mod connectors;
 #[cfg(feature = "gui")]
 pub mod controls;
@@ -69,6 +71,8 @@ pub mod dialog;
 pub mod dictate;
 #[cfg(feature = "gui")]
 pub mod dots;
+#[cfg(feature = "gui")]
+pub mod files;
 #[cfg(feature = "gui")]
 pub mod filmstrip;
 #[cfg(feature = "gui")]
@@ -132,6 +136,8 @@ pub mod sheet;
 #[cfg(feature = "gui")]
 pub mod skill_draft;
 #[cfg(feature = "gui")]
+pub mod skill_link;
+#[cfg(feature = "gui")]
 pub mod skills;
 #[cfg(feature = "gui")]
 pub mod slash;
@@ -175,6 +181,8 @@ pub mod bot_settings_look;
 pub mod bot_settings_made_up;
 #[cfg(feature = "gui")]
 pub mod bot_settings_perms;
+#[cfg(feature = "gui")]
+pub mod bot_settings_recordings;
 #[cfg(feature = "gui")]
 pub mod bot_settings_rows;
 #[cfg(feature = "gui")]
@@ -229,6 +237,8 @@ pub mod rooms;
 #[cfg(feature = "gui")]
 pub mod routine_card;
 pub mod routines;
+#[cfg(all(feature = "gui", target_os = "macos"))]
+pub mod services;
 #[cfg(feature = "gui")]
 pub mod shell;
 #[cfg(feature = "gui")]

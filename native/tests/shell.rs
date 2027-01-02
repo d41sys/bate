@@ -13,7 +13,7 @@ use native::bridge::Bridge;
 use native::dictate;
 use native::fixture::{Data, Fixture};
 use native::notify::{FRONT_PID, Recorder};
-use native::quick_ask::{self, Edge, RecordedKeys};
+use native::quick_ask::{self, Edge, Handed, RecordedKeys};
 use native::shell::{self, RecordedDictation};
 use native::shell_made_up::{self, Machine, SELECTED, SHOT};
 use native::system::Quiet;
@@ -43,6 +43,8 @@ struct Setup {
     front: bool,
     home: Option<std::path::PathBuf>,
     after: Box<dyn Fn(&Fixture)>,
+    /// What another app handed over before the service has answered.
+    handed: Option<Handed>,
     size: (f32, f32),
 }
 
@@ -56,6 +58,7 @@ impl Setup {
             front: false,
             home: None,
             after: Box::new(|_| {}),
+            handed: None,
             size: (1180.0, 760.0),
         }
     }
@@ -84,6 +87,9 @@ fn shell_from(setup: Setup) -> Shell {
     }
     let mut rt = runtime(app, setup.size, 1.0, false);
     rt.update(|app, _| shell::start(app));
+    if let Some(what) = setup.handed {
+        rt.update(|app, act| quick_ask::handed(app, act, what));
+    }
     let bots = setup.bots;
     let open = setup.open.is_some();
     settle(&mut rt, move |a| {
@@ -425,6 +431,292 @@ fn a_question_the_bot_raises_is_answered_in_the_panel() {
     assert_eq!(answered["conversation"], "c-b1");
     assert_eq!(answered["question"], "q9");
     assert_eq!(answered["choice"], "Approve");
+}
+
+// ---- "Ask Bate" in the Services menu ----
+
+/// Another app hands `what` to Bate.
+fn hand(s: &mut Shell, what: Handed) {
+    s.w.rt.update(|app, act| quick_ask::handed(app, act, what));
+    s.w.rt.run_proxied();
+}
+
+fn text_from_app(text: &str) -> Handed {
+    Handed {
+        text: text.to_owned(),
+        ..Handed::default()
+    }
+}
+
+/// A folder for a test's files, removed when dropped.
+struct Files(std::path::PathBuf);
+
+impl Files {
+    fn new(tag: &str) -> Files {
+        let dir =
+            std::env::temp_dir().join(format!("native-services-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a folder");
+        Files(dir)
+    }
+
+    fn file(&self, name: &str, bytes: u64) -> std::path::PathBuf {
+        let path = self.0.join(name);
+        let file = std::fs::File::create(&path).expect("a file");
+        file.set_len(bytes).expect("its size");
+        path
+    }
+}
+
+impl Drop for Files {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn bots_attached_to(s: &Shell) -> Vec<(Value, Value)> {
+    requests_of(&s.w.service, "attach")
+        .iter()
+        .map(|r| (r["bot"].clone(), r["name"].clone()))
+        .collect()
+}
+
+#[test]
+fn text_from_another_app_is_quoted_whole_and_what_is_written_stays() {
+    let mut s = shell();
+    let text = "Blue plums 🫐\n\nkeep their shape.\nĐúng vậy.";
+    hand(&mut s, text_from_app(text));
+    let p = panel_of(&s);
+    assert!(p.is_open());
+    settle_panel(&p);
+    assert!(panel_shows(&p, "Blue plums"));
+    panel_press(&p, "quick-shot-off");
+    panel_type(&p, "Is this so?");
+    // Again, with the panel up and words in it.
+    hand(&mut s, text_from_app("And pears?"));
+    assert!(
+        Rc::ptr_eq(&p, &panel_of(&s)),
+        "the panel that is up takes it"
+    );
+    p.runtime().run_proxied();
+    p.runtime().finish_rows();
+    assert!(requests_of(&s.w.service, "prompt").is_empty());
+    panel_press(&p, "quick-send");
+    settle(&mut p.runtime(), |a| {
+        a.state.idle() && quick_ask::is_asked(a)
+    });
+    assert_eq!(
+        requests_of(&s.w.service, "prompt")[0]["text"],
+        format!(
+            "Is this so?\n\n{}\n\nSelected text:\n> Blue plums 🫐\n> \n> keep their shape.\n> Đúng vậy.\n> \n> And pears?",
+            quick_ask::TEXT_ALONE
+        )
+    );
+}
+
+#[test]
+fn a_text_that_is_too_long_says_it_was_cut_beside_the_question_and_in_it() {
+    let mut s = shell();
+    // The longest a character can be in the line to the service, and a mark for each line.
+    let most = "\u{1}\n".repeat(quick_ask::MOST_TEXT / 2);
+    hand(&mut s, text_from_app(&most));
+    let p = panel_of(&s);
+    settle_panel(&p);
+    assert!(panel_shows(&p, "Selected text: “"));
+    hand(&mut s, text_from_app("And pears?"));
+    p.runtime().run_proxied();
+    p.runtime().finish_rows();
+    assert!(panel_shows(
+        &p,
+        "Selected text (first 100,000 characters): “"
+    ));
+    panel_press(&p, "quick-shot-off");
+    panel_type(&p, "Is this so?");
+    panel_press(&p, "quick-send");
+    settle(&mut p.runtime(), |a| {
+        a.state.idle() && quick_ask::is_asked(a)
+    });
+    let sent = requests_of(&s.w.service, "prompt");
+    let text = sent[0]["text"].as_str().expect("the question");
+    assert!(text.contains("Selected text (only its first 100,000 characters):\n> \u{1}\n"));
+    assert_eq!(text.matches('\u{1}').count(), quick_ask::MOST_TEXT / 2);
+}
+
+#[test]
+fn the_return_that_chose_the_service_does_not_send_what_was_written_before() {
+    let mut s = shell();
+    let p = open_panel(&mut s);
+    panel_type(&p, "Half a question");
+    press_shortcut(&mut s);
+    hand(&mut s, text_from_app("Blue plums"));
+    let p = panel_of(&s);
+    settle_panel(&p);
+    assert!(p.runtime().focus("quick-text"));
+    p.runtime().key_down(&KeyEvent::new("Enter"));
+    assert!(quick_ask::is_writing(p.runtime().state()));
+    assert!(requests_of(&s.w.service, "new_conversation").is_empty());
+}
+
+#[test]
+fn files_from_another_app_go_to_the_chosen_bot_with_send_and_not_before() {
+    let files = Files::new("send");
+    let what = Handed {
+        files: vec![
+            files.file("plums.txt", 3),
+            files.file("film.mov", native::attach::MAX + 1),
+            files.0.clone(),
+            files.file("pears.txt", 4),
+        ],
+        ..Handed::default()
+    };
+    let mut s = shell();
+    hand(&mut s, what.clone());
+    let p = panel_of(&s);
+    settle_panel(&p);
+    for words in [
+        "plums.txt",
+        "pears.txt",
+        "film.mov",
+        "a file may be at most 25 MiB",
+        "a folder cannot be attached, only files",
+    ] {
+        assert!(panel_shows(&p, words), "{words}");
+    }
+    // Put away, it has left nothing anywhere, and the next panel has none of it.
+    press_shortcut(&mut s);
+    assert!(!p.is_open());
+    let p = open_panel(&mut s);
+    assert!(!panel_shows(&p, "plums.txt"));
+    assert!(bots_attached_to(&s).is_empty());
+
+    hand(&mut s, what);
+    p.runtime().run_proxied();
+    p.runtime().finish_rows();
+    panel_press(&p, "quick-shot-off");
+    panel_press(&p, "quick-quote-off");
+    panel_type(&p, "Compare these");
+
+    // One that cannot go is not left out of the question unsaid.
+    s.w.service.refuse("attach", "internal", "the disk is full");
+    panel_press(&p, "quick-send");
+    settle(&mut p.runtime(), |a| {
+        a.state.idle() && quick_ask::is_writing(a)
+    });
+    p.runtime().finish_rows();
+    assert!(panel_shows(&p, "“plums.txt” could not be attached"));
+    assert!(requests_of(&s.w.service, "prompt").is_empty());
+    assert!(requests_of(&s.w.service, "new_conversation").is_empty());
+
+    s.w.service.answer_with(
+        "attach",
+        |_, r| json!({"path": format!("attachments/{}", r["name"].as_str().unwrap())}),
+    );
+    let before = bots_attached_to(&s).len();
+    choose_in(&p, "quick-bot", "Quill");
+    panel_press(&p, "quick-send");
+    settle(&mut p.runtime(), |a| {
+        a.state.idle() && quick_ask::is_asked(a)
+    });
+    assert_eq!(
+        bots_attached_to(&s)[before..],
+        [
+            (json!("b2"), json!("plums.txt")),
+            (json!("b2"), json!("pears.txt"))
+        ]
+    );
+    let prompts = requests_of(&s.w.service, "prompt");
+    assert_eq!(prompts.len(), 1);
+    assert_eq!(prompts[0]["bot"], "b2");
+    assert_eq!(
+        prompts[0]["text"],
+        "Compare these\n\nAttached:\n- attachments/plums.txt\n- attachments/pears.txt"
+    );
+}
+
+/// The panel goes on until the service was asked for what it holds back: no answer wakes the panel
+/// then, as [`settle`] needs.
+fn until_asked(p: &Window<App>, asked: impl Fn() -> bool) {
+    let by = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !asked() {
+        assert!(std::time::Instant::now() < by, "the service was not asked");
+        p.runtime().run_proxied();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_question_on_its_way_arrives_when_another_app_is_clicked_and_esc_stops_its_files() {
+    use weft_platform::Scene;
+
+    let files = Files::new("away");
+    let mut s = shell();
+    s.w.service
+        .answer("attach", json!({"path": "attachments/plums.txt"}));
+    hand(
+        &mut s,
+        Handed {
+            files: vec![files.file("plums.txt", 3)],
+            ..Handed::default()
+        },
+    );
+    let p = panel_of(&s);
+    settle_panel(&p);
+    panel_type(&p, "Compare these");
+    s.w.service.hold("attach");
+    panel_press(&p, "quick-send");
+    until_asked(&p, || !bots_attached_to(&s).is_empty());
+    assert!(p.runtime().key_down(&KeyEvent::new("Escape")));
+    assert!(p.is_open());
+    assert!(quick_ask::is_writing(p.runtime().state()));
+    // What the service says of the file that was stopped is not for the next Send.
+    s.w.service.release("attach");
+    assert!(panel_shows(&p, "plums.txt"));
+    assert!(requests_of(&s.w.service, "new_conversation").is_empty());
+
+    for command in ["attach", "new_conversation", "quick_shot", "prompt"] {
+        s.w.service.hold(command);
+    }
+    panel_press(&p, "quick-send");
+    for command in ["attach", "new_conversation", "quick_shot", "prompt"] {
+        // The file goes for the second time.
+        let times = if command == "attach" { 2 } else { 1 };
+        until_asked(&p, || requests_of(&s.w.service, command).len() == times);
+        Scene::focus_changed(&mut *p.runtime(), false);
+        assert!(p.is_open(), "{command}");
+        press_shortcut(&mut s);
+        assert!(p.is_open(), "{command}");
+        s.w.service.release(command);
+    }
+    settle(&mut p.runtime(), |a| {
+        a.state.idle() && quick_ask::is_asked(a)
+    });
+    assert_eq!(requests_of(&s.w.service, "prompt").len(), 1);
+    Scene::focus_changed(&mut *p.runtime(), false);
+    assert!(!p.is_open(), "nothing is lost with it now");
+}
+
+#[test]
+fn what_comes_before_a_bot_can_answer_is_kept_until_one_can() {
+    // Before the service is there: a call that started Bate.
+    let mut setup = Setup::new();
+    setup.handed = Some(text_from_app("Blue plums"));
+    let mut s = shell_from(setup);
+    s.w.rt.run_proxied();
+    let p = panel_of(&s);
+    settle_panel(&p);
+    assert!(panel_shows(&p, "Blue plums"));
+
+    // Before there is a bot.
+    let mut setup = Setup::new();
+    setup.bots = false;
+    let mut s = shell_from(setup);
+    hand(&mut s, text_from_app("Blue plums"));
+    assert!(s.w.rt.state().shell.quick.window().is_none());
+    s.w.service.change(|d| d.bots = Data::sample().bots);
+    s.w.service.send(json!({"type": "bots_changed"}));
+    settle(&mut s.w.rt, |a| a.shell.quick.is_open());
+    let p = panel_of(&s);
+    settle_panel(&p);
+    assert!(panel_shows(&p, "Blue plums"));
 }
 
 // ---- Settings: the shortcut is taken from the system first ----

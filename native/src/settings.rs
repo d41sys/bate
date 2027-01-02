@@ -460,7 +460,7 @@ impl Page {
 }
 
 /// Writes what was chosen for the next time; a window with no `file` keeps nothing.
-fn keep(file: Option<&Path>, says: &str) -> std::io::Result<()> {
+pub(crate) fn keep(file: Option<&Path>, says: &str) -> std::io::Result<()> {
     let Some(file) = file else {
         return Ok(());
     };
@@ -471,7 +471,7 @@ fn keep(file: Option<&Path>, says: &str) -> std::io::Result<()> {
 }
 
 /// Says by the row of `key` that the choice is kept, or why it holds for now only.
-fn say_kept(app: &mut App, key: &'static str, kept: std::io::Result<()>) {
+pub(crate) fn say_kept(app: &mut App, key: &'static str, kept: std::io::Result<()>) {
     match kept {
         Ok(()) => app.state.pages.saves.done(key, json!({})),
         Err(e) => app.state.pages.saves.failed(
@@ -586,11 +586,12 @@ pub(crate) fn show(app: &mut App, act: &mut Act, section: Section) {
     }
     app.settings.current = section;
     app.drawer = false;
-    if section != topic.first() {
-        // From the end, so that the section comes to the top and not to the bottom.
-        act.scroll_to_end(PAGE);
+    let group = format!("group-{}", section.id());
+    if section == topic.first() {
+        act.scroll_into_view(group);
+    } else {
+        forms::to_top(act, PAGE, group);
     }
-    act.scroll_into_view(format!("group-{}", section.id()));
 }
 
 /// The other devices are asked for again (they pair from their side). It does nothing unless

@@ -248,6 +248,9 @@ pub struct State {
     pub context: Option<chat::Fullness>,
     /// The open bot's conversations, as `list_conversations` gave them.
     pub conversations: Vec<Conversation>,
+    /// Counts what may have left the open bot's files otherwise, in any of its conversations: a
+    /// turn that ended, a change that was undone.
+    pub settled: u64,
     /// What was archived last, for Undo.
     pub put_away: Option<PutAway>,
     /// The open conversation has a turn that runs.
@@ -673,6 +676,8 @@ pub struct Attachment {
     pub path: Option<String>,
     /// Why it did not go.
     pub error: Option<String>,
+    /// It is not to go yet: Quick Ask's stay where they are until the question is sent.
+    pub held: bool,
 }
 
 /// A prompt the service holds until the bot is free.
@@ -962,6 +967,7 @@ impl State {
             revision: 0,
             context: None,
             conversations: Vec::new(),
+            settled: 0,
             running: false,
             more: false,
             oldest: None,
@@ -2115,8 +2121,39 @@ impl State {
             name: name.to_owned(),
             path: None,
             error: None,
+            held: false,
         });
         self.next_file
+    }
+
+    /// The file `id` waits in the list, and goes only after [`State::let_go`].
+    pub fn hold_file(&mut self, id: u64) {
+        if let Some(file) = self.files.iter_mut().find(|f| f.id == id) {
+            file.path = None;
+            file.error = None;
+            file.held = true;
+        }
+    }
+
+    /// The files that wait are to go now: their ids. With `again` also those that have gone, which
+    /// are in the folder of another bot.
+    pub fn let_go(&mut self, again: bool) -> Vec<u64> {
+        let mut going = Vec::new();
+        for file in &mut self.files {
+            if std::mem::take(&mut file.held) || (again && file.path.take().is_some()) {
+                // One that was stopped may have failed since.
+                file.error = None;
+                going.push(file.id);
+            }
+        }
+        going
+    }
+
+    /// No file goes any more, and what the service still says of one is not listened to.
+    pub fn stop_files(&mut self) {
+        self.transfers.clear();
+        self.asked
+            .retain(|_, asked| !matches!(asked, Asked::Attach { .. }));
     }
 
     /// The file `id` cannot go.
@@ -2153,7 +2190,7 @@ impl State {
     pub fn uploading(&self) -> bool {
         self.files
             .iter()
-            .any(|f| f.path.is_none() && f.error.is_none())
+            .any(|f| f.path.is_none() && f.error.is_none() && !f.held)
     }
 
     /// The file `id` is read: it goes to the service, one file at a time.
@@ -2161,7 +2198,8 @@ impl State {
         let Some(file) = self
             .files
             .iter()
-            .find(|f| f.id == id && f.error.is_none() && f.path.is_none())
+            .find(|f| f.id == id && f.error.is_none() && f.path.is_none() && !f.held)
+            .filter(|_| !self.transferring(id))
         else {
             return Vec::new();
         };
@@ -2450,7 +2488,7 @@ impl State {
         // A file on its way was lost with the connection.
         self.transfers.clear();
         for file in &mut self.files {
-            if file.path.is_none() && file.error.is_none() {
+            if file.path.is_none() && file.error.is_none() && !file.held {
                 file.error = Some("the connection to the service was lost".to_owned());
             }
         }
@@ -3178,6 +3216,9 @@ impl State {
         };
         if frame["bot"].as_str() != Some(&open.bot) {
             return;
+        }
+        if matches!(frame["entry"]["type"].as_str(), Some("turn_end" | "undone")) {
+            self.settled += 1;
         }
         let Some(of) = frame["conversation"].as_str().map(str::to_owned) else {
             return;

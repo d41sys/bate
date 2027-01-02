@@ -13,7 +13,9 @@ permissions:
 
 # A newer push of a pull request makes the run of the one before it pointless.
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  # Draft or not is part of it: GitHub may tell of a push made as a draft after it told that the
+  # draft is ready, and the run that checks nothing would cancel the one that checks.
+  group: ci-${{ github.event_name == 'pull_request' && format('{0}-{1}', github.ref, github.event.pull_request.draft) || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

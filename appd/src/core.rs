@@ -8,7 +8,7 @@ use std::fs;
 use std::io::{self, BufRead, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, PoisonError};
 use std::thread;
@@ -69,8 +69,8 @@ use crate::{
     filmstrip, find_files, from_claude, oauth, project_server, skill_draft, surfaces, workplaces,
 };
 use crate::{
-    limit, listen, login_path, memory, paths, precheck, roles, schedule, skills, store, undo,
-    update,
+    limit, listen, login_path, memory, paths, precheck, roles, schedule, skill_link, skills, store,
+    undo, update,
 };
 
 mod awake;
@@ -87,6 +87,7 @@ mod pictures;
 mod routine_cards;
 mod scans;
 mod search;
+mod skill_links;
 mod spend;
 mod study;
 mod told;
@@ -177,13 +178,13 @@ pub enum Msg {
     SleepSettings(crate::power::IdleSleep),
     /// What came of reading the feed: a release staged, nothing new, or why not.
     Update(Result<Option<update::Staged>, String>),
-    /// A skill (from disk, another bot, or the catalog) is installed in a bot, or why not.
-    SkillInstalled {
+    /// A skill is checked and in the staging folder, or why not.
+    SkillReady {
         client: u64,
         id: Value,
         command: &'static str,
         bot: String,
-        result: Result<proto::skills::Skill, Refusal>,
+        result: Result<Box<skill_links::Incoming>, Refusal>,
     },
     /// A workplace's files were re-fingerprinted off `Core::run` for `approve_workplace`.
     WorkplaceApproved {
@@ -594,7 +595,7 @@ impl Msg {
             Msg::Models { .. } => "Models".into(),
             Msg::PlanModel { .. } => "PlanModel".into(),
             Msg::ProviderChecked { .. } => "ProviderChecked".into(),
-            Msg::SkillInstalled { .. } => "SkillInstalled".into(),
+            Msg::SkillReady { .. } => "SkillReady".into(),
             Msg::WorkplaceApproved { .. } => "WorkplaceApproved".into(),
             Msg::VaultChecked { .. } => "VaultChecked".into(),
             Msg::VaultAnswered { .. } => "VaultAnswered".into(),
@@ -1486,6 +1487,15 @@ struct Client {
     watching: Option<(String, Option<String>)>,
     /// Files this window is sending, by upload id; they go with the window.
     uploads: HashMap<String, attach::Upload>,
+    listing: Arc<Listing>,
+}
+
+/// The listing of a bot's files for one window: one at a time, as each reads every file it lists.
+#[derive(Default)]
+struct Listing {
+    /// The number of the newest; an older one ends before its next file.
+    newest: AtomicU64,
+    runs: std::sync::Mutex<()>,
 }
 
 /// A prompt on its way to the engine: in the ledger as `sending`, not yet in
@@ -2204,17 +2214,25 @@ fn step_args(args: &serde_json::Map<String, Value>) -> Value {
 /// or a chat of a channel), not a routine's, the service's or another bot's.
 /// Whether the turn is a run of a routine.
 fn runs_routine(waiter: &Waiter) -> bool {
-    matches!(
-        waiter,
-        Waiter::Routine { .. }
-            | Waiter::Peer {
-                caller: Caller::Chat {
-                    routine: Some(_),
+    run_carried(waiter).is_some()
+}
+
+/// The routine the prompt that `waiter` carries is a run of, and the prompt's nonce.
+fn run_carried(waiter: &Waiter) -> Option<(&str, &str)> {
+    match waiter {
+        Waiter::Routine {
+            routine, prompt, ..
+        }
+        | Waiter::Peer {
+            caller:
+                Caller::Chat {
+                    routine: Some(routine),
                     ..
                 },
-                ..
-            }
-    )
+            prompt,
+        } => Some((&routine.routine, &prompt.nonce)),
+        _ => None,
+    }
 }
 
 fn person_started(waiter: &Waiter) -> bool {
@@ -2792,6 +2810,7 @@ impl Core {
                         tool: false,
                         watching: None,
                         uploads: HashMap::new(),
+                        listing: Arc::default(),
                     },
                 );
             }
@@ -3432,26 +3451,14 @@ impl Core {
                 });
                 self.reply(client, &id, "install_agent", result);
             }
-            Msg::SkillInstalled {
+            Msg::SkillReady {
                 client,
                 id,
                 command,
                 bot,
                 result,
             } => {
-                let result = result.and_then(|skill| {
-                    if self.deleting.contains(&bot)
-                        || self.store.bot(&bot).map_err(internal)?.is_none()
-                    {
-                        // The thread wrote into a folder of a bot that is gone meanwhile.
-                        skills::drop_orphan(&bot, &skill.name);
-                        return Err(("no_such_bot", format!("no bot `{bot}`")));
-                    }
-                    // Installing a skill puts it on, also in place of one that was off.
-                    (self.store.set_skill_off(&bot, &skill.name, false)).map_err(internal)?;
-                    self.skills_changed(&bot);
-                    Ok(json!({"skill": skill}))
-                });
+                let result = result.and_then(|new| self.skill_ready(&bot, &new));
                 self.reply(client, &id, command, result);
             }
             Msg::WorkplaceApproved {
@@ -5605,24 +5612,55 @@ impl Core {
                 let name = str_field(f, "name")?.to_owned();
                 // The hash of the entry the person was shown: what is installed is that archive.
                 let shown = str_field(f, "sha256")?.to_owned();
-                let (tx, id) = (self.tx.clone(), id.clone());
-                thread::spawn(move || {
-                    let result = catalog::skill_entry(&name).and_then(|entry| {
-                        if entry.sha256 != shown {
-                            return Err((
-                                "catalog_changed",
-                                format!("the catalog now lists another {name} than the one shown: look at it again"),
-                            ));
-                        }
-                        catalog::install_skill(&bot, &entry)
+                self.install_later(client, id, "install_skill_catalog", bot, move || {
+                    let entry = catalog::skill_entry(&name)?;
+                    if entry.sha256 != shown {
+                        return Err((
+                            "catalog_changed",
+                            format!("the catalog now lists another {name} than the one shown: look at it again"),
+                        ));
+                    }
+                    catalog::stage_skill(&entry).map(skill_links::Incoming::plain)
+                });
+                Ok(None)
+            }
+            "preview_skill_link" => {
+                if f.get("link").is_some() {
+                    let link = str_field(f, "link")?.to_owned();
+                    self.reply_later(client, id, "preview_skill_link", move || {
+                        skill_link::look(&link)
                     });
-                    let _ = tx.send(Msg::SkillInstalled {
-                        client,
-                        id,
-                        command: "install_skill_catalog",
-                        bot,
-                        result,
+                } else {
+                    let source = skill_link::Source::new(
+                        str_field(f, "repository")?,
+                        str_field(f, "folder")?,
+                        str_field(f, "commit")?,
+                    )
+                    .map_err(bad)?;
+                    self.reply_later(client, id, "preview_skill_link", move || {
+                        skill_link::look_at(source)
                     });
+                }
+                Ok(None)
+            }
+            "install_skill_link" => {
+                let bot = self.bot_of(f)?;
+                let source = skill_link::Source::new(
+                    str_field(f, "repository")?,
+                    str_field(f, "folder")?,
+                    str_field(f, "commit")?,
+                )
+                .map_err(bad)?;
+                // The hash of the files the person was shown: what is installed is those.
+                let shown = str_field(f, "sha256")?.to_owned();
+                self.install_later(client, id, "install_skill_link", bot, move || {
+                    let (staged, source) = skill_link::ready(source, &shown)?;
+                    Ok(skill_links::Incoming {
+                        staged,
+                        source: Some(source),
+                        off: true,
+                        copy_of: None,
+                    })
                 });
                 Ok(None)
             }
@@ -5885,11 +5923,14 @@ impl Core {
                     .collect();
                 let path_env = login_path::current_nonblocking();
                 let listed = skills::list(&bot).map_err(|e| ("internal", e.to_string()))?;
-                let listed: Vec<Value> = listed
+                let listed = listed
                     .iter()
                     .map(|s| {
                         let mut shown = json!(s);
                         shown["enabled"] = json!(!off.contains(&s.name));
+                        if let Some(source) = self.store.skill_source(&bot, &s.name)? {
+                            shown["source"] = json!(source);
+                        }
                         let missing = skills::missing_requirements(
                             &s.requires,
                             Some(path_env.as_os_str()),
@@ -5898,9 +5939,10 @@ impl Core {
                         if !missing.is_empty() {
                             shown["missingRequirements"] = json!(missing);
                         }
-                        shown
+                        Ok(shown)
                     })
-                    .collect();
+                    .collect::<store::Result<Vec<Value>>>()
+                    .map_err(internal)?;
                 Ok(Some(json!({"skills": listed})))
             }
             "discover_skills" => {
@@ -5930,16 +5972,20 @@ impl Core {
             "install_skill" => {
                 let bot = self.bot_of(f)?;
                 let source = self.skill_source(f)?;
-                let (tx, id) = (self.tx.clone(), id.clone());
-                thread::spawn(move || {
-                    let result = skills::install(&bot, &source).map_err(|e| ("invalid_skill", e));
-                    let _ = tx.send(Msg::SkillInstalled {
-                        client,
-                        id,
-                        command: "install_skill",
-                        bot,
-                        result,
-                    });
+                let copy_of = (f["fromBot"].as_str().zip(f["name"].as_str()))
+                    .map(|(from, name)| (from.to_owned(), name.to_owned()));
+                let (link, off) = match &copy_of {
+                    Some((from, name)) => self.copied_from(from, name)?,
+                    None => (None, false),
+                };
+                self.install_later(client, id, "install_skill", bot, move || {
+                    let staged = skills::stage(&source).map_err(|e| ("invalid_skill", e))?;
+                    Ok(skill_links::Incoming {
+                        staged,
+                        source: link,
+                        off,
+                        copy_of,
+                    })
                 });
                 Ok(None)
             }
@@ -5960,6 +6006,9 @@ impl Core {
                 }
                 self.store
                     .set_skill_off(&bot, name, false)
+                    .map_err(internal)?;
+                self.store
+                    .set_skill_source(&bot, name, None)
                     .map_err(internal)?;
                 self.skills_changed(&bot);
                 Ok(Some(json!({})))
@@ -6112,6 +6161,35 @@ impl Core {
                 let (files, rights) = self.files_of_turn(&bot, str_field(f, "turnId")?)?;
                 self.reply_later(client, id, "turn_files", move || {
                     Ok(turn_files::list(&files, &rights))
+                });
+                Ok(None)
+            }
+            "bot_files" => {
+                let bot = self.bot_of(f)?;
+                let text = match f.get("text") {
+                    None | Some(Value::Null) => String::new(),
+                    Some(_) => str_field(f, "text")?.to_owned(),
+                };
+                if text.chars().count() > 200 {
+                    return Err(bad("`text` must be at most 200 characters"));
+                }
+                let limit = f.get("limit").and_then(Value::as_u64).unwrap_or(50);
+                let limit = limit.clamp(1, 200) as usize;
+                let rights = self.file_rights(&bot)?;
+                let db = paths::db();
+                let listing = (self.clients.get(&client))
+                    .map(|c| c.listing.clone())
+                    .unwrap_or_default();
+                let number = listing.newest.fetch_add(1, Ordering::Relaxed) + 1;
+                self.reply_later(client, id, "bot_files", move || {
+                    let _one = listing.runs.lock().unwrap_or_else(|e| e.into_inner());
+                    let newest = || listing.newest.load(Ordering::Relaxed) == number;
+                    Store::open_readonly(&db)
+                        .and_then(|store| {
+                            turn_files::list_of_bot(&store, &bot, &text, limit, &rights, &newest)
+                        })
+                        .map_err(internal)?
+                        .ok_or(("replaced", "a newer list was asked for".to_owned()))
                 });
                 Ok(None)
             }
@@ -6552,11 +6630,16 @@ impl Core {
                         .then(|| helper.text(proto::desktop::Call::Windows));
                     let windows = windows.map(|r| r.map(|lines| windows_of(&lines)));
                     let (read, quote_error) = split(read);
-                    let (quote, field) = read.unwrap_or_default();
-                    let quote = quote.trim();
+                    let (quote, field, cut) = read
+                        .map(|read| (read.text, read.reading, read.full))
+                        .unwrap_or_default();
+                    // The spaces a first line begins with are part of it, as in code.
+                    let quote = quote.trim_matches(['\n', '\r']);
+                    let quote = if quote.trim().is_empty() { "" } else { quote };
                     let (windows, windows_error) = split(windows);
                     Ok(json!({
                         "quote": (!quote.is_empty()).then_some(quote),
+                        "quoteCut": cut && !quote.is_empty(),
                         "field": field.filter(|_| !quote.is_empty()),
                         "quoteError": quote_error,
                         "windows": windows,
@@ -7063,10 +7146,29 @@ impl Core {
             }
             "list_recordings" => {
                 let bot = self.bot_of(f)?;
+                let db_path = paths::db();
+                let turn = self.said_in_turn(&bot)?;
                 self.reply_later(client, id, "list_recordings", move || {
-                    attach::recordings(&bot)
-                        .map(|found| json!({"recordings": found}))
-                        .map_err(|e| ("internal", e.to_string()))
+                    let found =
+                        attach::recordings(&bot).map_err(|e| ("internal", e.to_string()))?;
+                    if found.is_empty() {
+                        return Ok(json!({"recordings": []}));
+                    }
+                    let store = Store::open_readonly(&db_path).map_err(internal)?;
+                    let queue = store.queue(&bot).map_err(internal)?;
+                    let mut all = Vec::new();
+                    for of in found {
+                        let meeting = proto::recording::meeting_of(&of.name).unwrap_or(&of.name);
+                        all.push(json!({
+                            "name": of.name,
+                            "bytes": of.bytes,
+                            "conversation": (store.conversation_with(&bot, &of.name, of.copied_ms))
+                                .map_err(internal)?,
+                            "waits": queue.iter().any(|q| attach::has_meeting(&q.text, meeting)),
+                            "inTurn": turn.iter().any(|text| attach::has_meeting(text, meeting)),
+                        }));
+                    }
+                    Ok(json!({"recordings": all}))
                 });
                 Ok(None)
             }
@@ -7075,6 +7177,17 @@ impl Core {
                 let name = proto::recording::meeting_of(str_field(f, "name")?)
                     .ok_or_else(|| bad("`name` is not a meeting that Bate recorded"))?
                     .to_owned();
+                let queue = self.store.queue(&bot).map_err(internal)?;
+                if queue.iter().any(|q| attach::has_meeting(&q.text, &name)) {
+                    return Err((
+                        "busy",
+                        "a message that waits for the bot has this recording".into(),
+                    ));
+                }
+                let turn = self.said_in_turn(&bot)?;
+                if turn.iter().any(|text| attach::has_meeting(text, &name)) {
+                    return Err(("busy", "the bot is working with this recording".into()));
+                }
                 self.reply_later(client, id, "delete_recording", move || {
                     match attach::delete_recording(&bot, &name) {
                         Ok(true) => Ok(json!({})),
@@ -9678,6 +9791,18 @@ impl Core {
         let text = imported.unwrap_or(text);
         // The engine is told too, so that it has nothing that reaches the network.
         if mode == TurnMode::Act && self.waiter_reads_only(bot, &waiter) {
+            if self.store.agent(bot).map_err(internal)?.is_some()
+                && self.waiter_reads_apps(bot, &waiter)
+            {
+                let _ = self.store.forget_ledger(bot, &nonce);
+                return Err((
+                    "not_supported",
+                    "this job may only read while nobody is there, and Bate cannot hold an \
+                     installed agent to that, so the run is not started. Give the job to a bot \
+                     on Bate's own engine, or press Run to run it yourself."
+                        .into(),
+                ));
+            }
             mode = TurnMode::ReadOnly;
         }
         match self.cannot_ask(bot, &waiter).map_err(internal)? {
@@ -9923,9 +10048,10 @@ impl Core {
 
     /// A skill the person read and saved is added to `bot`, turned on.
     fn install_written(&mut self, bot: &str, file: &str) -> Result<Option<Value>, Refusal> {
-        let skill = skills::install_markdown(bot, file).map_err(|e| ("invalid_skill", e))?;
-        (self.store.set_skill_off(bot, &skill.name, false)).map_err(internal)?;
-        self.skills_changed(bot);
+        let skill = proto::skills::parse(file).map_err(|e| ("invalid_skill", e))?;
+        self.replace_skill(bot, &skill.name, None, false, || {
+            skills::install_markdown(bot, file).map(drop)
+        })?;
         Ok(Some(json!({"skill": skill})))
     }
 
@@ -11214,7 +11340,40 @@ impl Core {
                 });
             }
         }
-        let rights = turn_files::Rights {
+        Ok((files, self.file_rights(bot)?))
+    }
+
+    /// The messages that `bot` works with: those of the turn it is in, and those on their way to
+    /// its engine, which are in no conversation yet.
+    fn said_in_turn(&self, bot: &str) -> Result<Vec<String>, Refusal> {
+        let Some(r) = self.engines.get(bot) else {
+            return Ok(Vec::new());
+        };
+        let mut said = match r.busy {
+            true => self.store.said_in_turn(&r.conversation).map_err(internal)?,
+            false => Vec::new(),
+        };
+        said.extend(r.waiting.values().filter_map(|waiter| match waiter {
+            Waiter::Window {
+                settles: Settles::Prompt(p),
+                ..
+            }
+            | Waiter::Routine { prompt: p, .. }
+            | Waiter::Peer { prompt: p, .. }
+            | Waiter::Later { prompt: p, .. }
+            | Waiter::Queued { prompt: p, .. } => Some(p.text.clone()),
+            Waiter::Window {
+                settles: Settles::Steer(text, _),
+                ..
+            } => Some(text.clone()),
+            _ => None,
+        }));
+        Ok(said)
+    }
+
+    /// Where the files of `bot` may be opened from.
+    fn file_rights(&self, bot: &str) -> Result<turn_files::Rights, Refusal> {
+        Ok(turn_files::Rights {
             roots: self.undo_roots(bot),
             whole_disk: self.store.whole_disk(bot).map_err(internal)?,
             vault: self
@@ -11224,8 +11383,7 @@ impl Core {
                 .map(|v| proto::dir::real_path(&v.path).unwrap_or(v.path)),
             work: self.changes_root(bot).ok(),
             made: Vec::new(),
-        };
-        Ok((files, rights))
+        })
     }
 
     fn turn_error_refusal(e: undo::TurnError) -> Refusal {
@@ -17258,7 +17416,10 @@ impl Core {
                             let refused =
                                 matches!(&answer, Err(e) if e == proto::desktop::LOOK_AGAIN);
                             let result = answer
-                                .map(|desktop::Answer { text, png, reading }| {
+                                .map(|answer| {
+                                    let desktop::Answer {
+                                        text, png, reading, ..
+                                    } = answer;
                                     read = reading;
                                     let staged = film.zip(png.clone()).and_then(|(film, png)| {
                                         let png = filmstrip::fit(png)?;
@@ -19034,7 +19195,10 @@ impl Core {
             let mut read = None;
             let result = link
                 .call_with_picture(&bot, call, reading, full_path)
-                .map(|desktop::Answer { text, png, reading }| {
+                .map(|answer| {
+                    let desktop::Answer {
+                        text, png, reading, ..
+                    } = answer;
                     read = reading;
                     let staged = png.and_then(|png| {
                         let staged = filmstrip::fit(png)
@@ -21864,18 +22028,20 @@ impl Core {
 
     /// Whether the run that the prompt `waiter` carries starts only reads.
     fn waiter_reads_only(&self, bot: &str, waiter: &Waiter) -> bool {
-        match waiter {
-            Waiter::Routine {
-                routine, prompt, ..
-            } => self.run_reads_only(bot, &routine.routine, &prompt.nonce),
-            Waiter::Peer {
-                caller: Caller::Chat {
-                    routine: Some(at), ..
-                },
-                prompt,
-            } => self.run_reads_only(bot, &at.routine, &prompt.nonce),
-            _ => false,
-        }
+        run_carried(waiter).is_some_and(|(id, nonce)| self.run_reads_only(bot, id, nonce))
+    }
+
+    /// Whether the routine of that run is from a recipe that reads Apple apps.
+    fn waiter_reads_apps(&self, bot: &str, waiter: &Waiter) -> bool {
+        run_carried(waiter)
+            .and_then(|(id, _)| self.routine_of(bot, id))
+            .is_some_and(|r| {
+                // One installed before `reads_apps` was kept says it only through its recipe.
+                let from_recipe = |id: &String| {
+                    (crate::recipes::list_all().iter()).any(|of| of.id == *id && of.reads_apps())
+                };
+                r.reads_apps || !r.reads.is_empty() || r.recipe.as_ref().is_some_and(from_recipe)
+            })
     }
 
     /// The Apple apps the recipe of the running read-only run reads.
@@ -21883,15 +22049,17 @@ impl Core {
         let id = (self.engines.get(bot))
             .filter(|r| r.reads_only)
             .and_then(|r| r.routine.as_ref().map(|r| r.routine.clone()));
-        let Some(id) = id else {
-            return Vec::new();
-        };
-        self.store
-            .routines_without_tokens(bot)
-            .ok()
-            .and_then(|all| all.into_iter().find(|r| r.id.as_deref() == Some(&id)))
+        id.and_then(|id| self.routine_of(bot, &id))
             .map(|r| r.reads)
             .unwrap_or_default()
+    }
+
+    fn routine_of(&self, bot: &str, id: &str) -> Option<Routine> {
+        self.store
+            .routines_without_tokens(bot)
+            .ok()?
+            .into_iter()
+            .find(|r| r.id.as_deref() == Some(id))
     }
 
     /// A read-only run was refused a read of the Apple app `target` names: if its recipe reads
@@ -23160,16 +23328,18 @@ impl Core {
         }
         // Only installing a recipe says what a routine came from, what it reads and that it
         // only reads.
-        (r.recipe, r.reads, r.read_only, r.recipe_left) = match installing {
+        (r.recipe, r.reads, r.reads_apps, r.read_only, r.recipe_left) = match installing {
             Some(recipe) => (
                 Some(recipe.id.clone()),
                 recipe.reads.clone(),
+                recipe.reads_apps(),
                 recipe.read_only,
                 r.recipe_left.take(),
             ),
             None => (
                 old.and_then(|o| o.recipe.clone()),
                 old.map(|o| o.reads.clone()).unwrap_or_default(),
+                old.is_some_and(|o| o.reads_apps),
                 old.is_some_and(|o| o.read_only),
                 old.and_then(|o| o.recipe_left.clone()),
             ),
@@ -27039,10 +27209,11 @@ mod waits {
     ];
 
     /// What hands a closure to a thread of its own.
-    const OFF_THREAD: [&str; 4] = [
+    const OFF_THREAD: [&str; 5] = [
         "thread::spawn(",
         ".spawn(move ",
         "self.reply_later(",
+        "self.install_later(",
         "self.install(",
     ];
 

@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 pub mod imported;
+mod skill_sources;
 
 pub type Result<T, E = rusqlite::Error> = std::result::Result<T, E>;
 
@@ -138,6 +139,16 @@ pub struct Kept {
     pub bot: Option<String>,
     pub undone: bool,
     pub state: CopyState,
+}
+
+/// A file a bot's own change left, by the newest change of it (`Store::files_left`).
+pub struct Left {
+    pub path: String,
+    /// None for a change made before the turn was kept.
+    pub turn_id: Option<String>,
+    pub at: u64,
+    /// The conversation the change was made in, while there is one.
+    pub conversation: Option<String>,
 }
 
 /// How far the change that a copy was made for has come (`file_copies.state`).
@@ -642,8 +653,8 @@ pub struct Like {
     pub bot: String,
     /// Its model and limits.
     pub settings: bool,
-    /// Which of its skills are off.
-    pub skills: bool,
+    /// The skills that come along: whether each is off and where it came from does too.
+    pub skills: Vec<String>,
 }
 
 /// Hex-encoded SHA-256 of a prompt's text, stored in `ledger.text_hash` so reusing a nonce with
@@ -765,6 +776,7 @@ CREATE TABLE IF NOT EXISTS workplaces(name TEXT PRIMARY KEY, version TEXT NOT NU
 CREATE TABLE IF NOT EXISTS workplace_archives(name TEXT PRIMARY KEY, sha256 TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS connectors(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, name TEXT NOT NULL, connector TEXT NOT NULL, PRIMARY KEY(bot, name));
 CREATE TABLE IF NOT EXISTS skills_off(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, name TEXT NOT NULL, PRIMARY KEY(bot, name));
+CREATE TABLE IF NOT EXISTS skill_sources(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, name TEXT NOT NULL, repository TEXT NOT NULL, folder TEXT NOT NULL, commit_id TEXT NOT NULL, unverified INTEGER NOT NULL, PRIMARY KEY(bot, name));
 CREATE TABLE IF NOT EXISTS profiles(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, instructions TEXT NOT NULL DEFAULT '', avatar TEXT NOT NULL DEFAULT '', color TEXT NOT NULL DEFAULT '', position INTEGER, about TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS instruction_versions(id INTEGER PRIMARY KEY AUTOINCREMENT, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, at INTEGER, text TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS instruction_versions_bot ON instruction_versions(bot, id);
@@ -901,6 +913,7 @@ const BOT_TABLES: &[&str] = &[
     "oauth",
     "connectors",
     "skills_off",
+    "skill_sources",
     "profiles",
     "models",
     "fallback_models",
@@ -3594,13 +3607,18 @@ impl Store {
                 self.put_connector(id, c)?;
             }
         }
-        if let Some(Like {
-            bot, skills: true, ..
-        }) = like
+        for (like, skill) in like
+            .iter()
+            .flat_map(|l| l.skills.iter().map(|s| (&l.bot, s)))
         {
             tx.execute(
-                "INSERT INTO skills_off(bot, name) SELECT ?1, name FROM skills_off WHERE bot = ?2",
-                params![id, bot],
+                "INSERT INTO skills_off(bot, name) SELECT ?1, name FROM skills_off WHERE bot = ?2 AND name = ?3",
+                params![id, like, skill],
+            )?;
+            tx.execute(
+                "INSERT INTO skill_sources(bot, name, repository, folder, commit_id, unverified) \
+                 SELECT ?1, name, repository, folder, commit_id, unverified FROM skill_sources WHERE bot = ?2 AND name = ?3",
+                params![id, like, skill],
             )?;
         }
         if let Some(Like {
@@ -6213,6 +6231,57 @@ impl Store {
             delete_memory_in(&tx, owner.as_owner(), name)?;
         }
         tx.commit()
+    }
+
+    /// The person's messages in the turn that runs in `conversation`.
+    pub fn said_in_turn(&self, conversation: &str) -> Result<Vec<String>> {
+        self.0
+            .prepare_cached(
+                "SELECT json_extract(entry, '$.text') FROM transcript \
+                 WHERE conversation = ?1 AND json_extract(entry, '$.type') IN ('prompt', 'steered') \
+                   AND seq > ifnull((SELECT seq FROM transcript WHERE conversation = ?1 \
+                     AND json_extract(entry, '$.type') = 'turn_end' ORDER BY seq DESC LIMIT 1), 0)",
+            )?
+            .query_map([conversation], |r| {
+                Ok(r.get::<_, Option<String>>(0)?.unwrap_or_default())
+            })?
+            .collect()
+    }
+
+    /// The conversation of `bot` whose last message with the attached file `name` is the newest. The
+    /// file was put there at `since_ms`: only what was said after that is read through.
+    pub fn conversation_with(
+        &self,
+        bot: &str,
+        name: &str,
+        since_ms: u64,
+    ) -> Result<Option<String>> {
+        let path = format!("attachments/{name}");
+        let indexed: Option<String> = self
+            .0
+            .prepare_cached(
+                "SELECT s.conversation FROM search_fts f \
+                 JOIN search_items s ON s.seq = f.rowid \
+                 JOIN conversations c ON c.id = s.conversation \
+                 WHERE search_fts MATCH ?1 AND s.kind = 'user' AND c.bot = ?2 AND c.ephemeral = 0 \
+                 ORDER BY s.seq DESC LIMIT 1",
+            )?
+            .query_row(params![format!("\"{path}\""), bot], |r| r.get(0))
+            .optional()?;
+        if indexed.is_some() {
+            return Ok(indexed);
+        }
+        // Not in the index: a message put into a turn that ran, and a temporary conversation.
+        self.0
+            .prepare_cached(
+                "SELECT t.conversation FROM conversations c JOIN transcript t ON t.conversation = c.id \
+                 WHERE c.bot = ?1 AND t.at >= ?2 AND instr(t.entry, ?3) > 0 \
+                   AND (SELECT at FROM transcript WHERE conversation = c.id ORDER BY seq DESC LIMIT 1) >= ?2 \
+                   AND json_extract(t.entry, '$.type') IN ('prompt', 'steered') \
+                 ORDER BY t.seq DESC LIMIT 1",
+            )?
+            .query_row(params![bot, since_ms as i64, path], |r| r.get(0))
+            .optional()
     }
 
     /// Searches indexed memory notes across bots and projects using hybrid local retrieval:
@@ -9584,6 +9653,30 @@ impl Store {
              AND state != 'not_done' AND after_sum IS NOT NULL",
         )?;
         stmt.query_map([bot, path], |r| r.get(0))?.collect()
+    }
+
+    /// The files `bot`'s own changes left and that it did not remove or undo since, each once, by
+    /// the newest change of it, the newest first. Of a deleted conversation some changes are kept
+    /// (`forget`); they are not told here.
+    pub fn files_left(&self, bot: &str) -> Result<Vec<Left>> {
+        let mut stmt = self.0.prepare_cached(
+            "SELECT path, turn_id, at, \
+             (SELECT id FROM conversations c WHERE c.id = f.conversation AND c.bot = f.bot) \
+             FROM file_copies f WHERE n IN (SELECT MAX(n) FROM file_copies \
+             WHERE bot = ?1 AND who = 'bot' AND state = 'done' AND undone_at IS NULL \
+             AND conversation IN (SELECT id FROM conversations) \
+             GROUP BY path) \
+             AND after_sum IS NOT NULL ORDER BY n DESC",
+        )?;
+        stmt.query_map([bot], |r| {
+            Ok(Left {
+                path: r.get(0)?,
+                turn_id: r.get(1)?,
+                at: r.get(2)?,
+                conversation: r.get(3)?,
+            })
+        })?
+        .collect()
     }
 
     /// The files any bot's own changes have left inside an app.
