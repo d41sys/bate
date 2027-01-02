@@ -11,10 +11,12 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::IpAddr;
+use std::ops::Range;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::slice;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak, mpsc};
 use std::time::{Duration, Instant};
@@ -2168,9 +2170,16 @@ enum PatchOp {
     Add {
         path: String,
         content: String,
+        mode: Option<u32>,
     },
     Delete {
         path: String,
+    },
+    /// A new file made from another one, which stays.
+    Copy {
+        path: String,
+        to: String,
+        hunks: Vec<PatchHunk>,
     },
     Update {
         path: String,
@@ -2179,10 +2188,33 @@ enum PatchOp {
     },
 }
 
+#[derive(Default)]
 struct PatchHunk {
-    old_start: Option<usize>,
-    context_hint: Option<String>,
+    /// The line its old lines begin at, from 0, in the file as it was before the patch.
+    at: Option<usize>,
+    /// What its `@@` lines name, the outermost first.
+    hints: Vec<String>,
     lines: Vec<HunkLine>,
+    /// It is said to be the end of the file.
+    at_end: bool,
+    /// The file's last line is said to have no line end: before the patch, and after it.
+    old_open: bool,
+    new_open: bool,
+}
+
+impl PatchHunk {
+    /// Takes `\ No newline at end of file`, which is said of the line above it.
+    fn no_line_end(&mut self) {
+        let (old, new) = match self.lines.last() {
+            Some(HunkLine::Context(_)) => (true, true),
+            Some(HunkLine::Remove(_)) => (true, false),
+            Some(HunkLine::Add(_)) => (false, true),
+            None => return,
+        };
+        self.old_open |= old;
+        self.new_open |= new;
+        self.at_end = true;
+    }
 }
 
 enum HunkLine {
@@ -2198,6 +2230,8 @@ enum StagedOp {
         before: Option<Vec<u8>>,
         content: Vec<u8>,
         created: bool,
+        /// Its permissions when there is no such file yet; `None`: those of any new file.
+        mode: Option<u32>,
     },
     Delete {
         rel: String,
@@ -2228,7 +2262,8 @@ fn parse_patch(patch: &str) -> Result<Vec<PatchOp>, String> {
 }
 
 fn is_envelope_header(line: &str) -> bool {
-    line.trim() == "*** End Patch"
+    // With a space before it, it is a line of the file.
+    line.trim_end() == "*** End Patch"
         || line.starts_with("*** Add File:")
         || line.starts_with("*** Update File:")
         || line.starts_with("*** Delete File:")
@@ -2236,13 +2271,23 @@ fn is_envelope_header(line: &str) -> bool {
 
 fn parse_envelope_hunk_header(full: &str, after: &str) -> (Option<usize>, Option<String>) {
     if let Some(hdr) = parse_unified_hunk_header(full) {
-        return (Some(hdr.old_start), hdr.ctx);
+        return (Some(hdr.at()), hdr.ctx);
     }
     let hint = after.trim();
     (None, (!hint.is_empty()).then(|| hint.to_owned()))
 }
 
-fn parse_envelope_patch(lines: &[&str]) -> Result<Vec<PatchOp>, String> {
+fn parse_envelope_patch(mut lines: &[&str]) -> Result<Vec<PatchOp>, String> {
+    while let Some((last, above)) = lines.split_last() {
+        let end = last.trim() == "*** End Patch";
+        if !end && !last.trim().is_empty() {
+            break;
+        }
+        lines = above;
+        if end {
+            break;
+        }
+    }
     let mut ops = Vec::new();
     let mut i = 0;
     while i < lines.len() && lines[i].trim().is_empty() {
@@ -2253,7 +2298,7 @@ fn parse_envelope_patch(lines: &[&str]) -> Result<Vec<PatchOp>, String> {
     }
     while i < lines.len() {
         let line = lines[i];
-        if line.trim() == "*** End Patch" {
+        if line.trim_end() == "*** End Patch" {
             break;
         }
         if line.trim().is_empty() {
@@ -2292,7 +2337,11 @@ fn parse_envelope_patch(lines: &[&str]) -> Result<Vec<PatchOp>, String> {
             if !added.is_empty() && !no_eof_nl {
                 content.push('\n');
             }
-            ops.push(PatchOp::Add { path, content });
+            ops.push(PatchOp::Add {
+                path,
+                content,
+                mode: None,
+            });
         } else if let Some(rest) = line.strip_prefix("*** Delete File:") {
             let path = rest.trim().to_owned();
             if path.is_empty() {
@@ -2321,22 +2370,29 @@ fn parse_envelope_patch(lines: &[&str]) -> Result<Vec<PatchOp>, String> {
             let mut current: Option<PatchHunk> = None;
             while i < lines.len() && !is_envelope_header(lines[i]) {
                 let l = lines[i];
-                if l.trim() == "*** End of File" || l.starts_with("\\ No newline at end of file") {
+                if l.trim_end() == "*** End of File" {
+                    if let Some(h) = &mut current {
+                        h.at_end = true;
+                    }
+                    i += 1;
+                    continue;
+                }
+                if l.starts_with("\\ No newline at end of file") {
+                    if let Some(h) = &mut current {
+                        h.no_line_end();
+                    }
                     i += 1;
                     continue;
                 }
                 if let Some(after) = l.strip_prefix("@@") {
-                    if let Some(h) = current.take()
-                        && !h.lines.is_empty()
-                    {
-                        hunks.push(h);
+                    // `@@` lines with nothing between them are of one hunk: a class, its method.
+                    if current.as_ref().is_some_and(|h| !h.lines.is_empty()) {
+                        hunks.extend(current.take());
                     }
-                    let (old_start, context_hint) = parse_envelope_hunk_header(l, after);
-                    current = Some(PatchHunk {
-                        old_start,
-                        context_hint,
-                        lines: Vec::new(),
-                    });
+                    let (at, hint) = parse_envelope_hunk_header(l, after);
+                    let hunk = current.get_or_insert_default();
+                    hunk.at = at.or(hunk.at);
+                    hunk.hints.extend(hint);
                     i += 1;
                     continue;
                 }
@@ -2354,14 +2410,7 @@ fn parse_envelope_patch(lines: &[&str]) -> Result<Vec<PatchOp>, String> {
                         i + 1
                     ));
                 };
-                current
-                    .get_or_insert_with(|| PatchHunk {
-                        old_start: None,
-                        context_hint: None,
-                        lines: Vec::new(),
-                    })
-                    .lines
-                    .push(hline);
+                current.get_or_insert_default().lines.push(hline);
                 i += 1;
             }
             if let Some(h) = current.take()
@@ -2395,6 +2444,16 @@ struct UnifiedHunkHeader {
     old_count: usize,
     new_count: usize,
     ctx: Option<String>,
+}
+
+impl UnifiedHunkHeader {
+    /// The line its old lines begin at, from 0. With none, the number is that of the line before.
+    fn at(&self) -> usize {
+        match self.old_count {
+            0 => self.old_start,
+            _ => self.old_start.saturating_sub(1),
+        }
+    }
 }
 
 fn parse_unified_hunk_header(line: &str) -> Option<UnifiedHunkHeader> {
@@ -2449,37 +2508,105 @@ fn normalize_diff_paths(old_raw: &str, new_raw: &str) -> (String, String) {
     (old.to_owned(), new.to_owned())
 }
 
+/// What `git diff` says of a file above its hunks.
+#[derive(Default)]
+struct GitHeader {
+    /// The file's name, when the `diff --git` line has the same one on both sides.
+    name: Option<String>,
+    from: Option<String>,
+    to: Option<String>,
+    copy: bool,
+    created: bool,
+    deleted: bool,
+    mode: Option<u32>,
+}
+
+impl GitHeader {
+    fn named(names: &str) -> GitHeader {
+        let names = names.trim_end();
+        let same = || {
+            let (old, new) = names.split_at_checked(names.len() / 2)?;
+            let (old, new) = normalize_diff_paths(old, new.strip_prefix(' ')?);
+            (old == new).then_some(old)
+        };
+        GitHeader {
+            name: same(),
+            ..GitHeader::default()
+        }
+    }
+
+    /// What is done to a file that has no hunks.
+    fn op(self) -> Result<Option<PatchOp>, String> {
+        if let (Some(path), Some(to)) = (self.from, self.to) {
+            let hunks = Vec::new();
+            return Ok(Some(match self.copy {
+                true => PatchOp::Copy { path, to, hunks },
+                false => PatchOp::Update {
+                    path,
+                    move_to: Some(to),
+                    hunks,
+                },
+            }));
+        }
+        if !self.created && !self.deleted {
+            return Ok(None);
+        }
+        let path = self
+            .name
+            .ok_or("a new or deleted file without lines is not named by its `diff --git` line")?;
+        Ok(Some(match self.deleted {
+            true => PatchOp::Delete { path },
+            false => PatchOp::Add {
+                path,
+                content: String::new(),
+                mode: self.mode,
+            },
+        }))
+    }
+}
+
 fn parse_unified_patch(lines: &[&str]) -> Result<Vec<PatchOp>, String> {
     let mut ops = Vec::new();
     let mut i = 0;
-    let mut rename_from: Option<String> = None;
-    let mut rename_to: Option<String> = None;
-
-    let flush_rename =
-        |ops: &mut Vec<PatchOp>, rf: &mut Option<String>, rt: &mut Option<String>| {
-            if let (Some(from), Some(to)) = (rf.take(), rt.take()) {
-                ops.push(PatchOp::Update {
-                    path: from,
-                    move_to: Some(to),
-                    hunks: Vec::new(),
-                });
-            }
-        };
+    let mut header = GitHeader::default();
 
     while i < lines.len() {
         let line = lines[i];
-        if line.starts_with("diff --git ") {
-            flush_rename(&mut ops, &mut rename_from, &mut rename_to);
+        if let Some(names) = line.strip_prefix("diff --git ") {
+            ops.extend(std::mem::replace(&mut header, GitHeader::named(names)).op()?);
             i += 1;
             continue;
         }
-        if let Some(from) = line.strip_prefix("rename from ") {
-            rename_from = Some(from.trim().to_owned());
+        let (renamed, copied) = (line.strip_prefix("rename "), line.strip_prefix("copy "));
+        if let Some(said) = renamed.or(copied) {
+            if let Some(from) = said.strip_prefix("from ") {
+                header.from = Some(from.trim().to_owned());
+            } else if let Some(to) = said.strip_prefix("to ") {
+                header.to = Some(to.trim().to_owned());
+            } else {
+                return Err(format!("line {}: unrecognized patch line `{line}`", i + 1));
+            }
+            header.copy = copied.is_some();
             i += 1;
             continue;
         }
-        if let Some(to) = line.strip_prefix("rename to ") {
-            rename_to = Some(to.trim().to_owned());
+        if let Some(mode) = line.strip_prefix("new file mode ") {
+            header.created = true;
+            header.mode = match mode.trim() {
+                "100755" => Some(0o755),
+                "120000" | "160000" => {
+                    return Err(format!(
+                        "line {}: a patch makes plain files only, not a link or a submodule",
+                        i + 1
+                    ));
+                }
+                _ => None,
+            };
+            i += 1;
+            continue;
+        }
+        if line.starts_with("deleted file mode ") {
+            header.deleted = true;
             i += 1;
             continue;
         }
@@ -2487,31 +2614,26 @@ fn parse_unified_patch(lines: &[&str]) -> Result<Vec<PatchOp>, String> {
             && i + 1 < lines.len()
             && let Some(new_raw) = lines[i + 1].strip_prefix("+++ ")
         {
-            rename_from = None;
-            rename_to = None;
+            let header = std::mem::take(&mut header);
             let (old_path, new_path) = normalize_diff_paths(old_raw, new_raw);
             i += 2;
-            let mut hunks = Vec::new();
-            let mut add_no_eof_nl = false;
+            let mut hunks: Vec<PatchHunk> = Vec::new();
             while i < lines.len() {
-                let Some(UnifiedHunkHeader {
-                    old_start,
-                    old_count,
-                    new_count,
-                    ctx,
-                }) = parse_unified_hunk_header(lines[i])
-                else {
+                let Some(numbers) = parse_unified_hunk_header(lines[i]) else {
                     break;
                 };
                 i += 1;
-                let mut hlines = Vec::new();
+                let mut hunk = PatchHunk {
+                    at: Some(numbers.at()),
+                    ..PatchHunk::default()
+                };
+                let (old_count, new_count) = (numbers.old_count, numbers.new_count);
+                hunk.hints.extend(numbers.ctx);
                 let (mut seen_old, mut seen_new) = (0usize, 0usize);
                 while i < lines.len() {
                     let hl = lines[i];
                     if hl.starts_with("\\ No newline at end of file") {
-                        if matches!(hlines.last(), Some(HunkLine::Add(_))) {
-                            add_no_eof_nl = true;
-                        }
+                        hunk.no_line_end();
                         i += 1;
                         continue;
                     }
@@ -2527,6 +2649,7 @@ fn parse_unified_patch(lines: &[&str]) -> Result<Vec<PatchOp>, String> {
                     {
                         break;
                     }
+                    let hlines = &mut hunk.lines;
                     if let Some(s) = hl.strip_prefix(' ') {
                         hlines.push(HunkLine::Context(s.to_owned()));
                         seen_old += 1;
@@ -2549,11 +2672,7 @@ fn parse_unified_patch(lines: &[&str]) -> Result<Vec<PatchOp>, String> {
                     }
                     i += 1;
                 }
-                hunks.push(PatchHunk {
-                    old_start: Some(old_start),
-                    context_hint: ctx,
-                    lines: hlines,
-                });
+                hunks.push(hunk);
             }
             if old_path == "/dev/null" && new_path == "/dev/null" {
                 return Err("unified diff has /dev/null for both old and new paths".into());
@@ -2572,15 +2691,22 @@ fn parse_unified_patch(lines: &[&str]) -> Result<Vec<PatchOp>, String> {
                     }
                 }
                 let mut content = added.join("\n");
-                if !added.is_empty() && !add_no_eof_nl {
+                if !added.is_empty() && hunks.last().is_none_or(|h| !h.new_open) {
                     content.push('\n');
                 }
                 ops.push(PatchOp::Add {
                     path: new_path,
                     content,
+                    mode: header.mode,
                 });
             } else if new_path == "/dev/null" {
                 ops.push(PatchOp::Delete { path: old_path });
+            } else if header.copy {
+                ops.push(PatchOp::Copy {
+                    path: old_path,
+                    to: new_path,
+                    hunks,
+                });
             } else {
                 let move_to = (old_path != new_path).then_some(new_path);
                 if hunks.is_empty() && move_to.is_none() {
@@ -2596,21 +2722,17 @@ fn parse_unified_patch(lines: &[&str]) -> Result<Vec<PatchOp>, String> {
         }
         if line.trim().is_empty()
             || line.starts_with("index ")
-            || line.starts_with("new file mode ")
-            || line.starts_with("deleted file mode ")
             || line.starts_with("old mode ")
             || line.starts_with("new mode ")
             || line.starts_with("similarity index ")
             || line.starts_with("dissimilarity index ")
-            || line.starts_with("copy from ")
-            || line.starts_with("copy to ")
         {
             i += 1;
             continue;
         }
         return Err(format!("line {}: unrecognized patch line `{line}`", i + 1));
     }
-    flush_rename(&mut ops, &mut rename_from, &mut rename_to);
+    ops.extend(header.op()?);
     if ops.is_empty() {
         return Err("patch contains no file operations".into());
     }
@@ -2691,115 +2813,185 @@ fn resolve_patch_path(dir: &Path, raw: &str) -> Result<PathBuf, String> {
     Ok(resolved)
 }
 
+/// A line of a file and the end it has: `\n`, `\r\n`, or nothing for a last line without one.
+type Line<'a> = (&'a str, &'a str);
+
+fn cut_end(line: &str) -> Line<'_> {
+    if let Some(text) = line.strip_suffix("\r\n") {
+        (text, "\r\n")
+    } else if let Some(text) = line.strip_suffix('\n') {
+        (text, "\n")
+    } else {
+        (line, "")
+    }
+}
+
+/// How a line of a patch is compared with one of the file, the strictest way first.
+const ALIKE: [fn(&str) -> &str; 3] = [|line| line, str::trim_end, str::trim];
+
+/// Where what is set in under `line` ends: at the next line that is not set in deeper, a
+/// closing or opening bracket aside.
+fn block_end(file: &[Line<'_>], line: usize) -> usize {
+    let indent = |text: &str| text.len() - text.trim_start().len();
+    let outer = indent(file[line].0);
+    (line + 1..file.len())
+        .find(|&i| {
+            let text = file[i].0;
+            let start = text.trim_start();
+            !start.is_empty() && !start.starts_with(['}', ')', ']', '{']) && indent(text) <= outer
+        })
+        .unwrap_or(file.len())
+}
+
+/// The blocks the `@@` lines of `hunk` name, each from the line that is named: every one there
+/// is, for a name can be in the file more than once. A name that is not in it says nothing.
+fn named_blocks(file: &[Line<'_>], hunk: &PatchHunk) -> Vec<Range<usize>> {
+    let mut found: Vec<Range<usize>> = Vec::new();
+    for hint in &hunk.hints {
+        let within = |ranges: &[Range<usize>]| -> Vec<Range<usize>> {
+            ranges
+                .iter()
+                .cloned()
+                .flatten()
+                .filter(|&i| {
+                    let line = file[i].0.trim();
+                    // After line numbers the name may be cut short, as `git diff` does.
+                    line == hint || (hunk.at.is_some() && line.starts_with(hint.as_str()))
+                })
+                .map(|i| i..block_end(file, i))
+                .collect()
+        };
+        let next = match found.first().map(|first| first.start + 1..file.len()) {
+            None => within(slice::from_ref(&(0..file.len()))),
+            Some(below) => {
+                let inner: Vec<_> = found.iter().map(|r| r.start + 1..r.end).collect();
+                match within(&inner) {
+                    none if none.is_empty() => within(slice::from_ref(&below)),
+                    inside => inside,
+                }
+            }
+        };
+        if !next.is_empty() {
+            found = next;
+        }
+    }
+    found
+}
+
+fn several_places(places: &[usize], path: &str, hunk_num: usize) -> String {
+    let lines: Vec<String> = (places.iter().take(8))
+        .map(|at| (at + 1).to_string())
+        .collect();
+    let more = if places.len() > 8 { ", …" } else { "" };
+    format!(
+        "hunk #{hunk_num} fits {} places in {path} (lines {}{more}); include more context lines, or an `@@` line with the function it is in",
+        places.len(),
+        lines.join(", ")
+    )
+}
+
+/// The one place for `hunk`, whose old lines are `old`. `near`: where its line number puts it;
+/// `search_from`: where the hunk before it ended. What these, its `@@` lines and the end of the
+/// file leave open is an error, not a guess.
 fn find_hunk_position(
-    file_lines: &[String],
-    old_lines: &[&str],
+    file: &[Line<'_>],
+    old: &[&str],
     hunk: &PatchHunk,
+    near: &[usize],
     search_from: usize,
     path: &str,
     hunk_num: usize,
 ) -> Result<usize, String> {
-    if old_lines.len() > file_lines.len() {
+    if old.len() > file.len() {
         return Err(format!(
             "hunk #{hunk_num} failed to match in {path}: hunk is longer than file"
         ));
     }
-    let preferred: Option<usize> = hunk.old_start.map(|s| s.saturating_sub(1)).or_else(|| {
-        let hint = hunk.context_hint.as_deref()?.trim();
-        if hint.is_empty() {
-            return None;
-        }
-        file_lines
-            .iter()
-            .enumerate()
-            .skip(search_from)
-            .find(|(_, l)| l.trim() == hint)
-            .or_else(|| {
-                file_lines
-                    .iter()
-                    .enumerate()
-                    .find(|(_, l)| l.trim() == hint)
-            })
-            .map(|(idx, _)| idx)
-    });
-
-    let pick = |matches: Vec<usize>| -> Result<Option<usize>, String> {
-        if matches.is_empty() {
-            return Ok(None);
-        }
-        let after: Vec<usize> = matches
-            .iter()
-            .copied()
-            .filter(|&i| i >= search_from)
-            .collect();
-        let pool = if !after.is_empty() { after } else { matches };
-        if pool.len() == 1 {
-            return Ok(Some(pool[0]));
-        }
-        if let Some(pref) = preferred
-            && let Some(best_dist) = pool.iter().map(|&i| i.abs_diff(pref)).min()
-        {
-            let closest: Vec<usize> = pool
-                .iter()
-                .copied()
-                .filter(|&i| i.abs_diff(pref) == best_dist)
+    let named = named_blocks(file, hunk);
+    let touches = |r: &Range<usize>, i: usize| i + old.len() > r.start && i < r.end;
+    let whole = 0..file.len();
+    let below = named.first().map(|first| first.start..file.len());
+    // Names alone say where to look: in their blocks, then below them. A number says more.
+    let passes: Vec<&[Range<usize>]> = match &below {
+        Some(below) if hunk.at.is_none() => vec![&named, slice::from_ref(below)],
+        _ => vec![slice::from_ref(&whole)],
+    };
+    for ranges in passes {
+        for alike in ALIKE {
+            let mut places: Vec<usize> = (0..=file.len() - old.len())
+                .filter(|&i| {
+                    (file[i..].iter().zip(old)).all(|(a, b)| alike(a.0) == alike(b))
+                        && ranges.iter().any(|r| touches(r, i))
+                })
                 .collect();
-            if closest.len() == 1 {
-                return Ok(Some(closest[0]));
+            let says: [&dyn Fn(usize) -> bool; 4] = [
+                &|i| near.contains(&i),
+                &|i| i >= search_from,
+                &|i| hunk.at_end && i + old.len() == file.len(),
+                &|i| named.iter().any(|r| touches(r, i)),
+            ];
+            for says in says {
+                if places.iter().any(|&i| says(i)) {
+                    places.retain(|&i| says(i));
+                }
+            }
+            match places[..] {
+                [] => {}
+                [place] => return Ok(place),
+                _ => return Err(several_places(&places, path, hunk_num)),
             }
         }
-        Err(format!(
-            "hunk #{hunk_num} matched {} locations in {path}; include more context lines",
-            pool.len()
-        ))
+    }
+    let below = match below.is_some() && hunk.at.is_none() {
+        true => ", where its `@@` line says",
+        false => "",
     };
+    Err(format!("hunk #{hunk_num} failed to match in {path}{below}"))
+}
 
-    let max_i = file_lines.len() - old_lines.len();
-    let exact: Vec<usize> = (0..=max_i)
-        .filter(|&i| {
-            old_lines
-                .iter()
-                .enumerate()
-                .all(|(j, want)| file_lines[i + j] == *want)
-        })
-        .collect();
-    if let Some(pos) = pick(exact)? {
-        return Ok(pos);
+/// Where a hunk that only adds lines puts them.
+fn insert_position(
+    file: &[Line<'_>],
+    hunk: &PatchHunk,
+    near: &[usize],
+    path: &str,
+    hunk_num: usize,
+) -> Result<usize, String> {
+    if let Some(&at) = near.last() {
+        return Ok(at.min(file.len()));
     }
-    let rtrim: Vec<usize> = (0..=max_i)
-        .filter(|&i| {
-            old_lines
-                .iter()
-                .enumerate()
-                .all(|(j, want)| file_lines[i + j].trim_end() == want.trim_end())
-        })
+    let Some(hint) = hunk.hints.last().filter(|_| !hunk.at_end) else {
+        return Ok(file.len());
+    };
+    let places: Vec<usize> = named_blocks(file, hunk)
+        .into_iter()
+        .map(|block| block.start)
+        .filter(|&at| file[at].0.trim() == hint)
         .collect();
-    if let Some(pos) = pick(rtrim)? {
-        return Ok(pos);
+    match places[..] {
+        [] => Err(format!(
+            "hunk #{hunk_num} failed to match in {path}: it only adds lines, and the line `{hint}` to add them after is not there"
+        )),
+        [at] => Ok(at + 1),
+        _ => Err(several_places(&places, path, hunk_num)),
     }
-    let trimmed: Vec<usize> = (0..=max_i)
-        .filter(|&i| {
-            old_lines
-                .iter()
-                .enumerate()
-                .all(|(j, want)| file_lines[i + j].trim() == want.trim())
-        })
-        .collect();
-    if let Some(pos) = pick(trimmed)? {
-        return Ok(pos);
-    }
-    Err(format!("hunk #{hunk_num} failed to match in {path}"))
 }
 
 fn apply_hunks(original: &str, hunks: &[PatchHunk], path: &str) -> Result<String, String> {
-    let eol = if original.contains("\r\n") {
-        "\r\n"
-    } else {
-        "\n"
-    };
-    let had_trailing_newline = original.ends_with('\n');
-    let mut file_lines: Vec<String> = original.lines().map(str::to_owned).collect();
+    // Each line keeps the end it has: one that no hunk changes stays as it is.
+    let mut file: Vec<Line<'_>> = original.split_inclusive('\n').map(cut_end).collect();
+    // A last line without an end has one here while lines are put around it.
+    let mut open = false;
+    if let Some(last) = file.len().checked_sub(1)
+        && file[last].1.is_empty()
+    {
+        open = true;
+        file[last].1 = if last > 0 { file[last - 1].1 } else { "\n" };
+    }
     let mut search_from = 0usize;
+    // How far the hunks so far have moved the lines below them, and how far the last one was
+    // from where its number put it: the file may have changed since the patch was made.
+    let (mut shift, mut drift) = (0isize, 0isize);
     for (idx, hunk) in hunks.iter().enumerate() {
         let old_lines: Vec<&str> = hunk
             .lines
@@ -2809,54 +3001,79 @@ fn apply_hunks(original: &str, hunks: &[PatchHunk], path: &str) -> Result<String
                 HunkLine::Add(_) => None,
             })
             .collect();
-        if old_lines.is_empty() {
-            let new_lines: Vec<String> = hunk
-                .lines
-                .iter()
-                .filter_map(|l| match l {
-                    HunkLine::Context(s) | HunkLine::Add(s) => Some(s.clone()),
-                    HunkLine::Remove(_) => None,
-                })
-                .collect();
-            let pos = if file_lines.is_empty() {
-                0
-            } else if let Some(start) = hunk.old_start {
-                start.saturating_sub(1).min(file_lines.len())
-            } else {
-                file_lines.len()
-            };
-            let added = new_lines.len();
-            file_lines.splice(pos..pos, new_lines);
-            search_from = pos + added;
+        let near: Vec<usize> = (hunk.at.iter())
+            .flat_map(|at| {
+                [shift, shift.wrapping_add(drift)].map(|by| at.saturating_add_signed(by))
+            })
+            .collect();
+        let pos = if old_lines.is_empty() {
+            insert_position(&file, hunk, &near, path, idx + 1)?
         } else {
-            let pos =
-                find_hunk_position(&file_lines, &old_lines, hunk, search_from, path, idx + 1)?;
-            let mut replacement = Vec::new();
-            let mut old_idx = 0usize;
-            for line in &hunk.lines {
-                match line {
-                    HunkLine::Context(_) => {
-                        replacement.push(file_lines[pos + old_idx].clone());
-                        old_idx += 1;
+            find_hunk_position(&file, &old_lines, hunk, &near, search_from, path, idx + 1)?
+        };
+        if let Some(&by_number) = near.first().filter(|_| !old_lines.is_empty()) {
+            drift = (pos as isize).wrapping_sub(by_number as isize);
+        }
+        // An added line gets the end of the line before it, the first one that of its neighbour.
+        let beside = if old_lines.is_empty() {
+            pos.saturating_sub(1)
+        } else {
+            pos
+        };
+        let mut end = file.get(beside).map_or("\n", |line| line.1);
+        let mut replacement: Vec<Line<'_>> = Vec::with_capacity(hunk.lines.len());
+        let mut at = pos;
+        for line in &hunk.lines {
+            match line {
+                HunkLine::Context(_) | HunkLine::Remove(_) => {
+                    end = file[at].1;
+                    if matches!(line, HunkLine::Context(_)) {
+                        replacement.push(file[at]);
                     }
-                    HunkLine::Remove(_) => {
-                        old_idx += 1;
-                    }
-                    HunkLine::Add(s) => {
-                        replacement.push(s.clone());
-                    }
+                    at += 1;
                 }
+                HunkLine::Add(text) => replacement.push((text.as_str(), end)),
             }
-            let added = replacement.len();
-            file_lines.splice(pos..pos + old_lines.len(), replacement);
-            search_from = pos + added;
+        }
+        let added = replacement.len();
+        file.splice(pos..at, replacement);
+        search_from = pos + added;
+        shift = shift.wrapping_add_unsigned(added).wrapping_sub_unsigned(old_lines.len());
+        if search_from == file.len() {
+            if hunk.new_open {
+                open = true;
+            } else if hunk.old_open {
+                open = false;
+            }
         }
     }
-    let mut out = file_lines.join(eol);
-    if !file_lines.is_empty() && (had_trailing_newline || original.is_empty()) {
-        out.push_str(eol);
+    let mut out = String::with_capacity(original.len());
+    for (text, end) in &file {
+        out.push_str(text);
+        out.push_str(end);
+    }
+    if open && let Some((_, end)) = file.last() {
+        out.truncate(out.len() - end.len());
     }
     Ok(out)
+}
+
+/// The bytes of the file `label` once `hunks` are made in it. Without hunks it is taken as it is,
+/// text or not.
+fn patched(bytes: Vec<u8>, hunks: &[PatchHunk], label: &str) -> Result<Vec<u8>, String> {
+    if hunks.is_empty() {
+        return Ok(bytes);
+    }
+    Ok(apply_hunks(&editable(bytes, label)?, hunks, label)?.into_bytes())
+}
+
+/// The permissions of the file at `path`, as the patch leaves it so far.
+fn mode_of(staged: &[StagedOp], path: &Path) -> Option<u32> {
+    let written = staged.iter().find_map(|op| match op {
+        StagedOp::Write { path: p, mode, .. } if p == path => *mode,
+        _ => None,
+    });
+    written.or_else(|| Some(fs::symlink_metadata(path).ok()?.mode() & 0o7777))
 }
 
 fn stage_op(
@@ -2884,17 +3101,48 @@ fn plan_patch(dir: &Path, bot_dir: &Path, patch: &str) -> Result<Vec<StagedOp>, 
     let mut staged: Vec<StagedOp> = Vec::with_capacity(ops.len());
     let mut overlay: HashMap<PathBuf, Option<Vec<u8>>> = HashMap::new();
     let mut seen_paths: HashMap<PathBuf, usize> = HashMap::new();
+    let exists = |overlay: &HashMap<PathBuf, Option<Vec<u8>>>, p: &Path| match overlay.get(p) {
+        Some(staged) => staged.is_some(),
+        None => fs::symlink_metadata(p).is_ok(),
+    };
 
     for op in ops {
         match op {
-            PatchOp::Add { path: rel, content } => {
+            PatchOp::Copy {
+                path: from,
+                to: rel,
+                hunks,
+            } => {
+                let src = resolve_patch_path(dir, &from)?;
                 let p = resolve_patch_path(dir, &rel)?;
-                let exists = match overlay.get(&p) {
-                    Some(Some(_)) => true,
-                    Some(None) => false,
-                    None => fs::symlink_metadata(&p).is_ok(),
-                };
-                if exists {
+                if exists(&overlay, &p) {
+                    return Err(format!("cannot copy to `{rel}`: file already exists"));
+                }
+                // As `git diff` means it: the file as it was before the patch.
+                let bytes = files::current(&src)?
+                    .ok_or_else(|| format!("cannot copy `{from}`: file does not exist"))?;
+                let content = patched(bytes, &hunks, &from)?;
+                let mode = mode_of(&[], &src);
+                let before = files::current(&p)?;
+                overlay.insert(p.clone(), Some(content.clone()));
+                stage_op(&mut staged, &mut seen_paths, p, before, |before, path| {
+                    StagedOp::Write {
+                        rel,
+                        path,
+                        before,
+                        content,
+                        created: true,
+                        mode,
+                    }
+                });
+            }
+            PatchOp::Add {
+                path: rel,
+                content,
+                mode,
+            } => {
+                let p = resolve_patch_path(dir, &rel)?;
+                if exists(&overlay, &p) {
                     return Err(format!("cannot add `{rel}`: file already exists"));
                 }
                 let before = files::current(&p)?;
@@ -2907,6 +3155,7 @@ fn plan_patch(dir: &Path, bot_dir: &Path, patch: &str) -> Result<Vec<StagedOp>, 
                         before,
                         content,
                         created: true,
+                        mode,
                     }
                 });
             }
@@ -2945,19 +3194,12 @@ fn plan_patch(dir: &Path, bot_dir: &Path, patch: &str) -> Result<Vec<StagedOp>, 
                     None => files::current(&src)?
                         .ok_or_else(|| format!("cannot update `{rel}`: file does not exist"))?,
                 };
-                // A move without hunks takes the file as it is, text or not.
-                let updated = match hunks.is_empty() {
-                    true => current,
-                    false => apply_hunks(&editable(current, &rel)?, &hunks, &rel)?.into_bytes(),
-                };
+                let updated = patched(current, &hunks, &rel)?;
+                let mode = mode_of(&staged, &src);
                 if let Some(dest_rel) = move_to {
                     let dest = resolve_patch_path(dir, &dest_rel)?;
                     if dest != src {
-                        let dest_exists = match overlay.get(&dest) {
-                            Some(Some(_)) => true,
-                            Some(None) => false,
-                            None => fs::symlink_metadata(&dest).is_ok(),
-                        };
+                        let dest_exists = exists(&overlay, &dest);
                         if dest_exists && fs::metadata(&dest).is_ok_and(|m| m.is_dir()) {
                             return Err(format!(
                                 "cannot move `{rel}` to `{dest_rel}`: target is a directory"
@@ -2985,6 +3227,7 @@ fn plan_patch(dir: &Path, bot_dir: &Path, patch: &str) -> Result<Vec<StagedOp>, 
                                 before,
                                 content: updated,
                                 created: !dest_exists,
+                                mode,
                             },
                         );
                         continue;
@@ -2999,6 +3242,7 @@ fn plan_patch(dir: &Path, bot_dir: &Path, patch: &str) -> Result<Vec<StagedOp>, 
                         before,
                         content: updated,
                         created: false,
+                        mode,
                     }
                 });
             }
@@ -3111,15 +3355,19 @@ pub fn apply_patch(
     let mut summary = Vec::with_capacity(staged.len());
     let mut changes = Vec::with_capacity(staged.len());
     for (op, binding) in staged.into_iter().zip(approved) {
-        let (label, before, after, tag) = match op {
+        let (label, before, after, tag, new_mode) = match op {
             StagedOp::Write {
                 rel,
                 before,
                 content,
                 created,
+                mode,
                 ..
-            } => (rel, before, Some(content), if created { "A" } else { "M" }),
-            StagedOp::Delete { rel, before, .. } => (rel, before, None, "D"),
+            } => {
+                let tag = if created { "A" } else { "M" };
+                (rel, before, Some(content), tag, mode)
+            }
+            StagedOp::Delete { rel, before, .. } => (rel, before, None, "D", None),
         };
         summary.push(format!("{tag} {label}"));
         changes.push(Change {
@@ -3127,7 +3375,7 @@ pub fn apply_patch(
             label,
             before,
             after,
-            new_mode: None,
+            new_mode,
         });
     }
     let (operation, result) = files::apply(changes, journal);
