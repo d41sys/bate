@@ -262,11 +262,24 @@ fn take(app: &mut App, which: Which, text: &str) -> Result<Held, String> {
         .ok_or("the window is not ready for a shortcut yet")?;
     let on = Box::new(move |edge: Edge, at_ms: u64| {
         proxy.send(move |app: &mut App, act| match which {
-            Which::Talk => app.talk_edge(edge, at_ms, act),
+            Which::Talk => tell_edge(app, edge, at_ms),
             Which::Anywhere => crate::dictate::edge(app, edge, at_ms, act),
         });
     });
     app.shell.quick.keys.hold_edges(&shortcut, on)
+}
+
+/// The talk key goes down for the window that has the focus, whichever holds the key; that it comes
+/// up is for the one that listens.
+pub(crate) fn tell_edge(app: &App, edge: Edge, at_ms: u64) {
+    app.tell_windows(move |app, act| {
+        if edge == Edge::Up || app.shell.focused {
+            app.talk_edge(edge, at_ms, act);
+        } else {
+            // One microphone.
+            crate::talk_back::shut(app);
+        }
+    });
 }
 
 /// Makes `shortcut` (`None` is off) the key. The new key is taken before the old one is let go, so

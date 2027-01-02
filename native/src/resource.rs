@@ -95,9 +95,11 @@ pub struct Saves {
 }
 
 impl Saves {
-    /// A change under `key` is on its way: that the one before it was saved says nothing of it.
+    /// A change under `key` is on its way: what came of the one before it is no longer said.
     pub fn start(&mut self, key: &str) {
         self.edit(key);
+        self.errors.remove(key);
+        self.outputs.remove(key);
         self.busy.insert(key.to_owned());
     }
 
@@ -265,6 +267,14 @@ impl Pages {
     pub fn failed(&mut self, key: &str, failure: Failure) {
         self.latest.remove(key);
         self.keep(key, Err(failure));
+    }
+
+    /// The request under `key` went, and its answer was lost with the connection.
+    pub fn lost(&self, key: &str) -> bool {
+        self.fetched
+            .get(key)
+            .and_then(|f| f.error.as_ref())
+            .is_some_and(|e| e.code == LOST)
     }
 
     /// The reply to request `id` for `key`; false when a newer request was made since, and the

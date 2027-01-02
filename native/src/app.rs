@@ -14,7 +14,7 @@ use crate::models;
 use crate::nav;
 use crate::resource::Resource;
 use crate::state::{Bot, Change, Connection, ExportOptions, State};
-use crate::system::{SystemVoice, Voice, readable};
+use crate::system::{SystemVoice, Voice};
 use crate::times::{Calendar, Fixed};
 use crate::zone::Zone;
 use std::cell::{OnceCell, RefCell};
@@ -90,6 +90,12 @@ pub enum Screen {
     ProjectSettings,
     /// The day at a glance: the first screen when bots exist.
     Today,
+    /// What all bots used and cost.
+    Usage,
+    /// The replies the person keeps.
+    Kept,
+    /// When every routine runs in the next days.
+    Week,
     /// One question to several bots.
     Several,
 }
@@ -102,6 +108,9 @@ impl Screen {
             // A question that is half written waits for the person.
             Screen::Chat | Screen::Several => None,
             Screen::Today => Some("today:"),
+            Screen::Usage => Some("usage:"),
+            Screen::Kept => Some("kept:"),
+            Screen::Week => Some("week:"),
             Screen::Settings => Some("settings:"),
             Screen::BotSettings => Some("bot:"),
             Screen::Addons => Some("addons:"),
@@ -187,6 +196,15 @@ pub struct Typed {
 /// What is shown: the screen, and whose.
 pub type Place = (Screen, Option<String>, Option<String>, Option<String>);
 
+/// What was in the message box of a conversation when it was left.
+struct Left {
+    bot: String,
+    conversation: Option<String>,
+    /// The draft it was written from.
+    draft: String,
+    text: String,
+}
+
 /// What one window holds.
 pub struct App {
     pub state: State,
@@ -235,6 +253,9 @@ pub struct App {
     saved_in: Option<String>,
     /// The conversation was opened and its draft is not read yet: nothing is saved over it.
     unread: bool,
+    /// What was in the box of conversations that were left and could not be saved as their draft:
+    /// it is in the box again when its conversation is.
+    left: Vec<Left>,
     /// A new conversation is asked for and not made yet: what is in the box is for that one, and
     /// not for the one that is still open.
     anew: bool,
@@ -255,6 +276,8 @@ pub struct App {
     pub(crate) land: bool,
     /// The local day Today asked about.
     pub today: crate::today::Page,
+    pub usage: crate::usage::Page,
+    pub kept: crate::kept::Page,
     /// The next events of the calendars of this Mac, on Today.
     pub coming_up: crate::coming_up::Page,
     /// The new bot the service is making.
@@ -342,22 +365,23 @@ pub struct App {
     voice_ptt: crate::voice::VoiceController,
     /// When the talk key went down, on the clock of its events, while it is held.
     talk_down: Option<u64>,
+    pub talk_back: crate::talk_back::TalkBack,
     proxy: OnceCell<Proxy<App>>,
     /// The way in to every window like this one, itself too.
     windows: Arc<Mutex<Vec<Proxy<App>>>>,
 }
 
 /// The rule of `App::maybe_mark_seen`: `mark_seen` goes once per `(bot, conversation, revision)`,
-/// only while Bate is in front and the conversation is on screen. `open` is the open
+/// only while the window has the focus and the conversation is on screen. `open` is the open
 /// conversation with the state's revision; `last_sent` is what was last sent.
 pub fn should_mark_seen(
     in_sight: bool,
     loaded: bool,
-    frontmost: bool,
+    focused: bool,
     open: Option<(&str, &str, u64)>,
     last_sent: Option<&(String, String, u64)>,
 ) -> bool {
-    if !in_sight || !loaded || !frontmost {
+    if !in_sight || !loaded || !focused {
         return false;
     }
     let Some((bot, conversation, revision)) = open else {
@@ -377,7 +401,7 @@ fn tell(
 }
 
 /// The words of two messages in one box.
-fn one_after_other(first: &str, then: &str) -> String {
+pub(crate) fn one_after_other(first: &str, then: &str) -> String {
     let between = if first.is_empty() || then.is_empty() {
         ""
     } else {
@@ -427,6 +451,7 @@ impl App {
             dropped: false,
             saved_in: None,
             unread: false,
+            left: Vec::new(),
             anew: false,
             draft_seen_sync: 0,
             aside: String::new(),
@@ -438,6 +463,8 @@ impl App {
             screen: Screen::Chat,
             land: want.is_none(),
             today: Default::default(),
+            usage: Default::default(),
+            kept: Default::default(),
             coming_up: Default::default(),
             making: None,
             brief_editors: Default::default(),
@@ -492,6 +519,7 @@ impl App {
             voice: Box::new(SystemVoice::default()),
             voice_ptt: crate::voice::VoiceController::default(),
             talk_down: None,
+            talk_back: Default::default(),
             proxy: OnceCell::new(),
             windows: Arc::default(),
         };
@@ -662,6 +690,7 @@ impl App {
         crate::brief::after_lines(self);
         crate::study::after_lines(self);
         crate::today::after_lines(self);
+        crate::usage::after_lines(self);
         self.land();
         crate::settings::after_lines(self);
         crate::addons::after_lines(self);
@@ -677,6 +706,7 @@ impl App {
         crate::mail::follow(self);
         crate::turn_files::follow(self);
         crate::meeting::follow(self);
+        crate::talk_back::follow(self, act);
         if self.screen == Screen::Files {
             crate::files::sync(self);
         }
@@ -702,6 +732,29 @@ impl App {
             self.dropped = false;
             self.switch(&bot, &current);
         }
+        // The open bot was deleted. While something is asked it may be one just made, which the
+        // list does not have yet.
+        if self.panel.is_none()
+            && self.state.listed
+            && self.state.idle()
+            && self.state.open.is_some()
+            && self.bot().is_none()
+        {
+            self.editing = None;
+            self.saved.clone_from(&self.text);
+            self.dropped = false;
+            if self.screen.of_bot() {
+                self.close_bot();
+                self.state.error = Some("That bot was deleted.".to_owned());
+            } else {
+                // The person is at something else, and stays there.
+                self.leave_box();
+                self.state.close();
+                self.forget_view();
+                self.refold();
+                self.was_loaded = false;
+            }
+        }
         if self.anew && !self.state.making() {
             if std::mem::take(&mut self.state.made) {
                 self.anew = false;
@@ -716,7 +769,8 @@ impl App {
         // without clobbering active local edits or an edit-rewind in progress.
         if self.state.draft_synced != self.draft_seen_sync {
             self.draft_seen_sync = self.state.draft_synced;
-            if self.editing.is_none() && !self.anew {
+            // The box of Quick Ask has its own draft, for no conversation there is.
+            if self.editing.is_none() && !self.anew && self.panel.is_none() {
                 self.read_draft();
             }
         }
@@ -725,6 +779,9 @@ impl App {
             self.unread = false;
             self.save_soon();
         }
+        self.left_back();
+        // After the draft was read: no other line may come that would bring them.
+        crate::notify::words_back(self);
         // Mark the open conversation seen on focus/load and whenever new entries arrive while open.
         if self.screen.of_bot() && self.state.loaded && !self.state.running {
             self.maybe_mark_seen();
@@ -804,13 +861,31 @@ impl App {
         self.send_all(lines);
     }
 
-    /// Sends the request lines the state made.
+    /// Sends the request lines the state made. One that is longer than the service takes is refused
+    /// here, as the service would refuse it.
     pub fn send_all(&mut self, lines: Vec<String>) {
         for line in lines {
-            if let Err(e) = self.bridge.send(&line) {
+            if !Bridge::fits(&line) {
+                let more = self.state.too_long(&line);
+                self.send_all(more);
+            } else if let Err(e) = self.bridge.send(&line) {
                 self.state.error = Some(e);
             }
         }
+    }
+
+    /// Whether the service takes a message as long as `words`; else the person is told, and what
+    /// they wrote stays where it is.
+    pub fn may_send(&mut self, words: &str) -> bool {
+        // Room for the names beside it. Quotes and line breaks are longer in a request.
+        let fits = serde_json::to_string(words)
+            .is_ok_and(|said| said.len() + 4096 < proto::MAX_WINDOW_FRAME);
+        if !fits {
+            self.state.error = Some(
+                "This is too long for one message. Put it in a file and attach that.".to_owned(),
+            );
+        }
+        fits
     }
 
     /// A window that no bot was asked for starts on Today, unless the person went somewhere
@@ -971,6 +1046,9 @@ impl App {
         self.leave_box();
         self.leave_screen();
         crate::pane::sync(self);
+        if let Some(open) = &self.state.open {
+            self.left.retain(|left| left.bot != open.bot);
+        }
         self.state.close();
         self.forget_view();
         self.refold();
@@ -1103,6 +1181,9 @@ impl App {
                 Vec::new()
             }
             Screen::Today => crate::today::enter(self),
+            Screen::Usage => crate::usage::enter(self),
+            Screen::Kept => crate::kept::enter(self),
+            Screen::Week => crate::week::enter(self),
         };
         self.send_all(requests);
         crate::pane::sync(self);
@@ -1139,7 +1220,9 @@ impl App {
         let shown = self.screen;
         // A routine's dialog over the conversation belongs to the bot that was open.
         self.routines.ask = None;
-        if shown == Screen::Settings {
+        if shown == Screen::Addons {
+            crate::sheet::leave(self);
+        } else if shown == Screen::Settings {
             crate::claude_key::end(self);
             crate::forms::wipe_string(&mut self.settings.profile_api_key);
             self.settings.backup.shut();
@@ -1301,7 +1384,7 @@ impl App {
     }
 
     /// Sends `mark_seen` once per `(bot, conversation, revision)` when the open conversation is
-    /// visible on `Screen::Chat` and Bate is the app in front (PROTOCOL.md: `mark_seen`).
+    /// visible on `Screen::Chat` and this window has the focus (PROTOCOL.md: `mark_seen`).
     pub fn maybe_mark_seen(&mut self) {
         let open = self.state.open.as_ref().and_then(|o| {
             o.conversation
@@ -1311,7 +1394,7 @@ impl App {
         if !should_mark_seen(
             self.chat_in_sight(),
             self.state.loaded,
-            self.shell.notifier.frontmost(),
+            self.shell.focused,
             open,
             self.seen_sent.as_ref(),
         ) {
@@ -1384,6 +1467,12 @@ impl App {
         self.saved_in = self.open_conversation_id().map(str::to_owned);
     }
 
+    /// The box holds what is written to the open conversation: its draft was read, no message of it
+    /// is edited, and no other conversation is being made.
+    pub(crate) fn box_is_of_open(&self) -> bool {
+        !self.unread && self.editing.is_none() && !self.anew
+    }
+
     /// The draft of the open conversation was read. It replaces what the box holds only if nothing
     /// was written there since that was saved.
     fn read_draft(&mut self) {
@@ -1444,16 +1533,54 @@ impl App {
     /// The conversation is about to be left: what its box holds is saved, and of an edit what it
     /// held before. What is read aloud and what is dictated are for the conversation they began in.
     fn leave_box(&mut self) {
+        crate::talk_back::off(self);
         self.stop_reading();
         self.cancel_voice_ptt();
         if self.anew {
             self.end_anew();
         }
-        self.unread = false;
+        let unread = std::mem::take(&mut self.unread);
         if self.editing.is_some() {
             self.end_edit();
         }
+        // Saved, it would replace a draft nobody has seen, or be refused for its length.
+        if (unread && self.text != self.saved) || self.text.len() > crate::state::MAX_DRAFT_BYTES {
+            if let Some(open) = &self.state.open {
+                self.left.push(Left {
+                    bot: open.bot.clone(),
+                    conversation: open.conversation.clone(),
+                    draft: self.saved.clone(),
+                    text: std::mem::take(&mut self.text),
+                });
+            }
+            self.saved.clear();
+            return;
+        }
         self.flush_draft();
+    }
+
+    /// What was in the box when the open conversation was left is there again, once its draft was
+    /// read: in the place of the draft it was written from, or after another.
+    fn left_back(&mut self) {
+        if self.left.is_empty() || !self.box_is_of_open() {
+            return;
+        }
+        let Some(open) = self.state.open.as_ref().filter(|_| !self.state.opening()) else {
+            return;
+        };
+        let here = |left: &mut Left| {
+            left.bot == open.bot
+                && (left.conversation.is_none() || left.conversation == open.conversation)
+        };
+        let back: Vec<Left> = self.left.extract_if(.., here).collect();
+        for left in back {
+            let words = if self.text == left.draft {
+                left.text
+            } else {
+                one_after_other(&self.text, &left.text)
+            };
+            self.type_composer(&words);
+        }
     }
 
     /// What the next message says: the box's words, with the files that went to the service
@@ -1846,7 +1973,7 @@ impl App {
 
     /// The reply `id`, whose Markdown is `markdown`, is read aloud; what was being read stops.
     pub fn read_aloud(&mut self, id: i64, markdown: &str) {
-        let words = readable(markdown);
+        let words = proto::readable::readable(markdown);
         let Some(proxy) = self.proxy.get().cloned() else {
             return;
         };
@@ -1860,7 +1987,7 @@ impl App {
             );
             return;
         }
-        let done = move || proxy.send(move |app: &mut App, _| app.reading_ended(id));
+        let done = move || proxy.send(move |app: &mut App, act| app.reading_ended(id, act));
         match self.voice.speak(&words, Box::new(done)) {
             Ok(()) => self.reading = Some(id),
             Err(e) => self.state.error = Some(e),
@@ -1870,12 +1997,18 @@ impl App {
     pub fn stop_reading(&mut self) {
         self.voice.stop();
         self.reading = None;
+        crate::talk_back::hushed(self);
+    }
+
+    pub(crate) fn speak(&self, words: &str, done: Box<dyn FnOnce() + Send>) -> Result<(), String> {
+        self.voice.speak(words, done)
     }
 
     /// The voice has said the reply `id`, or was stopped.
-    pub fn reading_ended(&mut self, id: i64) {
+    pub fn reading_ended(&mut self, id: i64, act: &mut Act) {
         if self.reading == Some(id) {
             self.reading = None;
+            crate::talk_back::read(self, id, act);
         }
     }
 
@@ -1934,8 +2067,24 @@ impl App {
         }
     }
 
+    /// The capture `generation` hears now.
+    pub(crate) fn listens_as(&self, generation: u64) -> bool {
+        self.voice_ptt.is_current(generation) && self.voice_ptt.is_listening()
+    }
+
+    /// The box listens, or writes down what it heard.
+    pub fn voice_active(&self) -> bool {
+        self.voice_ptt.is_active()
+    }
+
+    /// The talk key is down.
+    pub(crate) fn talk_held(&self) -> bool {
+        self.talk_down.is_some()
+    }
+
     /// Cancels any active voice capture or transcription session.
     pub fn cancel_voice_ptt(&mut self) {
+        crate::talk_back::closed(self);
         self.talk_down = None;
         self.voice_ptt.cancel();
     }
@@ -2008,21 +2157,33 @@ impl App {
         let current = self.voice_ptt.is_current(generation);
         match event {
             crate::voice::VoiceEvent::Listening if current && self.voice_ptt.is_listening() => {
+                if !crate::talk_back::opened(self, generation) {
+                    self.cancel_voice_ptt();
+                    return;
+                }
                 self.barge_in();
             }
             crate::voice::VoiceEvent::Unavailable if current => {
+                // The system's Dictation types by itself and never says when it is done.
+                crate::talk_back::end(self);
                 self.voice_ptt.on_event(generation, event);
                 self.dictate_with_system();
                 return;
             }
             _ => {}
         }
-        if let Some(transcript) = self.voice_ptt.on_event(generation, event)
-            && !transcript.is_empty()
-        {
+        let before = self.voice_ptt.partial().len();
+        let transcript = self.voice_ptt.on_event(generation, event);
+        if current && self.voice_ptt.error().is_some() {
+            crate::talk_back::end(self);
+        } else if current && self.voice_ptt.partial().len() != before {
+            crate::talk_back::heard(self);
+        }
+        if let Some(transcript) = transcript.filter(|heard| !heard.is_empty()) {
             let words = crate::voice::append_transcript(&self.text, &transcript);
             self.type_composer(&words);
             self.focus_box(act);
+            crate::talk_back::written(self);
         }
     }
 
@@ -2102,7 +2263,7 @@ impl App {
         }
         let agent = bot.agent.as_ref().is_some_and(|a| !a.is_empty());
         let working = self.working();
-        if working && self.editing.is_some() {
+        if (working && self.editing.is_some()) || !self.may_send(&message) {
             return false;
         }
         let instead = !self.state.questions.is_empty() && !agent;
@@ -2133,6 +2294,7 @@ impl App {
             }
             self.stop_reading();
             self.cancel_voice_ptt();
+            crate::talk_back::sent(self, &nonce, false);
             self.send_all(requests);
             self.end_edit();
             crate::meeting::sent(self);
@@ -2152,6 +2314,7 @@ impl App {
         }
         self.stop_reading();
         self.cancel_voice_ptt();
+        crate::talk_back::sent(self, &nonce, steered);
         self.send_all(requests);
         self.text.clear();
         self.saved.clear();
@@ -2196,6 +2359,9 @@ impl App {
         }
         if self.filmstrip.open {
             crate::filmstrip::close(self);
+            return true;
+        }
+        if crate::talk_back::escape(self) {
             return true;
         }
         if self.screen.of_bot() && self.voice_ptt.is_active() {

@@ -6,7 +6,7 @@
 //! asked) is `Page`.
 
 use crate::addons::Flow;
-use crate::app::App;
+use crate::app::{App, Screen};
 use crate::bot_settings_access::{HOSTS_HINT, host_lines};
 use crate::bot_settings_rows::Place;
 use crate::controls::{kit_cx_check, words};
@@ -29,8 +29,20 @@ const WORKPLACES: &str = "psettings:workplaces";
 pub const SAVE: &str = "psettings:save";
 /// The folder the person is typing.
 pub const FOLDER: &str = "psettings:folder";
-/// The request of the deleting that goes: the key under it is kept in the page.
-const DELETE: &str = "psettings:delete";
+/// What is typed of a project, and is sent whole.
+const FIELDS: [&str; 8] = [
+    "name",
+    "folder",
+    "instructions",
+    "lead",
+    "workplace",
+    "hosts",
+    "connector-name",
+    "connector-line",
+];
+/// The request of the deleting that goes: the key under it is kept in the page. It is not the
+/// page's own: the deleting goes on when the page is left.
+const DELETE: &str = "delete-project";
 
 /// What the page keeps beyond what is typed.
 #[derive(Default)]
@@ -67,6 +79,7 @@ impl Page {
 /// The requests of a deleting, one after the other: the bots first, then the project, so that a bot
 /// that cannot go leaves the project there to show why.
 struct Delete {
+    project: String,
     queue: VecDeque<(&'static str, serde_json::Value)>,
     /// The key of the request that is out, and whether it is the project's.
     out: Option<(String, bool)>,
@@ -75,8 +88,18 @@ struct Delete {
 
 /// What the screen asks for when it is shown.
 pub fn enter(app: &mut App) -> Vec<String> {
+    let Page {
+        seen,
+        job,
+        with_bots,
+        ..
+    } = std::mem::take(&mut app.projects.settings);
+    let asking = (job.as_ref()).is_some_and(|job| app.project.as_ref() == Some(&job.project));
     app.projects.settings = Page {
-        seen: app.projects.settings.seen.take(),
+        seen,
+        asking,
+        with_bots: asking && with_bots,
+        job,
         ..Page::default()
     };
     sync(app);
@@ -109,7 +132,7 @@ pub fn sync(app: &mut App) {
         ("connector-line", before.connector != now.connector),
     ];
     for (name, _) in changed.into_iter().filter(|(_, changed)| *changed) {
-        app.forms.forget(&key(name));
+        app.forms.give_way(&key(name));
     }
 }
 
@@ -258,6 +281,8 @@ impl<'a> Form<'a> {
 
 fn save(app: &mut App, project: &Project) {
     let project = Form::of(app, project).sent();
+    let fields = FIELDS.map(key);
+    app.forms.send(&fields.each_ref().map(String::as_str));
     app.state.pages.saves.edit(SAVE);
     app.run(SAVE, "set_project", json!({"project": project}), &[]);
     app.projects.settings.confirmed = false;
@@ -651,6 +676,7 @@ fn remove(app: &mut App, project: &str, bots: &[String]) {
     queue.push_back(("delete_project", json!({"projectId": project})));
     app.projects.settings.error.clear();
     app.projects.settings.job = Some(Delete {
+        project: project.to_owned(),
         queue,
         out: None,
         serial: 0,
@@ -665,6 +691,7 @@ pub fn advance(app: &mut App) {
         let Some(job) = &mut app.projects.settings.job else {
             return;
         };
+        let here = app.project.as_ref() == Some(&job.project);
         if let Some((key, last)) = job.out.take() {
             match projects::outcome(app, &key) {
                 projects::Outcome::Busy => {
@@ -674,14 +701,24 @@ pub fn advance(app: &mut App) {
                     return;
                 }
                 projects::Outcome::Failed(why) => {
+                    // Where the person is by now.
+                    if here && app.screen == Screen::ProjectSettings {
+                        app.projects.settings.error = why;
+                    } else {
+                        app.state.error = Some(why);
+                    }
                     app.projects.settings.job = None;
-                    app.projects.settings.error = why;
                     return;
                 }
                 projects::Outcome::Done(_) if last => {
                     app.projects.settings.job = None;
-                    app.project = None;
-                    app.go(crate::app::Screen::Projects);
+                    if here {
+                        let shown = app.screen.of_project();
+                        app.project = None;
+                        if shown {
+                            app.go(Screen::Projects);
+                        }
+                    }
                     return;
                 }
                 projects::Outcome::Done(_) => {}

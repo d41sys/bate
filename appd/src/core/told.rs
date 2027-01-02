@@ -36,6 +36,8 @@ fn trouble(run: &RoutineRun) -> Option<bool> {
 /// What a notice says.
 struct Told {
     bot: String,
+    /// Empty when it is of none.
+    conversation: String,
     kind: &'static str,
     payload: Value,
 }
@@ -53,6 +55,41 @@ impl Core {
             let payload = crate::push::payload_for_done(&self.name_of(bot), summary);
             self.lan.notify_push(payload);
         }
+    }
+
+    /// Tells the window that the turn the person asked for at `began` is over, and the first of
+    /// what it says. Not kept for later: by then they have seen it.
+    pub(super) fn tell_done(
+        &mut self,
+        bot: &str,
+        conversation: &str,
+        reason: proto::TurnEnd,
+        words: &str,
+        began: u64,
+    ) {
+        let policy = self.store.notification_policy().unwrap_or_default();
+        if !policy.done.wants(now_ms().saturating_sub(began))
+            || self.when_told(EventKind::Trouble) != When::Now
+        {
+            return;
+        }
+        let how = match reason {
+            proto::TurnEnd::Done => "is done",
+            proto::TurnEnd::Limit => "stopped at a limit",
+            proto::TurnEnd::Error => "could not finish",
+            proto::TurnEnd::Aborted => return,
+        };
+        // macOS keeps what it was shown: of a conversation that is off the record, only that it is over.
+        let words = match self.store.ephemeral(conversation) {
+            Ok(false) => words,
+            _ => "",
+        };
+        let words = self.scrub_outbound_for_bot(bot, words);
+        self.broadcast(
+            &json!({"type": "notice", "bot": bot, "conversation": conversation,
+            "kind": "done", "title": format!("{} {how}", self.name_of(bot)),
+            "message": crate::push::first_words(words.as_str())}),
+        );
     }
 
     /// Pushes that `bot` asks the person something. The window sees the question itself.
@@ -267,7 +304,12 @@ impl Core {
             .iter()
             .filter_map(|(at, h)| self.still_so(h, *at))
             .collect();
-        let Told { bot, kind, payload } = match told.len() {
+        let Told {
+            bot,
+            conversation,
+            kind,
+            payload,
+        } = match told.len() {
             0 => return,
             1 => told.remove(0),
             _ => {
@@ -276,13 +318,18 @@ impl Core {
                     .collect();
                 Told {
                     bot: told[0].bot.clone(),
+                    conversation: told[0].conversation.clone(),
                     kind: "several",
                     payload: crate::push::payload_for_several(&titles),
                 }
             }
         };
-        self.broadcast(&json!({"type": "notice", "bot": bot, "kind": kind,
-            "title": payload["title"], "message": payload["body"]}));
+        let mut frame = json!({"type": "notice", "bot": bot, "kind": kind,
+            "title": payload["title"], "message": payload["body"]});
+        if !conversation.is_empty() {
+            frame["conversation"] = json!(conversation);
+        }
+        self.broadcast(&frame);
         self.lan.notify_push(payload);
     }
 
@@ -360,6 +407,7 @@ impl Core {
         };
         Some(Told {
             bot: bot.to_owned(),
+            conversation: held.conversation.clone(),
             kind,
             payload,
         })

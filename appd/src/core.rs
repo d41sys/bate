@@ -1057,11 +1057,11 @@ struct BriefApproval {
     revision: u32,
 }
 
-/// What a restore is told while a bot works: it would be cut off.
+/// What a restore is told while something runs that it would cut off.
 fn at_work() -> Refusal {
     (
         "busy",
-        "a bot is working, or conversations are being imported: wait, or stop it, and try again"
+        "a bot is working, or a backup, an import, an undo, an install or an approved action is under way: wait, or stop it, and try again"
             .into(),
     )
 }
@@ -1885,6 +1885,10 @@ struct Running {
     stop_apps: Arc<AtomicBool>,
     /// The active turn's nonce (`Event::TurnStart { nonce }`), cleared on `TurnEnd` or engine exit.
     turn_id: Option<String>,
+    /// When it began.
+    turn_began: u64,
+    /// The nonce of the last prompt whose words the person wrote at the window.
+    own_prompt: Option<String>,
     /// `compact` and `rewind { keepLesson: true }` requests the engine has not answered yet.
     compacting: u32,
     /// Scrubbed branch summary received from `Event::RewindLesson`, waiting for the rewind's
@@ -2485,10 +2489,14 @@ pub struct Core {
     importing: HashSet<String>,
     /// A backup is being unpacked.
     restoring: bool,
+    /// How many backups are being made.
+    backups: usize,
     /// The import of conversations that runs, or the last one.
     imports: imports::Importing,
     /// Bots currently running an off-thread `undo_turn` or `undo_change`.
     undoing: HashSet<String>,
+    /// The approved Brief actions that run: bot, card and action.
+    acting: HashSet<(String, String, String)>,
     /// The proxy that holds each limited bot's browser to its hosts. Chrome cannot send a key, so
     /// each such bot has a listener of its own, shut down when the bot is deleted or the service
     /// stops.
@@ -2692,8 +2700,10 @@ impl Core {
             forgets: 0,
             importing: HashSet::new(),
             restoring: false,
+            backups: 0,
             imports: imports::Importing::default(),
             undoing: HashSet::new(),
+            acting: HashSet::new(),
             browser_proxies: HashMap::new(),
             lan,
             channels: HashMap::new(),
@@ -3374,7 +3384,12 @@ impl Core {
                 id,
                 command,
                 result,
-            } => self.reply(client, &id, command, result),
+            } => {
+                if command == "make_backup" {
+                    self.backups -= 1;
+                }
+                self.reply(client, &id, command, result);
+            }
             Msg::ClaudeConnector {
                 client,
                 id,
@@ -4194,6 +4209,7 @@ impl Core {
                     "questions": self.store.questions(&conversation).map_err(internal)?,
                     "queue": self.queue_of(&bot, &conversation)?,
                     "queuePaused": self.queue_paused.contains(&bot),
+                    "kept": self.store.kept_in(&conversation).map_err(internal)?,
                 });
                 if let Some((text, _)) = self.store.draft(&conversation).map_err(internal)? {
                     let scrubbed = self.scrub_text(&bot, &text);
@@ -4567,12 +4583,7 @@ impl Core {
                     self.mcp_gate(&bot, turn, &pending.tool)
                         .map_err(|why| ("not_allowed", why))?;
                 }
-                self.store
-                    .put_secret_scoped(&bot, name, site, profile_scope, value)
-                    .map_err(internal)?;
-                self.cache_secret(&bot, name, value);
-                self.on_secrets_changed(&bot);
-                self.broadcast(&json!({"type": "secrets_changed", "bot": bot}));
+                self.keep_secret(&bot, name, site, profile_scope, value)?;
                 if bridged {
                     let wanted = proto::secrets::Wanted {
                         name: name.to_owned(),
@@ -4651,12 +4662,7 @@ impl Core {
                         }
                     }
                 };
-                self.store
-                    .put_secret_scoped(&bot, name, &host, &profile_scope, value)
-                    .map_err(internal)?;
-                self.cache_secret(&bot, name, value);
-                self.on_secrets_changed(&bot);
-                self.broadcast(&json!({"type": "secrets_changed", "bot": bot}));
+                self.keep_secret(&bot, name, &host, &profile_scope, value)?;
                 let mut reply = json!({
                     "name": name,
                     "site": host,
@@ -5096,7 +5102,18 @@ impl Core {
             "set_draft" => {
                 let bot = self.bot_of(f)?;
                 let conversation = self.conversation_of(f, &bot)?;
-                let text = str_field(f, "text")?;
+                let mut text = Cow::from(str_field(f, "text")?);
+                let append = match f.get("append") {
+                    None => false,
+                    Some(a) => {
+                        (a.as_bool()).ok_or_else(|| bad("`append` must be true or false"))?
+                    }
+                };
+                if append
+                    && let Some((before, _)) = self.store.draft(&conversation).map_err(internal)?
+                {
+                    text = format!("{}\n\n{text}", before.trim_end()).into();
+                }
                 if text.len() > MAX_DRAFT_BYTES {
                     return Err(bad(format!(
                         "`text` must be at most {MAX_DRAFT_BYTES} bytes"
@@ -5105,7 +5122,7 @@ impl Core {
                 if text.is_empty() {
                     self.store.delete_draft(&conversation).map_err(internal)?;
                 } else {
-                    let scrubbed = self.scrub_text(&bot, text);
+                    let scrubbed = self.scrub_text(&bot, &text);
                     let at = i64::try_from(now_ms()).unwrap_or(i64::MAX);
                     self.store
                         .set_draft(&bot, &conversation, &scrubbed, at)
@@ -5277,6 +5294,33 @@ impl Core {
                 self.broadcast(&json!({"type": "conversations_changed", "bot": bot}));
                 Ok(Some(json!({})))
             }
+            "keep_reply" => {
+                let bot = self.bot_of(f)?;
+                if f.get("conversation").is_none_or(Value::is_null) {
+                    return Err(bad("`conversation` must be a conversation's id"));
+                }
+                let conversation = self.conversation_of(f, &bot)?;
+                let seq = (f.get("seq").and_then(Value::as_i64))
+                    .ok_or_else(|| bad("`seq` must be the number of an entry"))?;
+                let on = (f.get("on").and_then(Value::as_bool))
+                    .ok_or_else(|| bad("`on` must be true or false"))?;
+                let store = &self.store;
+                if !(store.keep_reply(&conversation, seq, on, now_ms())).map_err(internal)? {
+                    return Err(bad("there is no reply here that can be kept"));
+                }
+                let kept = store.kept_in(&conversation).map_err(internal)?;
+                self.broadcast(&json!({"type": "kept_changed", "bot": bot,
+                    "conversation": conversation, "kept": kept}));
+                Ok(Some(json!({})))
+            }
+            "list_kept" => {
+                let text = f.get("text").and_then(Value::as_str).unwrap_or_default();
+                if text.chars().count() > 200 {
+                    return Err(bad("`text` must be at most 200 characters"));
+                }
+                let (kept, more) = self.store.kept_replies(text, 200).map_err(internal)?;
+                Ok(Some(json!({"kept": kept, "more": more})))
+            }
             "delete_conversation" => {
                 let bot = self.bot_of(f)?;
                 if f.get("conversation").is_none_or(Value::is_null) {
@@ -5320,6 +5364,23 @@ impl Core {
                 self.look_at_sleep_settings();
                 routines.iter_mut().for_each(|r| self.decorate(&bot, r));
                 Ok(Some(json!({"routines": routines})))
+            }
+            "list_week" => {
+                let mut all = Vec::new();
+                for bot in self.store.bots().map_err(internal)? {
+                    let bot_paused = self.is_paused(&bot.id);
+                    for routine in self.store.routines(&bot.id).map_err(internal)? {
+                        let held = self.backoff_of(&bot.id, &routine);
+                        all.push(crate::week::Planned {
+                            bot: bot.id.clone(),
+                            paused: bot_paused || !routine.enabled,
+                            held_until_ms: held.and_then(|b| b.next_run_ms),
+                            routine,
+                        });
+                    }
+                }
+                let (zone, max) = (TimeZone::system(), crate::week::MAX_LINES);
+                Ok(Some(crate::week::page(&all, now_ms(), &zone, max)))
             }
             "preview_schedule" => {
                 let now = match f.get("nowMs") {
@@ -7110,6 +7171,14 @@ impl Core {
                 Ok(Some(json!({})))
             }
             "attach" => {
+                // Also one that is not there any more, or whose bot is gone: nothing is left of it.
+                if f.get("cancel").and_then(Value::as_bool) == Some(true) {
+                    let upload = str_field(f, "upload")?;
+                    if let Some(window) = self.clients.get_mut(&client) {
+                        window.uploads.remove(upload);
+                    }
+                    return Ok(Some(json!({})));
+                }
                 let bot = self.bot_of(f)?;
                 let full_path = self.project_of(&bot).map_err(internal)?.is_some();
                 let data = proto::base64::decode(str_field(f, "data")?)
@@ -7311,6 +7380,13 @@ impl Core {
             "make_backup" => {
                 let folder = PathBuf::from(str_field(f, "folder")?);
                 let password = str_field(f, "password")?.to_owned();
+                if self.restoring {
+                    return Err((
+                        "busy",
+                        "a backup is being restored: wait for it, and try again".into(),
+                    ));
+                }
+                self.backups += 1;
                 self.reply_later(client, id, "make_backup", move || {
                     let made = backup::make(&paths::home(), &folder, &password, now_ms())?;
                     Ok(serde_json::to_value(made).expect("serializable"))
@@ -7669,6 +7745,7 @@ impl Core {
                     profile.about = t.to_owned();
                 }
                 let instructions = text("instructions").transpose()?;
+                let before = profile.instructions.clone();
                 if let Some(t) = instructions {
                     check_instructions(t).map_err(bad)?;
                     profile.instructions = t.to_owned();
@@ -7682,9 +7759,8 @@ impl Core {
                     profile.color = c.to_owned();
                 }
                 self.store.set_profile(&bot, &profile).map_err(internal)?;
-                if instructions.is_some() && self.engines.contains_key(&bot) {
-                    let text = self.instructions_of(&bot).map_err(internal)?;
-                    self.send_op(&bot, Op::Instructions { text }, Waiter::Quiet)?;
+                if instructions.is_some() {
+                    self.new_instructions(&bot, &before, &profile.instructions, false)?;
                 }
                 // The others are told its name and what it does.
                 if about.is_some() || text("name").is_some() {
@@ -7765,6 +7841,42 @@ impl Core {
                 self.broadcast(&json!({"type": "bots_changed"}));
                 Ok(Some(json!({})))
             }
+            "list_instruction_versions" => {
+                let bot = self.bot_of(f)?;
+                let now = self.store.profile(&bot).map_err(internal)?.instructions;
+                let now = self.without_secrets(&bot, &now);
+                let mut all = self.store.instruction_versions(&bot).map_err(internal)?;
+                // The newest is the one it has.
+                if all.first().is_some_and(|(_, _, text)| *text == now) {
+                    all.remove(0);
+                }
+                let versions: Vec<Value> = (all.into_iter())
+                    .map(|(id, at, text)| {
+                        let diff = crate::vault::diff(text.as_bytes(), now.as_bytes());
+                        json!({"version": id, "atMs": at, "text": text, "diff": diff})
+                    })
+                    .collect();
+                Ok(Some(json!({"versions": versions})))
+            }
+            "restore_instructions" => {
+                let bot = self.bot_of(f)?;
+                let version = f["version"]
+                    .as_i64()
+                    .ok_or_else(|| bad("`version` must be a whole number"))?;
+                let all = self.store.instruction_versions(&bot).map_err(internal)?;
+                let Some((_, _, text)) = all.into_iter().find(|(id, ..)| *id == version) else {
+                    return Err((
+                        "no_such_version",
+                        "this version of the instructions is no longer kept".into(),
+                    ));
+                };
+                let mut profile = self.store.profile(&bot).map_err(internal)?;
+                let before = std::mem::replace(&mut profile.instructions, text);
+                self.store.set_profile(&bot, &profile).map_err(internal)?;
+                self.new_instructions(&bot, &before, &profile.instructions, true)?;
+                self.broadcast(&json!({"type": "bots_changed"}));
+                Ok(Some(json!({})))
+            }
             "order_bots" => {
                 let order: Vec<String> = field(f, "bots")?;
                 let mut all: Vec<String> = self
@@ -7798,6 +7910,9 @@ impl Core {
                     .map_err(internal)?
                     .expect("checked")
                     .name;
+                // While macOS asks about one of its keys the bot could not be forgotten, and its
+                // folder would be gone already.
+                self.store.keys_answer(&bot).map_err(internal)?;
                 // Its folder to the Trash first, on a thread of its own: if that fails, the bot
                 // stays as it was. `BotTrashed` goes on.
                 let label = format!("{} {bot}", name.replace('/', "-"));
@@ -8772,6 +8887,19 @@ impl Core {
                 };
                 self.today(at("sinceMs")?, at("dayStartMs")?).map(Some)
             }
+            "list_usage" => {
+                let days = (f.get("days").and_then(Value::as_u64))
+                    .filter(|days| crate::usage::DAYS.contains(days))
+                    .ok_or_else(|| bad("`days` must be 7, 30 or 90"))?;
+                let bot = match f.get("bot") {
+                    None | Some(Value::Null) => None,
+                    Some(_) => Some(self.bot_of(f)?),
+                };
+                let zone = TimeZone::system();
+                crate::usage::page(&self.store, days, bot.as_deref(), now_ms(), &zone)
+                    .map(Some)
+                    .map_err(internal)
+            }
             "list_briefs" => {
                 let bot = self.bot_of(f)?;
                 let briefs = self.store.list_briefs(&bot).map_err(internal)?;
@@ -8907,6 +9035,10 @@ impl Core {
                         }
                     }
                     policy.snooze_until_ms = snooze;
+                }
+                if f.get("done").is_some() {
+                    let done = str_field(f, "done")?;
+                    policy.done = crate::notify::TellDone::parse(done).map_err(bad)?;
                 }
                 self.store
                     .set_notification_policy(&policy)
@@ -10098,6 +10230,9 @@ impl Core {
             r.busy |= admitted;
             if admitted {
                 r.mode = p.mode;
+                if own {
+                    r.own_prompt = Some(p.nonce.clone());
+                }
             }
             r.conversation.clone()
         }) else {
@@ -10485,6 +10620,8 @@ impl Core {
                 busy: false,
                 mode: TurnMode::Act,
                 turn_id: None,
+                turn_began: 0,
+                own_prompt: None,
                 compacting: 0,
                 rewind_lesson: None,
                 call: None,
@@ -12216,9 +12353,14 @@ impl Core {
         std::process::exit(code)
     }
 
-    /// Whether a bot is in a turn, or about to be, or conversations or a backup come in from a file.
+    /// Whether a bot is in a turn, or about to be, or anything else runs that an exit would cut
+    /// off in the middle.
     fn at_work(&self) -> bool {
         self.restoring
+            || self.backups > 0
+            || self.installing
+            || !self.undoing.is_empty()
+            || !self.acting.is_empty()
             || !self.holds.is_empty()
             || self.imports.runs()
             || !self.starting.is_empty()
@@ -12465,6 +12607,41 @@ impl Core {
                 Err(("invalid_bot_file", e))
             }
         }
+    }
+
+    /// `text` without the secrets Bate keeps for the bot.
+    fn without_secrets(&self, bot: &str, text: &str) -> String {
+        let kept = self.secret_cache.get(bot).into_iter().flatten();
+        let kept: Vec<(&str, &str)> = kept.map(|(n, v)| (n.as_str(), v.as_str())).collect();
+        match kept.is_empty() {
+            true => text.to_owned(),
+            false => proto::secrets::scrub(text, &kept),
+        }
+    }
+
+    /// The bot's instructions were `before` and are `now`: its engine gets them, and a change is
+    /// kept as a version.
+    fn new_instructions(
+        &mut self,
+        bot: &str,
+        before: &str,
+        now: &str,
+        brought: bool,
+    ) -> Result<(), Refusal> {
+        if before != now {
+            let texts = (
+                self.without_secrets(bot, before),
+                self.without_secrets(bot, now),
+            );
+            self.store
+                .keep_instructions(bot, (&texts.0, &texts.1), now_ms(), brought)
+                .map_err(internal)?;
+        }
+        if self.engines.contains_key(bot) {
+            let text = self.instructions_of(bot).map_err(internal)?;
+            self.send_op(bot, Op::Instructions { text }, Waiter::Quiet)?;
+        }
+        Ok(())
     }
 
     /// Whether `bot` is paused. Unreadable counts as paused: no turn starts on a guess.
@@ -16029,6 +16206,8 @@ impl Core {
             })
             .map_err(internal)?
             .ok_or_else(|| bad("this brief action has already been settled"))?;
+        self.acting
+            .insert((bot.to_owned(), card.id.clone(), action_id.to_owned()));
         self.brief_changed(&claimed);
         self.broadcast(&json!({"type": "approvals_changed", "bot": bot}));
         let (tool, arguments) = (act.tool.clone(), act.arguments.clone());
@@ -16137,6 +16316,8 @@ impl Core {
         action_id: &str,
         outcome: Result<Value, (ActionStatus, String)>,
     ) {
+        self.acting
+            .remove(&(bot.to_owned(), brief_id.to_owned(), action_id.to_owned()));
         let status = match &outcome {
             Ok(_) => ActionStatus::Completed,
             Err((status, _)) => *status,
@@ -19561,16 +19742,51 @@ impl Core {
         Ok(users)
     }
 
+    /// Keeps the secret `name` of `bot` for `site`.
+    fn keep_secret(
+        &mut self,
+        bot: &str,
+        name: &str,
+        site: &str,
+        profile: &str,
+        value: &str,
+    ) -> Result<(), Refusal> {
+        // Before the new value can be read: an engine that runs has the way to the old site.
+        if let Some(proxy) = &self.cred_proxy {
+            proxy.revoke_where(bot, |secret, to| {
+                secret == name && !proto::secrets::host_allowed(site, to)
+            });
+        }
+        let kept = (self
+            .store
+            .put_secret_scoped(bot, name, site, profile, value))
+        .map_err(internal);
+        if kept.is_ok() {
+            self.cache_secret(bot, name, value);
+        }
+        // Also when it was not kept: the engine gets a new way to the old site.
+        self.on_secrets_changed(bot);
+        kept?;
+        self.broadcast(&json!({"type": "secrets_changed", "bot": bot}));
+        Ok(())
+    }
+
     /// Removes the connector `name` of `bot` with its sign-in and grants. `false`: no such one.
     fn drop_connector(&mut self, bot: &str, name: &str, by: AnsweredBy) -> Result<bool, Refusal> {
-        let old_tokens = self.store.tokens(bot, name).ok().flatten();
-        if !self.store.delete_connector(bot, name).map_err(internal)? {
+        let connectors = self
+            .store
+            .connectors_without_secrets(bot)
+            .map_err(internal)?;
+        if !connectors.iter().any(|c| c.name == name) {
             return Ok(false);
         }
+        let old_tokens = self.store.tokens(bot, name).ok().flatten();
+        // Before the connector: while macOS asks, it stays and can be removed again.
         self.store.delete_oauth(bot, name).map_err(internal)?;
         if let Some(tokens) = old_tokens {
             spawn_oauth_revoke(tokens);
         }
+        self.store.delete_connector(bot, name).map_err(internal)?;
         if let Some(m) = self.connector_reports.get_mut(bot) {
             m.remove(name);
         }
@@ -21049,6 +21265,11 @@ impl Core {
             }
             _ => (None, None),
         };
+        // Since when the person waits for the turn that ends, if it is one they asked for.
+        let asked_at = (self.engines.get(bot))
+            .filter(|r| matches!(ev, Event::TurnEnd { .. }) && r.turn_id.is_some())
+            .filter(|r| r.turn_id == r.own_prompt)
+            .map(|r| r.turn_began);
         // Before anything else of the turn's end: nothing it left open acts after it.
         if matches!(ev, Event::TurnEnd { .. }) {
             self.revoke_turn(bot, "the turn ended");
@@ -21065,6 +21286,7 @@ impl Core {
             Event::TurnStart { .. } | Event::TurnEnd { .. } => {
                 if matches!(ev, Event::TurnStart { .. }) {
                     r.said.clear();
+                    r.turn_began = now_ms();
                 }
                 r.step = None;
                 r.agents.clear();
@@ -21872,6 +22094,13 @@ impl Core {
             self.broadcast(&json!({"type": "bots_changed"}));
             self.push_question(bot, &conversation, question, title, secret.is_some());
         }
+        if let (Event::TurnEnd { reason, error }, Some(at)) = (&ev, asked_at) {
+            let words = match reason {
+                proto::TurnEnd::Done => ended.as_ref().map(|(said, ..)| said.as_str()),
+                _ => error.as_deref(),
+            };
+            self.tell_done(bot, &conversation, *reason, words.unwrap_or(""), at);
+        }
         // The bot has replied: the conversation is titled, if it has no title yet.
         if let Event::TurnEnd {
             reason: proto::TurnEnd::Done,
@@ -21971,6 +22200,20 @@ impl Core {
         mut replaced: store::Replaced,
         by: AnsweredBy,
     ) {
+        // Before its new keys can be read: an engine that runs has the way to the old server.
+        if let Some(proxy) = &self.cred_proxy {
+            let server = (self.store.connectors_without_secrets(bot).ok())
+                .and_then(|all| all.into_iter().find(|c| c.name == name))
+                .and_then(|c| match c.transport {
+                    Transport::Http { url, .. } => cred_proxy::split_origin_and_path(&url).ok(),
+                    Transport::Stdio { .. } => None,
+                })
+                .map(|(origin, ..)| origin);
+            let own = format!("{name}.");
+            proxy.revoke_where(bot, |secret, to| {
+                secret.starts_with(&own) && Some(to) != server.as_deref()
+            });
+        }
         self.store.settle_connector(bot, name, &replaced);
         if let Some(tokens) = replaced.tokens.take() {
             spawn_oauth_revoke(tokens);
@@ -23297,6 +23540,10 @@ impl Core {
                 &r.conversation,
                 serde_json::to_value(&end).expect("serializable"),
             );
+            if r.turn_id.is_some() && r.turn_id == r.own_prompt && !r.aborted {
+                let (error, why) = (proto::TurnEnd::Error, "Its engine stopped.");
+                self.tell_done(bot, &r.conversation, error, why, r.turn_began);
+            }
         }
         for e in [
             self.store.ledger_engine_stopped(bot),
@@ -27659,7 +27906,7 @@ mod waits {
     ];
 
     /// The waits left on the core thread: the method, the call, and why it may stay.
-    const ALLOWED: [(&str, &str, &str); 5] = [
+    const ALLOWED: [(&str, &str, &str); 4] = [
         (
             "run",
             ".recv_timeout(",
@@ -27679,11 +27926,6 @@ mod waits {
             "install_if_idle",
             "thread::sleep(",
             "the same exit: the answer leaves the socket first",
-        ),
-        (
-            "on_unpacked",
-            "thread::sleep(",
-            "the answer leaves the socket, and the service restarts right after",
         ),
     ];
 

@@ -221,6 +221,8 @@ pub struct Data {
     pub recordings: Vec<String>,
     /// Captured step filmstrip frames keyed by bot id (`list_step_frames`).
     pub step_frames: HashMap<String, Vec<Value>>,
+    /// The kept replies as `list_kept` says them, what was kept last first.
+    pub kept: Vec<Value>,
     /// Encoded thumbnail data keyed by frame id (`get_step_frame`).
     pub step_frame_data: HashMap<String, String>,
     /// Items `list_attention` says besides the ones the bots' own questions and turns make.
@@ -595,6 +597,11 @@ pub(crate) fn numbered(entries: Vec<Value>, at: i64) -> Vec<Value> {
 /// `search`: the prompts and replies that hold the words in any case, newest first, at most
 /// `limit`; of one conversation, of one bot, or (no `bot`) of every bot's. A reply is its pieces
 /// joined, and its `seq` is the first piece's.
+fn kept_in(data: &Data, conversation: &str) -> Vec<Value> {
+    let here = (data.kept.iter()).filter(|k| k["conversation"] == conversation);
+    here.map(|k| k["seq"].clone()).collect()
+}
+
 fn search(inner: &Inner, request: &Value) -> Value {
     let bots: Vec<String> = match request["bot"].as_str() {
         Some(bot) => vec![bot.to_owned()],
@@ -1223,7 +1230,7 @@ fn answer(shared: &Shared, request: &Value) -> (String, Vec<Value>) {
                 .unwrap_or_default();
             // The history is written straight from the transcript: a long one is not copied.
             let reply = format!(
-                r#"{{"id":{},"type":"response","command":"open_bot","success":true,"data":{{"bot":{bot},"conversation":{},"history":{},"more":{},"questions":{},"queue":{},"queuePaused":{}{draft_field}}}}}"#,
+                r#"{{"id":{},"type":"response","command":"open_bot","success":true,"data":{{"bot":{bot},"conversation":{},"history":{},"more":{},"questions":{},"queue":{},"queuePaused":{},"kept":{}{draft_field}}}}}"#,
                 request["id"],
                 json!(conv_id),
                 serde_json::to_string(&rows[start..end]).expect("rows are JSON"),
@@ -1231,6 +1238,7 @@ fn answer(shared: &Shared, request: &Value) -> (String, Vec<Value>) {
                 json!(questions),
                 json!(queue),
                 queue_paused,
+                json!(kept_in(&inner.data, conv_id)),
             );
             return (reply, frames);
         }
@@ -1300,7 +1308,12 @@ fn answer(shared: &Shared, request: &Value) -> (String, Vec<Value>) {
         "set_draft" => {
             let here = conversation_of(bot_id);
             let conv = request["conversation"].as_str().unwrap_or(&here).to_owned();
-            let text = request["text"].as_str().unwrap_or_default().to_owned();
+            let mut text = request["text"].as_str().unwrap_or_default().to_owned();
+            if request["append"] == true
+                && let Some(before) = inner.data.drafts.get(&conv)
+            {
+                text = format!("{before}\n\n{text}");
+            }
             if text.is_empty() {
                 inner.data.drafts.remove(&conv);
             } else {
@@ -1433,6 +1446,46 @@ fn answer(shared: &Shared, request: &Value) -> (String, Vec<Value>) {
             json!({})
         }
         "search" => search(&inner, request),
+        "list_kept" => {
+            let words = request["text"].as_str().unwrap_or_default().to_lowercase();
+            let mut kept = inner.data.kept.clone();
+            kept.retain(|k| {
+                k["snippet"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_lowercase()
+                    .contains(&words)
+            });
+            json!({"kept": kept, "more": false})
+        }
+        "keep_reply" => {
+            let (conversation, seq) = (&request["conversation"], request["seq"].clone());
+            let rows = (inner.data.transcripts.get(bot_id).into_iter().flatten())
+                .skip_while(|row| row["seq"] != seq)
+                .take_while(|row| row["entry"]["type"] == "text");
+            let text: String = rows
+                .filter_map(|row| row["entry"]["delta"].as_str())
+                .collect();
+            // The first words of it on one line, as the service shows them.
+            let words = proto::readable::readable(&text).replace('\n', " ");
+            let snippet = match words.char_indices().nth(79) {
+                Some((cut, _)) => format!("{}…", &words[..cut]),
+                None => words,
+            };
+            let row = json!({"bot": bot_id, "conversation": conversation, "seq": seq,
+                "title": "Notes about the orchard", "atMs": inner.clock, "snippet": snippet});
+            inner
+                .data
+                .kept
+                .retain(|k| k["seq"] != seq || k["bot"] != bot_id);
+            if request["on"] == true {
+                inner.data.kept.insert(0, row);
+            }
+            let kept = kept_in(&inner.data, conversation.as_str().unwrap_or_default());
+            frames.push(json!({"type": "kept_changed", "bot": bot_id,
+                "conversation": conversation, "kept": kept}));
+            json!({})
+        }
         "list_queue" => json!({
             "queue": inner.data.queue.get(bot_id).cloned().unwrap_or_default(),
             "queuePaused": inner.data.queue_paused.get(bot_id).copied().unwrap_or(false),
@@ -1659,6 +1712,8 @@ fn answer(shared: &Shared, request: &Value) -> (String, Vec<Value>) {
             items.extend(inner.data.more_attention.iter().cloned());
             json!({"items": items})
         }
+        "list_usage" => crate::usage::made_up(request, inner.clock),
+        "list_week" => crate::week::made_up(inner.clock),
         "list_today" => json!({"briefs": [], "runs": [], "spend": [], "missed": []}),
         "get_awake" => json!({"enabled": false, "onBattery": false, "holding": false}),
         "list_proposals" => json!({"vault": null, "proposals": []}),

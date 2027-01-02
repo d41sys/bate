@@ -78,6 +78,22 @@ fn what_is_typed_stays_while_the_panel_is_shut_but_gives_way_to_a_change_made_si
 }
 
 #[test]
+fn what_is_typed_while_a_save_is_on_its_way_stays() {
+    let mut w = page_of("p1", Screen::ProjectSettings);
+    replace(&mut w, "psettings:name", "Orchard Two");
+    w.service.hold("set_project");
+    press(&mut w, "psettings-save");
+    w.service.wait_request(|r| r["type"] == "set_project");
+    replace(&mut w, "psettings:name", "Orchard Three");
+    w.service.release("set_project");
+    settle(&mut w.rt, |a| {
+        a.state.projects.iter().any(|p| p.name == "Orchard Two") && a.state.idle()
+    });
+    rest(&mut w.rt);
+    assert_eq!(value(&mut w, "psettings:name"), "Orchard Three");
+}
+
+#[test]
 fn a_workplace_to_switch_on_needs_its_confirmation_before_it_is_saved() {
     let mut w = made_up();
     open_project(&mut w, "p2");
@@ -122,6 +138,25 @@ fn deleting_asks_first_and_cancel_asks_nothing_of_the_service() {
     assert!(!has_key(&mut w.rt, "psettings-delete-go"));
     assert!(has_key(&mut w.rt, "psettings-delete"));
     assert!(got(&w, "delete_project").is_empty());
+}
+
+#[test]
+fn a_deleting_goes_on_when_the_person_goes_to_another_project() {
+    let mut w = page_of("p1", Screen::ProjectSettings);
+    press(&mut w, "psettings-delete");
+    press(&mut w, "psettings-delete-bots");
+    w.service.hold("delete_bot");
+    press(&mut w, "psettings-delete-go");
+    w.service.wait_request(|r| r["type"] == "delete_bot");
+    w.rt.update(|app, _| app.open_project("p2"));
+    w.service.release("delete_bot");
+    settle(&mut w.rt, |a| {
+        a.state.projects.iter().all(|p| p.id != "p1") && a.state.idle()
+    });
+    assert_eq!(got(&w, "delete_project"), vec![json!({"projectId": "p1"})]);
+    let app = w.rt.state();
+    assert_eq!(app.project.as_deref(), Some("p2"), "and stays there");
+    assert_eq!(app.screen, Screen::ProjectSettings);
 }
 
 #[test]

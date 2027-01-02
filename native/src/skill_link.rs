@@ -236,6 +236,8 @@ fn look(app: &mut App, chosen: Option<String>, fields: Value) {
     let key = format!("{LOOK}{}", app.addons.serial);
     app.skills.link.looking = Some((key.clone(), chosen));
     app.read_now(&key, "preview_skill_link", fields);
+    // With no connection it is refused at once.
+    arrived(app);
 }
 
 fn choose(app: &mut App, folder: &str) {
@@ -276,7 +278,7 @@ pub fn arrived(app: &mut App) {
         } else {
             Some("The answer could not be read.".to_owned())
         }
-    } else if let Some(why) = pages.error(&key) {
+    } else if let Some(why) = pages.error(&key).filter(|_| !pages.lost(&key)) {
         Some(why.to_owned())
     } else if !pages.awaits(&key) {
         Some("The connection to the service was lost.".to_owned())

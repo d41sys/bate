@@ -65,6 +65,7 @@ fn ask(app: &mut App, frames: Vec<String>) {
         return;
     };
     if !app.connected() {
+        app.call_pictures.lost |= !frames.is_empty();
         return;
     }
     for frame in frames {
@@ -157,6 +158,9 @@ pub fn after_lines(app: &mut App) {
     if app.call_pictures.lost && app.connected() {
         app.call_pictures.lost = false;
         ask_shown(app);
+        if let Some(frame) = app.call_pictures.large.clone() {
+            open(app, &frame);
+        }
     }
 }
 

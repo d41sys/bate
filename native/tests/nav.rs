@@ -135,6 +135,18 @@ fn pick(w: &mut World, words: &str, name: &str) {
 // ---- The palette ----
 
 #[test]
+fn a_search_with_no_connection_says_that_it_failed() {
+    let mut w = world();
+    lose_connection(&mut w);
+    open_palette(&mut w);
+    type_into(&mut w, palette::INPUT, "pears");
+    settle(&mut w.rt, |a| !a.palette.waiting());
+    native::window::rest(&mut w.rt);
+    assert!(has_key(&mut w.rt, palette::FAILED));
+    assert!(!has_key(&mut w.rt, palette::SEARCHING));
+}
+
+#[test]
 fn the_lines_picked_last_come_first_and_are_kept_in_a_file() {
     let scratch = Scratch::new("recent");
     let file = scratch.0.join("palette").join("recent.json");
@@ -271,6 +283,28 @@ fn a_name_alone_makes_a_bot_without_a_second_request() {
     );
     assert_eq!(screen(&w), Screen::Chat);
     assert!(open_bot(&w).is_some());
+}
+
+#[test]
+fn a_bot_whose_page_was_left_gets_its_purpose_and_does_not_open_by_itself() {
+    let mut w = on_new_bot();
+    type_into(&mut w, newbot::NAME, "Pip");
+    type_into(&mut w, newbot::PURPOSE, "Keeps the notes tidy.");
+    w.service.hold("create_bot");
+    press(&mut w, "newbot-create");
+    w.service.wait_request(|r| r["type"] == "create_bot");
+    w.rt.update(|app, _| {
+        app.go(Screen::Today);
+        app.go(Screen::NewBot);
+    });
+    w.service.release("create_bot");
+    settle(&mut w.rt, |a| {
+        a.state.bots.iter().any(|b| b.name == "Pip") && a.state.idle()
+    });
+    let set = requests_of(&w.service, "set_bot");
+    assert_eq!(set.len(), 1);
+    assert_eq!(set[0]["instructions"], "Keeps the notes tidy.");
+    assert_eq!(screen(&w), Screen::NewBot, "the new form stays");
 }
 
 #[test]

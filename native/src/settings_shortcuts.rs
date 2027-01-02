@@ -25,6 +25,7 @@ struct Folder {
 }
 
 fn save(app: &mut App, folder: &str) {
+    app.forms.send(&[FIELD]);
     app.run(
         &save_key(),
         "set_shortcuts_folder",
@@ -97,6 +98,6 @@ pub fn group(cx: &Cx, app: &App, k: &Tokens) -> V {
 /// The typed text is dropped once the service has kept it, so the field shows what is kept.
 pub fn forget_when_saved(app: &mut App) {
     if app.state.pages.saves.saved(&save_key()) {
-        app.forms.forget(FIELD);
+        app.forms.took(FIELD);
     }
 }

@@ -489,8 +489,8 @@ pub fn after_lines(app: &mut App) {
         app.plugins.preview_path.clear();
         app.plugins.preview_sha256.clear();
         app.state.unwatch(PREVIEW_KEY);
-        app.forms.forget(PATH_FIELD);
-        app.forms.forget(SHA256_FIELD);
+        app.forms.took(PATH_FIELD);
+        app.forms.took(SHA256_FIELD);
     }
     if app.state.pages.saves.saved(INSTALL_RECIPE_KEY) {
         let notice = app
@@ -550,6 +550,7 @@ fn confirm_install(app: &mut App, path: &str, sha256: &str) {
         Ok(fields) => {
             app.plugins.preview_error = None;
             app.state.pages.saves.edit(INSTALL_PLUGIN_KEY);
+            app.forms.send(&[PATH_FIELD, SHA256_FIELD]);
             app.run(INSTALL_PLUGIN_KEY, "install_plugin", fields, &[PLUGINS_KEY]);
         }
         Err(why) => {

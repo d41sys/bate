@@ -8,7 +8,7 @@ use crate::controls;
 use crate::dialog::{self, Ask};
 use crate::forms::{self, Kind};
 use crate::routines::labelled;
-use crate::settings::{RESTORED, Section, problem, run_key, small};
+use crate::settings::{RESTORED, Section, problem, run_key, run_problem, small};
 use crate::times;
 use crate::tokens::*;
 use serde::Deserialize;
@@ -32,6 +32,8 @@ pub struct Backup {
     open: Option<Open>,
     password: String,
     again: String,
+    /// Which sheet it is, counted: what is said of the file of one is not said in the next.
+    serial: u64,
 }
 
 enum Open {
@@ -107,8 +109,8 @@ fn make_key() -> String {
     run_key("backup-make")
 }
 
-fn check_key() -> String {
-    run_key("backup-check")
+fn check_key(app: &App) -> String {
+    run_key(&format!("backup-check:{}", app.settings.backup.serial))
 }
 
 fn restore_key() -> String {
@@ -132,9 +134,12 @@ fn holds(bots: usize, conversations: usize) -> String {
 
 fn begin(app: &mut App, open: Open) {
     app.settings.backup.shut();
-    for key in [make_key(), check_key(), restore_key(), back_key()] {
+    for key in [make_key(), restore_key(), back_key()] {
         app.state.pages.saves.clear(&key);
+        // What went in the last sheet is no reason to shut this one.
+        app.state.pages.saves.edit(&key);
     }
+    app.settings.backup.serial += 1;
     app.settings.backup.open = Some(open);
 }
 
@@ -182,23 +187,24 @@ fn ready(backup: &Backup) -> bool {
 
 /// Opens the file with the password, to show what it holds.
 fn check(app: &mut App) {
+    let key = check_key(app);
     let backup = &app.settings.backup;
     if let Some(Open::Restore(path)) = &backup.open
         && !backup.password.is_empty()
-        && !app.state.pages.saves.busy(&check_key())
+        && !app.state.pages.saves.busy(&key)
     {
         let fields = json!({"path": path.to_string_lossy(), "password": backup.password});
-        app.run(&check_key(), "check_backup", fields, &[]);
+        app.run(&key, "check_backup", fields, &[]);
     }
 }
 
 /// What the file holds, once the service has opened it.
 fn checked(app: &App) -> Option<About> {
-    let saves = &app.state.pages.saves;
-    if saves.busy(&check_key()) || saves.error(&check_key()).is_some() {
+    let (key, saves) = (check_key(app), &app.state.pages.saves);
+    if saves.busy(&key) || saves.error(&key).is_some() {
         return None;
     }
-    serde_json::from_value(saves.output(&check_key())?.clone()).ok()
+    serde_json::from_value(saves.output(&key)?.clone()).ok()
 }
 
 fn restore(app: &mut App) {
@@ -236,6 +242,10 @@ pub fn group(app: &App, k: &Tokens) -> V {
             },
         ),
     )];
+    // The sheet says it while it is open.
+    if app.settings.backup.open.is_none() {
+        rows.extend(run_problem(app, k, &make_key()));
+    }
     let made = (saves.output(&make_key())).and_then(|v| Made::deserialize(v).ok());
     if let Some(made) = made {
         let about = format!(
@@ -296,9 +306,7 @@ pub fn group(app: &App, k: &Tokens) -> V {
             let list = last.again.join(", ");
             rows.push(forms::note(
                 k,
-                &format!(
-                    "These were for another server, so give their key or sign in again: {list}."
-                ),
+                &format!("These do not work yet: {list}. Give their key, or sign in again."),
             ));
         }
         if let Some(aside) = &last.aside {
@@ -353,7 +361,8 @@ fn password(app: &App, k: &Tokens) -> forms::Field {
         "Password",
         &app.settings.backup.password,
         |app: &mut App, _, new| {
-            app.state.pages.saves.clear(&check_key());
+            let key = check_key(app);
+            app.state.pages.saves.clear(&key);
             let held = &mut app.settings.backup.password;
             forms::wipe_string(held);
             held.push_str(new);
@@ -461,7 +470,7 @@ fn restoring(app: &App, cx: &Cx, k: &Tokens, path: &Path) -> Ask {
     let saves = &app.state.pages.saves;
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let about = checked(app);
-    let (checking, busy) = (saves.busy(&check_key()), saves.busy(&restore_key()));
+    let (checking, busy) = (saves.busy(&check_key(app)), saves.busy(&restore_key()));
     let line = |text: &str| controls::words(text, SIZE_UI, LEADING, k.fg);
     let mut file = col().gap(SPACE_1).child(line(&name));
     let mut rest = Vec::new();
@@ -512,7 +521,7 @@ fn restoring(app: &App, cx: &Cx, k: &Tokens, path: &Path) -> Ask {
     let why = if about.is_some() {
         restore_key()
     } else {
-        check_key()
+        check_key(app)
     };
     Ask {
         key: "settings-restore-sheet".to_owned(),

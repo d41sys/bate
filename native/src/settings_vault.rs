@@ -63,7 +63,8 @@ pub fn chosen(app: &mut App, path: &std::path::Path) {
 
 /// Nothing stays picked once the service has kept the choice.
 pub fn forget_when_saved(app: &mut App) {
-    if app.state.pages.saves.saved(&save_key()) {
+    // A folder picked since is another question.
+    if app.state.pages.saves.saved(&save_key()) && app.forms.as_sent(PICKED) {
         forget(app);
     }
 }
@@ -96,6 +97,7 @@ fn bots(
     app: &App,
     k: &Tokens,
     on: impl Fn(&str) -> bool,
+    able: bool,
     toggle: impl Fn(&mut App, &str) + Clone + 'static,
 ) -> Vec<V> {
     (app.state.bots.iter())
@@ -110,7 +112,7 @@ fn bots(
                     format!("settings-vault-bot-{}", bot.id),
                     &format!("{} may read the notes and propose changes", bot.name),
                     on(&bot.id),
-                    true,
+                    able,
                     move |app: &mut App| toggle(app, &id),
                 ),
             )
@@ -135,6 +137,7 @@ fn picked(app: &App, k: &Tokens, checked: &Checked) -> Vec<V> {
             app,
             k,
             |id| app.forms.is_open(&format!("{BOT}{id}")),
+            true,
             |app, id| app.forms.toggle(&format!("{BOT}{id}")),
         ));
         let (path, accept) = (checked.path.clone(), checked.accept.clone());
@@ -153,6 +156,7 @@ fn picked(app: &App, k: &Tokens, checked: &Checked) -> Vec<V> {
                     .map(|b| b.id.as_str())
                     .collect();
                 let fields = json!({"path": path, "bots": bots, "accept": accept});
+                app.forms.send(&[PICKED]);
                 save(app, "set_vault", fields);
             }),
         );
@@ -185,6 +189,8 @@ fn kept(app: &App, k: &Tokens, vault: &Vault) -> Vec<V> {
         app,
         k,
         |id| vault.bots.iter().any(|b| b == id),
+        // The whole list is sent: a second change before the first is known would undo it.
+        !app.state.pages.saves.busy(&save_key()),
         move |app, id| {
             let mut bots = now.clone();
             match bots.iter().position(|b| b == id) {

@@ -272,7 +272,7 @@ pub fn export(cx: Ctx<'_>) -> V {
         if !exported.check.is_empty() {
             rows.push(forms::note(
                 k,
-                "Before you share it, check these commands for keys:",
+                "Before you share it, check these commands and addresses for keys:",
             ));
             rows.push(weft::col().gap(SPACE_1).pad_xy(0.0, SPACE_2).children(
                 exported.check.iter().enumerate().map(|(n, c)| {

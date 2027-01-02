@@ -163,6 +163,9 @@ pub fn enter(app: &mut App) -> Vec<String> {
     lines
 }
 
+/// What is added up or listed by the day it is, on other pages.
+const BY_DAY: &[&str] = &["list_week", "list_usage", "get_usage"];
+
 /// The first time, a new local day, and a changed time zone ask about their own times. Run after
 /// every line taken in, and once a minute by each window.
 pub fn follow(app: &mut App) {
@@ -173,6 +176,8 @@ pub fn follow(app: &mut App) {
         }
         app.today.day = day;
         app.watch(resource(day));
+        let lines = app.state.ask_again(BY_DAY);
+        app.send_all(lines);
     }
 }
 
@@ -398,7 +403,13 @@ fn sections(cx: &Cx, app: &App, k: &Tokens) -> V {
     if !nothing.is_empty() {
         page = page.child(col().key("today-quiet").gap(SPACE_1).children(nothing));
     }
-    page.children(crate::coming_up::offer(app, k))
+    page.child(
+        row().child(
+            forms::action(k, "today-week", "Week ahead", Kind::Fill, true, true)
+                .on_press(|app: &mut App| app.go(Screen::Week)),
+        ),
+    )
+    .children(crate::coming_up::offer(app, k))
 }
 
 fn missed(app: &App, k: &Tokens, listed: &Listed, main: &mut bool) -> Vec<V> {
@@ -757,8 +768,15 @@ fn spend(app: &App, k: &Tokens, listed: &Listed) -> Vec<V> {
         k,
         "An estimate from published prices. A plan and a model on this Mac charge nothing per use.",
     );
+    let more = forms::action(k, "today-usage", "Other days", Kind::Fill, true, true)
+        .label("Usage of other days")
+        .on_press(|app: &mut App| app.go(Screen::Usage));
     vec![forms::tile(
         k,
-        vec![col().gap(SPACE_2).children(content), note],
+        vec![
+            col().gap(SPACE_2).children(content),
+            note,
+            row().child(more),
+        ],
     )]
 }

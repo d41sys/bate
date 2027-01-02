@@ -196,6 +196,7 @@ fn send(app: &mut App) {
         fields["to"] = json!(to);
     }
     app.projects.room.sending = true;
+    app.forms.send(&[TEXT]);
     app.run(SEND, "send_room", fields, &[]);
 }
 
@@ -213,8 +214,11 @@ pub fn advance(app: &mut App) {
         crate::projects::Outcome::Done(_) => {
             app.projects.room.sending = false;
             app.projects.room.error.clear();
-            app.projects.room.to = None;
-            app.forms.forget(TEXT);
+            // What was written since is the next message, and to whom.
+            if app.forms.as_sent(TEXT) {
+                app.projects.room.to = None;
+                app.forms.forget(TEXT);
+            }
         }
     }
 }

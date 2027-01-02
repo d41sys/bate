@@ -10,7 +10,7 @@ use crate::state::Bot;
 use crate::tokens::*;
 use crate::view::parse_color;
 use serde_json::{Value, json};
-use weft::{El, el, row};
+use weft::{Edges, El, el, row};
 
 type V = El<App>;
 
@@ -54,6 +54,9 @@ pub fn pause(cx: Ctx<'_>) -> V {
         ],
     )
 }
+
+/// The fields of the form of The bot.
+pub const LOOK_FIELDS: [&str; 6] = ["name", "instructions", "about", "avatar", "color", "rounds"];
 
 /// What the form of The bot holds: what is typed, else what the service has.
 struct Look {
@@ -111,6 +114,8 @@ fn save(app: &mut App) {
     };
     let fields = look(app, &bot).fields(&bot.id);
     if let Some(fields) = fields {
+        let sent = LOOK_FIELDS.map(|name| key(&bot.id, name));
+        app.forms.send(&sent.each_ref().map(String::as_str));
         run(app, &bot.id, "look", "set_bot", fields);
     }
 }
@@ -236,11 +241,17 @@ pub fn the_bot(cx: Ctx<'_>) -> V {
     if let Some(failure) = forms::failure(cx.app, k, &cx.key("look")) {
         buttons.push(failure);
     }
-    let rows = vec![
+    let mut rows = vec![
         row_of(cx, "Name").place(Place::Field).control(name),
         row_of(cx, "Instructions")
             .place(Place::Under)
             .control(instructions),
+        row()
+            .child(crate::bot_versions::open(cx))
+            .pad_edges(Edges {
+                bottom: SPACE_2,
+                ..Edges::default()
+            }),
         row_of(cx, "What this bot does, shown to other bots")
             .hint("One line. Bots that may ask it read this to pick the right one; left empty, they are told only its name.")
             .place(Place::Under)
@@ -254,6 +265,9 @@ pub fn the_bot(cx: Ctx<'_>) -> V {
         row_of(cx, "Colour").control(colour(cx, &look.color)),
         forms::actions(buttons).pad_xy(0.0, SPACE_2),
     ];
+    if let Some(sheet) = crate::bot_versions::sheet_of(cx) {
+        rows.extend(sheet);
+    }
     forms::group(k, "bot", "The bot", rows)
 }
 

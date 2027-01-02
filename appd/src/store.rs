@@ -657,6 +657,8 @@ pub struct Like {
     pub settings: bool,
     /// The skills that come along: whether each is off and where it came from does too.
     pub skills: Vec<String>,
+    /// Its `skill_marks` from before their files were read.
+    pub marks: Vec<(String, String, String)>,
 }
 
 /// Hex-encoded SHA-256 of a prompt's text, stored in `ledger.text_hash` so reusing a nonce with
@@ -737,6 +739,8 @@ CREATE TABLE IF NOT EXISTS earlier_sessions(conversation TEXT NOT NULL REFERENCE
 CREATE TABLE IF NOT EXISTS deleting(conversation TEXT PRIMARY KEY, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, sessions TEXT NOT NULL, frames TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS transcript(seq INTEGER PRIMARY KEY AUTOINCREMENT, conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, at INTEGER NOT NULL, entry TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS transcript_conversation ON transcript(conversation, seq);
+CREATE TABLE IF NOT EXISTS kept_replies(seq INTEGER PRIMARY KEY REFERENCES transcript(seq) ON DELETE CASCADE, conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS kept_replies_conversation ON kept_replies(conversation);
 CREATE TABLE IF NOT EXISTS ledger(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, nonce TEXT NOT NULL, state TEXT NOT NULL, at INTEGER NOT NULL, text_hash TEXT, PRIMARY KEY(bot, nonce));
 CREATE TABLE IF NOT EXISTS queue(seq INTEGER PRIMARY KEY, conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, nonce TEXT NOT NULL, text TEXT NOT NULL, mode TEXT NOT NULL DEFAULT 'act', own INTEGER NOT NULL DEFAULT 0, UNIQUE(conversation, nonce));
 CREATE TABLE IF NOT EXISTS later(id INTEGER PRIMARY KEY AUTOINCREMENT, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, due_ms INTEGER NOT NULL, note TEXT NOT NULL, chain INTEGER NOT NULL, resume TEXT, chat_kind TEXT, chat TEXT, reply_to TEXT);
@@ -778,6 +782,8 @@ CREATE TABLE IF NOT EXISTS connectors(bot TEXT NOT NULL REFERENCES bots(id) ON D
 CREATE TABLE IF NOT EXISTS skills_off(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, name TEXT NOT NULL, PRIMARY KEY(bot, name));
 CREATE TABLE IF NOT EXISTS skill_sources(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, name TEXT NOT NULL, repository TEXT NOT NULL, folder TEXT NOT NULL, commit_id TEXT NOT NULL, unverified INTEGER NOT NULL, PRIMARY KEY(bot, name));
 CREATE TABLE IF NOT EXISTS profiles(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, instructions TEXT NOT NULL DEFAULT '', avatar TEXT NOT NULL DEFAULT '', color TEXT NOT NULL DEFAULT '', position INTEGER, about TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS instruction_versions(id INTEGER PRIMARY KEY AUTOINCREMENT, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, at INTEGER, text TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS instruction_versions_bot ON instruction_versions(bot, id);
 CREATE TABLE IF NOT EXISTS models(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, model TEXT NOT NULL, effort TEXT);
 CREATE TABLE IF NOT EXISTS fallback_models(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, model TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS fast_models(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, model TEXT NOT NULL DEFAULT '', auto_route INTEGER NOT NULL DEFAULT 0);
@@ -785,7 +791,7 @@ CREATE TABLE IF NOT EXISTS brief_cards(id TEXT PRIMARY KEY, bot TEXT NOT NULL RE
 CREATE INDEX IF NOT EXISTS brief_cards_bot ON brief_cards(bot, at);
 CREATE TABLE IF NOT EXISTS routine_cards(id TEXT PRIMARY KEY, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, conversation TEXT NOT NULL, card TEXT NOT NULL, notice TEXT, at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS routine_cards_bot ON routine_cards(bot, at);
-CREATE TABLE IF NOT EXISTS notification_prefs(id INTEGER PRIMARY KEY CHECK (id = 1), level TEXT NOT NULL, quiet_start TEXT NOT NULL, quiet_end TEXT NOT NULL, snooze_until_ms INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS notification_prefs(id INTEGER PRIMARY KEY CHECK (id = 1), level TEXT NOT NULL, quiet_start TEXT NOT NULL, quiet_end TEXT NOT NULL, snooze_until_ms INTEGER NOT NULL DEFAULT 0, done TEXT NOT NULL DEFAULT 'long');
 CREATE TABLE IF NOT EXISTS step_limits(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, steps INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS checks(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, kind TEXT NOT NULL, with_what TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS paused(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, by_all INTEGER NOT NULL DEFAULT 0);
@@ -944,6 +950,7 @@ const BOT_TABLES: &[&str] = &[
     "note_proposals",
     "study_bot",
     "study_handoffs",
+    "instruction_versions",
 ];
 
 /// The tables that hold rows of a conversation, in their `conversation` column. A database of
@@ -1956,6 +1963,13 @@ fn migrate(conn: &Connection) -> Result<()> {
             [],
         )?;
     }
+    // And whether the end of a turn the person asked for is told.
+    if !has_column(&tx, "notification_prefs", "done")? {
+        tx.execute(
+            "ALTER TABLE notification_prefs ADD COLUMN done TEXT NOT NULL DEFAULT 'long'",
+            [],
+        )?;
+    }
     // Paired chats record the paired owner's sender ID so group messages can verify sender identity.
     if !has_column(&tx, "chats", "sender")? {
         tx.execute(
@@ -2893,6 +2907,64 @@ pub struct Spent {
     pub unpriced: u64,
 }
 
+/// What model requests used and cost, added up.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UsageSum {
+    pub input: u64,
+    pub cached: u64,
+    pub output: u64,
+    pub spent: Spent,
+}
+
+impl UsageSum {
+    pub fn add(&mut self, other: &UsageSum) {
+        self.input += other.input;
+        self.cached += other.cached;
+        self.output += other.output;
+        self.spent.micros += other.spent.micros;
+        self.spent.unpriced += other.spent.unpriced;
+    }
+
+    pub fn value(&self) -> Value {
+        json!({"input": self.input, "cached": self.cached, "output": self.output,
+            "micros": self.spent.micros, "unpriced": self.spent.unpriced})
+    }
+
+    /// The same with the thing it is the sum of.
+    pub fn named(&self, name: &str, what: Value) -> Value {
+        let mut value = self.value();
+        value[name] = what;
+        value
+    }
+}
+
+/// What the requests are added up by.
+#[derive(Clone, Copy)]
+pub enum UsageBy {
+    Bot,
+    Model,
+    /// `chat`, `routine`, `channel`, `compact` or `check`.
+    Start,
+    /// The number of the quarter of an hour since 1970.
+    QuarterHour,
+}
+
+/// A reply the person keeps, as the page Kept shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeptReply {
+    pub bot: String,
+    pub conversation: String,
+    /// What the conversation is called, or its first words.
+    pub title: String,
+    /// The number of the reply's first entry.
+    pub seq: i64,
+    /// When it was written.
+    pub at_ms: u64,
+    /// Its first words, or those round what was searched for.
+    pub snippet: String,
+}
+
 /// Something the person is told when quiet hours or a snooze end, if it still holds then.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HeldNotice {
@@ -3421,15 +3493,17 @@ pub fn make_restored(path: &Path, old_home: &Path, home: &Path) -> Result<Vec<St
 }
 
 /// As [`unlink_keys`], for the database at `path`, which was in use before the one at `now` and is
-/// to be again.
-pub fn unlink_keys_at(path: &Path, now: &Path) -> Result<Vec<String>> {
-    let store = Store::open(path)?;
+/// to be again, or came from a backup (not `its_own`). Without `cut` it only names them.
+pub fn unlink_keys_at(path: &Path, now: &Path, its_own: bool, cut: bool) -> Result<Vec<String>> {
+    // A key that is still in the file goes to the Keychain at the next opening, not here: in there
+    // it would be taken for the one of the data at `now`.
+    let store = Store::opened(path, |_| Ok(()))?;
     let tx = store.0.unchecked_transaction()?;
-    let again = unlink_keys(&tx, &Store::open_readonly(now)?.0, true)?;
-    tx.commit()?;
-    store
-        .0
-        .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+    let again = unlink_keys(&tx, &Store::open_readonly(now)?.0, its_own)?;
+    if cut {
+        tx.commit()?;
+        (store.0).query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+    }
     Ok(again)
 }
 
@@ -3478,8 +3552,12 @@ fn drop_what_waited(store: &Store, now: u64) -> Result<()> {
 /// its key again. A key that nothing in `now` uses is of what was in use before: of `db`, or not
 /// (`its_own`).
 fn unlink_keys(db: &Connection, now: &Connection, its_own: bool) -> Result<Vec<String>> {
-    // One that cannot be read now may be there.
-    let kept = |account: String| !matches!(keychain::get_silent(&account), Ok(key) if key.as_deref().is_none_or(str::is_empty));
+    // One that is in the file itself is its own. One that cannot be read now may be there.
+    let in_file: Vec<String> = secrets_in(db)?.into_iter().map(|(at, ..)| at).collect();
+    let kept = |account: String| {
+        !in_file.contains(&account)
+            && !matches!(keychain::get_silent(&account), Ok(key) if key.as_deref().is_none_or(str::is_empty))
+    };
     let same_server = |a: &str, b: &str| {
         let host = crate::core::host_of;
         a == b || host(a).is_some_and(|a| Some(a) == host(b))
@@ -3596,6 +3674,41 @@ fn unlink_keys(db: &Connection, now: &Connection, its_own: bool) -> Result<Vec<S
             [bot, name],
         )?;
         again.push(format!("the connector {name} of {}", name_of(bot)?));
+    }
+
+    // A webhook answers at the address that is shown, which has the token of the Keychain: one
+    // that was given up since then does not start anything again.
+    let routines: Vec<(String, String, String)> = db
+        .prepare("SELECT bot, id, routine FROM routines")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<Result<_>>()?;
+    for (bot, id, text) in routines {
+        let Ok(mut stored) = serde_json::from_str::<StoredRoutine>(&text) else {
+            continue;
+        };
+        let account = keychain::routine_hook_token_account(&bot, &id);
+        if !stored.routine.webhook || in_file.contains(&account) {
+            continue;
+        }
+        let token = keychain::get_silent(&account).map(Option::unwrap_or_default);
+        let hash = (token.as_deref().ok())
+            .filter(|t| !t.is_empty())
+            .map(token_hash);
+        if hash == stored.hook_token_hash {
+            continue;
+        }
+        if hash.is_none() && token.is_ok() {
+            again.push(format!(
+                "the web address of the routine {} of {} (save the routine to get a new one)",
+                stored.routine.name,
+                name_of(&bot)?
+            ));
+        }
+        stored.hook_token_hash = hash;
+        db.execute(
+            "UPDATE routines SET routine = ?3 WHERE bot = ?1 AND id = ?2",
+            params![bot, id, json(&stored)],
+        )?;
     }
     Ok(again)
 }
@@ -4342,6 +4455,43 @@ impl Store {
         .collect()
     }
 
+    /// What the requests from `from_ms` up to `to_ms` used and cost, of `bot` or of every bot, for
+    /// each thing they are added up `by`: what cost most first.
+    pub fn usage_by(
+        &self,
+        by: UsageBy,
+        bot: Option<&str>,
+        from_ms: u64,
+        to_ms: u64,
+    ) -> Result<Vec<(String, UsageSum)>> {
+        let key = match by {
+            UsageBy::Bot => "bot".to_owned(),
+            UsageBy::Model => "model".to_owned(),
+            UsageBy::Start => "substr(source, 1, instr(source || ':', ':') - 1)".to_owned(),
+            UsageBy::QuarterHour => {
+                format!("CAST(at / {} AS TEXT)", crate::usage::QUARTER_HOUR_MS)
+            }
+        };
+        let mut stmt = self.0.prepare_cached(&format!(
+            "SELECT {key} AS what, SUM(input), SUM(cached), SUM(output), COALESCE(SUM(cost), 0), SUM(cost IS NULL) \
+             FROM token_events WHERE at >= ?1 AND at < ?2 AND (?3 IS NULL OR bot = ?3) \
+             GROUP BY what ORDER BY 5 DESC, SUM(input) + SUM(output) DESC, what"
+        ))?;
+        stmt.query_map(params![from_ms, to_ms, bot], |r| {
+            let sum = UsageSum {
+                input: r.get(1)?,
+                cached: r.get(2)?,
+                output: r.get(3)?,
+                spent: Spent {
+                    micros: r.get(4)?,
+                    unpriced: r.get(5)?,
+                },
+            };
+            Ok((r.get(0)?, sum))
+        })?
+        .collect()
+    }
+
     /// What `bot`'s model requests cost since `since_ms`.
     pub fn spent(&self, bot: &str, since_ms: u64) -> Result<Spent> {
         let mut stmt = self.0.prepare_cached(
@@ -4510,20 +4660,21 @@ impl Store {
 
     /// Notification policy (`approvals_only` + quiet hours `22:00-08:00` by default).
     pub fn notification_policy(&self) -> Result<crate::notify::Policy> {
-        let row: Option<(String, String, String, i64)> = self
+        let row: Option<(String, String, String, i64, String)> = self
             .0
             .query_row(
-                "SELECT level, quiet_start, quiet_end, snooze_until_ms FROM notification_prefs WHERE id = 1",
+                "SELECT level, quiet_start, quiet_end, snooze_until_ms, done FROM notification_prefs WHERE id = 1",
                 [],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )
             .optional()?;
         Ok(match row {
-            Some((level, quiet_start, quiet_end, snooze_until_ms)) => crate::notify::Policy {
+            Some((level, quiet_start, quiet_end, snooze_until_ms, done)) => crate::notify::Policy {
                 level: crate::notify::NotificationLevel::parse(&level).unwrap_or_default(),
                 quiet_start,
                 quiet_end,
                 snooze_until_ms: u64::try_from(snooze_until_ms).unwrap_or(0),
+                done: crate::notify::TellDone::parse(&done).unwrap_or_default(),
             },
             None => crate::notify::Policy::default(),
         })
@@ -4533,13 +4684,14 @@ impl Store {
         let snooze = i64::try_from(policy.snooze_until_ms).unwrap_or(i64::MAX);
         self.0
             .execute(
-                "INSERT INTO notification_prefs(id, level, quiet_start, quiet_end, snooze_until_ms) VALUES (1, ?1, ?2, ?3, ?4) \
-                 ON CONFLICT(id) DO UPDATE SET level = ?1, quiet_start = ?2, quiet_end = ?3, snooze_until_ms = ?4",
+                "INSERT INTO notification_prefs(id, level, quiet_start, quiet_end, snooze_until_ms, done) VALUES (1, ?1, ?2, ?3, ?4, ?5) \
+                 ON CONFLICT(id) DO UPDATE SET level = ?1, quiet_start = ?2, quiet_end = ?3, snooze_until_ms = ?4, done = ?5",
                 params![
                     policy.level.as_str(),
                     policy.quiet_start,
                     policy.quiet_end,
                     snooze,
+                    policy.done.as_str(),
                 ],
             )
             .map(drop)
@@ -4625,6 +4777,14 @@ impl Store {
             tx.execute(
                 "UPDATE transcript SET entry = ?1 WHERE seq = ?2",
                 params![entry, seq],
+            )?;
+            // A kept reply that lost words is not kept any more. Its mark is on its first piece,
+            // which may not be one that had them. The search index is made anew below.
+            tx.execute(
+                "DELETE FROM kept_replies WHERE seq = (SELECT max(s.seq) FROM search_items s \
+                 JOIN transcript t ON t.seq = ?1 WHERE s.conversation = t.conversation \
+                 AND s.kind = 'reply' AND s.seq <= ?1 AND json_extract(t.entry, '$.type') = 'text')",
+                [seq],
             )?;
         }
         let mut briefs = Vec::new();
@@ -5069,13 +5229,28 @@ impl Store {
     }
 
     pub fn set_provider(&self, url: &str, key: Option<&str>) -> Result<()> {
-        let kept = keep(PROVIDER_KEY, key.unwrap_or_default())?;
-        self.0
-            .execute(
-                "INSERT INTO providers (id, url, key) VALUES (1, ?1, ?2) ON CONFLICT(id) DO UPDATE SET url = ?1, key = ?2",
-                params![url, kept],
-            )
-            .map(drop)
+        let write = |key: Option<&str>| {
+            self.0
+                .execute(
+                    "INSERT INTO providers (id, url, key) VALUES (1, ?1, ?2) ON CONFLICT(id) DO UPDATE SET url = ?1, key = ?2",
+                    params![url, key],
+                )
+                .map(drop)
+        };
+        // A key for another address waits in the row, beside it: in the Keychain first, a stop
+        // before the row is written would have it sent to the old address.
+        let moves = key.is_some() && self.provider_url()?.is_some_and(|old| old != url);
+        if moves {
+            write(key)?;
+        }
+        write(keep(PROVIDER_KEY, key.unwrap_or_default())?.as_deref())?;
+        if moves {
+            // The old page must not linger in the write-ahead log.
+            let _ = self
+                .0
+                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+        }
+        Ok(())
     }
 
     /// The model a bot with none takes from the model server, if one was chosen.
@@ -5193,7 +5368,24 @@ impl Store {
                     kc(keychain::delete(&account))?;
                     false
                 } else {
-                    kc(keychain::put(&account, key))?;
+                    // No key is read while the row says there is none: a stop between the two
+                    // does not give the new key to the old address.
+                    let had = self.provider_profile(id)?.is_some_and(|p| p.has_key);
+                    let mark = |has_key: bool| {
+                        self.0.execute(
+                            "UPDATE provider_profiles SET has_key = ?2 WHERE id = ?1",
+                            params![id, has_key],
+                        )
+                    };
+                    if had {
+                        mark(false)?;
+                    }
+                    if let Err(e) = keychain::put(&account, key) {
+                        if had {
+                            mark(true)?;
+                        }
+                        return kc(Err(e));
+                    }
                     true
                 };
                 self.0
@@ -5205,15 +5397,26 @@ impl Store {
                     )
                     .map(drop)
             }
-            None => self
-                .0
-                .execute(
+            None => {
+                // The saved key is for the server it was given for, as the model server's is. The
+                // row lets go of it in the write that moves the address.
+                let server = crate::core::host_of;
+                let moved = self
+                    .provider_profile(id)?
+                    .is_some_and(|old| server(&old.url) != server(url));
+                self.0.execute(
                     "INSERT INTO provider_profiles(id, name, url, default_model, has_key, created_at) \
                      VALUES (?1, ?2, ?3, ?4, 0, ?5) \
-                     ON CONFLICT(id) DO UPDATE SET name = ?2, url = ?3, default_model = ?4",
-                    params![id, name, url, default_model, now],
-                )
-                .map(drop),
+                     ON CONFLICT(id) DO UPDATE SET name = ?2, url = ?3, default_model = ?4, \
+                     has_key = has_key AND NOT ?6",
+                    params![id, name, url, default_model, now, moved],
+                )?;
+                if moved {
+                    // Nothing reads it any more; one that stays is written over by the next.
+                    let _ = keychain::delete(&keychain::provider_profile_account(id));
+                }
+                Ok(())
+            }
         }
     }
 
@@ -5613,6 +5816,59 @@ impl Store {
             .map(drop)
     }
 
+    /// Keeps the instructions `new` that the bot got at `now` as a version. `old`, what it had
+    /// before, is kept too when it was never written down. A save soon after the last one takes
+    /// its place, unless it brought an earlier version back (`brought`).
+    pub fn keep_instructions(
+        &self,
+        bot: &str,
+        (old, new): (&str, &str),
+        now: u64,
+        brought: bool,
+    ) -> Result<()> {
+        const KEPT: i64 = 30;
+        const SOON_MS: u64 = 2 * 60_000;
+        let tx = self.0.unchecked_transaction()?;
+        let last: Option<(i64, Option<u64>)> = tx
+            .query_row(
+                "SELECT id, at FROM instruction_versions WHERE bot = ?1 ORDER BY id DESC LIMIT 1",
+                [bot],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let add = "INSERT INTO instruction_versions(bot, at, text) VALUES (?1, ?2, ?3)";
+        if last.is_none() && !old.is_empty() {
+            tx.execute(add, params![bot, None::<u64>, old])?;
+        }
+        match last {
+            Some((id, Some(at))) if !brought && now.saturating_sub(at) < SOON_MS => {
+                tx.execute(
+                    "UPDATE instruction_versions SET at = ?2, text = ?3 WHERE id = ?1",
+                    params![id, now, new],
+                )?;
+            }
+            _ => {
+                tx.execute(add, params![bot, now, new])?;
+            }
+        }
+        tx.execute(
+            "DELETE FROM instruction_versions WHERE bot = ?1 AND id NOT IN \
+             (SELECT id FROM instruction_versions WHERE bot = ?1 ORDER BY id DESC LIMIT ?2)",
+            params![bot, KEPT],
+        )?;
+        tx.commit()
+    }
+
+    /// The versions of the bot's instructions, newest first: the id, when it was saved (none: from
+    /// before versions were kept) and the text.
+    pub fn instruction_versions(&self, bot: &str) -> Result<Vec<(i64, Option<u64>, String)>> {
+        let mut stmt = self.0.prepare_cached(
+            "SELECT id, at, text FROM instruction_versions WHERE bot = ?1 ORDER BY id DESC",
+        )?;
+        stmt.query_map([bot], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect()
+    }
+
     /// Puts the bots in this order.
     pub fn order_bots(&mut self, bots: &[String]) -> Result<()> {
         let tx = self.0.transaction()?;
@@ -5626,10 +5882,9 @@ impl Store {
         tx.commit()
     }
 
-    /// Forgets the bot and everything stored for it, its secrets in the Keychain too. The
-    /// database empties the tables of the bot and clears its place in a project, in this one
-    /// statement.
-    pub fn delete_bot(&self, bot: &str) -> Result<()> {
+    /// Every item of the bot in the Keychain, by account.
+    fn accounts_of(&self, bot: &str) -> Result<Vec<String>> {
+        let mut all = Vec::new();
         for (table, column, account) in [
             (
                 "channels",
@@ -5642,13 +5897,8 @@ impl Store {
             let mut stmt = self
                 .0
                 .prepare(&format!("SELECT {column} FROM {table} WHERE bot = ?1"))?;
-            let names: Vec<String> = stmt
-                .query_map([bot], |r| r.get(0))?
-                .collect::<Result<_>>()?;
-            for name in names {
-                let key = account(bot, &name);
-                kc(keychain::delete(&key))?;
-                crate::log::unregister_secret(&key);
+            for name in stmt.query_map([bot], |r| r.get::<_, String>(0))? {
+                all.push(account(bot, &name?));
             }
         }
         let connectors: Vec<(String, StoredConnector)> = {
@@ -5660,9 +5910,7 @@ impl Store {
         };
         for (name, stored) in connectors {
             if let Some(kind) = stored.keychain_secret {
-                kc(keychain::delete(&connector_secret_account(
-                    bot, &name, kind,
-                )))?;
+                all.push(connector_secret_account(bot, &name, kind));
             }
         }
         let routines: Vec<(String, StoredRoutine)> = {
@@ -5674,13 +5922,36 @@ impl Store {
         };
         for (id, stored) in routines {
             if stored.hook_token_hash.is_some() || stored.routine.webhook {
-                kc(keychain::delete(&keychain::routine_hook_token_account(
-                    bot, &id,
-                )))?;
+                all.push(keychain::routine_hook_token_account(bot, &id));
             }
             if stored.routine.has_webhook_secret {
-                kc(keychain::delete_webhook_secret(bot, &id))?;
+                all.push(keychain::webhook_secret_account(bot, &id));
             }
+        }
+        Ok(all)
+    }
+
+    /// Whether the Keychain gives every item of the bot, so that `delete_bot` can remove them.
+    /// It is asked about all of them, for the person to answer at once.
+    pub fn keys_answer(&self, bot: &str) -> Result<()> {
+        let mut answer = Ok(());
+        for account in self.accounts_of(bot)? {
+            if let Err(e) = keychain::get(&account)
+                && answer.is_ok()
+            {
+                answer = kc(Err(e));
+            }
+        }
+        answer
+    }
+
+    /// Forgets the bot and everything stored for it, its secrets in the Keychain too. The
+    /// database empties the tables of the bot and clears its place in a project, in this one
+    /// statement.
+    pub fn delete_bot(&self, bot: &str) -> Result<()> {
+        for account in self.accounts_of(bot)? {
+            kc(keychain::delete(&account))?;
+            crate::log::unregister_secret(&account);
         }
         self.0
             .execute("DELETE FROM bots WHERE id = ?1", [bot])
@@ -6837,6 +7108,84 @@ impl Store {
         Ok(hits)
     }
 
+    /// Keeps the reply that the entry `seq` is part of, or lets go of it. False when there is none
+    /// there: the entry is gone or is no reply, or the conversation is off the record.
+    pub fn keep_reply(&self, conversation: &str, seq: i64, on: bool, now: u64) -> Result<bool> {
+        let reply: Option<i64> = self
+            .0
+            .prepare_cached(
+                "SELECT max(s.seq) FROM search_items s WHERE s.conversation = ?1 AND s.kind = 'reply' AND s.seq <= ?2 \
+                 AND EXISTS (SELECT 1 FROM transcript t WHERE t.seq = ?2 AND t.conversation = ?1 \
+                     AND json_extract(t.entry, '$.type') = 'text')",
+            )?
+            .query_row(params![conversation, seq], |r| r.get(0))?;
+        let Some(reply) = reply else {
+            return Ok(false);
+        };
+        if on {
+            self.0.execute(
+                "INSERT OR IGNORE INTO kept_replies(seq, conversation, at) VALUES (?1, ?2, ?3)",
+                params![reply, conversation, now],
+            )?;
+        } else {
+            self.0
+                .execute("DELETE FROM kept_replies WHERE seq = ?1", [reply])?;
+        }
+        Ok(true)
+    }
+
+    /// The numbers of the kept replies of a conversation, oldest first.
+    pub fn kept_in(&self, conversation: &str) -> Result<Vec<i64>> {
+        self.0
+            .prepare_cached("SELECT seq FROM kept_replies WHERE conversation = ?1 ORDER BY seq")?
+            .query_map([conversation], |r| r.get(0))?
+            .collect()
+    }
+
+    /// The `limit` replies kept last that have every word of `words`, and whether there are more.
+    pub fn kept_replies(&self, words: &str, limit: usize) -> Result<(Vec<KeptReply>, bool)> {
+        let folded = proto::fold::fold(words);
+        let wanted: Vec<&str> = folded.split_whitespace().collect();
+        let mut stmt = self.0.prepare_cached(
+            "SELECT c.bot, k.conversation, CASE c.name WHEN '' THEN c.title ELSE c.name END, k.seq, s.at, s.text \
+             FROM kept_replies k JOIN search_items s ON s.seq = k.seq JOIN conversations c ON c.id = k.conversation \
+             ORDER BY k.at DESC, k.seq DESC",
+        )?;
+        let mut rows = stmt.query([])?;
+        let mut kept = Vec::new();
+        while let Some(row) = rows.next()? {
+            let text: String = row.get(5)?;
+            // The words, not their marks; all of it when there is nothing but code.
+            let plain = || match proto::readable::readable(&text) {
+                words if words.is_empty() => text.clone(),
+                words => words,
+            };
+            let snippet = match wanted.first() {
+                None => fallback_snippet(&plain(), false),
+                Some(first) => {
+                    let folded = proto::fold::fold(&text);
+                    if !wanted.iter().all(|word| folded.contains(word)) {
+                        continue;
+                    }
+                    let plain = plain();
+                    snippet(&plain, first).unwrap_or_else(|| fallback_snippet(&plain, false))
+                }
+            };
+            if kept.len() == limit {
+                return Ok((kept, true));
+            }
+            kept.push(KeptReply {
+                bot: row.get(0)?,
+                conversation: row.get(1)?,
+                title: row.get(2)?,
+                seq: row.get(3)?,
+                at_ms: row.get(4)?,
+                snippet,
+            });
+        }
+        Ok((kept, false))
+    }
+
     /// Removes the prompt entry with `nonce` and everything after it. Does nothing if there is none.
     /// The ledger keeps the removed prompts: a late retry of one must not undo the rewind.
     pub fn rewind_transcript(&self, conversation: &str, nonce: &str) -> Result<()> {
@@ -7701,6 +8050,10 @@ impl Store {
             {
                 let account = keychain::routine_hook_token_account(bot, id);
                 stored.routine.hook_token = kc(keychain::get(&account))?.filter(|t| !t.is_empty());
+                // It could not be read when a backup was restored: what is shown has to answer.
+                if stored.hook_token_hash.is_none() {
+                    migrated |= self.migrate_routine_token(bot, &mut stored);
+                }
             }
             out.push(stored.routine);
         }
@@ -9465,15 +9818,39 @@ impl Store {
         value: &str,
     ) -> Result<()> {
         let key = secret_account(bot, name);
-        self.at_once(|| {
-            self.0.execute(
-                "INSERT INTO secrets(bot, name, site, profile) VALUES (?1, ?2, ?3, ?4) \
+        let write = |site: &str, profile: &str| {
+            self.0
+                .execute(
+                    "INSERT INTO secrets(bot, name, site, profile) VALUES (?1, ?2, ?3, ?4) \
                      ON CONFLICT(bot, name) DO UPDATE SET site = ?3, profile = ?4",
-                [bot, name, site, profile],
+                    [bot, name, site, profile],
+                )
+                .map(drop)
+        };
+        // One for another site has no row while its value changes: a stop in between does not
+        // give the new value to the old site.
+        let before = self
+            .0
+            .query_row(
+                "SELECT site, profile FROM secrets WHERE bot = ?1 AND name = ?2",
+                [bot, name],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            )
+            .optional()?
+            .filter(|(s, p)| s != site || p != profile);
+        if before.is_some() {
+            self.0.execute(
+                "DELETE FROM secrets WHERE bot = ?1 AND name = ?2",
+                [bot, name],
             )?;
-            // Last: a site that could not be written must not stand by a value typed for another.
-            kc(keychain::put(&key, value))
-        })?;
+        }
+        if let Err(e) = keychain::put(&key, value) {
+            if let Some((site, profile)) = &before {
+                write(site, profile)?;
+            }
+            return kc(Err(e));
+        }
+        write(site, profile)?;
         crate::log::register_secret(key, name, value);
         Ok(())
     }
@@ -10455,6 +10832,47 @@ fn outbox_row_from(r: &rusqlite::Row<'_>) -> Result<OutboxRow> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn the_texts_a_bots_instructions_had_are_kept_and_go_with_the_bot() {
+        let dir = std::env::temp_dir().join(format!("appd-store-versions-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("app.db")).unwrap();
+        store.create_bot("b1", "Ada", 1).unwrap();
+        let minute = 60_000;
+        let kept = |store: &Store| -> Vec<(Option<u64>, String)> {
+            let all = store.instruction_versions("b1").unwrap();
+            all.into_iter().map(|(_, at, text)| (at, text)).collect()
+        };
+        let at = |n: u64, text: &str| (Some(n * minute), text.to_owned());
+        let save = |store: &Store, old: &str, new: &str, n: u64, brought: bool| {
+            store
+                .keep_instructions("b1", (old, new), n * minute, brought)
+                .unwrap();
+        };
+        save(&store, "first", "A", 10, false);
+        save(&store, "A", "B", 20, false);
+        // A save a minute later is the same change; bringing one back never takes a place.
+        save(&store, "B", "C", 21, false);
+        save(&store, "C", "A", 22, true);
+        assert_eq!(
+            kept(&store),
+            [
+                at(22, "A"),
+                at(21, "C"),
+                at(10, "A"),
+                (None, "first".into())
+            ]
+        );
+        for n in 0..40 {
+            save(&store, "x", &n.to_string(), 100 + n * 5, false);
+        }
+        let all = kept(&store);
+        assert_eq!((all.len(), &all[0].1), (30, &"39".to_owned()));
+        store.delete_bot("b1").unwrap();
+        assert!(kept(&store).is_empty());
+    }
 
     #[test]
     fn a_bot_on_the_old_claude_connection_is_moved_to_the_new_and_told_once() {
@@ -12188,6 +12606,79 @@ mod tests {
     }
 
     #[test]
+    fn a_kept_reply_is_found_by_its_words_and_goes_with_what_it_was_said_in() {
+        let dir = std::env::temp_dir().join(format!("appd-store-kept-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("app.db");
+        let store = Store::open(&file).unwrap();
+        store.create_bot("a", "A", 1).unwrap();
+        let chat = store.current_conversation("a").unwrap();
+        let prompt = |nonce: &str| json!({"type": "prompt", "nonce": nonce, "text": "ask"});
+        let said = |chat: &str, delta: &str| {
+            let entry = json!({"type": "text", "delta": delta});
+            store.append(chat, 7, &entry).unwrap()
+        };
+        let asked = store.append(&chat, 1, &prompt("n1")).unwrap();
+        let first = said(&chat, "A long answer about ");
+        let middle = said(&chat, "cà phê and its price");
+        let call = json!({"type": "tool_start", "call": "c", "tool": "x", "args": {}});
+        let call = store.append(&chat, 7, &call).unwrap();
+        store.append(&chat, 8, &prompt("n2")).unwrap();
+        let second = said(&chat, "## Another\n\n**answer**");
+
+        // By any part of it, twice as once; what is no reply is refused.
+        assert!(store.keep_reply(&chat, middle, true, 10).unwrap());
+        assert!(store.keep_reply(&chat, first, true, 11).unwrap());
+        assert!(store.keep_reply(&chat, second, true, 12).unwrap());
+        assert!(!store.keep_reply(&chat, asked, true, 12).unwrap());
+        assert!(!store.keep_reply(&chat, call, true, 12).unwrap());
+        assert_eq!(store.kept_in(&chat).unwrap(), [first, second]);
+
+        // What is off the record is not kept.
+        let secret = store.new_conversation_ephemeral("a", 1, true).unwrap().id;
+        let whispered = said(&secret, "hush");
+        assert!(!store.keep_reply(&secret, whispered, true, 12).unwrap());
+
+        drop(store);
+        let store = Store::open(&file).unwrap();
+        let seqs = |words: &str, limit| {
+            let (kept, more) = store.kept_replies(words, limit).unwrap();
+            (kept.iter().map(|k| k.seq).collect::<Vec<_>>(), more)
+        };
+        assert_eq!(seqs("", 200), (vec![second, first], false));
+        assert_eq!(seqs("", 1), (vec![second], true));
+        let shown = &store.kept_replies("", 1).unwrap().0[0].snippet;
+        assert_eq!(shown, "Another answer");
+        assert_eq!(seqs("price ca phe", 200), (vec![first], false));
+        assert_eq!(seqs("price tea", 200), (vec![], false));
+
+        // Going back before one, and deleting what the other was said in.
+        store.rewind_transcript(&chat, "n2").unwrap();
+        assert_eq!(seqs("", 200), (vec![first], false));
+        assert!(store.keep_reply(&chat, middle, false, 13).unwrap());
+        assert_eq!(seqs("", 200), (vec![], false));
+        assert!(store.keep_reply(&chat, first, true, 14).unwrap());
+        store.delete_conversation("a", &chat, &[]).unwrap();
+        assert_eq!(count(&store, "kept_replies", "seq", &first.to_string()), 0);
+
+        // Words forgotten from a later piece of a reply let go of the whole of it.
+        let chat = store.new_conversation_ephemeral("a", 2, false).unwrap().id;
+        let piece = |delta: &str| {
+            let entry = json!({"type": "text", "delta": delta});
+            store.append(&chat, 7, &entry).unwrap()
+        };
+        let start = piece("The key is under ");
+        piece("the blue pot");
+        assert!(store.keep_reply(&chat, start, true, 15).unwrap());
+        let found = store.find_said("a", "blue pot").unwrap();
+        store.forget_said("a", "blue pot", &found).unwrap();
+        assert_eq!(store.kept_in(&chat).unwrap(), [0i64; 0]);
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_bot_is_still_told_of_cancelled_work_whose_own_conversation_was_deleted() {
         let dir = std::env::temp_dir().join(format!("appd-store-told-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -12882,6 +13373,71 @@ mod tests {
         assert_eq!(count(&store, "webhook_deliveries", "bot", "a"), 0);
         assert_eq!(count(&store, "webhook_deliveries", "bot", "b"), 1);
 
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_profile_moved_to_another_server_does_not_keep_the_key_of_the_old_one() {
+        let dir = std::env::temp_dir().join(format!("appd-store-key-move-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        keychain::with_test_keychain(dir.join("test.keychain"), || {
+            let store = Store::open(&dir.join("app.db")).unwrap();
+            let put = |url: &str, key: Option<&str>| {
+                (store.set_provider_profile("p", "P", url, None, key, 1)).unwrap();
+                store.provider_profile("p").unwrap().unwrap().has_key
+            };
+            assert!(put("https://one.example/v1", Some("ONE")));
+            assert!(put("https://one.example/v2", None));
+            assert!(!put("https://two.example/v1", None));
+            let account = keychain::provider_profile_account("p");
+            assert_eq!(keychain::get(&account).unwrap(), None);
+        });
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_stop_between_a_key_and_its_address_never_gives_the_new_key_to_the_old_server() {
+        let dir = std::env::temp_dir().join(format!("appd-store-key-order-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (old, new) = ("https://old.example/v1", "https://new.example/v1");
+        keychain::with_test_keychain(dir.join("test.keychain"), || {
+            let store = Store::open(&dir.join("app.db")).unwrap();
+            store.create_bot("a", "Ada", 1).unwrap();
+            store.set_provider(old, Some("OLD")).unwrap();
+            (store.set_provider_profile("p", "P", old, None, Some("OLD"), 1)).unwrap();
+            (store.put_secret_scoped("a", "S", "old.example", "", "OLD")).unwrap();
+            // The new address does not get into its row: the service stops there.
+            store
+                .0
+                .execute_batch(
+                    "CREATE TRIGGER stop1 BEFORE UPDATE ON providers BEGIN SELECT RAISE(ABORT, 'stop'); END;
+                     CREATE TRIGGER stop2 BEFORE UPDATE OF url ON provider_profiles BEGIN SELECT RAISE(ABORT, 'stop'); END;
+                     CREATE TRIGGER stop3 BEFORE INSERT ON secrets BEGIN SELECT RAISE(ABORT, 'stop'); END;",
+                )
+                .unwrap();
+            assert!(store.set_provider(new, Some("NEW")).is_err());
+            assert!((store.set_provider_profile("p", "P", new, None, Some("NEW"), 1)).is_err());
+            assert!((store.put_secret_scoped("a", "S", "new.example", "", "NEW")).is_err());
+            let (url, key) = store.provider().unwrap().unwrap();
+            assert_eq!((url.as_str(), key.as_deref()), (old, Some("OLD")));
+            let profile = store.provider_profile("p").unwrap().unwrap();
+            assert_eq!((profile.url.as_str(), profile.has_key), (old, false));
+            assert!(store.secrets_scoped("a").unwrap().is_empty());
+
+            store
+                .0
+                .execute_batch("DROP TRIGGER stop1; DROP TRIGGER stop2; DROP TRIGGER stop3;")
+                .unwrap();
+            store.set_provider(new, Some("NEW")).unwrap();
+            let (url, key) = store.provider().unwrap().unwrap();
+            assert_eq!((url.as_str(), key.as_deref()), (new, Some("NEW")));
+            let in_the_row: Option<String> = (store.0)
+                .query_row("SELECT key FROM providers", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(in_the_row, None);
+        });
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -13624,6 +14180,7 @@ mod tests {
                 quiet_start: "21:30".to_owned(),
                 quiet_end: "07:15".to_owned(),
                 snooze_until_ms: 0,
+                done: crate::notify::TellDone::Long,
             }
         );
 
@@ -13632,6 +14189,7 @@ mod tests {
             quiet_start: String::new(),
             quiet_end: String::new(),
             snooze_until_ms: 1_765_432_100_000,
+            done: crate::notify::TellDone::Never,
         };
         store.set_notification_policy(&updated).unwrap();
         assert_eq!(store.notification_policy().unwrap(), updated);

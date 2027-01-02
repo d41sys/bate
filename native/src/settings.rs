@@ -72,6 +72,14 @@ pub const PROFILE_URL: &str = "settings:profile:url";
 pub const PROFILE_MODEL: &str = "settings:profile:model";
 pub const PROFILE_PICTURES: &str = "settings:profile:picture-model";
 pub const PROFILE_KEY_INPUT: &str = "settings:profile:key";
+const PROFILE_FIELDS: [&str; 6] = [
+    PROFILE_ID,
+    PROFILE_NAME,
+    PROFILE_URL,
+    PROFILE_MODEL,
+    PROFILE_PICTURES,
+    PROFILE_KEY_INPUT,
+];
 const PROFILE_SAVE: &str = "settings:run:profile-save";
 const PROFILE_DELETE: &str = "settings:run:profile-delete";
 const QUIET_START: &str = "settings:quiet-start";
@@ -87,6 +95,7 @@ const SETS: &str = "settings:run:colours";
 const TEXT: &str = "settings:run:text-size";
 const SIGN: &str = "settings:run:chatgpt";
 const NOTIFY_LEVEL: &str = "settings:run:notify-level";
+const NOTIFY_DONE: &str = "settings:run:notify-done";
 const NOTIFY_QUIET: &str = "settings:run:notify-quiet";
 const NOTIFY_SNOOZE: &str = "settings:run:notify-snooze";
 const REPORT: &str = "settings:run:report";
@@ -615,14 +624,15 @@ pub fn after_lines(app: &mut App) {
     import::forget_when_saved(app);
     let saves = &app.state.pages.saves;
     if saves.saved(SAVE) || saves.saved(REMOVE) {
-        app.forms.forget(URL);
-        app.forms.forget(KEY);
+        app.forms.took(URL);
+        app.forms.took(KEY);
     }
     if saves.saved(NOTIFY_QUIET) {
-        app.forms.forget(QUIET_START);
-        app.forms.forget(QUIET_END);
+        app.forms.took(QUIET_START);
+        app.forms.took(QUIET_END);
     }
-    if saves.saved(PROFILE_SAVE) {
+    // The form may be another by now, or be written on in.
+    if saves.saved(PROFILE_SAVE) && PROFILE_FIELDS.iter().all(|key| app.forms.as_sent(key)) {
         close_profile_form(app);
     }
 }
@@ -1400,13 +1410,7 @@ fn open_edit_profile_form(app: &mut App, profile: &ProviderProfile) {
 fn close_profile_form(app: &mut App) {
     app.settings.profile_form = None;
     forms::wipe_string(&mut app.settings.profile_api_key);
-    for key in [
-        PROFILE_ID,
-        PROFILE_NAME,
-        PROFILE_URL,
-        PROFILE_MODEL,
-        PROFILE_PICTURES,
-    ] {
+    for key in PROFILE_FIELDS {
         app.forms.forget(key);
     }
 }
@@ -1437,6 +1441,7 @@ fn save_profile_form(app: &mut App) {
                 form.error = None;
             }
             app.state.pages.saves.edit(PROFILE_SAVE);
+            app.forms.send(&PROFILE_FIELDS);
             app.run(PROFILE_SAVE, "set_provider_profile", fields, &[PROVIDERS]);
         }
         Err(why) => {
@@ -1640,10 +1645,11 @@ fn provider_profiles_panel(cx: &Cx, app: &App, k: &Tokens, profiles: &[ProviderP
                                 app.state.pages.saves.edit(PROFILE_SAVE);
                                 app.settings.profile_api_key.clear();
                                 app.settings.profile_api_key.push_str(new);
+                                app.forms.touch(PROFILE_KEY_INPUT);
                             },
                         )
                         .placeholder(if is_edit {
-                            "(leave blank to keep saved key)"
+                            "(blank keeps the key while the server is the same)"
                         } else {
                             "optional"
                         })
@@ -1761,6 +1767,7 @@ fn save(app: &mut App) {
         .trim()
         .to_owned();
     claude_key::end(app);
+    app.forms.send(&[URL, KEY]);
     app.run(
         SAVE,
         "set_provider",
@@ -1866,6 +1873,7 @@ fn model(cx: &Cx, app: &App, k: &Tokens) -> V {
                 )
                 .on_press(move |app: &mut App| {
                     claude_key::end(app);
+                    app.forms.send(&[URL, KEY]);
                     app.run(
                         REMOVE,
                         "set_provider",
@@ -1894,6 +1902,13 @@ const NOTIFICATION_LEVELS: [(&str, &str); 3] = [
     ("silent", "Silent"),
 ];
 
+/// Of which finished turns the person is told.
+const NOTIFY_DONE_OF: [(&str, &str); 3] = [
+    ("long", "Longer than a minute"),
+    ("always", "All"),
+    ("never", "None"),
+];
+
 /// Local 08:00 on the calendar day after `now_ms`, computed deterministically from `zone`.
 pub fn until_tomorrow_ms(zone: Zone, now_ms: i64) -> u64 {
     let today_midnight = zone.midnight(now_ms);
@@ -1920,6 +1935,7 @@ fn save_quiet(app: &mut App) {
         .value(QUIET_END, &policy.quiet_end)
         .trim()
         .to_owned();
+    app.forms.send(&[QUIET_START, QUIET_END]);
     app.run(
         NOTIFY_QUIET,
         "set_notifications",
@@ -1957,11 +1973,42 @@ fn notifications(app: &App, cx: &Cx, k: &Tokens) -> V {
                 k,
                 "Level",
                 Some(
-                    "When Bate alerts you while the window is not in front. A problem is a routine that failed or did not run. Everything adds finished work.",
+                    "When Bate alerts you while the window is not in front. A problem is a routine that failed or did not run. Everything adds what a routine wrote, on your phone.",
                 ),
                 controls_of(app, k, NOTIFY_LEVEL, vec![level_select]),
             ),
             NOTIFY_LEVEL,
+        ));
+
+        let done_select = forms::row_select(
+            app,
+            cx,
+            "settings-notify-done",
+            "Finished turns",
+            &NOTIFY_DONE_OF,
+            &policy.done,
+            |app, next| {
+                app.run(
+                    NOTIFY_DONE,
+                    "set_notifications",
+                    json!({"done": next}),
+                    &[NOTIFICATIONS, notify::POLICY],
+                );
+            },
+        )
+        .min_w(CONTROL_W);
+        rows.push(with_error(
+            app,
+            k,
+            forms::setting(
+                k,
+                "Finished turns",
+                Some(
+                    "Tells you when a bot is done with what you asked, and lets you reply from the notification. Not while the level is Silent.",
+                ),
+                controls_of(app, k, NOTIFY_DONE, vec![done_select]),
+            ),
+            NOTIFY_DONE,
         ));
 
         let start_field = forms::field(
@@ -2031,6 +2078,7 @@ fn notifications(app: &App, cx: &Cx, k: &Tokens) -> V {
                     true,
                 )
                 .on_press(|app: &mut App| {
+                    app.forms.send(&[QUIET_START, QUIET_END]);
                     app.run(
                         NOTIFY_QUIET,
                         "set_notifications",

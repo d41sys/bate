@@ -239,6 +239,13 @@ fn look(app: &mut App, source: Source, maker: &str) {
         maker: maker.to_owned(),
     });
     app.read_now(&key, command, fields);
+    // With no connection it is refused at once.
+    opened(app);
+}
+
+/// The preview that is on its way is for nobody any more.
+pub fn stop_looking(app: &mut App) {
+    app.skills.looking = None;
 }
 
 /// The recording in `bot`'s browser ends; the sheet with what was recorded opens when the

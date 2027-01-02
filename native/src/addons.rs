@@ -102,6 +102,7 @@ pub fn after_lines(app: &mut App) {
     }
     follow_bots(app);
     sheet::advance(app);
+    sheet::close_when_gone(app);
     skills::opened(app);
     workplaces::opened(app);
     workplaces::refresh_catalog(app);

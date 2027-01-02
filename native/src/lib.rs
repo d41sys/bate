@@ -156,14 +156,18 @@ pub mod tables;
 pub mod tables_made_up;
 #[cfg(feature = "gui")]
 pub mod talk;
+pub mod talk_back;
 #[cfg(feature = "gui")]
 pub mod text_size;
 #[cfg(feature = "gui")]
 pub mod tokens;
 #[cfg(feature = "gui")]
 pub mod turn_files;
+pub mod usage;
 #[cfg(feature = "gui")]
 pub mod view;
+#[cfg(feature = "gui")]
+pub mod week;
 #[cfg(feature = "gui")]
 pub mod window;
 #[cfg(feature = "gui")]
@@ -190,6 +194,8 @@ pub mod bot_settings_rows;
 #[cfg(feature = "gui")]
 pub mod bot_settings_usage;
 #[cfg(feature = "gui")]
+pub mod bot_versions;
+#[cfg(feature = "gui")]
 pub mod botpages_made_up;
 
 #[cfg(feature = "gui")]
@@ -200,6 +206,8 @@ pub mod first_run;
 pub mod handover;
 #[cfg(feature = "gui")]
 pub mod helpers;
+#[cfg(feature = "gui")]
+pub mod kept;
 #[cfg(feature = "gui")]
 pub mod mail;
 #[cfg(feature = "gui")]

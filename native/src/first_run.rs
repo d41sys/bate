@@ -282,6 +282,14 @@ pub fn after_lines(app: &mut App) {
         app.run(CREATE, "create_bot", json!({"name": FIRST_BOT.name}), &[]);
     }
     advance(app);
+    // A key is kept no longer than the card it was typed on.
+    if !card_up(app) {
+        app.forms.forget(API_KEY);
+        // In Settings the same form goes with that page.
+        if app.screen != Screen::Settings {
+            crate::claude_key::end(app);
+        }
+    }
 }
 
 /// A failure while making the bot is said, and the making stops.
@@ -357,6 +365,7 @@ pub fn sign_in_again(app: &mut App) {
 
 fn later(app: &mut App) {
     crate::claude_key::end(app);
+    app.forms.forget(API_KEY);
     let page = &mut app.shell.first_run;
     page.later = true;
     page.asked = false;

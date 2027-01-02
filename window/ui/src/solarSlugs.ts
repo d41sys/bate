@@ -31,6 +31,7 @@ export const SOLAR_UI_SLUGS: Readonly<Record<string, { rustName: string; slug: s
   Plus: { rustName: "plus", slug: "add-linear" },
   Check: { rustName: "check", slug: "unread-linear" },
   Pin: { rustName: "pin", slug: "pin-linear" },
+  Bookmark: { rustName: "bookmark", slug: "bookmark-linear" },
   Ellipsis: { rustName: "ellipsis", slug: "menu-dots-linear" },
   Eye: { rustName: "eye", slug: "eye-linear" },
   EyeOff: { rustName: "eye-off", slug: "eye-closed-linear" },

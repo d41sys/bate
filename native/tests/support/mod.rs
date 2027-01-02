@@ -186,6 +186,33 @@ pub fn has_key<T: 'static>(rt: &mut Runtime<T>, key: &str) -> bool {
     find(&rt.tree(), &|n| n["key"] == key).is_some()
 }
 
+/// The connection to the service ends, and stays away.
+pub fn lose_connection(w: &mut World) {
+    w.service
+        .send(serde_json::json!({"type": "connection_ended"}));
+    settle(&mut w.rt, |a| !a.connected());
+    rest(&mut w.rt);
+}
+
+/// The service is there again, another one than before.
+pub fn connect_again(w: &mut World) {
+    w.service
+        .send(serde_json::json!({"type": "hello", "app": "appd", "protocols": [1], "pid": 2}));
+    settle(&mut w.rt, |a| a.connected() && a.state.idle());
+    rest(&mut w.rt);
+}
+
+/// The service says something else, and the window has taken it in.
+pub fn hear(w: &mut World) {
+    let lists = requests_of(&w.service, "list_bots").len();
+    w.service.send(serde_json::json!({"type": "bots_changed"}));
+    let service = &w.service;
+    settle(&mut w.rt, |a| {
+        requests_of(service, "list_bots").len() > lists && a.state.idle()
+    });
+    rest(&mut w.rt);
+}
+
 /// Focuses the field `key`, types `words` into it and takes the rows in.
 pub fn type_into(w: &mut World, key: &str, words: &str) {
     assert!(w.rt.focus(key), "the field {key} is there");

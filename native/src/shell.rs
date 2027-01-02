@@ -116,6 +116,8 @@ pub enum Start {
 
 /// What the window keeps of its machine.
 pub struct Shell {
+    /// This window has the keys, and Bate is in front: the person sits at it.
+    pub focused: bool,
     pub notifier: Box<dyn Notifier>,
     pub notices: notify::Page,
     pub quick: Hold,
@@ -147,6 +149,7 @@ pub struct Shell {
 impl Default for Shell {
     fn default() -> Shell {
         Shell {
+            focused: false,
             notifier: Box::new(Quiet),
             notices: notify::Page::default(),
             quick: Hold::default(),
@@ -198,10 +201,9 @@ pub fn start(app: &mut App) {
                 app.shell.talk.front = front_now;
                 crate::settings_voice::sync(app);
                 if front_now {
-                    app.maybe_mark_seen();
                     app.tell_windows(|app, _| crate::coming_up::came_back(app));
                 } else {
-                    app.talk_lost();
+                    app.tell_windows(|app, _| app.talk_lost());
                 }
             });
         }));
@@ -209,7 +211,7 @@ pub fn start(app: &mut App) {
     app.shell.notifier.watch_away(std::sync::Arc::new(move || {
         away.send(|app: &mut App, _| {
             app.shell.anywhere.away();
-            app.tell_windows(|app, _| app.stop_talking());
+            app.tell_windows(|app, _| crate::talk_back::shut(app));
         });
     }));
     app.shell.talk.front = app.shell.notifier.frontmost();

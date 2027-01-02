@@ -60,6 +60,18 @@ pub fn answer(
             frames.push(changed);
             json!({"bot": bot})
         }
+        "list_instruction_versions" => json!({"versions": [
+            {"version": 3, "atMs": 1_783_000_000_000_i64, "text": "Be brief.\n",
+                "diff": "@@ -1,1 +1,2 @@\n-Be brief.\n+Be brief, and say where each fact is from.\n+Ask before you change a file.\n"},
+            {"version": 2, "atMs": null, "text": "Help me.\n",
+                "diff": "@@ -1,1 +1,2 @@\n-Help me.\n+Be brief, and say where each fact is from.\n+Ask before you change a file.\n"},
+        ]}),
+        "restore_instructions" => {
+            let bot = data.bots.iter_mut().find(|b| b["id"] == request["bot"])?;
+            bot["instructions"] = json!("Be brief.\n");
+            frames.push(changed);
+            json!({})
+        }
         "set_bot" => {
             let target = request["bot"].as_str().unwrap_or_default();
             if let Some(bot) = data.bots.iter_mut().find(|b| b["id"] == target) {

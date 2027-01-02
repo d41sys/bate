@@ -21,6 +21,8 @@ type V = El<App>;
 pub struct Forms {
     typed: HashMap<String, String>,
     open: HashSet<String>,
+    /// The fields a request was made of, and whether the person wrote on in them since.
+    sent: HashMap<String, bool>,
 }
 
 impl Forms {
@@ -36,17 +38,55 @@ impl Forms {
 
     pub fn set(&mut self, key: &str, value: &str) {
         self.typed.insert(key.to_owned(), value.to_owned());
+        self.touch(key);
+    }
+
+    /// What is in the fields is on its way to the service. The person may write on until the
+    /// answer comes, and that is not to be taken for what was sent.
+    pub fn send(&mut self, keys: &[&str]) {
+        for key in keys {
+            self.sent.insert((*key).to_owned(), false);
+        }
+    }
+
+    /// The person wrote in the field; for a secret, whose words are not kept here.
+    pub fn touch(&mut self, key: &str) {
+        if let Some(since) = self.sent.get_mut(key) {
+            *since = true;
+        }
+    }
+
+    /// Whether the field still holds what was sent of it.
+    pub fn as_sent(&self, key: &str) -> bool {
+        self.sent.get(key) == Some(&false)
+    }
+
+    /// What was sent of the field was taken: it is empty again, unless the person wrote on.
+    pub fn took(&mut self, key: &str) {
+        if self.as_sent(key) {
+            self.forget(key);
+        }
+    }
+
+    /// What the service has for the field changed: the text gives way to it, unless the person
+    /// wrote on while that change was on its way.
+    pub fn give_way(&mut self, key: &str) {
+        if self.sent.remove(key) != Some(true) {
+            self.typed.remove(key);
+        }
     }
 
     /// The field is shown as the service has it again (it was saved, or the edit was dropped).
     pub fn forget(&mut self, key: &str) {
         self.typed.remove(key);
+        self.sent.remove(key);
     }
 
     /// Everything of a screen that is left.
     pub fn forget_prefix(&mut self, prefix: &str) {
         self.typed.retain(|k, _| !k.starts_with(prefix));
         self.open.retain(|k| !k.starts_with(prefix));
+        self.sent.retain(|k, _| !k.starts_with(prefix));
     }
 
     pub fn is_open(&self, key: &str) -> bool {

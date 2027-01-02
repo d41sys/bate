@@ -1,6 +1,7 @@
 //! The window's one connection to the service: lines of JSON over the service's socket. The
 //! window sends a line and receives the next one; it never sees the socket. When the service
-//! goes away the bridge connects again, and the service's new `hello` tells the window. A service
+//! goes away the bridge says so with a line of its own ([`ENDED`]) and connects again, and the
+//! service's new `hello` tells the window. A service
 //! that takes no connection from this window, because the two are not signed alike, is asked less
 //! and less often, and [`Bridge::refused`] says so.
 
@@ -16,6 +17,8 @@ use std::time::{Duration, Instant};
 
 /// Most bytes of one line from the service (a transcript entry may be large).
 const MAX_LINE: usize = proto::MAX_EVENT_FRAME;
+/// The line the bridge itself puts after the last one of a connection that ended.
+pub const ENDED: &str = r#"{"type":"connection_ended"}"#;
 /// How long to wait before trying the socket again.
 const RETRY: Duration = Duration::from_millis(500);
 /// The longest wait between two tries at a service that refuses this window: only another service
@@ -200,6 +203,10 @@ impl Bridge {
                     inbox.push(text);
                 }
                 *writer.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                // After that: what the window asks from now on is refused, not lost.
+                if greeted {
+                    inbox.push(ENDED.to_owned());
+                }
                 silent = if greeted || refusal { 0 } else { silent + 1 };
                 // A service from before there was a refusal ends the connection without a word, as
                 // one that stops just then does: once says nothing, twice is a refusal.
@@ -246,12 +253,17 @@ impl Bridge {
         self.lines.close();
     }
 
+    /// Whether the service takes a line this long.
+    pub fn fits(line: &str) -> bool {
+        line.len() < proto::MAX_WINDOW_FRAME
+    }
+
     /// Sends one line to the service.
     pub fn send(&self, line: &str) -> Result<(), String> {
         if line.contains(['\n', '\r']) {
             return Err("a line may not hold a line break".into());
         }
-        if line.len() + 1 > proto::MAX_WINDOW_FRAME {
+        if !Bridge::fits(line) {
             return Err(format!(
                 "a line may be {} bytes",
                 proto::MAX_WINDOW_FRAME - 1
@@ -422,6 +434,7 @@ mod tests {
         // The service stops and starts again: the window hears its new hello.
         drop(service);
         drop(listener);
+        assert_eq!(bridge.recv().unwrap(), ENDED);
         let listener = listen(&socket);
         let (mut service, _) = listener.accept().unwrap();
         service
