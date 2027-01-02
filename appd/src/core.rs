@@ -9476,8 +9476,8 @@ impl Core {
         let text = imported.unwrap_or(text);
         // The engine is told too, so that it has nothing that reaches the network.
         if mode == TurnMode::Act && self.waiter_reads_only(bot, &waiter) {
-            if self.waiter_reads_apps(bot, &waiter)
-                && self.store.agent(bot).map_err(internal)?.is_some()
+            if self.store.agent(bot).map_err(internal)?.is_some()
+                && self.waiter_reads_apps(bot, &waiter)
             {
                 let _ = self.store.forget_ledger(bot, &nonce);
                 return Err((
@@ -21457,7 +21457,13 @@ impl Core {
     fn waiter_reads_apps(&self, bot: &str, waiter: &Waiter) -> bool {
         run_carried(waiter)
             .and_then(|(id, _)| self.routine_of(bot, id))
-            .is_some_and(|r| r.reads_apps || !r.reads.is_empty())
+            .is_some_and(|r| {
+                // One installed before `reads_apps` was kept says it only through its recipe.
+                let from_recipe = |id: &String| {
+                    (crate::recipes::list_all().iter()).any(|of| of.id == *id && of.reads_apps())
+                };
+                r.reads_apps || !r.reads.is_empty() || r.recipe.as_ref().is_some_and(from_recipe)
+            })
     }
 
     /// The Apple apps the recipe of the running read-only run reads.
@@ -22744,8 +22750,7 @@ impl Core {
             Some(recipe) => (
                 Some(recipe.id.clone()),
                 recipe.reads.clone(),
-                // `reads` holds what the person picked, which can be none.
-                recipe.pick || !recipe.reads.is_empty(),
+                recipe.reads_apps(),
                 recipe.read_only,
                 r.recipe_left.take(),
             ),

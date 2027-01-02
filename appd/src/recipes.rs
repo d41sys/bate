@@ -51,6 +51,12 @@ pub enum Asks {
 }
 
 impl Recipe {
+    /// It is one that reads Apple apps. Once the person picked, `reads` holds only those they
+    /// picked, which can be none.
+    pub fn reads_apps(&self) -> bool {
+        self.pick || !self.reads.is_empty()
+    }
+
     /// Whether its routine ends in a card, so that a chat can be chosen for it.
     pub fn ends_in_card(&self) -> bool {
         self.needs.iter().any(|tool| tool == "emit_brief_card")
