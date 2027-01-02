@@ -1065,7 +1065,7 @@ mod tests {
     fn a_button_answers_that_question_with_allow_once_or_deny_and_nothing_else() {
         let id = "b1\nc9\nq\nwith a line break";
         assert_eq!(
-            Click::of(id, ALLOW),
+            Click::of(id, ALLOW, "words"),
             Some(Click::Answer {
                 bot: "b1".to_owned(),
                 conversation: "c9".to_owned(),
@@ -1074,7 +1074,7 @@ mod tests {
             })
         );
         assert!(matches!(
-            Click::of(id, DENY),
+            Click::of(id, DENY, "words"),
             Some(Click::Answer { choice: "Deny", .. })
         ));
         // The body (a click), a button of the system's, and any other word open the bot.
@@ -1085,16 +1085,30 @@ mod tests {
             "",
         ] {
             assert_eq!(
-                Click::of(id, action),
+                Click::of(id, action, "words"),
                 Some(Click::Open {
-                    bot: "b1".to_owned()
+                    bot: "b1".to_owned(),
+                    conversation: Some("c9".to_owned()),
                 }),
                 "{action:?}"
             );
         }
+        // Words are sent to that conversation; without any, it is opened.
+        assert_eq!(
+            Click::of(id, REPLY, " yes\n"),
+            Some(Click::Reply {
+                bot: "b1".to_owned(),
+                conversation: "c9".to_owned(),
+                text: "yes".to_owned(),
+            })
+        );
+        assert!(matches!(
+            Click::of(id, REPLY, " "),
+            Some(Click::Open { .. })
+        ));
         // An identifier that does not name a bot, a conversation and a question answers nothing.
         for bad in ["b1\nc9", "b1\nc9\n", "a'b\nc9\nq1", "b1\nc 9\nq1", ""] {
-            assert_eq!(Click::of(bad, ALLOW), None, "{bad:?}");
+            assert_eq!(Click::of(bad, ALLOW, "words"), None, "{bad:?}");
         }
     }
 
@@ -1104,7 +1118,7 @@ mod tests {
         for refused in ["", "a'b", "a b", "a\nb", "a);alert(1", &"a".repeat(65)] {
             assert!(!is_id(refused), "{refused:?}");
         }
-        assert_eq!(Click::of("a'b\nq", "x"), None);
-        assert_eq!(Click::of("", "x"), None);
+        assert_eq!(Click::of("a'b\nq", "x", "words"), None);
+        assert_eq!(Click::of("", "x", "words"), None);
     }
 }
