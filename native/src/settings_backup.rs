@@ -444,7 +444,7 @@ fn going_back(app: &App, k: &Tokens) -> Ask {
         key: "settings-go-back-sheet".to_owned(),
         title: "Go back".to_owned(),
         body: col().gap(SPACE_3).child(line(
-            "The two change places: what is here now is put aside in a folder, with all that was done since, and nothing is deleted. Bate restarts.",
+            "What is in that folder comes back, and what is here now is put aside in its turn, with all that was done since. Nothing is deleted. Bate restarts.",
         )),
         error: forms::failure(app, k, &back_key()),
         actions: actions(k, go),
