@@ -3225,15 +3225,17 @@ pub fn make_restored(path: &Path, old_home: &Path, home: &Path) -> Result<Vec<St
 }
 
 /// As [`unlink_keys`], for the database at `path`, which was in use before the one at `now` and is
-/// to be again.
-pub fn unlink_keys_at(path: &Path, now: &Path) -> Result<Vec<String>> {
-    let store = Store::open(path)?;
+/// to be again. Without `cut` it only names them.
+pub fn unlink_keys_at(path: &Path, now: &Path, cut: bool) -> Result<Vec<String>> {
+    // A key that is still in the file goes to the Keychain at the next opening, not here: in there
+    // it would be taken for the one of the data at `now`.
+    let store = Store::opened(path, |_| Ok(()))?;
     let tx = store.0.unchecked_transaction()?;
     let again = unlink_keys(&tx, &Store::open_readonly(now)?.0, true)?;
-    tx.commit()?;
-    store
-        .0
-        .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+    if cut {
+        tx.commit()?;
+        (store.0).query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+    }
     Ok(again)
 }
 
@@ -3282,8 +3284,12 @@ fn drop_what_waited(store: &Store, now: u64) -> Result<()> {
 /// its key again. A key that nothing in `now` uses is of what was in use before: of `db`, or not
 /// (`its_own`).
 fn unlink_keys(db: &Connection, now: &Connection, its_own: bool) -> Result<Vec<String>> {
-    // One that cannot be read now may be there.
-    let kept = |account: String| !matches!(keychain::get_silent(&account), Ok(key) if key.as_deref().is_none_or(str::is_empty));
+    // One that is in the file itself is its own. One that cannot be read now may be there.
+    let in_file: Vec<String> = secrets_in(db)?.into_iter().map(|(at, ..)| at).collect();
+    let kept = |account: String| {
+        !in_file.contains(&account)
+            && !matches!(keychain::get_silent(&account), Ok(key) if key.as_deref().is_none_or(str::is_empty))
+    };
     let same_server = |a: &str, b: &str| {
         let host = crate::core::host_of;
         a == b || host(a).is_some_and(|a| Some(a) == host(b))

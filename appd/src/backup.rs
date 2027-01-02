@@ -653,6 +653,18 @@ struct Ready {
 pub fn unpack(home: &Path, path: &Path, password: &str, id: &str, now: u64) -> Result<(), Failed> {
     let place = home.join(PLACE);
     let cannot = |e: io::Error| failed("the backup could not be unpacked", e);
+    // The file is not pressed: what comes out of it is as large.
+    let needed = fs::metadata(path).map_err(cannot)?.len();
+    let free = free_at(home).map_err(cannot)?;
+    if needed > free {
+        let gb = |bytes: u64| format!("{:.1} GB", bytes as f64 / 1e9);
+        let why = format!(
+            "it takes {}, and {} are free on this disk",
+            gb(needed),
+            gb(free)
+        );
+        return Err(failed("the backup could not be unpacked", why));
+    }
     clear(&place).map_err(cannot)?;
     sys::create_private_dir(&place).map_err(cannot)?;
     let unpacked = unpack_in(home, &place, path, password, id, now);
@@ -660,6 +672,19 @@ pub fn unpack(home: &Path, path: &Path, password: &str, id: &str, now: u64) -> R
         let _ = clear(&place);
     }
     unpacked
+}
+
+/// The bytes that can still be written on the disk of `path`.
+fn free_at(path: &Path) -> io::Result<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+    let mut disk = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: both pointers are good for the call, which fills `disk` when it gives 0.
+    if unsafe { libc::statvfs(path.as_ptr(), disk.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let disk = unsafe { disk.assume_init() };
+    Ok(u64::from(disk.f_bavail) * disk.f_frsize as u64)
 }
 
 fn unpack_in(
@@ -833,7 +858,7 @@ pub fn finish(home: &Path, now: u64) -> io::Result<()> {
         }
         (None, moved, waiting) => {
             let begun = moved.is_some();
-            let state = moved.or(waiting).expect("one of the two");
+            let mut state = moved.or(waiting).expect("one of the two");
             let aside = home.join(&state.aside);
             let done = (|| {
                 if !begun {
@@ -845,15 +870,23 @@ pub fn finish(home: &Path, now: u64) -> io::Result<()> {
                 // Not what else is in there: the home may have the like of it (a copy of the
                 // database before its form changed, what the Finder leaves).
                 move_all(&data(&new)?, &new, home)?;
-                match state.from {
-                    // Only now that they have changed places: what is cut is said once.
-                    Some(_) => store::unlink_keys_at(&home.join(DB), &aside.join(DB))
-                        .map_err(io::Error::other),
-                    None => Ok(state.again.clone()),
+                if state.from.is_some() {
+                    // Only now that they have changed places, and named before they are cut: one
+                    // that is cut is not found again after a stop.
+                    let unlink = |cut| {
+                        store::unlink_keys_at(&home.join(DB), &aside.join(DB), cut)
+                            .map_err(io::Error::other)
+                    };
+                    let mut found = unlink(false)?;
+                    found.retain(|name| !state.again.contains(name));
+                    state.again.append(&mut found);
+                    say(&moving, &state)?;
+                    unlink(true)?;
                 }
+                Ok(())
             })();
             match done {
-                Ok(again) => {
+                Ok(()) => {
                     log!(
                         "restored from a backup; what was there is in {}",
                         aside.display()
@@ -861,7 +894,7 @@ pub fn finish(home: &Path, now: u64) -> io::Result<()> {
                     let told = serde_json::json!({
                         "at": now, "made": state.made, "aside": aside,
                         "asideAt": now, "asideRestored": state.from.is_some(),
-                        "again": again, "wentBack": state.from.is_some(),
+                        "again": state.again, "wentBack": state.from.is_some(),
                     });
                     say(&home.join(TOLD), &told)?;
                     return clear(&place);
@@ -1107,6 +1140,11 @@ mod tests {
             assert_eq!(why.0, code, "{what}");
             assert!(!to.join(PLACE).exists(), "{what}");
         }
+        // Larger than any disk, and nothing of it is written.
+        let path = out.0.join("changed");
+        File::create(&path).unwrap().set_len(1 << 60).unwrap();
+        let why = unpack(&to, &path, PASSWORD, &made.about.id, 7).unwrap_err();
+        assert!(why.1.contains("free on this disk"), "{why:?}");
         let path = Path::new(&made.path);
         let wrong = unpack(&to, path, "another one", &made.about.id, 7).unwrap_err();
         assert_eq!(wrong.0, "wrong_password");
@@ -1414,6 +1452,53 @@ mod tests {
                 told(&to)["again"].as_array().unwrap().is_empty(),
                 "{}",
                 told(&to)
+            );
+            drop(store);
+
+            // One that the Keychain did not take is in the file, and is that file's own. The stop
+            // is after the keys were cut, before it was said.
+            let sql = |file: &Path, sql: &str| {
+                let db = rusqlite::Connection::open(file).unwrap();
+                db.execute(sql, []).unwrap();
+            };
+            let other = PathBuf::from(told_of(&to, "aside"));
+            sql(&to.join(DB), "UPDATE providers SET key = 'STUCK'");
+            sql(
+                &other.join(DB),
+                "INSERT INTO providers(id, url) VALUES (1, 'https://one.example/v1')",
+            );
+            go_back(&to, 11).unwrap();
+            fs::remove_file(to.join(TOLD)).unwrap();
+            fs::create_dir(to.join(TOLD)).unwrap();
+            assert!(finish(&to, 12).is_err());
+            fs::remove_dir(to.join(TOLD)).unwrap();
+            finish(&to, 13).unwrap();
+            assert!(
+                Store::open(&to.join(DB))
+                    .unwrap()
+                    .provider()
+                    .unwrap()
+                    .is_none()
+            );
+            assert_eq!(told(&to)["again"][0], "the model server", "{}", told(&to));
+            (Store::open(&to.join(DB)).unwrap())
+                .set_provider("https://one.example/v1", Some("KEY"))
+                .unwrap();
+            go_back(&to, 14).unwrap();
+            finish(&to, 15).unwrap();
+            let (url, key) = (Store::open(&to.join(DB)).unwrap().provider().unwrap()).unwrap();
+            assert_eq!(
+                (url.as_str(), key.as_deref()),
+                ("https://two.example/v1", Some("STUCK"))
+            );
+            go_back(&to, 16).unwrap();
+            finish(&to, 17).unwrap();
+            assert!(
+                Store::open(&to.join(DB))
+                    .unwrap()
+                    .provider()
+                    .unwrap()
+                    .is_none()
             );
         });
     }
