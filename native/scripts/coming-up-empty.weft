@@ -1,0 +1,8 @@
+# Coming up on Today with nothing in the next day. Run it with `--scale 1 --calendar none`.
+size 1180 2200
+wait
+settle
+snapshot native-coming-up-empty-light
+dark on
+settle
+snapshot native-coming-up-empty-dark

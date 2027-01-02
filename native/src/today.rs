@@ -1,6 +1,7 @@
 //! Today: the first screen when bots exist. What waits for the person, what the bots are doing
-//! (`activity`), the day's Brief, the runs since last evening and what the day has cost, as the
-//! service says them (`list_attention`, `list_today`), and every past Brief.
+//! (`activity`), the next events of their calendar (`coming_up`), then, as the service says them
+//! (`list_attention`, `list_today`), the day's Brief, the runs since last evening and what the day
+//! has cost, and every past Brief.
 
 use crate::activity;
 use crate::addons;
@@ -158,6 +159,7 @@ pub fn enter(app: &mut App) -> Vec<String> {
     lines.extend(app.state.watch(notes::resource()));
     lines.extend(app.state.watch(crate::jobs::resource()));
     lines.extend(study::enter(app));
+    crate::coming_up::again(app);
     lines
 }
 
@@ -189,6 +191,7 @@ pub fn show(app: &mut App, tab: Tab) {
     } else {
         app.state.unwatch(activity::BRIEFS);
         app.today.briefs_of = None;
+        crate::coming_up::again(app);
     }
 }
 
@@ -346,7 +349,9 @@ fn sections(cx: &Cx, app: &App, k: &Tokens) -> V {
             col().gap(SPACE_2).children(waiting),
         ));
     }
-    page = page.children(activity::groups(cx, app, k));
+    page = page
+        .children(activity::groups(cx, app, k))
+        .children(crate::coming_up::view(app, cx, k));
     let at_work = |i: &attention::AttentionItem| i.busy;
     if app
         .state
@@ -378,7 +383,7 @@ fn sections(cx: &Cx, app: &App, k: &Tokens) -> V {
         page = page.child(group(
             "today-runs",
             "Overnight and scheduled runs",
-            runs(app, k, listed),
+            runs(app, cx, k, listed),
         ));
     }
     if listed.spend.is_empty() {
@@ -389,7 +394,7 @@ fn sections(cx: &Cx, app: &App, k: &Tokens) -> V {
     if !nothing.is_empty() {
         page = page.child(col().key("today-quiet").gap(SPACE_1).children(nothing));
     }
-    page
+    page.children(crate::coming_up::offer(app, k))
 }
 
 fn missed(app: &App, k: &Tokens, listed: &Listed, main: &mut bool) -> Vec<V> {
@@ -417,7 +422,7 @@ fn missed(app: &App, k: &Tokens, listed: &Listed, main: &mut bool) -> Vec<V> {
         .collect()
 }
 
-fn quiet(k: &Tokens, says: &str) -> V {
+pub(crate) fn quiet(k: &Tokens, says: &str) -> V {
     words(says, SIZE_UI, LEADING, k.fg_muted)
 }
 
@@ -550,7 +555,7 @@ fn asked(cx: &Cx, app: &App, k: &Tokens, item: &AttentionItem, main: &mut bool) 
 }
 
 /// Every run of the night and the day in one card, a line or two each.
-fn runs(app: &App, k: &Tokens, listed: &Listed) -> Vec<V> {
+fn runs(app: &App, cx: &Cx, k: &Tokens, listed: &Listed) -> Vec<V> {
     let mut rows: Vec<&Ran> = listed.runs.iter().collect();
     rows.sort_by_key(|r| std::cmp::Reverse(r.run.at_ms));
     let day = app.today.day.day_start;
@@ -578,14 +583,14 @@ fn runs(app: &App, k: &Tokens, listed: &Listed) -> Vec<V> {
         let listed = newest && ran.name.is_some();
         let again = listed && !running.contains(&routine);
         let limit = listed && ran.at_limit;
-        out.push(run_row(app, k, i, ran, again, limit));
+        out.push(run_row(app, cx, k, i, ran, again, limit));
     }
     vec![forms::tile(k, vec![col().gap(SPACE_0).children(out)])]
 }
 
 /// A run that the routine's own limit stopped offers to change the limit: running it again would
 /// be stopped the same way.
-fn run_row(app: &App, k: &Tokens, i: usize, ran: &Ran, again: bool, limit: bool) -> V {
+fn run_row(app: &App, cx: &Cx, k: &Tokens, i: usize, ran: &Ran, again: bool, limit: bool) -> V {
     let run = &ran.run;
     let name = ran.name.as_deref().unwrap_or("A removed routine");
     let when = crate::times::day_time(&app.zone, run.at_ms, app.now);
@@ -600,16 +605,28 @@ fn run_row(app: &App, k: &Tokens, i: usize, ran: &Ran, again: bool, limit: bool)
     if let Some(bot) = app.state.bots.iter().find(|b| b.id == ran.bot) {
         title = title.child(avatar(bot, AVATAR, k));
     }
-    let title = title
+    let mut title = title
         .child(
             words(bot_name(app, &ran.bot), SIZE_UI, LEADING, k.fg)
                 .weight(500)
                 .max_lines(1)
                 .w(RUN_BOT_W),
         )
-        .child(words(name, SIZE_UI, LEADING, k.fg_muted).w(0.0).grow(1.0))
-        .child(words(&when, SIZE_SMALL, LEADING_SMALL, k.fg_muted).w(CONTROL_W_SHORT))
-        .child(row().w(CONTROL_W_SHORT).child(state));
+        .child(words(name, SIZE_UI, LEADING, k.fg_muted).w(0.0).grow(1.0));
+    let when = words(&when, SIZE_SMALL, LEADING_SMALL, k.fg_muted);
+    let mut under: Vec<V> = Vec::new();
+    if crate::view::column_room(app, cx) < RUN_ONE_LINE_W {
+        under.push(
+            row()
+                .gap(SPACE_2)
+                .align(Align::Center)
+                .children([when, state]),
+        );
+    } else {
+        title = title
+            .child(when.w(CONTROL_W_SHORT))
+            .child(row().w(CONTROL_W_SHORT).child(state));
+    }
     // Under the name, as the lines of the bots at work are.
     let indented = |line: V| {
         line.pad_edges(Edges {
@@ -617,7 +634,7 @@ fn run_row(app: &App, k: &Tokens, i: usize, ran: &Ran, again: bool, limit: bool)
             ..Edges::all(0.0)
         })
     };
-    let mut under: Vec<V> = routines::reason_line(k, run).into_iter().collect();
+    under.extend(routines::reason_line(k, run));
     under.extend(
         [run.why_skipped(), run.note(&app.zone, app.now)]
             .into_iter()
@@ -691,6 +708,16 @@ fn run_row(app: &App, k: &Tokens, i: usize, ran: &Ran, again: bool, limit: bool)
 /// so that the columns before it stand under one another and the lines are equally high.
 const RUN_BOT_W: f32 = AVATAR * 4.0;
 const RUN_AGAIN_W: f32 = CONTROL_W_SHORT;
+/// The room the page needs for all of it on one line: the card's own, every column and the gaps
+/// between them, with as much for the routine's name as for the time. With less, the time and the
+/// result go under the name.
+const RUN_ONE_LINE_W: f32 = 2.0 * SPACE_4
+    + AVATAR
+    + RUN_BOT_W
+    + 3.0 * CONTROL_W_SHORT
+    + 4.0 * SPACE_2
+    + SPACE_3
+    + RUN_AGAIN_W;
 
 fn spend(app: &App, k: &Tokens, listed: &Listed) -> Vec<V> {
     let line = |name: &str, says: String, (cents, unpriced): (u64, u64)| {

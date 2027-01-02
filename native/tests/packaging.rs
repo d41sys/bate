@@ -59,6 +59,8 @@ fn info_plist_lints_and_declares_tcc_keys() {
     for required in [
         "<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>",
         "<key>NSAppleEventsUsageDescription</key><string>",
+        "<key>NSCalendarsFullAccessUsageDescription</key><string>",
+        "<key>NSCalendarsUsageDescription</key><string>",
         "<key>NSMicrophoneUsageDescription</key><string>",
         "<key>NSAudioCaptureUsageDescription</key><string>",
         "<key>NSSpeechRecognitionUsageDescription</key><string>",
@@ -145,6 +147,15 @@ fn sign_dev_enforces_hardened_runtime() {
     let events = "com.apple.security.automation.apple-events";
     for name in ["app", "appd", "dev-debug-audio", "dev-debug-appd"] {
         assert!(has(&format!("{name}.entitlements"), events), "{name}");
+    }
+    // Only the window reads the calendars, and macOS refuses it without.
+    let calendars = "com.apple.security.personal-information.calendars";
+    for (name, reads) in [("app", true), ("dev-debug-audio", true), ("appd", false)] {
+        assert_eq!(
+            has(&format!("{name}.entitlements"), calendars),
+            reads,
+            "{name}"
+        );
     }
     assert!(has("dev-debug-appd.entitlements", task));
     assert!(!has("app.entitlements", task) && !has("appd.entitlements", task));
