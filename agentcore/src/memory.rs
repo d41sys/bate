@@ -18,8 +18,11 @@ pub const COMPACTED_NOTES: &str = "compacted-notes.md";
 pub const MAX_DURABLE_FACTS: usize = 5;
 /// Maximum Unicode characters allowed per extracted durable fact.
 const MAX_FACT_CHARS: usize = 240;
-/// Maximum byte size of `memory/compacted-notes.md`.
-const COMPACTED_NOTES_CAP: usize = 32 * 1024;
+/// What the engine lets `memory/compacted-notes.md` grow to: half of `MOST`, so it is shown to the
+/// model with room left for other notes.
+const COMPACTED_NOTES_CAP: usize = MOST / 2;
+/// The largest `memory/compacted-notes.md` the engine still adds to.
+const COMPACTED_NOTES_READ: usize = 64 * 1024;
 const DURABLE_OPEN: &str = "<durable_notes>";
 const DURABLE_CLOSE: &str = "</durable_notes>";
 
@@ -555,7 +558,7 @@ pub fn is_writable_memory_dir(dir: &Path) -> bool {
     }
     let target = mem.join(COMPACTED_NOTES);
     if let Ok(file) = open(&target)
-        && let Some(text) = read_bounded(file, COMPACTED_NOTES_CAP)
+        && let Some(text) = read_bounded(file, COMPACTED_NOTES_READ)
         && parse_frontmatter(&text).meta.read_only
     {
         return false;
@@ -663,8 +666,8 @@ fn contains_secret_kv_assignment(lower: &str) -> bool {
             // Allow start of text or non-alphanumeric (including `_`, so `OPENAI_API_KEY=` matches).
             let boundary_before = pos == 0 || !bytes[pos - 1].is_ascii_alphanumeric();
             if boundary_before {
-                let tail = lower[after..].trim_start_matches([' ', '\t']);
-                if let Some(val) = tail.strip_prefix('=')
+                let tail = lower[after..].trim_start_matches([' ', '\t', '"', '\'', '`', '*']);
+                if let Some(val) = tail.strip_prefix(['=', ':'])
                     && !val.trim_start().is_empty()
                 {
                     return true;
@@ -688,6 +691,7 @@ pub fn contains_secret_pattern(text: &str) -> bool {
         || contains_token_prefix(text, "xoxb-", 4)
         || contains_token_prefix(text, "xoxp-", 4)
         || contains_token_prefix(text, "AIza", 8)
+        || !proto::safety::redact_tool_secrets(text).1.is_empty()
     {
         return true;
     }
@@ -855,9 +859,30 @@ pub fn extract_durable_notes(raw: &str) -> (String, Vec<DurableFact>) {
     (summary.trim().to_owned(), facts)
 }
 
-/// Appends deduplicated durable facts to `dir/memory/compacted-notes.md` with `O_NOFOLLOW`,
-/// single-link regular-file checks and a 32 KiB file cap, as a change like any other: the
-/// version before is kept in `journal` first and the file is replaced whole.
+/// Whether `line` is one `append_compacted_notes` wrote.
+fn is_fact_line(line: &str) -> bool {
+    line.strip_prefix("- [")
+        .and_then(|rest| rest.split_once("] "))
+        .is_some_and(|(kind, _)| parse_fact_kind(kind).is_some())
+}
+
+/// Takes the oldest fact out of `text`. Any other line is the person's and stays.
+fn drop_oldest_fact(text: &mut String) {
+    let mut start = 0;
+    for line in text.split_inclusive('\n') {
+        let end = start + line.len();
+        if is_fact_line(line) {
+            text.replace_range(start..end, "");
+            return;
+        }
+        start = end;
+    }
+}
+
+/// Appends deduplicated durable facts to `dir/memory/compacted-notes.md` with `O_NOFOLLOW` and
+/// single-link regular-file checks, as a change like any other: the version before is kept in
+/// `journal` first and the file is replaced whole. Where a new fact does not fit, the oldest
+/// ones make room for it.
 pub fn append_compacted_notes(
     dir: &Path,
     facts: &[DurableFact],
@@ -888,12 +913,12 @@ pub fn append_compacted_notes(
                     "compacted-notes.md is not a plain single-link file",
                 ));
             }
-            if fmeta.len() > COMPACTED_NOTES_CAP as u64 {
-                return Ok(0);
-            }
-            let Some(text) = read_bounded(file, COMPACTED_NOTES_CAP) else {
-                return Ok(0);
-            };
+            let text = read_bounded(file, COMPACTED_NOTES_READ).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "compacted-notes.md is too large or not text",
+                )
+            })?;
             Some(text)
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -938,6 +963,11 @@ pub fn append_compacted_notes(
         None => String::from("# Compacted notes\n\n"),
     };
 
+    let fits = |text: &str| {
+        text.len() <= COMPACTED_NOTES_CAP
+            && limit_cap.is_none_or(|cap| parse_frontmatter(text).body.chars().count() <= cap)
+    };
+    let mut old = updated.lines().filter(|line| is_fact_line(line)).count();
     let mut added = 0usize;
     for fact in facts.iter().take(MAX_DURABLE_FACTS) {
         let Some(clean) = sanitize_fact_text(&fact.text) else {
@@ -951,19 +981,22 @@ pub fn append_compacted_notes(
         if !existing_lines.insert(key) {
             continue;
         }
-        if updated.len() + bullet.len() + 1 > COMPACTED_NOTES_CAP {
+        let mut candidate = format!("{updated}{bullet}\n");
+        let mut left = old;
+        while left > 0 && !fits(&candidate) {
+            drop_oldest_fact(&mut candidate);
+            left -= 1;
+        }
+        if !fits(&candidate) {
+            if added == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::FileTooLarge,
+                    "compacted-notes.md is full",
+                ));
+            }
             break;
         }
-        if let Some(cap) = limit_cap {
-            let mut candidate = updated.clone();
-            candidate.push_str(&bullet);
-            candidate.push('\n');
-            if parse_frontmatter(&candidate).body.chars().count() > cap {
-                break;
-            }
-        }
-        updated.push_str(&bullet);
-        updated.push('\n');
+        (updated, old) = (candidate, left);
         added += 1;
     }
 
@@ -1137,6 +1170,40 @@ mod tests {
     }
 
     #[test]
+    fn a_full_note_drops_its_oldest_facts_and_the_model_still_sees_the_newest() {
+        let folder =
+            std::env::temp_dir().join(format!("agentcore-memory-full-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(folder.join(DIR)).unwrap();
+        let note = folder.join(DIR).join(COMPACTED_NOTES);
+        fs::write(&note, "# Mine\n\n- [ ] call Ann\n").unwrap();
+
+        let ledger = crate::files::tests::Ledger::default();
+        let fact = |n: usize| DurableFact {
+            kind: "fact",
+            text: format!("number {n}: {}", "word ".repeat(40)),
+        };
+        for n in 0..100 {
+            assert_eq!(
+                append_compacted_notes(&folder, &[fact(n)], &ledger).unwrap(),
+                1
+            );
+        }
+        let shown = prompt(&folder, Path::new(""));
+        assert!(shown.contains("number 99:"), "{shown}");
+        assert!(!shown.contains("number 0:"), "{shown}");
+        // The person's own lines stay.
+        assert!(shown.contains("# Mine\n\n- [ ] call Ann\n"), "{shown}");
+
+        // The person's text alone fills it: an error, and nothing of theirs is lost.
+        let theirs = "mine\n".repeat(COMPACTED_NOTES_CAP / 4);
+        fs::write(&note, &theirs).unwrap();
+        assert!(append_compacted_notes(&folder, &[fact(1)], &ledger).is_err());
+        assert_eq!(fs::read_to_string(&note).unwrap(), theirs);
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
     fn rejects_secret_patterns_and_keeps_benign_facts() {
         let pad = "a".repeat(20);
         let aws_tail = "B".repeat(16);
@@ -1161,6 +1228,11 @@ mod tests {
             format!("set {}={}", "CLIENT_SECRET", "madeup"),
             format!("set {}={}", "AUTH_TOKEN", "madeup"),
             format!("set {}={}", "AWS_ACCESS_KEY", "madeup"),
+            format!("the {}: {}", "password", "madeup"),
+            format!("{{'{}': '{}'}}", "api_key", "madeup"),
+            format!("pay {}{}", "sk_live_", pad),
+            format!("gh {}{}", "ghs_", "a".repeat(30)),
+            format!("aws {}{}", "ASIA", aws_tail),
         ];
 
         for sample in &secret_samples {

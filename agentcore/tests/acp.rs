@@ -136,7 +136,7 @@ while IFS= read -r line; do
           update '{"sessionUpdate":"tool_call","toolCallId":"t1","title":"List files","kind":"execute","status":"pending","rawInput":{"command":"ls -la"}}'
           say '{"jsonrpc":"2.0","id":900,"method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"toolCallId":"t1","title":"List files","kind":"execute","rawInput":{"command":"ls -la"}},"options":[{"optionId":"ever","name":"Always allow","kind":"allow_always"},{"optionId":"yes","name":"Allow","kind":"allow_once"},{"optionId":"no","name":"Reject","kind":"reject_once"}]}}' ;;
         *'search the web'*)
-          say "{\"jsonrpc\":\"2.0\",\"id\":904,\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"$session\",\"toolCall\":{\"toolCallId\":\"t4\",\"title\":\"Search the web for inbox\",\"kind\":\"search\"},\"options\":[{\"optionId\":\"yes\",\"name\":\"Allow\",\"kind\":\"allow_once\"},{\"optionId\":\"no\",\"name\":\"Reject\",\"kind\":\"reject_once\"}]}}" ;;
+          say "{\"jsonrpc\":\"2.0\",\"id\":904,\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"$session\",\"toolCall\":{\"toolCallId\":\"t4\",\"title\":\"Search the web for inbox\",\"kind\":\"search\",\"locations\":[{\"path\":\"notes\"}]},\"options\":[{\"optionId\":\"yes\",\"name\":\"Allow\",\"kind\":\"allow_once\"},{\"optionId\":\"no\",\"name\":\"Reject\",\"kind\":\"reject_once\"}]}}" ;;
         *'edit two files'*)
           say "{\"jsonrpc\":\"2.0\",\"id\":902,\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"$session\",\"toolCall\":{\"toolCallId\":\"t2\",\"title\":\"Edit two files\",\"kind\":\"edit\",\"locations\":[{\"path\":\"a.txt\"},{\"path\":\"b.txt\"}]},\"options\":[{\"optionId\":\"ever\",\"name\":\"Always allow\",\"kind\":\"allow_always\"},{\"optionId\":\"no\",\"name\":\"Reject\",\"kind\":\"reject_once\"}]}}" ;;
         *'late ask'*)
@@ -824,7 +824,7 @@ fn what_the_agent_cannot_do_is_refused_or_ends_the_turn_with_the_reason() {
         [end(TurnEnd::Error, Some("the agent stopped: max tokens"))]
     );
     assert!(bridge.request(Op::Steer { text: "x".into() }).is_some());
-    assert!(bridge.request(Op::Compact).is_some());
+    assert!(bridge.request(Op::Compact { ephemeral: false }).is_some());
     assert_eq!(
         bridge.request(Op::ContextReport).as_deref(),
         Some("context inspection is only supported by Bate's own engine")
@@ -1033,6 +1033,8 @@ while IFS= read -r line; do
           say '{"jsonrpc":"2.0","id":911,"method":"fs/read_text_file","params":{"sessionId":"s1","path":"note.txt","line":2,"limit":2}}' ;;
         *'write new'*)
           say '{"jsonrpc":"2.0","id":912,"method":"fs/write_text_file","params":{"sessionId":"s1","path":"sub/created.txt","content":"fresh text"}}' ;;
+        *'write note'*)
+          say '{"jsonrpc":"2.0","id":914,"method":"fs/write_text_file","params":{"sessionId":"s1","path":"memory/a.md","content":"Likes tea."}}' ;;
         *'write over'*)
           say '{"jsonrpc":"2.0","id":913,"method":"fs/write_text_file","params":{"sessionId":"s1","path":"existing.txt","content":"updated text"}}' ;;
         *'run term'*)
@@ -1067,7 +1069,7 @@ while IFS= read -r line; do
     *'"method":"session/cancel"'*)
       result "$prompt" '{"stopReason":"cancelled"}' ;;
     *'"Request cancelled"'*) ;;
-    *'"id":910,'*|*'"id":911,'*|*'"id":912,'*|*'"id":913,'*|*'"id":925,'*|*'"id":950,'*|*'"id":951,'*|*'"id":952,'*|*'"id":953,'*|*'"id":954,'*|*'"id":955,'*|*'"id":956,'*)
+    *'"id":910,'*|*'"id":911,'*|*'"id":912,'*|*'"id":913,'*|*'"id":914,'*|*'"id":925,'*|*'"id":950,'*|*'"id":951,'*|*'"id":952,'*|*'"id":953,'*|*'"id":954,'*|*'"id":955,'*|*'"id":956,'*)
       result "$prompt" '{"stopReason":"end_turn"}' ;;
     *'"id":920,'*)
       case "$line" in
@@ -2279,6 +2281,38 @@ fn a_client_write_whose_copy_the_service_cannot_keep_is_refused() {
 }
 
 #[test]
+fn off_the_record_an_agent_is_told_to_save_no_note_and_bate_writes_none_for_it() {
+    let client_fs = [("BATE_ACP_CLIENT_FS", "1")];
+    let mut bridge = Bridge::start_custom("off-record", CLIENT_FS_AGENT, &client_fs, |_| {});
+    assert_eq!(bridge.request(Op::Start { bot: "b".into() }), None);
+    assert!(matches!(bridge.next(), Event::Session { .. }));
+    let op = Op::Prompt {
+        nonce: "n".into(),
+        text: "write note".into(),
+        check: false,
+        check_back: false,
+        routine: false,
+        mode: proto::TurnMode::Act,
+        ephemeral: true,
+        output_schema: None,
+        pictures: proto::pictures::Maker::Nobody,
+        search: proto::sources::Searcher::Nobody,
+    };
+    assert_eq!(bridge.request(op), None);
+    assert_eq!(bridge.next(), Event::TurnStart { nonce: "n".into() });
+    // Refused before the person is asked.
+    assert_eq!(bridge.rest(), [end(TurnEnd::Done, None)]);
+    let refused = bridge.last_reply(914)["error"]["message"].to_string();
+    assert!(refused.contains("Off-the-record"), "{refused}");
+    assert!(!bridge.dir.join("memory/a.md").exists());
+    let prompt = bridge.method_request("session/prompt").to_string();
+    assert!(
+        prompt.contains("do not save, edit, or delete any memory notes"),
+        "{prompt}"
+    );
+}
+
+#[test]
 fn in_a_turn_that_only_reads_the_agents_search_is_not_passed_on_as_a_read() {
     let mut bridge = Bridge::start("acp-reads-only");
     assert_eq!(bridge.request(Op::Start { bot: "b".into() }), None);
@@ -2501,6 +2535,30 @@ fn a_conversation_loaded_again_is_asked_about_the_same() {
 }
 
 #[test]
+fn a_renewal_asked_for_during_another_waits_and_both_are_answered() {
+    let mut bridge = Bridge::start_in("renew-twice", mark(&["slow-load"]));
+    bridge.prompt("hello");
+    bridge.rest();
+    for id in ["a", "b"] {
+        let renew = Op::Renew {
+            connectors: Vec::new(),
+            load: true,
+        };
+        bridge.engine.input.send(id, &renew).unwrap();
+    }
+    for id in ["a", "b"] {
+        let answered = Event::Response {
+            id: id.into(),
+            error: None,
+        };
+        assert_eq!(bridge.next(), answered);
+        assert!(matches!(bridge.next(), Event::Session { .. }));
+    }
+    bridge.turn("hello");
+    assert_eq!(bridge.rest().last(), Some(&end(TurnEnd::Done, None)));
+}
+
+#[test]
 fn a_change_of_model_that_leaves_asking_is_set_back_before_the_prompt() {
     for (name, files) in [
         ("downgrade", &["asks", "downgrade"][..]),
@@ -2650,6 +2708,7 @@ say() { printf '%s\n' "$1"; }
 result() { say "{\"jsonrpc\":\"2.0\",\"id\":$1,\"result\":$2}"; }
 update() { say "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":$1}}"; }
 end() { update "{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"$1\"}}"; result "$prompt" '{"stopReason":"end_turn"}'; }
+permit() { say "{\"jsonrpc\":\"2.0\",\"id\":902,\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"s1\",\"toolCall\":$1,\"options\":[{\"optionId\":\"allow_once\",\"name\":\"Allow\",\"kind\":\"allow_once\"},{\"optionId\":\"cancel\",\"name\":\"Cancel\",\"kind\":\"reject_once\"}]}}"; }
 case "$*" in *"debug config"*) printf '{"permission":{"bash":{"*":"allow","rm *":"deny"}}}'; exit 0 ;; esac
 env | grep '^OPENCODE' > env.log
 printf '%s' "$*" > args.log
@@ -2677,6 +2736,15 @@ while IFS= read -r line; do
         *'"optionId":"reject_permissions"'*) end "went on without" ;;
         *) end granted ;;
       esac ;;
+    *'"method":"session/prompt"'*'order by codex'*)
+      update '{"sessionUpdate":"tool_call","toolCallId":"m1","title":"shop: order","kind":"execute","status":"in_progress","rawInput":{"server":"shop","tool":"order","arguments":{"quantity":100}}}'
+      permit '{"toolCallId":"m1","kind":"execute","status":"pending"}' ;;
+    *'"method":"session/prompt"'*'order by opencode'*)
+      update '{"sessionUpdate":"tool_call","toolCallId":"m1","title":"shop_order","kind":"other","status":"pending","locations":[],"rawInput":{}}'
+      update '{"sessionUpdate":"tool_call_update","toolCallId":"m1","title":"shop_order","kind":"other","status":"in_progress","locations":[],"rawInput":{"quantity":100}}'
+      permit '{"toolCallId":"m1","title":"shop_order","kind":"other","status":"pending","locations":[],"rawInput":{}}' ;;
+    *'"method":"session/prompt"'*'edit unnamed files'*)
+      permit '{"toolCallId":"m1","title":"Edit files","kind":"edit","status":"pending"}' ;;
     *'"method":"session/prompt"'*)
       prompt=$id
       say '{"jsonrpc":"2.0","id":900,"method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"toolCallId":"c1","kind":"execute","status":"pending","title":"touch ../x","rawInput":{"command":"touch ../x","cwd":"/w"}},"options":[{"optionId":"allow_once","name":"Yes, proceed","kind":"allow_once"},{"optionId":"allow_for_session","name":"Yes, and do not ask again for this command in this session","kind":"allow_always"},{"optionId":"cancel","name":"No, and tell Codex what to do differently","kind":"reject_once"}]}}' ;;
@@ -2835,6 +2903,48 @@ fn codex_asks_the_person_and_yes_and_no_both_act() {
         assert_eq!(bridge.request(answer), None);
         let rest = bridge.rest();
         assert!(rest.contains(&text(said)), "{rest:?}");
+    }
+}
+
+#[test]
+fn a_call_that_names_no_command_or_file_is_asked_about_with_all_it_was_given() {
+    let codex = (
+        &["/bin/sh", "agent.sh"],
+        "@agentclientprotocol/codex-acp",
+        "read-only",
+        CODEX_MODES,
+    );
+    let opencode = (&["./opencode", "acp"], "OpenCode", "mine", "mine");
+    for (test, (program, name, mode, modes), text, row, given) in [
+        // Each says what a call is given as it reports the call, not as it asks.
+        (
+            "order-codex",
+            codex,
+            "order by codex",
+            json!({"server": "shop", "tool": "order", "arguments": {"quantity": 100}}),
+            "arguments: {\"quantity\":100}\nserver: shop\ntool: order",
+        ),
+        (
+            "order-opencode",
+            opencode,
+            "order by opencode",
+            json!({"quantity": 100}),
+            "quantity: 100",
+        ),
+        (
+            "edit-unnamed",
+            codex,
+            "edit unnamed files",
+            Value::Null,
+            "The agent did not say what this call was given.",
+        ),
+    ] {
+        let mut bridge = named(test, program, name, mode, modes);
+        bridge.prompt(text);
+        let events = [bridge.next(), bridge.next()];
+        // No kind: no permission given before covers it.
+        let expected = [json!(["m1", row]), json!([null, given])];
+        assert_eq!(shown(&events), expected, "{test}");
     }
 }
 

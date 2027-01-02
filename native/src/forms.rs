@@ -447,13 +447,20 @@ pub fn number(app: &App, k: &Tokens, key: &str, label: &str, saved: &str) -> Fie
     let field = text_field(key.to_owned())
         .label(label)
         .value(app.forms.value(key, saved))
-        .max_len(9)
         .on_change(move |app: &mut App, _, new| {
             app.state.pages.saves.edit(&typed);
-            let digits: String = new.chars().filter(char::is_ascii_digit).collect();
-            app.forms.set(&typed, &digits)
+            set_digits(app, &typed, new)
         });
     Field::new(key, field, false, k)
+}
+
+/// The digits of `new` are kept under `key`. A number of more than nine is not taken at all: cut
+/// short it would be another number.
+pub fn set_digits(app: &mut App, key: &str, new: &str) {
+    let digits: String = new.chars().filter(char::is_ascii_digit).collect();
+    if digits.len() <= 9 {
+        app.forms.set(key, &digits);
+    }
 }
 
 /// `textarea`: `rows` lines are shown, as `rows` of the page's element does, and it scrolls past

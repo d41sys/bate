@@ -257,6 +257,8 @@ pub struct App {
     pub today: crate::today::Page,
     /// The next events of the calendars of this Mac, on Today.
     pub coming_up: crate::coming_up::Page,
+    /// The new bot the service is making.
+    pub making: Option<crate::newbot::Making>,
     /// The Brief actions whose editor is open.
     pub brief_editors: crate::brief::Editors,
     /// The Brief card of Today whose Start Study is open.
@@ -436,6 +438,7 @@ impl App {
             land: want.is_none(),
             today: Default::default(),
             coming_up: Default::default(),
+            making: None,
             brief_editors: Default::default(),
             study: None,
             editing: None,
@@ -839,20 +842,29 @@ impl App {
     /// A read that is made when the person asks, kept under `key` (`State::read_now`).
     pub fn read_now(&mut self, key: &str, command: &'static str, fields: serde_json::Value) {
         let lines = self.state.read_now(key, command, fields);
+        self.send_asked(lines);
+    }
+
+    /// Sends `lines`. None: what was asked for has failed already, and no line of the service will
+    /// come to tell the screen that waits for it.
+    fn send_asked(&mut self, lines: Vec<String>) {
+        if lines.is_empty() {
+            self.later(|app, act| app.take_in(act));
+        }
         self.send_all(lines);
     }
 
     /// A change the person makes (`State::run`): `then` are the resources to read again after it.
     pub fn run(&mut self, key: &str, command: &str, fields: serde_json::Value, then: &[&str]) {
         let lines = self.state.run(key, command, fields, then);
-        self.send_all(lines);
+        self.send_asked(lines);
     }
 
     /// A sign-in the person asks for: the browser opens at the address the service answers with
     /// (`State::sign_in`).
     pub fn sign_in(&mut self, key: &str, command: &str, fields: serde_json::Value) {
         let lines = self.state.sign_in(key, command, fields);
-        self.send_all(lines);
+        self.send_asked(lines);
     }
 
     /// Makes `shown` and `days` again if the conversation's items changed.
@@ -1139,6 +1151,10 @@ impl App {
                 crate::bot_settings::shut(self);
             }
             Screen::ProjectSettings => self.state.unwatch("psettings:"),
+            Screen::NewBot => {
+                crate::newbot::leave(self);
+                self.forget_asked(shown);
+            }
             _ => self.forget_asked(shown),
         }
         shown

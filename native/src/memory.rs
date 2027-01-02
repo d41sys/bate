@@ -150,6 +150,8 @@ struct Pending {
 #[derive(Debug, Clone)]
 struct Moving {
     key: String,
+    /// The note that was open when it was sent; empty for a new one.
+    from: String,
     name: String,
     text: String,
     /// The replies the list had when the save began.
@@ -422,6 +424,10 @@ fn watch_lists(app: &mut App, which: &Which) {
 pub fn sync(app: &mut App) {
     for which in shown(app) {
         let id = which.id();
+        // The bot's project came, or changed, while the page is open.
+        if !app.state.pages.is_watched(&list_key(&id)) {
+            watch_lists(app, &which);
+        }
         let notes = notes_of(app, &id);
         if let Some(notes) = &notes {
             for n in notes {
@@ -464,7 +470,16 @@ fn sync_read(app: &mut App, id: &str) {
     let key = read_key(id);
     if let Some(v) = app.state.pages.get(&key) {
         let text = v["text"].as_str().unwrap_or_default().to_owned();
-        target(app, id).reading = None;
+        let unsaved = is_unsaved(app, id);
+        let t = target(app, id);
+        t.reading = None;
+        // What was typed while it was read stays.
+        if unsaved {
+            if t.open.as_deref() == Some(name.as_str()) {
+                t.saved = text;
+            }
+            return;
+        }
         put(app, id, Some(name), "", &text, &text);
         // The editor is of the note just opened: its own name is the file's.
         let open = app.memory.targets[id].open.clone().unwrap_or_default();
@@ -516,10 +531,19 @@ fn sync_moving(app: &mut App, id: &str) {
         t.moving = None;
         t.error = Some((t.open.clone().unwrap_or_default(), why));
     } else if saves.output(&m.key).is_some() && app.state.pages.replies(&list_key(id)) > m.replies {
-        target(app, id).moving = None;
-        put(app, id, Some(m.name.clone()), &m.name, &m.text, &m.text);
+        let renamed = m.from.is_empty() && typed_name(app, id) != m.name;
+        let typed = typed_text(app, id).to_owned();
+        let t = target(app, id);
+        t.moving = None;
+        // The editor was shut, or is of another note by now.
+        if t.open.as_deref() != Some(m.from.as_str()) || renamed {
+            return;
+        }
+        put(app, id, Some(m.name.clone()), &m.name, &typed, &m.text);
         target(app, id).done = m.name;
-        focus_later(app, text_key(id));
+        if typed == m.text {
+            focus_later(app, text_key(id));
+        }
     }
 }
 
@@ -566,6 +590,7 @@ fn sync_forget(app: &mut App, id: &str) {
             let open = app.memory.targets[id].open.clone();
             if let Some(open) = open
                 && removed_notes.iter().any(|n| n == &open)
+                && !is_unsaved(app, id)
             {
                 clear_editor(app, id);
             }
@@ -710,7 +735,7 @@ fn save(app: &mut App, which: &Which) {
     let name = if open.is_empty() {
         typed_name(app, &id).to_owned()
     } else {
-        open
+        open.clone()
     };
     let text = typed_text(app, &id).to_owned();
     let replies = app.state.pages.replies(&list_key(&id));
@@ -721,6 +746,7 @@ fn save(app: &mut App, which: &Which) {
     let key = format!("memory:{id}:save:{}", t.serial);
     t.moving = Some(Moving {
         key: key.clone(),
+        from: open,
         name: name.clone(),
         text: text.clone(),
         replies,
@@ -1760,6 +1786,12 @@ fn forget_section(cx: &Cx, part: &Part) -> V {
                     .child(field)
                     .child(preview_btn),
             );
+            if trimmed.len() > 200 {
+                items.push(
+                    addons::error_line(k, "This topic is too long. Use fewer words.")
+                        .pad_xy(0.0, SPACE_1),
+                );
+            }
 
             if let Some(t) = t {
                 if !t.forget_error.is_empty() {

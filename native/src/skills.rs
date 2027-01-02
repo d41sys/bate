@@ -298,20 +298,22 @@ pub fn opened(app: &mut App) {
             app.forms.set(REVIEW_MD, &markdown);
             let cut = value["cut"].as_bool() == Some(true);
             sheet::open(app, sheet::Ask::Skill(Ask::Review { bot, steps, cut }));
-        } else if let Some(why) = app.state.pages.error(&key) {
+        } else if let Some(failure) = (app.state.pages.fetched(&key)).and_then(|f| f.error.as_ref())
+        {
+            let why = match failure.code.as_str() {
+                crate::resource::LOST => {
+                    "The connection was lost before the recorded steps came. If it still records, press Stop again or Discard."
+                }
+                _ => failure.message.as_str(),
+            }
+            .to_owned();
             // In a chat there is no page of skills to say it on.
             if app.screen == crate::app::Screen::Addons {
-                app.skills.look_error = Some(why.to_owned());
+                app.skills.look_error = Some(why);
             } else {
-                app.state.error = Some(why.to_owned());
+                app.state.error = Some(why);
             }
             app.skills.stopping = None;
-        } else if !app.state.pages.awaits(&key) {
-            app.skills.stopping = None;
-            app.state.error = Some(
-                "The connection was lost before the recorded steps came. If it still records, press Stop again or Discard."
-                    .to_owned(),
-            );
         }
     }
     let Some(looking) = &app.skills.looking else {

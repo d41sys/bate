@@ -269,7 +269,8 @@ pub fn sync(app: &mut App) {
     }
     let saves = &app.state.pages.saves;
     let key = dialog_key(&bot);
-    if saves.saved(&key) {
+    // Not by "Saved": another change that went since has taken that word.
+    if saves.output(&key).is_some() {
         app.state.unwatch(&preview_key(&bot));
         app.routines.ask = None;
     } else if saves.failure(&key).is_some() {
@@ -935,13 +936,7 @@ fn on_describe_change(app: &mut App, text: &str) {
     };
     let trimmed = text.trim();
     if trimmed.is_empty() {
-        edit(app, |d| {
-            d.described = false;
-            d.preview_input.clear();
-            d.applied_preview = None;
-            d.preview_error = None;
-        });
-        app.state.unwatch(&preview_key(&bot));
+        end_description(app);
         return;
     }
     if app
@@ -993,6 +988,27 @@ fn on_describe_change(app: &mut App, text: &str) {
     }
 }
 
+/// The words no longer say when it runs: the fields do, as they now stand.
+fn end_description(app: &mut App) {
+    app.forms.set(&field_key("describe"), "");
+    edit(app, |d| {
+        d.preview_input.clear();
+        d.applied_preview = None;
+        d.preview_error = None;
+    });
+    if let Some(bot) = open_bot(app) {
+        app.state.unwatch(&preview_key(&bot));
+    }
+}
+
+/// A field of the schedule, which ends the description when it is written in.
+fn exact_field(field: forms::Field, name: &'static str) -> forms::Field {
+    field.on_change(move |app: &mut App, _, new| {
+        end_description(app);
+        app.forms.set(&field_key(name), new)
+    })
+}
+
 fn typed<'a>(app: &'a App, name: &str) -> &'a str {
     app.forms.value(&field_key(name), "")
 }
@@ -1029,13 +1045,17 @@ fn limit_typed(app: &App) -> Option<u64> {
 /// its range (or a valid date for a one-shot schedule), a connector and a tool for a watch. The
 /// action is grey until they are.
 fn ready(app: &App, d: &Dialog) -> bool {
+    // While the words say a schedule that is not understood, the fields are not what is meant.
+    let understood = d.preview_error.is_none()
+        && open_bot(app).is_none_or(|bot| app.state.pages.error(&preview_key(&bot)).is_none());
     let schedule_ok = !d.scheduled
-        || if d.frequency == "once" {
-            times::parse_date(typed(app, "date").trim()).is_some()
-                && time_ok(typed(app, "time").trim())
-        } else {
-            time_ok(typed(app, "time")) && (1..=1440).contains(&count(app, "interval"))
-        };
+        || understood
+            && if d.frequency == "once" {
+                times::parse_date(typed(app, "date").trim()).is_some()
+                    && time_ok(typed(app, "time").trim())
+            } else {
+                time_ok(typed(app, "time")) && (1..=1440).contains(&count(app, "interval"))
+            };
     !typed(app, "name").is_empty()
         && !typed(app, "prompt").is_empty()
         && schedule_ok
@@ -1117,6 +1137,8 @@ fn routine_of(app: &App, d: &Dialog) -> Result<Value, String> {
     }
     if d.deliver_files && d.sends_files() {
         r.insert("deliverFiles".into(), json!(true));
+    } else {
+        r.remove("deliverFiles");
     }
     if d.scheduled {
         let mut schedule = r
@@ -1256,6 +1278,7 @@ fn save(app: &mut App) {
                 d.saving = true;
             }
             let key = dialog_key(&bot);
+            app.state.pages.saves.forget_output(&key);
             let list = list_key(&bot);
             let mut fields = json!({"bot": bot, "routine": routine});
             let card = app.routines.ask.as_ref().and_then(|d| d.card.clone());
@@ -2448,6 +2471,7 @@ fn weekdays(k: &Tokens, chosen: &[Weekday]) -> V {
                 chosen.contains(&day),
                 true,
                 move |app| {
+                    end_description(app);
                     edit(app, |d| {
                         match d.days_of_week.iter().position(|x| *x == day) {
                             Some(at) => drop(d.days_of_week.remove(at)),
@@ -2570,6 +2594,7 @@ fn dialog(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &Dialog) -> [V; 2] {
                     let today = app.zone.iso_date(app.now);
                     app.forms.set(&field_key("date"), &today);
                 }
+                end_description(app);
                 edit(app, |d| d.frequency = v)
             },
         )
@@ -2577,7 +2602,7 @@ fn dialog(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &Dialog) -> [V; 2] {
         // Each field is about as wide as what goes in it.
         let time = |label: &str| {
             row().child(
-                forms::field(app, k, &field_key("time"), label, "")
+                exact_field(forms::field(app, k, &field_key("time"), label, ""), "time")
                     .placeholder("09:00")
                     .max_len(5)
                     .on_submit(submit)
@@ -2601,7 +2626,7 @@ fn dialog(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &Dialog) -> [V; 2] {
                 .child(unit_select)
         };
         if d.frequency == "once" {
-            let date = forms::field(app, k, &field_key("date"), "Date", "")
+            let date = exact_field(forms::field(app, k, &field_key("date"), "Date", ""), "date")
                 .placeholder("YYYY-MM-DD")
                 .max_len(10)
                 .on_submit(submit)
@@ -2612,7 +2637,12 @@ fn dialog(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &Dialog) -> [V; 2] {
                 line(labelled(k, "Date", amount(date)), "At"),
             );
         } else {
-            let every = forms::number(app, k, &field_key("interval"), "Repeat every", "").build(cx);
+            let every = forms::number(app, k, &field_key("interval"), "Repeat every", "")
+                .on_change(|app: &mut App, _, new| {
+                    end_description(app);
+                    forms::set_digits(app, &field_key("interval"), new)
+                })
+                .build(cx);
             let at = match d.frequency.as_str() {
                 "minutes" | "hourly" => "From",
                 _ => "At",

@@ -117,6 +117,19 @@ pub fn past_briefs(cx: &Cx, app: &App, k: &Tokens) -> V {
     )
 }
 
+/// The change that stops the turn of a conversation, from here: this and its id.
+const STOP_SAVE: &str = "today:stop:";
+
+/// A turn that ended is not one that could not be stopped (`today::after_lines`).
+pub fn forget_stops(app: &mut App) {
+    let Some(items) = &app.state.attention else {
+        return;
+    };
+    (app.state.pages.saves).clear_others(STOP_SAVE, |conversation| {
+        (items.iter()).any(|i| i.busy && i.conversation == conversation)
+    });
+}
+
 /// The button that opens the conversation, Stop while it works, and its helpers.
 fn line(cx: &Cx, app: &App, item: &AttentionItem, section: Section, k: &Tokens) -> V {
     let Some(bot) = app.state.bots.iter().find(|b| b.id == item.bot) else {
@@ -195,9 +208,11 @@ fn line(cx: &Cx, app: &App, item: &AttentionItem, section: Section, k: &Tokens) 
                 .shrink(0.0),
         );
     let bot_id = item.bot.clone();
-    let stop_key = format!("today-stop-{}", item.conversation);
+    let save = format!("{STOP_SAVE}{}", item.conversation);
+    let not_stopped =
+        (app.state.pages.saves.failure(&save)).filter(|_| section == Section::Working);
     let stop = (section == Section::Working).then(|| {
-        let stopping = app.state.pages.saves.busy(&stop_key);
+        let stopping = app.state.pages.saves.busy(&save);
         // Its words are on the line of the bot's name, and it is as far from the card's end.
         let room = Edges {
             top: SPACE_1,
@@ -208,7 +223,7 @@ fn line(cx: &Cx, app: &App, item: &AttentionItem, section: Section, k: &Tokens) 
         col().pad_edges(room).shrink(0.0).child(
             forms::action(
                 k,
-                stop_key.clone(),
+                format!("today-stop-{}", item.conversation),
                 "Stop",
                 forms::Kind::Danger,
                 true,
@@ -216,7 +231,7 @@ fn line(cx: &Cx, app: &App, item: &AttentionItem, section: Section, k: &Tokens) 
             )
             .label(format!("Stop {}", bot.name))
             .on_press(move |app: &mut App| {
-                app.run(&stop_key, "abort", json!({"bot": bot_id}), &[]);
+                app.run(&save, "abort", json!({"bot": bot_id}), &[]);
             }),
         )
     });
@@ -230,6 +245,23 @@ fn line(cx: &Cx, app: &App, item: &AttentionItem, section: Section, k: &Tokens) 
         .key(format!("card-{}", item.conversation))
         .shrink(0.0)
         .child(open);
+    if let Some(failure) = not_stopped {
+        // Under the bot's name, where the helpers' own lines start.
+        card = card.child(
+            col()
+                .shrink(0.0)
+                .pad_edges(Edges {
+                    top: SPACE_0,
+                    right: SPACE_2,
+                    bottom: SPACE_2,
+                    left: SPACE_2 + AVATAR + SPACE_2,
+                })
+                .child(crate::addons::small_error(
+                    k,
+                    &helpers::stop_failed(failure),
+                )),
+        );
+    }
     if item.busy && !item.agents.is_empty() {
         card = card.child(
             col()

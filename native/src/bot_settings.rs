@@ -98,7 +98,13 @@ pub fn shut(app: &mut App) {
     };
     app.forms.set_open(&key(&id, "confirm-delete"), false);
     crate::meeting::unsure(app);
-    for name in ["limit-day", "limit-month", "limit-stops", "limit-handover"] {
+    for name in [
+        "limit-day",
+        "limit-month",
+        "limit-spend",
+        "limit-stops",
+        "limit-handover",
+    ] {
         app.forms.forget(&key(&id, name));
     }
 }

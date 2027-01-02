@@ -21,9 +21,10 @@ use proto::sources::Searcher;
 use proto::tooldefs::{self, browser_schema, desktop_schema};
 use proto::{
     AgentState, CheckResult, ContextCategory, ContextReport, ContextSegment, Event,
-    MAX_EVENT_FRAME, ModelLimit, TurnEnd, TurnMode,
+    MAX_EVENT_FRAME, ModelLimit, Tokens, TurnEnd, TurnMode,
 };
 use serde_json::{Map, Value, json};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::hash::{Hash, Hasher};
@@ -714,9 +715,9 @@ fn plan_mode_tool_list() -> Value {
     tools
 }
 
-const EPHEMERAL_SYSTEM_NOTE: &str =
+pub(crate) const EPHEMERAL_SYSTEM_NOTE: &str =
     "\n\nThis conversation is off the record: do not save, edit, or delete any memory notes.";
-const EPHEMERAL_MEMORY_ERR: &str = "Off-the-record conversation: saving or editing memory notes is disabled until this conversation is saved.";
+pub(crate) const EPHEMERAL_MEMORY_ERR: &str = "Off-the-record conversation: saving or editing memory notes is disabled until this conversation is saved.";
 
 #[derive(Clone)]
 enum PathStep {
@@ -919,6 +920,41 @@ fn read_only_tool_list() -> Value {
     tools
 }
 
+/// Protected memory roots: the bot's `memory/` in `dir` and the project's `.bate/memory/` in `work`.
+fn memory_roots(work: &Path, dir: &Path) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    let mut add = |base: &Path, sub: &str| {
+        if let Ok(canon) = std::fs::canonicalize(base) {
+            let candidate = canon.join(sub);
+            if !roots.contains(&candidate) {
+                roots.push(candidate);
+            }
+        }
+        if let Some(resolved) = resolve_kernel_order(base, Path::new(sub))
+            && !roots.contains(&resolved)
+        {
+            roots.push(resolved);
+        }
+    };
+    add(dir, proto::memory::DIR);
+    add(
+        work,
+        &format!("{}/{}", proto::memory::PROJECT, proto::memory::DIR),
+    );
+    roots
+}
+
+/// Whether writing or editing `raw` (resolved in kernel component order from `work`) targets
+/// the bot's memory (`dir/memory`) or the project's (`work/.bate/memory`).
+pub(crate) fn is_memory_write_target(work: &Path, dir: &Path, raw: &str) -> bool {
+    let Some(resolved) = resolve_kernel_order(work, Path::new(raw)) else {
+        return true;
+    };
+    memory_roots(work, dir)
+        .iter()
+        .any(|root| path_within(&resolved, root))
+}
+
 /// `messages` with each tool result cut to `CLEARED`.
 fn cleared(messages: &[Value]) -> Vec<Value> {
     messages
@@ -978,7 +1014,10 @@ fn tool_list(
         list.push(function(tooldefs::propose_routine()));
         list.push(function(tooldefs::send_file()));
         list.push(function(tooldefs::emit_brief_card()));
-        list.push(function(tooldefs::nothing_to_report()));
+        // Whether the run is worth a word is for the turn itself to say.
+        if depth == 0 {
+            list.push(function(tooldefs::nothing_to_report()));
+        }
         if let Some(schema) = output_schema {
             list.push(json!({"type": "function", "function": {"name": FINAL_OUTPUT,
                 "description": "Submit your final structured output matching the routine's required JSON Schema. Pass the validated value in `output`.",
@@ -1064,6 +1103,23 @@ fn assistant_with_reasoning(
         message["reasoning_model"] = Value::String(model.to_owned());
     }
     message
+}
+
+/// The bytes of the model's context that the results of one reply share. What a short one
+/// leaves goes to those after it.
+struct Share {
+    room: usize,
+    left: usize,
+}
+
+impl Share {
+    fn fit(&mut self, result: Value) -> Value {
+        let result = fit(result, self.room / self.left);
+        let took = result["content"].as_str().map_or(0, str::len);
+        self.room = self.room.saturating_sub(took);
+        self.left -= 1;
+        result
+    }
 }
 
 /// The model's copy of a tool result, cut to `most` bytes (on a character boundary) with a line
@@ -2295,6 +2351,11 @@ impl Run<'_> {
                 });
             }
             tool_calls_in_turn = tool_calls_in_turn.saturating_add(calls.len());
+            loop_guard.new_reply();
+            let mut share = Share {
+                room: window,
+                left: calls.len(),
+            };
             let loop_break = self.run_calls(mcp, &calls, |call, ran, stopped| {
                 for path in ran.touched {
                     session.record_touched_file(path).map_err(saved)?;
@@ -2311,7 +2372,7 @@ impl Run<'_> {
                     Vec::new()
                 };
                 // The window got the whole result in `ToolEnd`; the model gets what fits.
-                let fitted = fit(ran.result, window);
+                let fitted = share.fit(ran.result);
                 let (mut msg, reason) = match stopped {
                     true => (fitted, None),
                     false => self.guarded(&mut loop_guard, call, fitted, ran.is_error),
@@ -2560,7 +2621,8 @@ impl Run<'_> {
             return (result, None);
         }
         let content = result["content"].as_str();
-        match guard.record(&call.name, &call.arguments, content, is_error) {
+        let images = &result["images"];
+        match guard.record(&call.name, &call.arguments, content, images, is_error) {
             LoopAction::Continue => (result, None),
             LoopAction::Nudge(note) => (apply_nudge(result, &note), None),
             LoopAction::Break(reason) => (apply_nudge(result, &reason), Some(reason)),
@@ -2721,14 +2783,16 @@ impl Run<'_> {
         let guidance = match self.mode {
             _ if helper.worker => String::new(),
             TurnMode::ReadOnly => READS_ONLY_SYSTEM.to_owned(),
-            TurnMode::Act | TurnMode::Plan => connector_instructions(mcp),
+            TurnMode::Plan => connector_instructions(mcp),
+            TurnMode::Act => {
+                connector_instructions(mcp) + &deferred_catalog_prompt(mcp, &self.blocked_tools)
+            }
         };
         let role = match helper.worker {
             true => FAN_OUT_SYSTEM,
             false => SUB_AGENT,
         };
         let system = self.system_for(Some(task)) + &guidance + role;
-        let tools = self.tools(mcp);
         let cache_key = format!("{}-{}", self.session_nonce, helper.id);
         let mut talk = Talk::new(task);
         let mut unnamed = 0;
@@ -2746,6 +2810,8 @@ impl Run<'_> {
                     None => Err(stopped),
                 };
             }
+            // Anew each round: `load_tool_schema` adds to them.
+            let tools = self.tools(mcp);
             let (url, key, api, model, holds) = self.get_token()?;
             if let Some(limit) = holds {
                 *lock(&self.last_context) = Some(limit);
@@ -2826,8 +2892,13 @@ impl Run<'_> {
                 }
                 continue;
             }
+            loop_guard.new_reply();
+            let mut share = Share {
+                room: window,
+                left: calls.len(),
+            };
             let loop_break = self.run_calls(mcp, &calls, |call, ran, stopped| {
-                let fitted = fit(ran.result, window);
+                let fitted = share.fit(ran.result);
                 let (msg, reason) = match stopped {
                     true => (fitted, None),
                     false => self.guarded(&mut loop_guard, call, fitted, ran.is_error),
@@ -2864,15 +2935,15 @@ impl Run<'_> {
         if cut <= 1 {
             return Ok(false);
         }
-        let short: Vec<Value>;
-        let older = match clear {
-            true => {
-                short = cleared(&talk.messages[..cut]);
-                &short[..]
-            }
-            false => &talk.messages[..cut],
-        };
-        let summary = self.summarise(&token, system, older, SUMMARISE, tools, cache_key)?;
+        let older = self.to_summarise(
+            &talk.messages[..cut],
+            system,
+            tools,
+            window,
+            GUESSED_BYTES as f64,
+            clear,
+        );
+        let summary = self.summarise(&token, system, &older, SUMMARISE, tools, cache_key)?;
         if summary.is_empty() {
             return Err("the model returned no summary".into());
         }
@@ -2883,6 +2954,30 @@ impl Run<'_> {
         }
         *talk = next;
         Ok(true)
+    }
+
+    /// `older` as the summariser gets it. Old tool results are the bulk of a conversation and the
+    /// least needed again, so they are cut with `clear` (the server refused the conversation) and
+    /// left out where the request would be more than the model holds. Else nothing is, so a
+    /// provider's prompt cache applies.
+    fn to_summarise<'a>(
+        &self,
+        older: &'a [Value],
+        system: &str,
+        tools: &Value,
+        window: usize,
+        bytes_per_token: f64,
+        clear: bool,
+    ) -> Cow<'a, [Value]> {
+        if clear {
+            return Cow::Owned(cleared(older));
+        }
+        let bytes = crate::session::size(older) + system.len() + tools.to_string().len();
+        let room = resolve_input_room(window, crate::model::output_reservation(self.effort()));
+        if bytes as f64 / bytes_per_token > room as f64 {
+            return Cow::Owned(crate::session::mask_observations(older, 0, MASK_MIN_BYTES));
+        }
+        Cow::Borrowed(older)
     }
 
     /// The model's summary of `older`, as `prompt` asks for it.
@@ -2962,6 +3057,19 @@ impl Run<'_> {
         }
     }
 
+    /// Counts what a model call used that gave no reply.
+    fn used(&self, model: Option<String>, side: bool, tokens: Tokens) {
+        if let Some(helper) = self.helper {
+            (helper.tokens).fetch_add(tokens.input + tokens.output, Ordering::Relaxed);
+        }
+        self.out.send(&Event::Usage {
+            reported: true,
+            model,
+            side,
+            tokens,
+        });
+    }
+
     /// `stream` that gives up when `abort` is set. With `failover`, a configured cross-provider
     /// `FallbackPolicy` routes through its `CircuitBreaker`, or else the same provider's
     /// `fallback_model` is switched to for the rest of this turn; without, `url` alone is asked.
@@ -3020,6 +3128,13 @@ impl Run<'_> {
             }
             let refused = answer.as_ref().is_err_and(Fail::plan_limit);
             self.plan_stopped.store(refused, Ordering::Relaxed);
+            // A reply held back was paid for like one that came.
+            if let Err(fail) = &answer
+                && let Some(tokens) = fail.usage
+            {
+                let model = (ep_url == url).then(|| ep_ask.model.to_owned());
+                self.used(model, false, tokens);
+            }
             answer
         };
         // What answered: the model of the last call at `url`, or none when another server did.
@@ -3039,8 +3154,10 @@ impl Run<'_> {
                     let backup = Ask {
                         model: &policy.target.model,
                         effort: None,
-                        // Its own search would be a service nobody named to the person.
+                        // Its own search would be a service nobody named to the person, and so
+                        // would what makes its pictures.
                         web_search: false,
+                        pictures: false,
                         ..*ask
                     };
                     call_endpoint(
@@ -3074,8 +3191,9 @@ impl Run<'_> {
                             let backup = Ask {
                                 model: &policy.target.model,
                                 effort: None,
-                                // Its own search would be a service nobody named to the person.
+                                // As above.
                                 web_search: false,
+                                pictures: false,
                                 ..*ask
                             };
                             call_endpoint(
@@ -3331,40 +3449,6 @@ impl Run<'_> {
         )
     }
 
-    /// Protected memory roots for this turn: bot `memory/` and project `.bate/memory/`.
-    fn memory_roots(&self) -> Vec<PathBuf> {
-        let mut roots = Vec::new();
-        let mut add = |base: &Path, sub: &str| {
-            if let Ok(canon) = std::fs::canonicalize(base) {
-                let candidate = canon.join(sub);
-                if !roots.contains(&candidate) {
-                    roots.push(candidate);
-                }
-            }
-            if let Some(resolved) = resolve_kernel_order(base, Path::new(sub))
-                && !roots.contains(&resolved)
-            {
-                roots.push(resolved);
-            }
-        };
-        add(&self.dir, proto::memory::DIR);
-        add(
-            &self.work,
-            &format!("{}/{}", proto::memory::PROJECT, proto::memory::DIR),
-        );
-        roots
-    }
-
-    /// Whether writing or editing `raw` (resolved in kernel component order from `self.work`)
-    /// targets bot memory (`self.dir/memory`) or project memory (`self.work/.bate/memory`).
-    fn is_memory_write_target(&self, raw: &str) -> bool {
-        let Some(resolved) = resolve_kernel_order(&self.work, Path::new(raw)) else {
-            return true;
-        };
-        self.memory_roots()
-            .iter()
-            .any(|root| path_within(&resolved, root))
-    }
     /// The other bots called `name`, whatever the case of its letters.
     fn named<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Peer> {
         self.peers
@@ -3619,7 +3703,12 @@ impl Run<'_> {
             ask.prompt_cache = false;
             ask.cache_key = session;
             let abort = self.control.aborted_flag();
-            (self.provider.stream(url, key, api, &ask, abort, |_| {})).map_err(|f| f.why)
+            (self.provider.stream(url, key, api, &ask, abort, |_| {})).map_err(|fail| {
+                if let Some(tokens) = fail.usage {
+                    self.used(Some(model.to_owned()), true, tokens);
+                }
+                fail.why
+            })
         };
         let reply = match asked(&url, key.as_deref(), api, &model) {
             Err(why) if self.lost(&model, &why) => {
@@ -3683,15 +3772,7 @@ impl Run<'_> {
         if cut == 0 || (cut == 1 && session.starts_with_summary()) {
             return Ok(());
         }
-        // Old tool results are the bulk of a conversation and the least needed again. Cut only
-        // here: otherwise the summary sends what the turns sent, so a provider's prompt cache applies.
-        let short: Vec<Value>;
-        let older = if clear {
-            short = cleared(&messages[..cut]);
-            &short[..]
-        } else {
-            &messages[..cut]
-        };
+        let older = &messages[..cut];
         // What came in with an import is no reason for a note.
         let imported = holds_imported(older);
         let extract_notes = !self.ephemeral
@@ -3710,7 +3791,15 @@ impl Run<'_> {
         } else {
             base_prompt.to_owned()
         };
-        let said = self.summarise(&token, system, older, &prompt, tools, &session.id)?;
+        let sent = self.to_summarise(
+            older,
+            system,
+            tools,
+            self.window(holds),
+            session.bytes_per_token(),
+            clear,
+        );
+        let said = self.summarise(&token, system, &sent, &prompt, tools, &session.id)?;
         let (clean_summary, durable_facts) = crate::memory::extract_durable_notes(&said);
         if clean_summary.is_empty() {
             return Err("the model returned no summary".into());
@@ -3719,7 +3808,10 @@ impl Run<'_> {
             && !durable_facts.is_empty()
             && let Err(e) = crate::memory::append_compacted_notes(&self.dir, &durable_facts, self)
         {
-            eprintln!("compacted notes were not saved: {e}");
+            self.out.send(&Event::NoteUnsaved {
+                note: crate::memory::COMPACTED_NOTES.to_owned(),
+                error: e.to_string(),
+            });
         }
         let stripped = crate::outline::strip_outline_section(&clean_summary);
         let base_summary = if stripped.is_empty() {
@@ -3778,10 +3870,8 @@ impl Run<'_> {
         if tool == EMIT_BRIEF_CARD {
             return self.emit_brief_card(args);
         }
-        if tool == NOTHING_TO_REPORT {
-            if depth == 0 {
-                self.called_silent.store(true, Ordering::SeqCst);
-            }
+        if tool == NOTHING_TO_REPORT && depth == 0 {
+            self.called_silent.store(true, Ordering::SeqCst);
             return self.nothing_to_report(args);
         }
         if tool == NOTE_FOR_NEXT_RUN && self.routine {
@@ -3876,17 +3966,30 @@ impl Run<'_> {
                 .get("patch")
                 .and_then(Value::as_str)
                 .ok_or("`patch` must be text")?;
+            // A copy reads its source: asked as a read, before the patch is tried on it.
+            let copies = tools::patch_copies(patch)?;
+            for (from, _) in &copies {
+                let args = Map::from_iter([("path".to_owned(), from.as_str().into())]);
+                self.may_read("read", &args)?;
+            }
             let (approved, changes) = tools::patch_targets(&self.work, &self.dir, patch)?;
             let named = |b: &Binding| b.path.to_string_lossy().into_owned();
             if self.ephemeral
                 && approved
                     .iter()
-                    .any(|b| self.is_memory_write_target(&named(b)))
+                    .any(|b| is_memory_write_target(&self.work, &self.dir, &named(b)))
             {
                 return Err(EPHEMERAL_MEMORY_ERR.into());
             }
-            for (path, change) in approved.iter().map(named).zip(changes) {
-                let title = format!("Apply patch to {path}");
+            for (binding, change) in approved.iter().zip(changes) {
+                let path = named(binding);
+                let source = copies.iter().find(|(_, to)| {
+                    tools::bind_target(&self.work, to).is_ok_and(|to| to.path == binding.path)
+                });
+                let title = match source {
+                    Some((from, _)) => format!("Apply patch to {path}, a copy of {from}"),
+                    None => format!("Apply patch to {path}"),
+                };
                 self.ask_person(Kind::Write, path, title, Some(change), None)?;
             }
             // Planned again: written only if it still changes exactly the files approved.
@@ -3916,7 +4019,7 @@ impl Run<'_> {
             && connector.is_none()
             && tools::changes_file(tool)
             && let Some(path) = args.get("path").and_then(Value::as_str)
-            && self.is_memory_write_target(path)
+            && is_memory_write_target(&self.work, &self.dir, path)
         {
             return Err(EPHEMERAL_MEMORY_ERR.into());
         }

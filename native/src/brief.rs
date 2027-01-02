@@ -127,13 +127,15 @@ fn save(app: &mut App, of: &Of, act: &BriefAction) {
 fn close(app: &mut App, key: &str) {
     app.brief_editors.0.retain(|k| k != key);
     app.forms.forget_prefix(&format!("{key}:field:"));
-    app.state.pages.saves.clear(&format!("{key}:edit"));
+    let edit = format!("{key}:edit");
+    app.state.pages.saves.clear(&edit);
+    app.state.pages.saves.forget_output(&edit);
 }
 
 /// An edit the service took closes its editor. Run after every line taken in.
 pub fn after_lines(app: &mut App) {
     let saved: Vec<String> = (app.brief_editors.0.iter())
-        .filter(|key| app.state.pages.saves.saved(&format!("{key}:edit")))
+        .filter(|key| (app.state.pages.saves.output(&format!("{key}:edit"))).is_some())
         .cloned()
         .collect();
     for key in saved {
@@ -345,7 +347,7 @@ pub fn action(
             buttons.push(
                 button("edit", "Edit", Kind::Fill).on_press(move |app: &mut App| {
                     app.state.pages.saves.clear(&key);
-                    app.state.pages.saves.edit(&format!("{key}:edit"));
+                    app.state.pages.saves.forget_output(&format!("{key}:edit"));
                     app.brief_editors.0.push(key.clone());
                 }),
             );
@@ -355,7 +357,8 @@ pub fn action(
     }
     let saves = &app.state.pages.saves;
     let failed = saves.error(&of.edit_key()).or(saves.error(&of.key()));
-    if let Some(why) = failed.filter(|_| pending || editing) {
+    let went_wrong = matches!(act.status, ActionStatus::Failed | ActionStatus::Uncertain);
+    if let Some(why) = failed.filter(|_| pending || editing || went_wrong) {
         out = out.child(forms::error(k, why));
     }
     out
