@@ -1,5 +1,5 @@
 //! A bot's Settings: Pause, the bot, Check, Tokens, what the bot may do, Secrets, Files and
-//! network, Browser, Engine, Export and Delete (`Settings.tsx`).
+//! network, Recordings, Browser, Engine, Export and Delete (`Settings.tsx`).
 //!
 //! Each group is in a module of its own (`bot_settings_*`); this one holds what the screen keeps
 //! (what was asked of an adapter) and what it asks of the service when it is shown: the keys of
@@ -11,6 +11,7 @@ use crate::bot_settings_engine::{self as engine, Ask};
 use crate::bot_settings_export as export;
 use crate::bot_settings_look as look;
 use crate::bot_settings_perms as perms;
+use crate::bot_settings_recordings as recordings;
 use crate::bot_settings_rows::{Ctx, key};
 use crate::bot_settings_usage as usage;
 use crate::icons::{Glyph, sign};
@@ -94,6 +95,7 @@ pub fn shut(app: &mut App) {
         return;
     };
     app.forms.set_open(&key(&id, "confirm-delete"), false);
+    crate::meeting::unsure(app);
     for name in ["limit-day", "limit-month", "limit-stops", "limit-handover"] {
         app.forms.forget(&key(&id, name));
     }
@@ -109,6 +111,8 @@ pub fn enter(app: &mut App) -> Vec<String> {
     let Some(id) = app.state.open.as_ref().map(|o| o.bot.clone()) else {
         return Vec::new();
     };
+    // Pressed once under the notes is not pressed once here.
+    crate::meeting::unsure(app);
     sync(app);
     let of_bot = |name: &str, command: &'static str, events: &'static [&'static str]| {
         Resource::new(key(&id, name), command, json!({"bot": id}), events)
@@ -126,6 +130,8 @@ pub fn enter(app: &mut App) -> Vec<String> {
     ));
     // A turn that ended has counted.
     app.watch(of_bot("usage", "get_usage", &["bots_changed"]));
+    // A message that has one goes, and a conversation is made or ends, with a turn.
+    app.watch(of_bot("recordings", "list_recordings", &["bots_changed"]));
     app.watch(of_bot("secrets", "list_secrets", &["secrets_changed"]));
     if app.bot().is_some_and(|b| b.browser_profile.is_some()) {
         app.watch(of_bot(
@@ -235,6 +241,7 @@ pub fn screen(app: &App, ui: &Cx, k: &Tokens, bot: &Bot) -> V {
     groups.push(led("tokens", usage::tokens(cx)));
     groups.push(led("secrets", perms::secrets(cx)));
     groups.push(led("files", access::files_and_network(cx)));
+    groups.extend(recordings::recordings(cx).map(|group| led("recordings", group)));
     groups.extend(access::browser(cx));
     groups.extend(engine::engine(cx).map(|group| led("engine", group)));
     groups.push(led("export", export::export(cx)));
@@ -261,12 +268,13 @@ pub fn screen(app: &App, ui: &Cx, k: &Tokens, bot: &Bot) -> V {
 const PAGE: &str = "bot-settings";
 
 /// The page is long: its main groups, each a choice of the list at its top.
-const PARTS: [(&str, &str); 8] = [
+const PARTS: [(&str, &str); 9] = [
     ("bot", "The bot"),
     ("may", "What it may do"),
     ("tokens", "Tokens"),
     ("secrets", "Secrets"),
     ("files", "Files"),
+    ("recordings", "Recordings"),
     ("engine", "Engine"),
     ("export", "Export"),
     ("delete", "Delete"),
@@ -284,19 +292,22 @@ fn parts_chip(k: &Tokens) -> V {
 /// The list the chip opens: a press brings the part to the top of the page.
 pub fn parts_list(app: &App, ui: &Cx, k: &Tokens) -> Option<V> {
     let bot = app.bot()?;
-    let has_engine = engine::there(Ctx { app, ui, k, bot });
+    let cx = Ctx { app, ui, k, bot };
+    let (has_engine, has_recordings) = (engine::there(cx), recordings::there(cx));
     let current = app.bot_settings.part.map(|(part, _)| part);
     let rows = PARTS
         .into_iter()
-        .filter(|(id, _)| has_engine || *id != "engine")
+        .filter(|(id, _)| match *id {
+            "engine" => has_engine,
+            "recordings" => has_recordings,
+            _ => true,
+        })
         .map(|(id, label)| {
             lists::pick_row(k, format!("bot-settings-jump-{id}"), label)
                 .on_press_with(move |app: &mut App, act| {
                     app.close_popover();
                     app.bot_settings.part = Some((id, None));
-                    // From the end, so that the group comes to the top and not to the bottom.
-                    act.scroll_to_end(PAGE);
-                    act.scroll_into_view(format!("group-{id}"));
+                    forms::to_top(act, PAGE, format!("group-{id}"));
                     act.focus(format!("group-{id}"));
                 })
                 .child(controls::words(label, SIZE_UI, LEADING, k.fg))

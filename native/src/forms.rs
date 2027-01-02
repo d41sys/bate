@@ -678,4 +678,17 @@ pub fn page(key: &str, max_w: f32, content: V) -> V {
         .align(Align::Center)
         .pad_xy(SPACE_5, SPACE_2)
         .child(col().w_full().max_w(max_w).child(content))
+        .child(page_end(key))
+}
+
+/// What marks the end of the page `key` for [`to_top`]. It takes no room.
+pub(crate) fn page_end(key: &str) -> V {
+    col().key(format!("{key}-end"))
+}
+
+/// Brings the group `key` to the top of `page`: from the page's end, or it would come in at the
+/// bottom. (`Act::scroll_to_end` holds on to the end and takes the page back there.)
+pub(crate) fn to_top(act: &mut weft::Act, page: &str, key: String) {
+    act.scroll_into_view(format!("{page}-end"));
+    act.scroll_into_view(key);
 }

@@ -153,7 +153,7 @@ pub fn press(w: &mut World, key: &str) {
 
 /// The chat with the panel shut, and the pages the panel has, counted from 1.
 pub const CHAT_PAGE: usize = 0;
-pub const SETTINGS_PAGE: usize = 4;
+pub const SETTINGS_PAGE: usize = 5;
 
 /// The page `item` of the bot or the project in the panel, which is opened for it; with
 /// [`CHAT_PAGE`] the panel is shut.

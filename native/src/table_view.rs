@@ -217,7 +217,7 @@ fn save(app: &mut App, act: &mut Act, table: &Table) {
     let page = &mut app.tables;
     page.asked += 1;
     let tag = format!("{PANEL}{}", page.asked);
-    page.saving.insert(tag.clone(), table.csv());
+    (page.saving).insert(tag.clone(), table.csv(tables::separator()));
     act.save_panel(tag, options);
 }
 

@@ -1,0 +1,35 @@
+# What Maple made: its files, the menu of one, a search, and a bot with none. Light, then dark.
+# Run it with `--scale 1 --bot-pages`. `wait` is this window's own line: the script goes on when the service has answered everything.
+size 900 760
+press bot-b1
+wait
+settle
+press panel-toggle
+settle
+press page-menu-list:2
+wait
+settle
+snapshot native-botpages-files-light
+hover files:/Users/sam/orchard/reports/harvest.pdf-open
+settle
+snapshot native-botpages-files-hovered-light
+press files:/Users/sam/orchard/notes/plum-jam.md-more
+settle
+snapshot native-botpages-files-menu-light
+press files:/Users/sam/orchard/notes/plum-jam.md-more
+dark on
+settle
+snapshot native-botpages-files-dark
+size 1400 760
+settle
+snapshot native-botpages-files-wide-dark
+dark off
+settle
+snapshot native-botpages-files-wide-light
+press bot-b5
+wait
+settle
+snapshot native-botpages-files-empty-light
+dark on
+settle
+snapshot native-botpages-files-empty-dark

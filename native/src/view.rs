@@ -297,7 +297,7 @@ fn name_text(name: &str, current: bool, k: &Tokens) -> V {
 }
 
 /// `li.bot`: a bot's row, and over its end the `⋯` that opens the menu of the bot. The row opens
-/// the bot and leaves in front the page a bot's page was (Routines, Memory, Channels, Settings);
+/// the bot and leaves in front the page a bot's page was (Routines, Memory, Files, Channels, Settings);
 /// it is the `index`th of `order`'s list, so it is dragged up or down among the bots shown with it
 /// (a line shows where it lands), and moved by Alt+↑ and Alt+↓ too.
 fn bot_row(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, order: &Reorder<App>, index: usize) -> V {

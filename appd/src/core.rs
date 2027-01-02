@@ -8,7 +8,7 @@ use std::fs;
 use std::io::{self, BufRead, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, PoisonError};
 use std::thread;
@@ -1461,6 +1461,15 @@ struct Client {
     watching: Option<(String, Option<String>)>,
     /// Files this window is sending, by upload id; they go with the window.
     uploads: HashMap<String, attach::Upload>,
+    listing: Arc<Listing>,
+}
+
+/// The listing of a bot's files for one window: one at a time, as each reads every file it lists.
+#[derive(Default)]
+struct Listing {
+    /// The number of the newest; an older one ends before its next file.
+    newest: AtomicU64,
+    runs: std::sync::Mutex<()>,
 }
 
 /// A prompt on its way to the engine: in the ledger as `sending`, not yet in
@@ -2758,6 +2767,7 @@ impl Core {
                         tool: false,
                         watching: None,
                         uploads: HashMap::new(),
+                        listing: Arc::default(),
                     },
                 );
             }
@@ -6043,6 +6053,35 @@ impl Core {
                 });
                 Ok(None)
             }
+            "bot_files" => {
+                let bot = self.bot_of(f)?;
+                let text = match f.get("text") {
+                    None | Some(Value::Null) => String::new(),
+                    Some(_) => str_field(f, "text")?.to_owned(),
+                };
+                if text.chars().count() > 200 {
+                    return Err(bad("`text` must be at most 200 characters"));
+                }
+                let limit = f.get("limit").and_then(Value::as_u64).unwrap_or(50);
+                let limit = limit.clamp(1, 200) as usize;
+                let rights = self.file_rights(&bot)?;
+                let db = paths::db();
+                let listing = (self.clients.get(&client))
+                    .map(|c| c.listing.clone())
+                    .unwrap_or_default();
+                let number = listing.newest.fetch_add(1, Ordering::Relaxed) + 1;
+                self.reply_later(client, id, "bot_files", move || {
+                    let _one = listing.runs.lock().unwrap_or_else(|e| e.into_inner());
+                    let newest = || listing.newest.load(Ordering::Relaxed) == number;
+                    Store::open_readonly(&db)
+                        .and_then(|store| {
+                            turn_files::list_of_bot(&store, &bot, &text, limit, &rights, &newest)
+                        })
+                        .map_err(internal)?
+                        .ok_or(("replaced", "a newer list was asked for".to_owned()))
+                });
+                Ok(None)
+            }
             "turn_file" => {
                 let bot = self.bot_of(f)?;
                 let action = match str_field(f, "action")? {
@@ -6974,10 +7013,29 @@ impl Core {
             }
             "list_recordings" => {
                 let bot = self.bot_of(f)?;
+                let db_path = paths::db();
+                let turn = self.said_in_turn(&bot)?;
                 self.reply_later(client, id, "list_recordings", move || {
-                    attach::recordings(&bot)
-                        .map(|found| json!({"recordings": found}))
-                        .map_err(|e| ("internal", e.to_string()))
+                    let found =
+                        attach::recordings(&bot).map_err(|e| ("internal", e.to_string()))?;
+                    if found.is_empty() {
+                        return Ok(json!({"recordings": []}));
+                    }
+                    let store = Store::open_readonly(&db_path).map_err(internal)?;
+                    let queue = store.queue(&bot).map_err(internal)?;
+                    let mut all = Vec::new();
+                    for of in found {
+                        let meeting = proto::recording::meeting_of(&of.name).unwrap_or(&of.name);
+                        all.push(json!({
+                            "name": of.name,
+                            "bytes": of.bytes,
+                            "conversation": (store.conversation_with(&bot, &of.name, of.copied_ms))
+                                .map_err(internal)?,
+                            "waits": queue.iter().any(|q| attach::has_meeting(&q.text, meeting)),
+                            "inTurn": turn.iter().any(|text| attach::has_meeting(text, meeting)),
+                        }));
+                    }
+                    Ok(json!({"recordings": all}))
                 });
                 Ok(None)
             }
@@ -6986,6 +7044,17 @@ impl Core {
                 let name = proto::recording::meeting_of(str_field(f, "name")?)
                     .ok_or_else(|| bad("`name` is not a meeting that Bate recorded"))?
                     .to_owned();
+                let queue = self.store.queue(&bot).map_err(internal)?;
+                if queue.iter().any(|q| attach::has_meeting(&q.text, &name)) {
+                    return Err((
+                        "busy",
+                        "a message that waits for the bot has this recording".into(),
+                    ));
+                }
+                let turn = self.said_in_turn(&bot)?;
+                if turn.iter().any(|text| attach::has_meeting(text, &name)) {
+                    return Err(("busy", "the bot is working with this recording".into()));
+                }
                 self.reply_later(client, id, "delete_recording", move || {
                     match attach::delete_recording(&bot, &name) {
                         Ok(true) => Ok(json!({})),
@@ -10925,7 +10994,40 @@ impl Core {
                 });
             }
         }
-        let rights = turn_files::Rights {
+        Ok((files, self.file_rights(bot)?))
+    }
+
+    /// The messages that `bot` works with: those of the turn it is in, and those on their way to
+    /// its engine, which are in no conversation yet.
+    fn said_in_turn(&self, bot: &str) -> Result<Vec<String>, Refusal> {
+        let Some(r) = self.engines.get(bot) else {
+            return Ok(Vec::new());
+        };
+        let mut said = match r.busy {
+            true => self.store.said_in_turn(&r.conversation).map_err(internal)?,
+            false => Vec::new(),
+        };
+        said.extend(r.waiting.values().filter_map(|waiter| match waiter {
+            Waiter::Window {
+                settles: Settles::Prompt(p),
+                ..
+            }
+            | Waiter::Routine { prompt: p, .. }
+            | Waiter::Peer { prompt: p, .. }
+            | Waiter::Later { prompt: p, .. }
+            | Waiter::Queued { prompt: p, .. } => Some(p.text.clone()),
+            Waiter::Window {
+                settles: Settles::Steer(text, _),
+                ..
+            } => Some(text.clone()),
+            _ => None,
+        }));
+        Ok(said)
+    }
+
+    /// Where the files of `bot` may be opened from.
+    fn file_rights(&self, bot: &str) -> Result<turn_files::Rights, Refusal> {
+        Ok(turn_files::Rights {
             roots: self.undo_roots(bot),
             whole_disk: self.store.whole_disk(bot).map_err(internal)?,
             vault: self
@@ -10935,8 +11037,7 @@ impl Core {
                 .map(|v| proto::dir::real_path(&v.path).unwrap_or(v.path)),
             work: self.changes_root(bot).ok(),
             made: Vec::new(),
-        };
-        Ok((files, rights))
+        })
     }
 
     fn turn_error_refusal(e: undo::TurnError) -> Refusal {

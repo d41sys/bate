@@ -49,19 +49,25 @@ fn a_cell_is_its_words_and_every_row_has_a_cell_for_each_title() {
 #[test]
 fn a_file_keeps_every_word_and_runs_no_cell_as_a_formula() {
     let table = one("| Tên, họ | Giá |\n| --- | --- |\n\
-         | Ánh \"Tư\" | =1+1 |\n| a<br>b | -5 |\n| @SUM(A1) | +84 912 |\n| -2+3 | -1,234.50 |\n| - | 0 |\n");
+         | Ánh \"Tư\" | =1+1 |\n| a<br>b | -5 |\n| @SUM(A1) | +84 912 |\n| -2+3 | -1,234.50 |\n| - | 0 |\n\
+         | `\"=1+1\"` | x;=1+1 |\n");
     assert_eq!(
-        table.csv(),
+        table.csv(','),
         "\u{feff}\"Tên, họ\",Giá\r\n\
          \"Ánh \"\"Tư\"\"\",'=1+1\r\n\
          \"a\nb\",-5\r\n\
          '@SUM(A1),'+84 912\r\n\
          '-2+3,\"-1,234.50\"\r\n\
-         -,0\r\n"
+         -,0\r\n\
+         \"\"\"=1+1\"\"\",\"x;=1+1\"\r\n"
     );
+    // As Excel reads it where a comma is the mark before a fraction.
+    let there = one("| A | B |\n| - | - |\n| 1,5 | x;=1+1 |\n| a | b |\n").csv(';');
+    assert_eq!(there, "\u{feff}A;B\r\n\"1,5\";\"x;=1+1\"\r\na;b\r\n");
     assert_eq!(
         table.tabbed(),
-        "Tên, họ\tGiá\nÁnh \"Tư\"\t'=1+1\na b\t-5\n'@SUM(A1)\t'+84 912\n'-2+3\t-1,234.50\n-\t0"
+        "Tên, họ\tGiá\nÁnh \"Tư\"\t'=1+1\na b\t-5\n'@SUM(A1)\t'+84 912\n'-2+3\t-1,234.50\n-\t0\n\
+         \"\"\"=1+1\"\"\"\tx;=1+1"
     );
     // Words stay words where the HTML is pasted.
     let html = one("| A |\n| - |\n| `<img src=x>` & co |\n").html();
@@ -89,9 +95,32 @@ fn numbers_sort_by_what_they_are_and_empty_cells_are_last_both_ways() {
         ["7,25", "1.234,5", "2.000"]
     );
     assert_eq!(
+        sorted(&["12.000 đ", "900 đ", "1.500 đ"], Ascending),
+        ["900 đ", "1.500 đ", "12.000 đ"]
+    );
+    // A point before three figures is no thousand when the column says so.
+    for cells in [["0.125", "12", "3.142"], ["1.5", "2", "1.234"]] {
+        let mut by_value = cells.to_vec();
+        by_value.sort_by(|a, b| {
+            let value = |s: &str| s.parse::<f64>().unwrap();
+            value(a).total_cmp(&value(b))
+        });
+        assert_eq!(sorted(&cells, Ascending), by_value);
+    }
+    assert_eq!(
         sorted(&["Em", "Đào", "ánh", "Bình", "an"], Ascending),
         ["an", "ánh", "Bình", "Đào", "Em"]
     );
+}
+
+/// The parser adds only so many of the cells that rows lack.
+#[test]
+fn every_row_has_all_its_cells_however_many_are_not_written() {
+    let titles = "| a ".repeat(600);
+    let rows = "| b |\n".repeat(600);
+    let table = one(&format!("{titles}|\n{}|\n{rows}", "| - ".repeat(600)));
+    assert!(table.rows.len() > 400);
+    assert!(table.rows.iter().all(|row| row.len() == 600));
 }
 
 /// The window on `bot` of the made-up world with tables.
@@ -185,8 +214,9 @@ fn a_large_table_is_copied_and_saved_as_it_is_sorted() {
     assert!(w.rt.answer_panel(vec![file.clone()]));
     settle(&mut w.rt, |_| file.exists());
     let saved = std::fs::read_to_string(&file).expect("the file is UTF-8");
-    assert!(saved.starts_with("\u{feff}Orchard,Town,"), "{saved}");
-    assert!(saved.contains("\r\nMill,Hội An,Comice,"), "{saved}");
+    let saved = saved.replace(native::tables::separator(), "|");
+    assert!(saved.starts_with("\u{feff}Orchard|Town|"), "{saved}");
+    assert!(saved.contains("\r\nMill|Hội An|Comice|"), "{saved}");
 
     w.rt.key_down(&weft::KeyEvent::new("Escape"));
     rest(&mut w.rt);

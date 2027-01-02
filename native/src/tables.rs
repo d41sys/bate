@@ -66,6 +66,8 @@ pub fn of(markdown: &str) -> Vec<Table> {
             }
             Event::End(TagEnd::TableRow) => {
                 if let Some(table) = all.last_mut() {
+                    // The parser adds the cells a row lacks, but only so many in one answer.
+                    row.resize(table.head.len(), String::new());
                     table.rows.push(std::mem::take(&mut row));
                 }
             }
@@ -159,7 +161,10 @@ fn number(words: &str, decimal: char) -> Option<f64> {
     let first = groups.next().unwrap_or("");
     let grouped = whole.len() > first.len();
     let fits = if grouped {
-        digits(first) && first.len() <= 3 && groups.all(|g| g.len() == 3 && digits(g))
+        digits(first)
+            && first.len() <= 3
+            && !first.starts_with('0')
+            && groups.all(|g| g.len() == 3 && digits(g))
     } else {
         digits(first) || (first.is_empty() && !fraction.is_empty())
     };
@@ -193,17 +198,41 @@ fn letters(words: &str) -> String {
         .collect()
 }
 
+/// What is between two cells of a CSV file on this Mac: Excel looks for a `;` where a comma is the
+/// mark before a fraction, as in Vietnam, and reads a file with commas there as one column.
+pub fn separator() -> char {
+    #[cfg(target_os = "macos")]
+    if objc2_foundation::NSLocale::currentLocale()
+        .decimalSeparator()
+        .to_string()
+        == ","
+    {
+        return ';';
+    }
+    ','
+}
+
 impl Table {
     fn cells(&self, column: usize) -> impl Iterator<Item = &str> {
         self.rows.iter().map(move |row| row[column].as_str())
     }
 
     /// The mark before a fraction in `column`: a comma when a number there can only be read so
-    /// (`1.234,5`, `1.234.567`).
+    /// (`1.234,5`, `1.234.567`), or when every point there stands before three figures (`900 đ`,
+    /// `1.500 đ`).
     fn decimal(&self, column: usize) -> char {
-        let comma = (self.cells(column))
-            .any(|cell| number(cell, '.').is_none() && number(cell, ',').is_some());
-        if comma { ',' } else { '.' }
+        let (mut thousands, mut fraction) = (false, false);
+        for cell in self.cells(column) {
+            match (number(cell, '.'), number(cell, ',')) {
+                (None, Some(_)) => return ',',
+                (Some(_), None) => fraction = true,
+                (Some(_), Some(_)) if cell.contains('.') => thousands = true,
+                // `1,234`
+                (Some(_), Some(_)) if cell.contains(',') => fraction = true,
+                _ => {}
+            }
+        }
+        if thousands && !fraction { ',' } else { '.' }
     }
 
     /// Whether `column` has numbers and nothing else.
@@ -270,18 +299,20 @@ impl Table {
         std::iter::once(&self.head).chain(&self.rows)
     }
 
-    /// The table as a CSV file (RFC 4180). It starts with a byte order mark: Excel reads a file
-    /// without one in the machine's old code page, and "Giá" is "GiÃ¡" there; Numbers and every
-    /// reader of `utf-8-sig` pass over it.
-    pub fn csv(&self) -> String {
+    /// The table as a CSV file (RFC 4180), with `separator` between two cells. It starts with a
+    /// byte order mark: Excel reads a file without one in the machine's old code page, and "Giá"
+    /// is "GiÃ¡" there; Numbers and every reader of `utf-8-sig` pass over it.
+    pub fn csv(&self, separator: char) -> String {
         let mut out = String::from("\u{feff}");
         for line in self.lines() {
             for (i, cell) in line.iter().enumerate() {
                 if i > 0 {
-                    out.push(',');
+                    out.push(separator);
                 }
                 let cell = harmless(cell.as_str().into());
-                if cell.contains(['"', ',', '\n', '\r']) {
+                // Both marks: the file may be read on a machine that looks for the other one, and
+                // what follows it there must not be a cell.
+                if cell.contains(['"', ',', ';', '\n', '\r']) {
                     out.push('"');
                     out.push_str(&cell.replace('"', "\"\""));
                     out.push('"');
@@ -295,10 +326,18 @@ impl Table {
     }
 
     /// The table as text, a tab between two cells. A spreadsheet runs a pasted formula as it does
-    /// one in a file.
+    /// one in a file, and takes the quotes off a cell that starts with one.
     pub fn tabbed(&self) -> String {
+        fn words(cell: &str) -> Cow<'_, str> {
+            let cell = harmless(on_one_line(cell));
+            if cell.starts_with('"') {
+                format!("\"{}\"", cell.replace('"', "\"\"")).into()
+            } else {
+                cell
+            }
+        }
         let line = |cells: &Vec<String>| {
-            let cells: Vec<_> = cells.iter().map(|c| harmless(on_one_line(c))).collect();
+            let cells: Vec<_> = cells.iter().map(|c| words(c)).collect();
             cells.join("\t")
         };
         self.lines().map(line).collect::<Vec<_>>().join("\n")

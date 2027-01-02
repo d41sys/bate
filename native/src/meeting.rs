@@ -900,7 +900,9 @@ pub fn follow(app: &mut App) {
     });
     app.meeting.given = given;
     cleaned(app);
+    release(app);
     settle(app);
+    settle_listed(app);
 
     let Some(key) = list_key(app) else {
         return;
@@ -911,6 +913,22 @@ pub fn follow(app: &mut App) {
     {
         let fields = json!({"bot": open.bot});
         app.watch(Resource::new(key, "list_recordings", fields, &[]));
+    }
+}
+
+/// A recording whose message was on its way to a conversation, or to a bot, that is gone: it is
+/// offered again, for another one. What is not read yet is not taken for gone.
+fn release(app: &mut App) {
+    let bots = &app.state.bots;
+    for kept in &mut lock(&app.meeting.shared.0).kept {
+        let known = app.state.conversations_of(&kept.bot);
+        let gone = (!bots.is_empty() && !bots.iter().any(|b| b.id == kept.bot))
+            || (!known.is_empty() && !known.iter().any(|c| c.id == kept.conversation));
+        // One just made may not be in the list yet.
+        if kept.sent && gone && !app.state.has_sent(|text| has(text, &kept.name)) {
+            kept.sent = false;
+            app.meeting.going.retain(|name| *name != kept.name);
+        }
     }
 }
 
@@ -960,10 +978,29 @@ fn settle(app: &mut App) {
     }
 }
 
+/// A message whose conversation was left before it was in it is settled where the bot's Settings
+/// list the recordings.
+fn settle_listed(app: &mut App) {
+    let Some(bot) = app.state.open.as_ref().map(|o| o.bot.clone()) else {
+        return;
+    };
+    let Some(found) = app.state.pages.get(&listed_key(&bot)).map(listed) else {
+        return;
+    };
+    let mut done = lock(&app.meeting.shared.0).kept.clone();
+    done.retain(|k| {
+        let of = found.iter().find(|of| of.name == k.name);
+        k.bot == bot && k.sent && of.is_some_and(|of| !unsent(app, &bot, of))
+    });
+    for of in done {
+        forget(app, &of);
+    }
+}
+
 /// Another conversation is about to be shown.
 pub fn leave(app: &mut App) {
     app.state.unwatch(LIST);
-    app.meeting.sure = None;
+    unsure(app);
     app.meeting.asking = None;
 }
 
@@ -1052,7 +1089,7 @@ pub fn dialog(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
             k.fg,
         ))
         .child(quiet(format!(
-            "Bate records the microphone for up to 4 hours. When you stop, the recording goes in your message to {name}, and you send it to get the notes."
+            "Bate records the microphone for up to 4 hours, also while the screen is locked. When you stop, the recording goes in your message to {name}, and you send it to get the notes."
         )))
         .child(if hears_mac {
         controls::kit_cx_check(k, |cx| {
@@ -1267,7 +1304,7 @@ fn offer(app: &App, k: &Tokens, kept: &[Kept]) -> Option<V> {
     let gone = of.clone();
     // Where its conversation is not in sight, it is not known whether a message waits with it.
     let discard = (is_here || !bot_there(of)).then(|| {
-        delete_button(k, DISCARD, sure, free).on_press(move |app: &mut App| {
+        delete_button(k, DISCARD, Kind::Ghost, sure, free).on_press(move |app: &mut App| {
             if twice(app, &gone.name) {
                 clean_then(app, gone.clone(), Then::Delete);
             }
@@ -1284,12 +1321,12 @@ fn offer(app: &App, k: &Tokens, kept: &[Kept]) -> Option<V> {
     )
 }
 
-/// Asked twice: what it deletes cannot be had back.
-fn delete_button(k: &Tokens, key: &str, sure: bool, enabled: bool) -> V {
+/// Asked twice: what it deletes cannot be had back. `rests` is how it looks before the first press.
+fn delete_button(k: &Tokens, key: &str, rests: Kind, sure: bool, enabled: bool) -> V {
     let (says, kind) = if sure {
         ("Delete for good", Kind::Danger)
     } else {
-        ("Delete recording", Kind::Ghost)
+        ("Delete recording", rests)
     };
     forms::action(k, key, says, kind, true, enabled).w(DELETE_W)
 }
@@ -1303,7 +1340,137 @@ fn twice(app: &mut App, name: &str) -> bool {
     false
 }
 
-// ---- Under the notes ----
+/// A Delete that was pressed once is asked from the start again.
+pub fn unsure(app: &mut App) {
+    app.meeting.sure = None;
+}
+
+// ---- The bot's copies: under the notes, and in its Settings ----
+
+/// A recording that the bot's folder has, its numbered copies taken together: they are deleted
+/// together.
+#[derive(Clone)]
+pub struct Listed {
+    pub name: String,
+    pub bytes: u64,
+    /// The conversation that has its message.
+    pub conversation: Option<String>,
+    /// A message in the bot's queue has it.
+    waits: bool,
+    /// A message of the turn that runs has it.
+    pub in_turn: bool,
+}
+
+/// What `list_recordings` said, the newest first.
+pub fn listed(found: &Value) -> Vec<Listed> {
+    let mut all: Vec<Listed> = Vec::new();
+    for copy in found["recordings"].as_array().into_iter().flatten() {
+        let Some(name) = copy["name"].as_str().and_then(meeting_of) else {
+            continue;
+        };
+        let bytes = copy["bytes"].as_u64().unwrap_or(0);
+        let conversation = copy["conversation"].as_str().map(str::to_owned);
+        let waits = copy["waits"] == true;
+        let in_turn = copy["inTurn"] == true;
+        if let Some(of) = all.iter_mut().find(|of| of.name == name) {
+            of.bytes += bytes;
+            of.conversation = of.conversation.take().or(conversation);
+            of.waits |= waits;
+            of.in_turn |= in_turn;
+        } else {
+            all.push(Listed {
+                name: name.to_owned(),
+                bytes,
+                conversation,
+                waits,
+                in_turn,
+            });
+        }
+    }
+    // The name is when it began.
+    all.sort_by(|a, b| b.name.cmp(&a.name));
+    all
+}
+
+/// Where the Settings of `bot` keep its recordings.
+pub fn listed_key(bot: &str) -> String {
+    crate::bot_settings_rows::key(bot, "recordings")
+}
+
+/// When the recording `name` began, in words.
+pub fn when(app: &App, name: &str) -> String {
+    began(app, name).map_or_else(
+        || name.to_owned(),
+        |at| {
+            let day = times::day(&app.zone, at, app.now_ms());
+            format!("{day} {}", times::clock(&app.zone, at))
+        },
+    )
+}
+
+/// When the recording `name` began, by its name.
+fn began(app: &App, name: &str) -> Option<i64> {
+    let when = name.strip_prefix("meeting-")?.strip_suffix(".aac")?;
+    let (date, clock) = when.rsplit_once('-')?;
+    let (year, month, day) = times::parse_date(date)?;
+    let (hour, minute) = (
+        clock.get(..2)?.parse().ok()?,
+        clock.get(2..4)?.parse().ok()?,
+    );
+    (hour < 24 && minute < 60).then(|| app.zone.local_ms(year, month, day, hour, minute))
+}
+
+/// Whether the message that `of` was attached for may still need it: it is in a message box, on its
+/// way, or its own copy is still offered. Such a one is not deleted here.
+pub fn unsent(app: &App, bot: &str, of: &Listed) -> bool {
+    of.waits
+        || in_box(app, &of.name)
+        || app.state.has_sent(|text| has(text, &of.name))
+        || (lock(&app.meeting.shared.0).kept.iter())
+            .filter(|k| k.name == of.name && k.bot == bot)
+            .any(|k| !k.sent || of.conversation.as_ref() != Some(&k.conversation))
+}
+
+/// The conversation that `of` was recorded for or is in.
+pub fn conversation_of(app: &App, of: &Listed) -> Option<String> {
+    let inner = lock(&app.meeting.shared.0);
+    let kept = inner.kept.iter().find(|k| k.name == of.name);
+    kept.map(|k| k.conversation.clone())
+        .or_else(|| of.conversation.clone())
+}
+
+/// The change that deletes the recording `name`.
+pub fn deleting(name: &str) -> String {
+    format!("meeting-delete:{name}")
+}
+
+/// **Delete recording** for `of`, a recording that `bot` holds.
+pub fn delete_listed(app: &App, k: &Tokens, key: &str, rests: Kind, bot: &str, of: &Listed) -> V {
+    let sure = app.meeting.sure.as_deref() == Some(of.name.as_str());
+    let free = !app.state.pages.saves.busy(&deleting(&of.name)) && !unsent(app, bot, of);
+    let does = if sure {
+        "Delete for good"
+    } else {
+        "Delete recording"
+    };
+    let label = format!("{does}: {}", when(app, &of.name));
+    let (bot, of) = (bot.to_owned(), of.clone());
+    delete_button(k, key, rests, sure, free)
+        .label(label)
+        .on_press(move |app: &mut App| {
+            // It may have gone in a message since this was drawn.
+            if unsent(app, &bot, &of) || !twice(app, &of.name) {
+                return;
+            }
+            let change = deleting(&of.name);
+            app.state.pages.saves.edit(&change);
+            let fields = json!({"bot": bot, "name": of.name});
+            let mut lists = vec![listed_key(&bot)];
+            lists.extend(list_key(app));
+            let lists: Vec<&str> = lists.iter().map(String::as_str).collect();
+            app.run(&change, "delete_recording", fields, &lists);
+        })
+}
 
 /// The recorded meetings that a message of the person's has in its list of files: their names in
 /// the bot's folder.
@@ -1356,44 +1523,29 @@ pub fn kept_row(app: &App, i: usize, k: &Tokens) -> Option<V> {
     names.peek()?;
     let list = list_key(app)?;
     let found = app.state.pages.get(&list)?;
-    let found = found["recordings"].as_array()?;
+    let found = listed(found);
     let bot = &app.state.open.as_ref()?.bot;
     let rows: Vec<V> = names
         .filter_map(|name| {
-            let bytes = (found.iter().find(|r| r["name"] == name))?["bytes"].as_u64()?;
-            Some((name, bytes))
+            found
+                .iter()
+                .find(|of| Some(of.name.as_str()) == meeting_of(name))
         })
         .enumerate()
-        .map(|(n, (name, bytes))| kept_line(app, k, &list, bot, n, name, bytes))
+        .map(|(n, of)| kept_line(app, k, bot, n, of))
         .collect();
     (!rows.is_empty()).then(|| col().key(format!("{KEPT}-{i}")).gap(SPACE_1).children(rows))
 }
 
 /// The line of one recording, the `n`th under its turn.
-fn kept_line(app: &App, k: &Tokens, list: &str, bot: &str, n: usize, name: &str, bytes: u64) -> V {
-    let change = format!("meeting-delete:{name}");
-    let sure = app.meeting.sure.as_deref() == Some(name);
-    let delete = {
-        let (name, change) = (name.to_owned(), change.clone());
-        let (bot, list) = (bot.to_owned(), list.to_owned());
-        let key = if n == 0 {
-            DELETE.to_owned()
-        } else {
-            format!("{DELETE}-{n}")
-        };
-        delete_button(k, &key, sure, !app.state.pages.saves.busy(&change)).on_press(
-            move |app: &mut App| {
-                if twice(app, &name) {
-                    let fields: Value = json!({"bot": bot, "name": name});
-                    app.run(&change, "delete_recording", fields, &[&list]);
-                }
-            },
-        )
+fn kept_line(app: &App, k: &Tokens, bot: &str, n: usize, of: &Listed) -> V {
+    let key = if n == 0 {
+        DELETE.to_owned()
+    } else {
+        format!("{DELETE}-{n}")
     };
-    let says = format!(
-        "The recording is kept, {}.",
-        crate::addons::size_text(bytes)
-    );
+    let size = crate::addons::size_text(of.bytes);
+    let says = format!("The recording is kept, {size}.");
     col()
         .gap(SPACE_1)
         .child(
@@ -1401,7 +1553,7 @@ fn kept_line(app: &App, k: &Tokens, list: &str, bot: &str, n: usize, name: &str,
                 .gap(SPACE_2)
                 .align(Align::Center)
                 .child(words(says, SIZE_SMALL, LEADING_SMALL, k.fg_muted))
-                .child(delete),
+                .child(delete_listed(app, k, &key, Kind::Ghost, bot, of)),
         )
-        .children(forms::failure(app, k, &change))
+        .children(forms::failure(app, k, &deleting(&of.name)))
 }
