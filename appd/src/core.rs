@@ -27659,7 +27659,7 @@ mod waits {
     ];
 
     /// The waits left on the core thread: the method, the call, and why it may stay.
-    const ALLOWED: [(&str, &str, &str); 4] = [
+    const ALLOWED: [(&str, &str, &str); 5] = [
         (
             "run",
             ".recv_timeout(",

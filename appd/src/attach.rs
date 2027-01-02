@@ -799,7 +799,7 @@ mod tests {
             assert_eq!(cleaned.ends_with("\nafter"), !end.is_empty(), "{cleaned}");
         }
         let mut keyed = serde_json::json!({"args": {&keychain_val: 1}});
-        scrub_export_value(&mut keyed, &[("mykey", &keychain_val)]);
+        scrub_export_value(&mut keyed, &[("mykey".to_string(), &keychain_val)]);
         assert!(!keyed.to_string().contains(&keychain_val), "{keyed}");
 
         let input = format!(
