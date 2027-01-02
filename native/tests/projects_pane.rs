@@ -7,6 +7,7 @@
 mod projects_world;
 mod support;
 
+use native::app::Screen;
 use native::pane::{Drawn, Seen, Viewer};
 use native::window::settle;
 use projects_world::*;
@@ -47,6 +48,37 @@ fn a_message_with_no_name_goes_to_the_lead_and_empties_the_box() {
     );
     assert_eq!(value(&mut w, "room-text"), "");
     assert!(says_part(&mut w, "Hello all"), "the line is in the room");
+}
+
+#[test]
+fn what_is_written_while_a_message_goes_stays_in_the_box() {
+    let mut w = room("p1");
+    w.service.hold("send_room");
+    say(&mut w, "room-text", "Hello all");
+    press(&mut w, "room-send");
+    w.service.wait_request(|r| r["type"] == "send_room");
+    say(&mut w, "room-text", " and you");
+    w.service.release("send_room");
+    sent_all(&mut w);
+    assert_eq!(value(&mut w, "room-text"), "Hello all and you");
+}
+
+#[test]
+fn words_for_a_surface_stay_until_its_program_took_them() {
+    let mut w = page_of("p1", Screen::Surfaces);
+    press(&mut w, "surface-surface://orchard/trees");
+    quiet(&mut w);
+    say(&mut w, "pane:input:note", "By the gate");
+    w.service
+        .refuse("act_surface", "ended", "The program ended.");
+    press(&mut w, "surface-act-note");
+    quiet(&mut w);
+    assert_eq!(value(&mut w, "pane:input:note"), "By the gate");
+    w.service
+        .answer("act_surface", json!({"ok": true, "text": ""}));
+    press(&mut w, "surface-act-note");
+    quiet(&mut w);
+    assert_eq!(value(&mut w, "pane:input:note"), "");
 }
 
 #[test]

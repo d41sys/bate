@@ -5,7 +5,8 @@
 mod support;
 
 use native::app::App;
-use native::shell::DICTATE;
+use native::notify::Recorder;
+use native::shell::{self, DICTATE};
 use native::system::Voice;
 use native::talk_back::{self, SWITCH};
 use native::voice::{MockVoiceBackend, VoiceEvent, VoiceState};
@@ -129,6 +130,30 @@ fn what_is_said_is_sent_its_reply_is_read_and_it_listens_again() {
     settle(&mut w.rt, |a| *a.voice_state() == VoiceState::Idle);
     assert_eq!(w.rt.state().text, "and the pears");
     assert_eq!(prompts(&w).len(), 2);
+}
+
+#[test]
+fn a_locked_screen_ends_it_and_the_reply_is_not_read_to_an_empty_room() {
+    let (mut w, ear, mouth) = talking();
+    let notes = Recorder::default();
+    let system = notes.clone();
+    native::shell_made_up::install(&w.service, true);
+    w.rt.update(|app, _| {
+        app.shell.notifier = Box::new(system);
+        shell::start(app);
+    });
+    say(&mut w, &ear, "Are the plums ripe?");
+    settle(&mut w.rt, |a| a.state.running);
+    notes.go_away();
+    // The first window hears it, and tells every window.
+    w.rt.run_proxied();
+    w.rt.run_proxied();
+    assert!(!talk_back::on(w.rt.state()));
+
+    reply(&w, "Yes, since Monday.");
+    settle(&mut w.rt, |a| !a.working() && a.state.idle());
+    assert!(mouth.all().is_empty());
+    assert_eq!(ear.started_count(), 1, "the microphone stays shut");
 }
 
 #[test]

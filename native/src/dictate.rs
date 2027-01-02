@@ -167,9 +167,12 @@ pub fn ask_language(app: &App) {
 pub fn edge(app: &mut App, edge: Edge, at_ms: u64, act: &mut Act) {
     let any = &app.shell.anywhere;
     if !any.voice.is_active() && any.down.is_none() && any.words.is_none() {
+        if app.shell.notifier.frontmost() {
+            settings_voice::tell_edge(app, edge, at_ms);
+            return;
+        }
         // A tap in Bate may have left its box listening: the next one ends that, wherever it is.
-        let box_hears = *app.voice_state() == VoiceState::Listening;
-        if app.shell.notifier.frontmost() || box_hears {
+        if *app.voice_state() == VoiceState::Listening {
             app.talk_edge(edge, at_ms, act);
             return;
         }
@@ -241,10 +244,7 @@ fn start(app: &mut App, at_ms: u64, act: &mut Act) {
         return;
     }
     // One microphone: the box of another window that listens writes down what it heard.
-    app.tell_windows(|app, _| {
-        crate::talk_back::end(app);
-        app.stop_talking();
-    });
+    app.tell_windows(|app, _| crate::talk_back::shut(app));
     // Without it (another app holds Escape) the key itself still ends what is under way.
     let chord = app.shell.anywhere.key.chord();
     let escape = [None, chord]

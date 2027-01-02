@@ -34,6 +34,7 @@ use crate::state::{Bot, Open};
 use crate::text_size;
 use crate::tokens::*;
 use crate::view::{BOX_WORDS, message_box};
+use proto::desktop::MAYBE_PUT_IN;
 use proto::quick::Shortcut;
 use serde::Deserialize;
 use serde_json::json;
@@ -107,6 +108,7 @@ const CONTEXT: &str = "quick:context";
 const SHOT: &str = "quick:shot";
 /// The answer going into the place of the selected text.
 const REPLACE: &str = "quick:replace";
+const LOST: &str = "The connection to the service was lost.";
 
 /// What the service keeps of Quick Ask (`get_quick_ask`).
 #[derive(Debug, Deserialize)]
@@ -480,6 +482,11 @@ impl Hold {
         self.window.as_ref().is_some_and(|w| w.is_open())
     }
 
+    /// Gives up the panel's window if it was closed.
+    pub(crate) fn take_closed(&mut self) -> Option<Rc<Window<App>>> {
+        self.window.take_if(|w| !w.is_open())
+    }
+
     /// The panel's window, while it has been opened and not let go.
     pub fn window(&self) -> Option<Rc<Window<App>>> {
         self.window.clone()
@@ -602,6 +609,10 @@ fn prepare(rt: &mut Runtime<App>) {
     rt.state().bridge().on_lines(move || {
         proxy.send(|app: &mut App, act| app.take_in(act));
     });
+    rt.on_window_state(|app: &mut App, _, window| {
+        app.shell.focused = window.focused;
+        app.maybe_mark_seen();
+    });
     rt.on_key_window(|app: &mut App, act, ev: &KeyEvent| {
         if ev.key == "Escape" {
             escape(app, act);
@@ -618,12 +629,20 @@ fn busy(app: &App) -> bool {
     app.connected() && !matches!(stage, Stage::Writing | Stage::Asked)
 }
 
+/// The panel closes, and the main window drops it: its connection ends with it.
+fn shut(app: &App, act: &mut Act) {
+    act.close();
+    if let Some(main) = &panel_of(app).main {
+        main.send(crate::window::let_go);
+    }
+}
+
 /// Esc closes the panel, whatever has the focus; a question that is open stays open in Bate. While
 /// files go to the bot it stops them, and the question is written again with all it had. The moment
 /// after that, until the question is asked, it does nothing.
 fn escape(app: &mut App, act: &mut Act) {
     if !busy(app) {
-        act.close();
+        shut(app, act);
     } else if panel_of(app).stage == Stage::Attaching {
         let gone = |id: u64| {
             let file = app.state.files.iter().find(|f| f.id == id);
@@ -675,7 +694,7 @@ fn panel(of: &App, main: Proxy<App>) -> Rc<Window<App>> {
     .place(PLACE)
     .on_focus_lost(|app: &mut App, act| {
         if !busy(app) {
-            act.close();
+            shut(app, act);
         }
     });
     prepare(&mut window.runtime());
@@ -795,7 +814,6 @@ pub struct Panel {
     about: Option<(String, Option<u64>)>,
     /// A screenshot goes with the question: of the screen (empty) or of a window (its id).
     shot: Option<String>,
-    context_asked: bool,
     context_applied: bool,
     stage: Stage,
     /// The conversation the question started: the frames of no other one are the panel's.
@@ -828,7 +846,6 @@ impl Panel {
             files_of: None,
             about: None,
             shot: None,
-            context_asked: false,
             context_applied: false,
             stage: Stage::Writing,
             asked: None,
@@ -1069,9 +1086,17 @@ pub fn after_lines(app: &mut App, act: &mut Act) {
     if app.panel.is_some() {
         go_on(app);
         // The new text stands in the app in front: the panel makes way for it.
-        if app.state.pages.saves.saved(REPLACE) {
+        let saves = &mut app.state.pages.saves;
+        if saves.saved(REPLACE) {
             app.state.unwatch(REPLACE);
-            act.close();
+            shut(app, act);
+        } else if saves.failure(REPLACE) == Some(&Failure::lost()) {
+            // It was sent, and nobody knows whether it went in.
+            let unsure = Failure {
+                message: format!("{LOST} {MAYBE_PUT_IN}"),
+                code: "helper_unsure".to_owned(),
+            };
+            saves.failed(REPLACE, unsure);
         }
     } else {
         follow(app);
@@ -1272,8 +1297,13 @@ fn send(app: &mut App) {
         return;
     };
     app.state.error = None;
+    panel_mut(app).error = None;
+    let panel = panel_of(app);
+    let text = message(&app.text, panel.quote.as_deref(), panel.quote_cut, &[]);
+    if !app.may_send(&text) {
+        return;
+    }
     let panel = panel_mut(app);
-    panel.error = None;
     panel.paths.clear();
     let elsewhere = panel.files_of.replace(bot.clone()) != Some(bot.clone());
     let going = app.state.let_go(elsewhere);
@@ -1403,11 +1433,12 @@ pub(crate) fn go_on(app: &mut App) {
 }
 
 fn step(app: &mut App) {
-    if app.connected() && !panel_of(app).context_asked {
-        panel_mut(app).context_asked = true;
-        app.read_now(CONTEXT, "quick_context", json!({}));
-    }
-    if !panel_of(app).context_applied {
+    if app.connected() && !panel_of(app).context_applied {
+        // Asked again if the connection ended before the answer came.
+        if !app.state.pages.awaits(CONTEXT) {
+            app.state.unwatch(CONTEXT);
+            app.read_now(CONTEXT, "quick_context", json!({}));
+        }
         if let Some(found) = context(app) {
             let panel = panel_mut(app);
             panel.context_applied = true;
@@ -1449,10 +1480,10 @@ fn step(app: &mut App) {
                 return;
             };
             let Some(conversation) = open.conversation else {
-                // The service went away and came back, and knows nothing of the request.
-                if app.connected() && !app.state.making() {
+                // The service went away, and will know nothing of the request.
+                if !app.state.making() {
                     let panel = panel_mut(app);
-                    panel.error = Some("The connection to the service was lost.".to_owned());
+                    panel.error = Some(LOST.to_owned());
                     panel.stage = Stage::Writing;
                 }
                 return;
@@ -1504,13 +1535,30 @@ fn step(app: &mut App) {
                 panel.stage = Stage::Writing;
             }
         }
-        // Asked, and nothing was refused: the answer is shown.
         Stage::Sending => {
-            if app.state.idle() {
-                app.state.files.clear();
+            if !app.connected() {
+                // Whether it went is known once the service is back. A panel closed until then
+                // gives it back.
+                locked(&panel_of(app).draft).text.clone_from(&app.text);
+            } else if app.state.idle() {
+                let went = went(app);
                 let panel = panel_mut(app);
-                panel.files.clear();
-                panel.stage = Stage::Asked;
+                if went {
+                    // Asked, and nothing was refused: the answer is shown.
+                    let mut draft = locked(&panel.draft);
+                    if draft.text.trim() == panel.sent_text {
+                        *draft = Draft::default();
+                    }
+                    drop(draft);
+                    panel.files.clear();
+                    panel.stage = Stage::Asked;
+                    app.state.files.clear();
+                } else {
+                    panel.error = Some(LOST.to_owned());
+                    panel.asked = None;
+                    panel.paths.clear();
+                    panel.stage = Stage::Writing;
+                }
             }
         }
         Stage::Writing => {}
@@ -1529,11 +1577,26 @@ fn step(app: &mut App) {
                         .any(|item| matches!(item, Item::User(said) if said.nonce == nonce));
                     if seen || app.state.running {
                         panel_mut(app).pending_followup = false;
+                    } else if app.connected() && app.state.idle() && !went(app) {
+                        let panel = panel_mut(app);
+                        panel.error = Some(LOST.to_owned());
+                        panel.pending_followup = false;
                     }
                 }
             }
         }
     }
+}
+
+/// The service has the last question, once it has answered everything: it is in the conversation,
+/// waits in the queue, or was taken and its entry is still to come. Of one that was lost with the
+/// connection none is so.
+fn went(app: &App) -> bool {
+    let (state, nonce) = (&app.state, &panel_of(app).nonce);
+    state.running
+        || (state.items.iter()).any(|i| matches!(i, Item::User(said) if said.nonce == *nonce))
+        || state.queue.iter().any(|q| q.nonce == *nonce)
+        || (state.sending.iter()).any(|s| s.nonce.as_ref() == Some(nonce))
 }
 
 /// Sends a concise follow-up refinement prompt in the active Quick Ask conversation.
@@ -1559,6 +1622,8 @@ fn refine(app: &mut App, prompt: &str) {
     };
     let lines = app.state.send(&text, &nonce);
     app.send_all(lines);
+    // Without a connection it is refused at once.
+    go_on(app);
 }
 
 /// The number of the field the answer may go into: the question was asked with its text.
@@ -1619,7 +1684,7 @@ fn open_in_bate(app: &mut App, act: &mut Act, bot: String, conversation: String)
             act.show_main_window();
         });
     }
-    act.close();
+    shut(app, act);
 }
 
 // ---- The view (`QuickAsk.tsx`, `.quick`) ----

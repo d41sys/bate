@@ -633,11 +633,7 @@ fn late(items: &mut [Item], row: &Row) -> Option<bool> {
             undo,
             refused,
         } => {
-            // Its start is near the end.
-            let started = items.iter_mut().rev().find_map(|item| match item {
-                Item::Tool(c) if c.call == *call => Some(c),
-                _ => None,
-            });
+            let started = call_of(items, call);
             let found = started.is_some();
             if let Some(started) = started {
                 started.output = Some(output.clone());
@@ -646,6 +642,31 @@ fn late(items: &mut [Item], row: &Row) -> Option<bool> {
                 if let Some(undo) = undo.as_ref().filter(|u| !u.is_empty()) {
                     started.undo = Some(undo.clone());
                 }
+            }
+            Some(found)
+        }
+        Entry::ToolPictures { call, frames } => {
+            let of = call_of(items, call);
+            let found = of.is_some();
+            if let Some(c) = of {
+                c.pictures.extend(frames.iter().cloned());
+            }
+            Some(found)
+        }
+        Entry::Picture {
+            call,
+            path,
+            width,
+            height,
+        } => {
+            let of = call_of(items, call);
+            let found = of.is_some();
+            if let Some(c) = of {
+                c.made.push(Made {
+                    path: path.clone(),
+                    width: *width,
+                    height: *height,
+                });
             }
             Some(found)
         }
@@ -691,6 +712,15 @@ fn late(items: &mut [Item], row: &Row) -> Option<bool> {
         _ => None,
     }
 }
+
+/// The call `id`, looked for from the end, which it is near.
+fn call_of<'a>(items: &'a mut [Item], id: &str) -> Option<&'a mut Call> {
+    items.iter_mut().rev().find_map(|item| match item {
+        Item::Tool(c) if c.call == *id => Some(c),
+        _ => None,
+    })
+}
+
 /// `push`, and whether the entry found what it changes: see `late`.
 fn put(items: &mut Vec<Item>, row: &Row) -> bool {
     let id = row.seq;
@@ -760,33 +790,6 @@ fn put(items: &mut Vec<Item>, row: &Row) -> bool {
                 text: delta.clone(),
             }),
         },
-        Entry::ToolPictures { call, frames } => {
-            let of = items.iter_mut().rev().find_map(|item| match item {
-                Item::Tool(c) if c.call == *call => Some(c),
-                _ => None,
-            });
-            if let Some(c) = of {
-                c.pictures.extend(frames.iter().cloned());
-            }
-        }
-        Entry::Picture {
-            call,
-            path,
-            width,
-            height,
-        } => {
-            let of = items.iter_mut().rev().find_map(|item| match item {
-                Item::Tool(c) if c.call == *call => Some(c),
-                _ => None,
-            });
-            if let Some(c) = of {
-                c.made.push(Made {
-                    path: path.clone(),
-                    width: *width,
-                    height: *height,
-                });
-            }
-        }
         Entry::ToolStart { call, tool, args } => {
             let Some((tool, args)) = call_words::own_name(tool, args) else {
                 return true;
@@ -1000,14 +1003,16 @@ pub fn push_placed(items: &mut Vec<Item>, row: &Row) -> bool {
     put(items, row)
 }
 
-/// Whether `row` changes an item that came before it (a call's end, a turn's start or end, an
-/// undo, a fork): such an entry is kept when its item is not yet read.
+/// Whether `row` changes an item that came before it (a call's end or its pictures, a turn's start
+/// or end, an undo, a fork): such an entry is kept when its item is not yet read.
 pub fn is_late(row: &Row) -> bool {
     matches!(
         row.entry,
         Entry::TurnStart { .. }
             | Entry::TurnEnd { .. }
             | Entry::ToolEnd { .. }
+            | Entry::ToolPictures { .. }
+            | Entry::Picture { .. }
             | Entry::Undone { .. }
             | Entry::Fork { .. }
     )

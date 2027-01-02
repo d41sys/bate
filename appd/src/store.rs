@@ -655,6 +655,8 @@ pub struct Like {
     pub settings: bool,
     /// The skills that come along: whether each is off and where it came from does too.
     pub skills: Vec<String>,
+    /// Its `skill_marks` from before their files were read.
+    pub marks: Vec<(String, String, String)>,
 }
 
 /// Hex-encoded SHA-256 of a prompt's text, stored in `ledger.text_hash` so reusing a nonce with
@@ -3308,13 +3310,13 @@ pub fn make_restored(path: &Path, old_home: &Path, home: &Path) -> Result<Vec<St
 }
 
 /// As [`unlink_keys`], for the database at `path`, which was in use before the one at `now` and is
-/// to be again. Without `cut` it only names them.
-pub fn unlink_keys_at(path: &Path, now: &Path, cut: bool) -> Result<Vec<String>> {
+/// to be again, or came from a backup (not `its_own`). Without `cut` it only names them.
+pub fn unlink_keys_at(path: &Path, now: &Path, its_own: bool, cut: bool) -> Result<Vec<String>> {
     // A key that is still in the file goes to the Keychain at the next opening, not here: in there
     // it would be taken for the one of the data at `now`.
     let store = Store::opened(path, |_| Ok(()))?;
     let tx = store.0.unchecked_transaction()?;
-    let again = unlink_keys(&tx, &Store::open_readonly(now)?.0, true)?;
+    let again = unlink_keys(&tx, &Store::open_readonly(now)?.0, its_own)?;
     if cut {
         tx.commit()?;
         (store.0).query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
@@ -3489,6 +3491,41 @@ fn unlink_keys(db: &Connection, now: &Connection, its_own: bool) -> Result<Vec<S
             [bot, name],
         )?;
         again.push(format!("the connector {name} of {}", name_of(bot)?));
+    }
+
+    // A webhook answers at the address that is shown, which has the token of the Keychain: one
+    // that was given up since then does not start anything again.
+    let routines: Vec<(String, String, String)> = db
+        .prepare("SELECT bot, id, routine FROM routines")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<Result<_>>()?;
+    for (bot, id, text) in routines {
+        let Ok(mut stored) = serde_json::from_str::<StoredRoutine>(&text) else {
+            continue;
+        };
+        let account = keychain::routine_hook_token_account(&bot, &id);
+        if !stored.routine.webhook || in_file.contains(&account) {
+            continue;
+        }
+        let token = keychain::get_silent(&account).map(Option::unwrap_or_default);
+        let hash = (token.as_deref().ok())
+            .filter(|t| !t.is_empty())
+            .map(token_hash);
+        if hash == stored.hook_token_hash {
+            continue;
+        }
+        if hash.is_none() && token.is_ok() {
+            again.push(format!(
+                "the web address of the routine {} of {} (save the routine to get a new one)",
+                stored.routine.name,
+                name_of(&bot)?
+            ));
+        }
+        stored.hook_token_hash = hash;
+        db.execute(
+            "UPDATE routines SET routine = ?3 WHERE bot = ?1 AND id = ?2",
+            params![bot, id, json(&stored)],
+        )?;
     }
     Ok(again)
 }
@@ -4896,13 +4933,28 @@ impl Store {
     }
 
     pub fn set_provider(&self, url: &str, key: Option<&str>) -> Result<()> {
-        let kept = keep(PROVIDER_KEY, key.unwrap_or_default())?;
-        self.0
-            .execute(
-                "INSERT INTO providers (id, url, key) VALUES (1, ?1, ?2) ON CONFLICT(id) DO UPDATE SET url = ?1, key = ?2",
-                params![url, kept],
-            )
-            .map(drop)
+        let write = |key: Option<&str>| {
+            self.0
+                .execute(
+                    "INSERT INTO providers (id, url, key) VALUES (1, ?1, ?2) ON CONFLICT(id) DO UPDATE SET url = ?1, key = ?2",
+                    params![url, key],
+                )
+                .map(drop)
+        };
+        // A key for another address waits in the row, beside it: in the Keychain first, a stop
+        // before the row is written would have it sent to the old address.
+        let moves = key.is_some() && self.provider_url()?.is_some_and(|old| old != url);
+        if moves {
+            write(key)?;
+        }
+        write(keep(PROVIDER_KEY, key.unwrap_or_default())?.as_deref())?;
+        if moves {
+            // The old page must not linger in the write-ahead log.
+            let _ = self
+                .0
+                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+        }
+        Ok(())
     }
 
     /// The model a bot with none takes from the model server, if one was chosen.
@@ -5020,7 +5072,24 @@ impl Store {
                     kc(keychain::delete(&account))?;
                     false
                 } else {
-                    kc(keychain::put(&account, key))?;
+                    // No key is read while the row says there is none: a stop between the two
+                    // does not give the new key to the old address.
+                    let had = self.provider_profile(id)?.is_some_and(|p| p.has_key);
+                    let mark = |has_key: bool| {
+                        self.0.execute(
+                            "UPDATE provider_profiles SET has_key = ?2 WHERE id = ?1",
+                            params![id, has_key],
+                        )
+                    };
+                    if had {
+                        mark(false)?;
+                    }
+                    if let Err(e) = keychain::put(&account, key) {
+                        if had {
+                            mark(true)?;
+                        }
+                        return kc(Err(e));
+                    }
                     true
                 };
                 self.0
@@ -5482,10 +5551,9 @@ impl Store {
         tx.commit()
     }
 
-    /// Forgets the bot and everything stored for it, its secrets in the Keychain too. The
-    /// database empties the tables of the bot and clears its place in a project, in this one
-    /// statement.
-    pub fn delete_bot(&self, bot: &str) -> Result<()> {
+    /// Every item of the bot in the Keychain, by account.
+    fn accounts_of(&self, bot: &str) -> Result<Vec<String>> {
+        let mut all = Vec::new();
         for (table, column, account) in [
             (
                 "channels",
@@ -5498,13 +5566,8 @@ impl Store {
             let mut stmt = self
                 .0
                 .prepare(&format!("SELECT {column} FROM {table} WHERE bot = ?1"))?;
-            let names: Vec<String> = stmt
-                .query_map([bot], |r| r.get(0))?
-                .collect::<Result<_>>()?;
-            for name in names {
-                let key = account(bot, &name);
-                kc(keychain::delete(&key))?;
-                crate::log::unregister_secret(&key);
+            for name in stmt.query_map([bot], |r| r.get::<_, String>(0))? {
+                all.push(account(bot, &name?));
             }
         }
         let connectors: Vec<(String, StoredConnector)> = {
@@ -5516,9 +5579,7 @@ impl Store {
         };
         for (name, stored) in connectors {
             if let Some(kind) = stored.keychain_secret {
-                kc(keychain::delete(&connector_secret_account(
-                    bot, &name, kind,
-                )))?;
+                all.push(connector_secret_account(bot, &name, kind));
             }
         }
         let routines: Vec<(String, StoredRoutine)> = {
@@ -5530,13 +5591,36 @@ impl Store {
         };
         for (id, stored) in routines {
             if stored.hook_token_hash.is_some() || stored.routine.webhook {
-                kc(keychain::delete(&keychain::routine_hook_token_account(
-                    bot, &id,
-                )))?;
+                all.push(keychain::routine_hook_token_account(bot, &id));
             }
             if stored.routine.has_webhook_secret {
-                kc(keychain::delete_webhook_secret(bot, &id))?;
+                all.push(keychain::webhook_secret_account(bot, &id));
             }
+        }
+        Ok(all)
+    }
+
+    /// Whether the Keychain gives every item of the bot, so that `delete_bot` can remove them.
+    /// It is asked about all of them, for the person to answer at once.
+    pub fn keys_answer(&self, bot: &str) -> Result<()> {
+        let mut answer = Ok(());
+        for account in self.accounts_of(bot)? {
+            if let Err(e) = keychain::get(&account)
+                && answer.is_ok()
+            {
+                answer = kc(Err(e));
+            }
+        }
+        answer
+    }
+
+    /// Forgets the bot and everything stored for it, its secrets in the Keychain too. The
+    /// database empties the tables of the bot and clears its place in a project, in this one
+    /// statement.
+    pub fn delete_bot(&self, bot: &str) -> Result<()> {
+        for account in self.accounts_of(bot)? {
+            kc(keychain::delete(&account))?;
+            crate::log::unregister_secret(&account);
         }
         self.0
             .execute("DELETE FROM bots WHERE id = ?1", [bot])
@@ -7608,6 +7692,10 @@ impl Store {
             {
                 let account = keychain::routine_hook_token_account(bot, id);
                 stored.routine.hook_token = kc(keychain::get(&account))?.filter(|t| !t.is_empty());
+                // It could not be read when a backup was restored: what is shown has to answer.
+                if stored.hook_token_hash.is_none() {
+                    migrated |= self.migrate_routine_token(bot, &mut stored);
+                }
             }
             out.push(stored.routine);
         }
@@ -9340,12 +9428,39 @@ impl Store {
         value: &str,
     ) -> Result<()> {
         let key = secret_account(bot, name);
-        kc(keychain::put(&key, value))?;
-        self.0.execute(
-            "INSERT INTO secrets(bot, name, site, profile) VALUES (?1, ?2, ?3, ?4) \
-                 ON CONFLICT(bot, name) DO UPDATE SET site = ?3, profile = ?4",
-            [bot, name, site, profile],
-        )?;
+        let write = |site: &str, profile: &str| {
+            self.0
+                .execute(
+                    "INSERT INTO secrets(bot, name, site, profile) VALUES (?1, ?2, ?3, ?4) \
+                     ON CONFLICT(bot, name) DO UPDATE SET site = ?3, profile = ?4",
+                    [bot, name, site, profile],
+                )
+                .map(drop)
+        };
+        // One for another site has no row while its value changes: a stop in between does not
+        // give the new value to the old site.
+        let before = self
+            .0
+            .query_row(
+                "SELECT site, profile FROM secrets WHERE bot = ?1 AND name = ?2",
+                [bot, name],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            )
+            .optional()?
+            .filter(|(s, p)| s != site || p != profile);
+        if before.is_some() {
+            self.0.execute(
+                "DELETE FROM secrets WHERE bot = ?1 AND name = ?2",
+                [bot, name],
+            )?;
+        }
+        if let Err(e) = keychain::put(&key, value) {
+            if let Some((site, profile)) = &before {
+                write(site, profile)?;
+            }
+            return kc(Err(e));
+        }
+        write(site, profile)?;
         crate::log::register_secret(key, name, value);
         Ok(())
     }
@@ -12638,6 +12753,51 @@ mod tests {
         assert_eq!(count(&store, "webhook_deliveries", "bot", "a"), 0);
         assert_eq!(count(&store, "webhook_deliveries", "bot", "b"), 1);
 
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_stop_between_a_key_and_its_address_never_gives_the_new_key_to_the_old_server() {
+        let dir = std::env::temp_dir().join(format!("appd-store-key-order-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (old, new) = ("https://old.example/v1", "https://new.example/v1");
+        keychain::with_test_keychain(dir.join("test.keychain"), || {
+            let store = Store::open(&dir.join("app.db")).unwrap();
+            store.create_bot("a", "Ada", 1).unwrap();
+            store.set_provider(old, Some("OLD")).unwrap();
+            (store.set_provider_profile("p", "P", old, None, Some("OLD"), 1)).unwrap();
+            (store.put_secret_scoped("a", "S", "old.example", "", "OLD")).unwrap();
+            // The new address does not get into its row: the service stops there.
+            store
+                .0
+                .execute_batch(
+                    "CREATE TRIGGER stop1 BEFORE UPDATE ON providers BEGIN SELECT RAISE(ABORT, 'stop'); END;
+                     CREATE TRIGGER stop2 BEFORE UPDATE OF url ON provider_profiles BEGIN SELECT RAISE(ABORT, 'stop'); END;
+                     CREATE TRIGGER stop3 BEFORE INSERT ON secrets BEGIN SELECT RAISE(ABORT, 'stop'); END;",
+                )
+                .unwrap();
+            assert!(store.set_provider(new, Some("NEW")).is_err());
+            assert!((store.set_provider_profile("p", "P", new, None, Some("NEW"), 1)).is_err());
+            assert!((store.put_secret_scoped("a", "S", "new.example", "", "NEW")).is_err());
+            let (url, key) = store.provider().unwrap().unwrap();
+            assert_eq!((url.as_str(), key.as_deref()), (old, Some("OLD")));
+            let profile = store.provider_profile("p").unwrap().unwrap();
+            assert_eq!((profile.url.as_str(), profile.has_key), (old, false));
+            assert!(store.secrets_scoped("a").unwrap().is_empty());
+
+            store
+                .0
+                .execute_batch("DROP TRIGGER stop1; DROP TRIGGER stop2; DROP TRIGGER stop3;")
+                .unwrap();
+            store.set_provider(new, Some("NEW")).unwrap();
+            let (url, key) = store.provider().unwrap().unwrap();
+            assert_eq!((url.as_str(), key.as_deref()), (new, Some("NEW")));
+            let in_the_row: Option<String> = (store.0)
+                .query_row("SELECT key FROM providers", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(in_the_row, None);
+        });
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

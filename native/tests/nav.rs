@@ -135,6 +135,18 @@ fn pick(w: &mut World, words: &str, name: &str) {
 // ---- The palette ----
 
 #[test]
+fn a_search_with_no_connection_says_that_it_failed() {
+    let mut w = world();
+    lose_connection(&mut w);
+    open_palette(&mut w);
+    type_into(&mut w, palette::INPUT, "pears");
+    settle(&mut w.rt, |a| !a.palette.waiting());
+    native::window::rest(&mut w.rt);
+    assert!(has_key(&mut w.rt, palette::FAILED));
+    assert!(!has_key(&mut w.rt, palette::SEARCHING));
+}
+
+#[test]
 fn the_lines_picked_last_come_first_and_are_kept_in_a_file() {
     let scratch = Scratch::new("recent");
     let file = scratch.0.join("palette").join("recent.json");

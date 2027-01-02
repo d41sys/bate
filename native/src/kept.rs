@@ -129,7 +129,15 @@ pub fn view(app: &App, cx: &Cx, k: &Tokens) -> V {
 }
 
 fn body(app: &App, k: &Tokens) -> V {
-    let page = col().gap(SPACE_2);
+    let pages = &app.state.pages;
+    let mut page = col().gap(SPACE_2);
+    if let Some(why) = pages.saves.error(LET_GO) {
+        page = page.child(forms::error(k, why).key("kept-drop-error"));
+    }
+    // What is listed is then what was found before, and not for these words.
+    if let Some(why) = pages.error(LISTED).filter(|_| pages.get(LISTED).is_some()) {
+        page = page.child(forms::error(k, why).key("kept-list-error"));
+    }
     let Some(listed) = app.state.pages.value::<Listed>(LISTED) else {
         let retry = app.state.pages.error(LISTED).map(|_| {
             row().child(

@@ -8,6 +8,7 @@ use crate::chat::{Call, Part, Shown};
 use crate::controls::{self, kit_cx_window, words};
 use crate::icons::Glyph;
 use crate::made_pictures;
+use crate::resource::Failure;
 use crate::tokens::*;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -37,6 +38,8 @@ pub struct Pictures {
     rows: Range<usize>,
     /// The frame that is shown large.
     large: Option<String>,
+    /// Some were wanted and got no answer for want of a connection: the next one is asked.
+    lost: bool,
 }
 
 impl Pictures {
@@ -62,6 +65,7 @@ fn ask(app: &mut App, frames: Vec<String>) {
         return;
     };
     if !app.connected() {
+        app.call_pictures.lost |= !frames.is_empty();
         return;
     }
     for frame in frames {
@@ -129,7 +133,9 @@ pub fn after_lines(app: &mut App) {
         app.call_pictures.seen = app.state.revision;
         ask_shown(app);
     }
-    let Pictures { asked, came, .. } = &mut app.call_pictures;
+    let Pictures {
+        asked, came, lost, ..
+    } = &mut app.call_pictures;
     for frame in asked.iter() {
         if came.contains_key(frame) {
             continue;
@@ -137,8 +143,22 @@ pub fn after_lines(app: &mut App) {
         let key = format!("{KEY}{frame}");
         if let Some(reply) = app.state.pages.get(&key) {
             came.insert(frame.clone(), picture(reply));
-        } else if app.state.pages.error(&key).is_some() {
-            came.insert(frame.clone(), None);
+        } else if let Some(why) = (app.state.pages.fetched(&key)).and_then(|f| f.error.as_ref()) {
+            match *why == Failure::lost() {
+                true => *lost = true,
+                false => drop(came.insert(frame.clone(), None)),
+            }
+        }
+    }
+    if *lost {
+        asked.retain(|frame| came.contains_key(frame));
+        app.state.unwatch(KEY);
+    }
+    if app.call_pictures.lost && app.connected() {
+        app.call_pictures.lost = false;
+        ask_shown(app);
+        if let Some(frame) = app.call_pictures.large.clone() {
+            open(app, &frame);
         }
     }
 }

@@ -7,8 +7,8 @@
 //! is read first (`preview_bot_file`): what it holds is shown in a sheet, and Import sends
 //! `import_bot` with the path and the hash it was shown for.
 //!
-//! What is typed and what is on its way is kept by key (`newbot:`), so that leaving the page
-//! forgets all of it.
+//! What is typed is kept by key (`newbot:`), so that leaving the page forgets it. A bot that is
+//! being made goes on without the page, and gets its purpose and icon; it does not open then.
 
 use crate::app::{App, Screen};
 use crate::avatars;
@@ -31,20 +31,51 @@ pub const NAME: &str = "newbot:name";
 pub const PURPOSE: &str = "newbot:purpose";
 /// The icon chosen: its name, or empty for the first letter.
 pub const ICON_KEY: &str = "newbot:icon";
-/// The change that makes the bot, and the one that sets its purpose and icon.
-pub const CREATE: &str = "newbot:create";
-pub const SET: &str = "newbot:set";
-/// The file panel's tag, the file read, and the change that imports it.
+/// The change that makes the bot, and the one that sets its purpose and icon. They are not the
+/// page's own, which are forgotten with it.
+const CREATE: &str = "make-bot:create";
+const SET: &str = "make-bot:set";
+/// The file panel's tag.
 pub const IMPORT_PANEL: &str = "newbot-import";
-pub const PREVIEW: &str = "newbot:preview";
-pub const IMPORT: &str = "newbot:import";
-/// The file that was chosen, while its sheet is shown, and the id of the bot once it is made.
+/// The file that was chosen, while its sheet is shown.
 const ASKED: &str = "newbot:asked";
-const MADE: &str = "newbot:made";
+
+#[derive(Debug, Default)]
+pub struct Page {
+    making: Option<Making>,
+    /// Counts the files chosen and the times the page was shown: a late answer about one file is
+    /// not taken for the next one's.
+    turn: u64,
+}
+
+/// A bot that is being made.
+#[derive(Debug)]
+struct Making {
+    purpose: String,
+    icon: String,
+    /// Its id, once it is made.
+    made: Option<String>,
+    /// The page was left since: the bot does not open by itself.
+    left: bool,
+}
 
 /// What the screen asks for when it is shown: nothing.
-pub fn enter(_app: &mut App) -> Vec<String> {
+pub fn enter(app: &mut App) -> Vec<String> {
+    app.newbot.turn += 1;
+    if let Some(making) = &mut app.newbot.making {
+        making.left = true;
+    }
+    app.state.pages.saves.clear(CREATE);
     Vec::new()
+}
+
+/// The read of the chosen file, and the change that imports it.
+fn preview_key(app: &App) -> String {
+    format!("newbot:preview:{}", app.newbot.turn)
+}
+
+fn import_key(app: &App) -> String {
+    format!("newbot:import:{}", app.newbot.turn)
 }
 
 /// What was typed under `key`.
@@ -61,11 +92,18 @@ pub fn key_of(kind: &str, name: &str) -> String {
 /// Create (or Enter in the name box).
 pub fn create(app: &mut App) {
     let name = typed(app, NAME).trim().to_owned();
-    let saves = &app.state.pages.saves;
-    if name.is_empty() || saves.busy(CREATE) || saves.busy(SET) || app.forms.typed(MADE).is_some() {
+    if name.is_empty() || app.newbot.making.is_some() {
         return;
     }
+    app.newbot.making = Some(Making {
+        purpose: typed(app, PURPOSE).trim().to_owned(),
+        icon: typed(app, ICON_KEY).trim().to_owned(),
+        made: None,
+        left: false,
+    });
     app.run(CREATE, "create_bot", json!({"name": name}), &[]);
+    // With no connection it is refused at once.
+    after(app);
 }
 
 /// The bot is made: it opens.
@@ -78,42 +116,55 @@ fn opened(app: &mut App, bot: &str) {
 /// that is done, or could not be, it opens; a bot that was imported opens. Run after every line
 /// taken in.
 pub fn after(app: &mut App) {
-    if app.screen != Screen::NewBot {
-        return;
-    }
-    let saves = &app.state.pages.saves;
-    let id_of = |value: Option<&serde_json::Value>| {
-        value
-            .and_then(|v| v.pointer("/bot/id"))
-            .and_then(|v| v.as_str())
-            .map(str::to_owned)
-    };
-    if let Some(id) = id_of(saves.output(IMPORT)) {
+    if app.screen == Screen::NewBot
+        && let Some(id) = id_in(app, &import_key(app))
+    {
         opened(app, &id);
+    }
+    let Some(mut making) = app.newbot.making.take() else {
+        return;
+    };
+    let here = app.screen == Screen::NewBot && !making.left;
+    let step = if making.made.is_some() { SET } else { CREATE };
+    if app.state.pages.saves.busy(step) {
+        app.newbot.making = Some(making);
         return;
     }
-    if let Some(id) = app.forms.typed(MADE).map(str::to_owned) {
-        // Its purpose could not be saved: it opens all the same, and the banner says so.
-        if let Some(failure) = saves.failure(SET).cloned() {
-            opened(app, &id);
-            app.state.error = Some(failure.message);
-        } else if saves.output(SET).is_some() {
-            opened(app, &id);
+    let failure = app.state.pages.saves.error(step).map(str::to_owned);
+    let Some(id) = making.made.take() else {
+        if failure.is_some() {
+            // On the page it is said by the button.
+            if !here {
+                app.state.error = failure;
+            }
+        } else if let Some(id) = id_in(app, CREATE) {
+            if making.purpose.is_empty() && making.icon.is_empty() {
+                if here {
+                    opened(app, &id);
+                }
+                return;
+            }
+            let fields =
+                json!({"bot": id, "instructions": making.purpose, "avatar": making.icon});
+            making.made = Some(id);
+            app.newbot.making = Some(making);
+            app.run(SET, "set_bot", fields, &[]);
         }
         return;
-    }
-    let Some(id) = id_of(saves.output(CREATE)) else {
-        return;
     };
-    app.forms.set(MADE, &id);
-    let purpose = typed(app, PURPOSE).trim().to_owned();
-    let icon = typed(app, ICON_KEY).trim().to_owned();
-    if purpose.is_empty() && icon.is_empty() {
+    if here {
         opened(app, &id);
-    } else {
-        let fields = json!({"bot": id, "instructions": purpose, "avatar": icon});
-        app.run(SET, "set_bot", fields, &[]);
     }
+    // Its purpose could not be saved: it opens all the same, and the banner says so.
+    if failure.is_some() {
+        app.state.error = failure;
+    }
+}
+
+/// The id of the bot that the change under `key` answered with.
+fn id_in(app: &App, key: &str) -> Option<String> {
+    let id = app.state.pages.saves.output(key)?.pointer("/bot/id")?;
+    id.as_str().map(str::to_owned)
 }
 
 /// A file was chosen for the import: what it holds is read, and shown before anything is made.
@@ -121,33 +172,30 @@ pub fn chosen(app: &mut App, path: &Path) {
     if app.screen != Screen::NewBot {
         return;
     }
-    app.state.unwatch(PREVIEW);
-    app.state.pages.saves.clear(IMPORT);
+    app.newbot.turn += 1;
     app.forms.set(ASKED, &path.to_string_lossy());
     let fields = json!({"path": path.to_string_lossy()});
-    app.run(PREVIEW, "preview_bot_file", fields, &[]);
+    app.run(&preview_key(app), "preview_bot_file", fields, &[]);
 }
 
 /// The file whose sheet is open, and what the service said it holds.
 fn asked(app: &App) -> Option<(String, Preview)> {
-    let saves = &app.state.pages.saves;
-    if saves.busy(PREVIEW) || saves.error(PREVIEW).is_some() {
-        return None;
-    }
     let path = app.forms.typed(ASKED).filter(|p| !p.is_empty())?;
-    let value = saves.output(PREVIEW)?;
+    // Nothing while the file is read, or when it could not be.
+    let value = app.state.pages.saves.output(&preview_key(app))?;
     let preview = serde_json::from_value(value.clone()).ok()?;
     Some((path.to_owned(), preview))
 }
 
 /// Import, in the sheet: the bot is made from the file that was shown.
 fn import(app: &mut App) {
-    if app.state.pages.saves.busy(IMPORT) {
+    let key = import_key(app);
+    if app.state.pages.saves.busy(&key) {
         return;
     }
     if let Some((path, preview)) = asked(app) {
         app.run(
-            IMPORT,
+            &key,
             "import_bot",
             json!({"path": path, "sha256": preview.sha256}),
             &[],
@@ -242,7 +290,7 @@ fn create_button(k: &Tokens, enabled: bool) -> V {
 /// The screen's body, under its header.
 pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
     let named = !typed(app, NAME).trim().is_empty();
-    let busy = app.state.pages.saves.busy(CREATE) || app.state.pages.saves.busy(SET);
+    let busy = app.newbot.making.is_some();
     let mut form = col()
         .child(crate::forms::heading(k, "Or write your own"))
         .child(gap(SPACE_3))
@@ -288,7 +336,7 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
                     act.open_panel(IMPORT_PANEL, OpenOptions::new().title("Choose a bot file"))
                 }),
         ]));
-    if let Some(error) = forms::failure(app, k, PREVIEW) {
+    if let Some(error) = forms::failure(app, k, &preview_key(app)) {
         import = import.child(error.key("newbot-import-error"));
     }
     let mut page = col()
@@ -313,7 +361,7 @@ const MADE_BY: &str = "A file you chose on this Mac. Bate cannot tell who made i
 /// `.sheet > form`: what the file holds, before anything is made, and Import or Cancel.
 fn sheet(app: &App, cx: &Cx, k: &Tokens) -> Option<[V; 2]> {
     let (_, preview) = asked(app)?;
-    let busy = app.state.pages.saves.busy(IMPORT);
+    let busy = app.state.pages.saves.busy(&import_key(app));
     let h3 = |s: &str| {
         words(s, SIZE_UI, LEADING, k.fg)
             .weight(WEIGHT_STRONG)
@@ -343,7 +391,7 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> Option<[V; 2]> {
                 .child(words(line, SIZE_UI, LEADING, k.fg).w(0.0).grow(1.0)),
         );
     }
-    let error = forms::failure(app, k, IMPORT).map(|why| why.key("newbot-import-failed"));
+    let error = forms::failure(app, k, &import_key(app)).map(|why| why.key("newbot-import-failed"));
     let go = if busy {
         controls::busy(k, "newbot-import-go", "Import", false)
     } else {

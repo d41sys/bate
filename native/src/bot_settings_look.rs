@@ -55,6 +55,9 @@ pub fn pause(cx: Ctx<'_>) -> V {
     )
 }
 
+/// The fields of the form of The bot.
+pub const LOOK_FIELDS: [&str; 6] = ["name", "instructions", "about", "avatar", "color", "rounds"];
+
 /// What the form of The bot holds: what is typed, else what the service has.
 struct Look {
     name: String,
@@ -111,6 +114,8 @@ fn save(app: &mut App) {
     };
     let fields = look(app, &bot).fields(&bot.id);
     if let Some(fields) = fields {
+        let sent = LOOK_FIELDS.map(|name| key(&bot.id, name));
+        app.forms.send(&sent.each_ref().map(String::as_str));
         run(app, &bot.id, "look", "set_bot", fields);
     }
 }

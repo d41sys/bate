@@ -46,6 +46,24 @@ pub struct Failure {
     pub code: String,
 }
 
+impl Failure {
+    /// It was asked, and no answer comes any more.
+    pub fn lost() -> Failure {
+        Failure {
+            message: "the connection to the service was lost".to_owned(),
+            code: "unavailable".to_owned(),
+        }
+    }
+
+    /// It was not asked at all.
+    pub fn no_connection() -> Failure {
+        Failure {
+            message: "there is no connection to the service".to_owned(),
+            code: "unavailable".to_owned(),
+        }
+    }
+}
+
 /// What the screen has of a resource: the newest reply that came, and the newest failure. A reply
 /// after a failure clears it, as the page's `run` does.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -65,8 +83,11 @@ pub struct Saves {
 }
 
 impl Saves {
-    /// A change under `key` is on its way.
+    /// A change under `key` is on its way: what came of the one before it is no longer said.
     pub fn start(&mut self, key: &str) {
+        self.edit(key);
+        self.errors.remove(key);
+        self.outputs.remove(key);
         self.busy.insert(key.to_owned());
     }
 
@@ -205,30 +226,47 @@ impl Pages {
         self.latest.remove(key);
     }
 
-    /// Forgets which requests were the newest: none is answered on a new connection.
+    /// The connection ended: no request is answered any more. A change that waited for its answer
+    /// has failed, for nobody knows whether it was made.
     pub fn reset(&mut self) {
         self.latest.clear();
-        self.saves.busy.clear();
+        for key in std::mem::take(&mut self.saves.busy) {
+            self.saves.failed(&key, Failure::lost());
+        }
+    }
+
+    /// Whether `id` is the newest request for `key`.
+    pub fn is_newest(&self, key: &str, id: u64) -> bool {
+        self.latest.get(key) == Some(&id)
+    }
+
+    /// Keeps `failure` under `key`, as the answer to a request that got none.
+    pub fn refuse(&mut self, key: &str, failure: Failure) {
+        self.taken += 1;
+        *self.replies.entry(key.to_owned()).or_default() += 1;
+        self.fetched.entry(key.to_owned()).or_default().error = Some(failure);
     }
 
     /// The reply to request `id` for `key`; false when a newer request was made since, and the
     /// reply is dropped.
     pub fn take(&mut self, key: &str, id: u64, reply: Result<Value, Failure>) -> bool {
-        if self.latest.get(key) != Some(&id) {
+        if !self.is_newest(key, id) {
             return false;
         }
+        let value = match reply {
+            Ok(value) => value,
+            Err(failure) => {
+                self.refuse(key, failure);
+                return true;
+            }
+        };
         self.taken += 1;
         *self.replies.entry(key.to_owned()).or_default() += 1;
-        let kept = self.fetched.entry(key.to_owned()).or_default();
-        match reply {
-            Ok(value) => {
-                *kept = Fetched {
-                    value: Some(value),
-                    error: None,
-                }
-            }
-            Err(failure) => kept.error = Some(failure),
-        }
+        let kept = Fetched {
+            value: Some(value),
+            error: None,
+        };
+        self.fetched.insert(key.to_owned(), kept);
         true
     }
 

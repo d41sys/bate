@@ -236,6 +236,8 @@ fn look(app: &mut App, chosen: Option<String>, fields: Value) {
     let key = format!("{LOOK}{}", app.addons.serial);
     app.skills.link.looking = Some((key.clone(), chosen));
     app.read_now(&key, "preview_skill_link", fields);
+    // With no connection it is refused at once.
+    arrived(app);
 }
 
 fn choose(app: &mut App, folder: &str) {

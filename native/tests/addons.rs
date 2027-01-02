@@ -310,6 +310,27 @@ fn an_update_says_only_what_it_newly_needs_and_switches_nothing() {
 }
 
 #[test]
+fn a_look_that_comes_late_does_not_take_the_place_of_an_open_sheet() {
+    let mut w = on_page("Workplaces");
+    w.service.hold("preview_workplace");
+    choose_in_panel(
+        &mut w,
+        "workplaces-choose",
+        native::workplaces::FOLDER_PANEL,
+        true,
+        "/tmp/weather-station",
+    );
+    sent(&w, |r| r["type"] == "preview_workplace");
+    press(&mut w, "workplace-tide-tables-more");
+    press(&mut w, "workplace-tide-tables-menu:0");
+    assert!(shows(&mut w.rt, "Remove tide-tables"));
+    w.service.release("preview_workplace");
+    quiet(&mut w);
+    assert!(sheet_is_open(&mut w));
+    assert!(shows(&mut w.rt, "Remove tide-tables"));
+}
+
+#[test]
 fn a_workplace_in_a_folder_is_looked_at_then_installed() {
     let mut w = on_page("Workplaces");
     choose_in_panel(
@@ -428,6 +449,25 @@ fn connectors_of_claude_are_ticked_and_go_to_the_bots_that_have_none_of_the_name
 // ---- Bundles & Recipes ------------------------------------------------------------------
 
 const BUNDLES: &str = "Bundles & Recipes";
+
+#[test]
+fn a_sheet_goes_with_the_page_and_with_what_it_is_about() {
+    let mut w = on_page(BUNDLES);
+    press(&mut w, "bundle-weather-kit-more");
+    press(&mut w, "bundle-weather-kit-menu:0");
+    assert!(w.rt.state().modal());
+    w.rt.update(|app, _| app.go(native::app::Screen::Today));
+    assert!(!w.rt.state().modal(), "the page was left");
+
+    let mut w = on_page(BUNDLES);
+    press(&mut w, "bundle-weather-kit-more");
+    press(&mut w, "bundle-weather-kit-menu:0");
+    assert!(w.rt.state().modal());
+    // It is removed from another window.
+    w.service.answer("list_plugins", json!({"plugins": []}));
+    w.service.send(json!({"type": "plugins_changed"}));
+    settle(&mut w.rt, |a| !a.modal());
+}
 
 #[test]
 fn a_bundle_is_removed_after_the_person_saw_which_bots_lose_it() {

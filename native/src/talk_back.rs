@@ -135,6 +135,13 @@ pub fn end(app: &mut App) {
     }
 }
 
+/// Nobody sits at this window any more: the microphone does not open again by itself, and what was
+/// heard waits in the box, not sent.
+pub fn shut(app: &mut App) {
+    end(app);
+    app.stop_talking();
+}
+
 /// Escape while it speaks or listens, or while it only waits for the person. A turn that runs and
 /// a question keep theirs.
 pub fn escape(app: &mut App) -> bool {

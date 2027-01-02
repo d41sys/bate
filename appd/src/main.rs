@@ -197,6 +197,7 @@ fn serve() -> io::Result<()> {
     // Only the instance that holds the lock owns (and rotates) the log file.
     log::init(&paths::logs())?;
     login_path::keep_in(home.join("login-path"));
+    backup::drop_parts(&home);
     skills::sweep();
     let (tx, rx) = mpsc::channel();
     // Before anything reads a secret: the service never waits for a question of macOS.
@@ -205,6 +206,7 @@ fn serve() -> io::Result<()> {
     // A backup that waits for its place takes it before the data is opened.
     backup::finish(&fs::canonicalize(&home)?, sys::now_ms())?;
     let store = store::Store::open(&paths::db()).map_err(io::Error::other)?;
+    botfile::sweep(&store);
     let socket = paths::socket();
     // The lock is ours, so a socket file left here is stale.
     let _ = fs::remove_file(&socket);

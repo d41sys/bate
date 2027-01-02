@@ -23,7 +23,7 @@ use native::zone::Zone;
 use serde_json::{Value, json};
 use std::rc::Rc;
 use support::*;
-use weft::{KeyEvent, Window};
+use weft::{KeyEvent, Runtime, Window};
 
 /// The window the person sits at, with every part that speaks to the machine put to be read.
 struct Shell {
@@ -163,6 +163,33 @@ fn panel_texts(p: &Window<App>) -> Vec<String> {
 
 fn panel_shows(p: &Window<App>, words: &str) -> bool {
     panel_texts(p).iter().any(|t| t.contains(words))
+}
+
+/// The service is there again, another one than before, and answered all the panel asked it. What
+/// it was asked last is held back, so the panel waits until then.
+fn panel_connects_again(s: &Shell, p: &Window<App>) {
+    s.w.service
+        .send(json!({"type": "hello", "app": "appd", "protocols": [1], "pid": 2}));
+    settle(&mut p.runtime(), |a| a.connected() && a.state.idle());
+    p.runtime().finish_rows();
+}
+
+fn panel_loses_connection(s: &Shell, p: &Window<App>) {
+    s.w.service.send(json!({"type": "connection_ended"}));
+    settle(&mut p.runtime(), |a| !a.connected());
+    p.runtime().finish_rows();
+}
+
+/// Asks `words` alone, with no selected text and no picture.
+fn panel_asks(p: &Window<App>, words: &str) {
+    panel_press(p, "quick-shot-off");
+    panel_press(p, "quick-quote-off");
+    panel_type(p, words);
+    panel_press(p, "quick-send");
+}
+
+fn in_the_box(p: &Window<App>) -> Value {
+    node_of(&mut p.runtime(), "quick-text").expect("the box")["value"].clone()
 }
 
 fn panel_press(p: &Window<App>, key: &str) {
@@ -644,6 +671,145 @@ fn until_asked(p: &Window<App>, asked: impl Fn() -> bool) {
 }
 
 #[test]
+fn a_question_lost_with_the_connection_is_in_the_box_again_and_one_that_arrived_is_asked() {
+    let mut s = shell();
+    s.w.service.answer("prompt", json!({}));
+    s.w.service.hold("prompt");
+    let p = open_panel(&mut s);
+    panel_asks(&p, "Which plums?");
+    until_asked(&p, || !requests_of(&s.w.service, "prompt").is_empty());
+    panel_connects_again(&s, &p);
+    assert!(quick_ask::is_writing(p.runtime().state()));
+    assert_eq!(in_the_box(&p), "Which plums?");
+    assert!(panel_shows(&p, "The connection to the service was lost"));
+
+    // This service wrote it down before it went away.
+    let mut s = shell();
+    s.w.service.hold("prompt");
+    let p = open_panel(&mut s);
+    panel_asks(&p, "Which plums?");
+    until_asked(&p, || !requests_of(&s.w.service, "prompt").is_empty());
+    panel_connects_again(&s, &p);
+    assert!(quick_ask::is_asked(p.runtime().state()));
+}
+
+#[test]
+fn a_panel_closed_while_the_service_is_away_gives_its_question_to_the_next_one() {
+    let mut s = shell();
+    s.w.service.hold("prompt");
+    let p = open_panel(&mut s);
+    panel_asks(&p, "Which plums?");
+    until_asked(&p, || !requests_of(&s.w.service, "prompt").is_empty());
+    panel_loses_connection(&s, &p);
+    assert!(p.runtime().key_down(&KeyEvent::new("Escape")));
+    assert!(!p.is_open());
+    let q = open_panel(&mut s);
+    assert_eq!(in_the_box(&q), "Which plums?");
+}
+
+#[test]
+fn a_follow_up_lost_with_the_connection_can_be_asked_again() {
+    let mut s = shell();
+    shell_made_up::reply_to_prompts(&s.w.service, "Blue plums hold.");
+    let p = open_panel(&mut s);
+    panel_asks(&p, "Which plums?");
+    settle(&mut p.runtime(), |a| {
+        quick_ask::is_asked(a) && quick_ask::ready(a)
+    });
+    p.runtime().finish_rows();
+    s.w.service.answer("prompt", json!({}));
+    s.w.service.hold("prompt");
+    panel_press(&p, "quick-refine-shorter");
+    until_asked(&p, || requests_of(&s.w.service, "prompt").len() == 2);
+    panel_connects_again(&s, &p);
+    assert!(panel_shows(&p, "The connection to the service was lost"));
+    assert!(has_key(&mut p.runtime(), quick_ask::REFINEMENTS_ROW));
+
+    // Nothing is sent while there is no service, and that is said at once.
+    panel_loses_connection(&s, &p);
+    panel_press(&p, "quick-refine-shorter");
+    assert!(has_key(&mut p.runtime(), quick_ask::REFINEMENTS_ROW));
+    assert_eq!(requests_of(&s.w.service, "prompt").len(), 2);
+}
+
+#[test]
+fn the_draft_of_the_bots_own_chat_does_not_take_the_place_of_the_question() {
+    let mut s = shell();
+    s.w.service.change(|d| {
+        d.drafts.insert("c-b1".to_owned(), "Buy a ladder".to_owned());
+        d.talks.get_mut("b1").expect("its chats").push(
+            json!({"id": "c-b1-new", "bot": "b1", "createdAt": 0, "touchedAt": 0, "title": "",
+                "name": "", "pinned": false, "archived": false, "busy": false}),
+        );
+    });
+    s.w.service
+        .answer("new_conversation", json!({"conversation": "c-b1-new"}));
+    s.w.service.hold("new_conversation");
+    let p = open_panel(&mut s);
+    panel_press(&p, "quick-quote-off");
+    panel_type(&p, "Which plums?");
+    panel_press(&p, "quick-send");
+    until_asked(&p, || {
+        !requests_of(&s.w.service, "new_conversation").is_empty()
+    });
+    // The bot's own chat is read on the new connection, with its draft.
+    panel_connects_again(&s, &p);
+    assert!(quick_ask::is_writing(p.runtime().state()));
+    s.w.service.release("new_conversation");
+    panel_press(&p, "quick-send");
+    settle(&mut p.runtime(), |a| {
+        a.state.idle() && quick_ask::is_asked(a)
+    });
+    let prompt = &requests_of(&s.w.service, "prompt")[0];
+    assert_eq!(
+        prompt["text"],
+        format!("Which plums?\n\nAttached:\n- {SHOT}")
+    );
+    assert!(requests_of(&s.w.service, "set_draft").is_empty());
+}
+
+#[test]
+fn the_selected_text_is_asked_for_again_when_its_answer_was_lost() {
+    let mut s = shell();
+    s.w.service.hold("quick_context");
+    press_shortcut(&mut s);
+    let p = panel_of(&s);
+    until_asked(&p, || {
+        requests_of(&s.w.service, "quick_context").len() == 1
+    });
+    s.w.service
+        .send(json!({"type": "hello", "app": "appd", "protocols": [1], "pid": 2}));
+    until_asked(&p, || {
+        requests_of(&s.w.service, "quick_context").len() == 2
+    });
+    s.w.service.release("quick_context");
+    settle_panel(&p);
+    assert!(has_key(&mut p.runtime(), "quick-quote"));
+}
+
+#[test]
+fn an_answer_that_may_have_been_put_in_is_not_put_in_twice() {
+    let mut s = shell();
+    shell_made_up::reply_to_prompts(&s.w.service, "Blue plums hold.");
+    let p = open_panel(&mut s);
+    panel_press(&p, "quick-shot-off");
+    panel_press(&p, "quick-request-shorter");
+    panel_press(&p, "quick-send");
+    settle(&mut p.runtime(), |a| {
+        quick_ask::is_asked(a) && quick_ask::ready(a)
+    });
+    p.runtime().finish_rows();
+    s.w.service.hold("quick_replace");
+    panel_press(&p, "quick-replace");
+    s.w.service.wait_request(|r| r["type"] == "quick_replace");
+    panel_connects_again(&s, &p);
+    assert!(p.is_open());
+    assert!(panel_shows(&p, proto::desktop::MAYBE_PUT_IN));
+    assert!(!has_key(&mut p.runtime(), "quick-replace"));
+    assert!(has_key(&mut p.runtime(), "quick-copy"));
+}
+
+#[test]
 fn a_question_on_its_way_arrives_when_another_app_is_clicked_and_esc_stops_its_files() {
     use weft_platform::Scene;
 
@@ -927,6 +1093,84 @@ fn the_buttons_answer_that_question_once_or_deny_it() {
     assert_eq!(of("q2")["choice"], "Deny");
 }
 
+#[test]
+fn a_button_pressed_while_there_is_no_connection_answers_once_there_is_one() {
+    let mut s = shell();
+    say(&mut s.w, "b2", question("q1", "run", "ls -l"));
+    posted(&mut s, 1);
+    let post = s.notes.posts().remove(0);
+    lose_connection(&mut s.w);
+    s.notes.click(&post.identifier(), "allow");
+    s.w.rt.run_proxied();
+    assert!(requests_of(&s.w.service, "answer").is_empty());
+    connect_again(&mut s.w);
+    let sent = requests_of(&s.w.service, "answer");
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        (&sent[0]["question"], &sent[0]["choice"]),
+        (&json!("q1"), &json!("Approve"))
+    );
+    assert_eq!(s.notes.posts().len(), 1, "nothing to tell");
+}
+
+#[test]
+fn a_button_whose_answer_is_lost_or_refused_is_told_and_not_sent_again() {
+    for lost in [true, false] {
+        let mut s = shell();
+        say(&mut s.w, "b2", question("q1", "run", "ls -l"));
+        posted(&mut s, 1);
+        let post = s.notes.posts().remove(0);
+        if lost {
+            s.w.service.hold("answer");
+        } else {
+            s.w.service
+                .refuse("answer", "no_such_question", "it is not open");
+        }
+        s.notes.click(&post.identifier(), "allow");
+        s.w.rt.run_proxied();
+        s.w.service.wait_request(|r| r["type"] == "answer");
+        if lost {
+            connect_again(&mut s.w);
+        }
+        posted(&mut s, 2);
+        let told = s.notes.posts().remove(1);
+        assert_eq!((&*told.bot, &*told.conversation), ("b2", "c-b2"));
+        assert!(!told.notice.actions);
+        idle(&mut s.w);
+        assert_eq!(requests_of(&s.w.service, "answer").len(), 1);
+    }
+}
+
+#[test]
+fn a_bot_that_was_deleted_leaves_no_chat_that_loads_for_ever() {
+    let mut s = shell_from(Setup {
+        open: Some("b1"),
+        ..Setup::new()
+    });
+    s.w.service.change(|d| d.bots.retain(|b| b["id"] != "b1"));
+    s.w.service.send(json!({"type": "bots_changed"}));
+    settle(&mut s.w.rt, |a| a.state.open.is_none());
+    s.w.rt.finish_rows();
+    assert!(!shows(&mut s.w.rt, "Loading…"));
+    assert!(shows(&mut s.w.rt, "deleted"));
+
+    // A notification of its may still be there to click.
+    s.w.rt.update(|app, _| app.state.error = None);
+    s.w.service.refuse("open_bot", "no_such_bot", "no bot `b1`");
+    s.w.service.send(
+        json!({"type": "notice", "bot": "b1", "conversation": "c-b1", "kind": "done",
+            "title": "Maple is done", "message": "The rows are sorted."}),
+    );
+    posted(&mut s, 1);
+    let post = s.notes.posts().remove(0);
+    s.notes.click(&post.identifier(), "body");
+    s.w.rt.run_proxied();
+    settle(&mut s.w.rt, |a| a.state.open.is_none());
+    s.w.rt.finish_rows();
+    assert!(!shows(&mut s.w.rt, "Loading…"));
+    assert!(shows(&mut s.w.rt, "deleted"));
+}
+
 // ---- The first run ----
 
 fn first_run() -> Shell {
@@ -1154,6 +1398,26 @@ fn came_late(s: &mut Shell, way: &str) {
 }
 
 #[test]
+fn the_key_of_another_server_is_forgotten_with_the_card() {
+    let ways: [fn(&mut Shell); 2] = [
+        |s| press(&mut s.w, "first-run-later"),
+        |s| {
+            s.machine.sign_in(&s.w.service);
+            settle(&mut s.w.rt, |a| {
+                native::first_run::needed(a) == Some(false) && a.state.idle()
+            });
+        },
+    ];
+    for leave in ways {
+        let mut s = first_run();
+        press(&mut s.w, "first-server/summary");
+        type_into(&mut s.w, "first-key", MADE_UP_KEY);
+        leave(&mut s);
+        assert_eq!(s.w.rt.state().forms.typed("first-key"), None);
+    }
+}
+
+#[test]
 fn a_check_left_on_the_card_saves_nothing_and_the_key_is_forgotten() {
     type Way = fn(&mut Shell);
     let ways: [(&str, Way); 4] = [
@@ -1255,9 +1519,122 @@ fn a_check_left_in_settings_saves_nothing_and_the_key_is_forgotten() {
 
 // ---- Hold to talk ----
 
+const TALK: &str = "ctrl+alt+t";
+
+fn focus(rt: &mut Runtime<App>, on: bool) {
+    weft_platform::Scene::focus_changed(rt, on);
+}
+
+/// Bate comes to the front, with the first window in front of its others, or leaves it.
 fn in_front(s: &mut Shell, front: bool) {
     s.notes.set_frontmost(front);
+    focus(&mut s.w.rt, front);
     settle(&mut s.w.rt, |a| a.shell.talk.front == front);
+}
+
+/// Another window of the app, with the chat of `b1` read.
+fn beside(s: &Shell) -> Runtime<App> {
+    let mut other = runtime(s.w.rt.state().sibling(), (1180.0, 760.0), 1.0, false);
+    settle(&mut other, |a| {
+        a.connected() && a.state.listed && a.state.idle()
+    });
+    other.update(|app, _| app.open("b1"));
+    settle(&mut other, |a| a.state.loaded && a.state.idle());
+    other.finish_rows();
+    other
+}
+
+/// The window's own microphone, which hears nothing.
+fn microphone(rt: &mut Runtime<App>) -> native::voice::MockVoiceBackend {
+    let mic = native::voice::MockVoiceBackend::default();
+    let heard = mic.clone();
+    rt.update(|app, _| app.set_voice_backend(std::sync::Arc::new(heard)));
+    mic
+}
+
+#[test]
+fn the_talk_key_is_for_the_window_with_the_focus_and_stops_no_bot_of_another() {
+    let mut s = shell_from(Setup {
+        open: Some("b2"),
+        ..Setup::new()
+    });
+    let behind = microphone(&mut s.w.rt);
+    s.w.rt.update(|app, _| {
+        native::settings_voice::set(app, native::settings_voice::Which::Talk, Some("Ctrl+Alt+T"));
+    });
+    in_front(&mut s, true);
+    let mut other = beside(&s);
+    let mic = microphone(&mut other);
+    focus(&mut s.w.rt, false);
+    focus(&mut other, true);
+
+    s.keys.edge(TALK, Edge::Down, 0);
+    // The first window has the key, and tells every window.
+    s.w.rt.run_proxied();
+    s.w.rt.run_proxied();
+    settle(&mut other, |a| *a.voice_state() == VoiceState::Listening);
+    assert_eq!((mic.started_count(), behind.started_count()), (1, 0));
+
+    s.keys.edge(TALK, Edge::Up, 2_000);
+    s.w.rt.run_proxied();
+    settle(&mut other, |a| *a.voice_state() == VoiceState::Transcribing);
+    idle(&mut s.w);
+    assert!(requests_of(&s.w.service, "abort").is_empty());
+}
+
+#[test]
+fn an_answer_is_seen_only_in_the_window_with_the_focus() {
+    let mut s = shell();
+    in_front(&mut s, true);
+    let mut other = beside(&s);
+    let seen = |s: &Shell| requests_of(&s.w.service, "mark_seen").len();
+    assert_eq!(seen(&s), 0);
+
+    focus(&mut s.w.rt, false);
+    focus(&mut other, true);
+    settle(&mut other, |a| a.state.idle());
+    assert_eq!(seen(&s), 1);
+
+    focus(&mut other, false);
+    let before = other.state().state.revision;
+    say(&mut s.w, "b1", json!({"type": "text", "delta": "One more."}));
+    settle(&mut other, |a| {
+        a.state.revision > before && a.state.idle()
+    });
+    assert_eq!(seen(&s), 1);
+}
+
+#[test]
+fn a_window_that_is_closed_is_let_go_with_its_microphone() {
+    let mut s = shell();
+    s.w.rt.update(native::window::new_window);
+    let mic = {
+        let mut other = s.w.rt.state().palette.windows[0].runtime();
+        settle(&mut other, |a| {
+            a.connected() && a.state.listed && a.state.idle()
+        });
+        let mic = microphone(&mut other);
+        other.update(|app, act| app.toggle_voice_ptt(act));
+        assert!(other.close_by_person());
+        mic
+    };
+    assert_eq!((mic.started_count(), mic.cancelled_count()), (1, 0));
+    s.w.rt.run_proxied();
+    assert!(s.w.rt.state().palette.windows.is_empty());
+    assert_eq!(mic.cancelled_count(), 1);
+
+    // So is Quick Ask's panel.
+    let p = open_panel(&mut s);
+    assert!(p.runtime().key_down(&KeyEvent::new("Escape")));
+    s.w.rt.run_proxied();
+    assert!(s.w.rt.state().shell.quick.window().is_none());
+    assert_eq!(Rc::strong_count(&p), 1);
+
+    // The first window stays, and listens no more.
+    let mic = microphone(&mut s.w.rt);
+    s.w.rt.update(|app, act| app.toggle_voice_ptt(act));
+    assert!(s.w.rt.close_by_person());
+    assert_eq!(mic.finished_count(), 1);
 }
 
 #[test]

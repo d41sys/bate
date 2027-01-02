@@ -128,6 +128,51 @@ fn a_stop_whose_reply_is_lost_with_the_connection_is_said_and_can_be_pressed_aga
 }
 
 #[test]
+fn a_picture_lost_with_the_connection_is_asked_for_again() {
+    let mut w = world();
+    w.service.change(|d| {
+        d.step_frames
+            .insert("b1".to_owned(), vec![json!({"id": "f1"})]);
+    });
+    w.service.hold("get_step_frame");
+    for entry in [
+        json!({"type": "tool_start", "call": "look", "tool": "browser", "args": {}}),
+        json!({"type": "tool_end", "call": "look", "output": "", "isError": false}),
+        json!({"type": "tool_pictures", "call": "look", "frames": ["f1"]}),
+    ] {
+        w.service.say("b1", entry);
+    }
+    press(&mut w, "bot-b1");
+    settle(&mut w.rt, |a| a.state.loaded);
+    rest(&mut w.rt);
+    let asked = |w: &mut World, times: usize| {
+        let service = &w.service;
+        settle(&mut w.rt, |_| {
+            requests_of(service, "get_step_frame").len() == times
+        });
+    };
+    asked(&mut w, 1);
+    lose_connection(&mut w);
+    w.service
+        .send(json!({"type": "hello", "app": "appd", "protocols": [1], "pid": 2}));
+    asked(&mut w, 2);
+}
+
+#[test]
+fn the_filmstrip_can_be_refreshed_again_after_the_connection_was_lost() {
+    let mut w = opened("b1");
+    w.service.hold("list_step_frames");
+    w.rt.update(|app, _| native::filmstrip::toggle_open(app));
+    w.service.wait_request(|r| r["type"] == "list_step_frames");
+    lose_connection(&mut w);
+    assert!(!w.rt.state().filmstrip.loading_list);
+    // Pressed with no connection, it says so at once.
+    w.rt.update(|app, _| native::filmstrip::refresh(app));
+    let strip = &w.rt.state().filmstrip;
+    assert!(!strip.loading_list && strip.error.is_some());
+}
+
+#[test]
 fn an_armed_discard_does_not_outlive_its_recording() {
     let mut w = opened("b1");
     browser(&mut w, json!({"recording": true}));

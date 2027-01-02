@@ -35223,6 +35223,27 @@ fn a_lost_reply_leaves_a_brief_action_uncertain_and_a_refusal_leaves_it_failed()
 }
 
 #[test]
+fn a_brief_action_that_runs_is_not_cut_off_by_a_restore() {
+    let home = home("brief-busy");
+    let actions = json!([proposed("slow", "probe__wait", json!({"body": "x"}))]);
+    let (_service, mut w, bot) = briefing(&home, &[actions]);
+    let card = next_brief(&mut w, &bot, "n1");
+    // There is nothing to go back to, which is said only when nothing else is under way.
+    eventually("the bot to be free", || {
+        refused(&mut w, "undo_restore", json!({})) != "busy"
+    });
+    let act = w.send("act_brief", decide(&bot, &card, "slow", "approve", 1));
+    eventually("the plugin to get the call", || {
+        plugin_calls(&home, &bot).len() == 1
+    });
+    assert_eq!(refused(&mut w, "undo_restore", json!({})), "busy");
+    fs::write(home.join("bots").join(&bot).join("release"), "").unwrap();
+    let ran = w.wait_for(|f| f["type"] == "response" && f["id"] == act.as_str());
+    assert_eq!(ran["success"], true, "{ran}");
+    assert_ne!(refused(&mut w, "undo_restore", json!({})), "busy");
+}
+
+#[test]
 fn a_restart_while_a_brief_action_runs_leaves_it_uncertain() {
     let home = home("brief-crash");
     let actions = json!([proposed("h", "probe__hang", json!({"body": "x"}))]);
@@ -48191,6 +48212,200 @@ fn a_price_that_is_not_known_or_nothing_to_pay_shows_tokens_only() {
             "{name}"
         );
     }
+}
+
+#[test]
+fn a_question_held_in_quiet_hours_is_told_with_its_conversation() {
+    let home = home("question-quiet");
+    set_clock(&home, BEFORE_DST + 23 * HOUR);
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("TZ", "UTC");
+    });
+    let mut w = Window::connect(&home);
+    w.ok(
+        "set_notifications",
+        json!({"quietStart": "22:00", "quietEnd": "08:00"}),
+    );
+    let bot = w.create_bot();
+    w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": "ask"}));
+    let asked = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question");
+    // Answered after the question was dealt with, still in the quiet hours.
+    w.ok("list_bots", json!({}));
+    set_clock(&home, BEFORE_DST + DAY + 9 * HOUR);
+    let told = w.wait_for(|f| f["type"] == "notice" && f["kind"] == "question");
+    assert!(asked["conversation"].is_string(), "{asked}");
+    assert_eq!(told["conversation"], asked["conversation"], "{told}");
+}
+
+#[test]
+fn a_bot_is_not_moved_to_the_trash_while_macos_asks_about_one_of_its_keys() {
+    let home = home("keychain-asks-delete");
+    let _service = start_asking(&home, |_| {});
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let account = format!("secret:{bot}:site_key");
+    say_yes(&home, &account);
+    w.ok(
+        "put_secret",
+        json!({"bot": bot, "name": "site_key", "site": "api.example.com", "value": made_up("site")}),
+    );
+    forget_yes(&home, &account);
+    let folder = home.join("bots").join(&bot);
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("work.md"), "x").unwrap();
+
+    assert_eq!(
+        refused(&mut w, "delete_bot", json!({"bot": bot})),
+        "keychain_waiting"
+    );
+    assert!(folder.join("work.md").exists());
+    assert_eq!(w.ok("list_bots", json!({}))["bots"][0]["id"], bot);
+    say_yes(&home, &account);
+    w.wait_for(|f| f["type"] == "keychain_changed");
+}
+
+#[test]
+fn a_connector_stays_until_its_sign_in_can_be_removed_with_it() {
+    let home = home("keychain-asks-connector");
+    let _service = start_asking(&home, |_| {});
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let account = format!("oauth:{bot}:notes");
+    say_yes(&home, &account);
+    w.ok(
+        "set_connector",
+        json!({"bot": bot, "connector": {"name": "notes", "enabled": true, "oauth": true,
+            "transport": {"type": "http", "url": "https://old.example/mcp", "headers": {}}}}),
+    );
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    db.execute(
+        "INSERT OR REPLACE INTO oauth VALUES (?1, 'notes', 'k-old', NULL)",
+        [&bot],
+    )
+    .unwrap();
+    forget_yes(&home, &account);
+    let kept = || -> i64 {
+        db.query_row("SELECT count(*) FROM connectors", [], |r| r.get(0))
+            .unwrap()
+    };
+    let gone = json!({"bot": bot, "name": "notes"});
+    assert_eq!(
+        refused(&mut w, "delete_connector", gone.clone()),
+        "keychain_waiting"
+    );
+    assert_eq!(kept(), 1);
+    say_yes(&home, &account);
+    w.wait_for(|f| f["type"] == "keychain_changed");
+    w.ok("delete_connector", gone);
+    assert_eq!((kept(), signed_in_rows(&home, &bot)), (0, 0));
+}
+
+#[test]
+fn a_backup_that_is_being_made_is_not_cut_off_by_a_restore() {
+    let (home, out) = (home("backup-busy"), home("backup-busy-out"));
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    // Both at once: the service reads the second while the first has its key to make.
+    let make = json!({"id": "make", "type": "make_backup", "folder": out.to_str().unwrap(),
+        "password": "long enough"});
+    let back = json!({"id": "back", "type": "undo_restore"});
+    w.writer
+        .write_all(format!("{make}\n{back}\n").as_bytes())
+        .unwrap();
+    let answer = w.wait_for(|f| f["type"] == "response" && f["id"] == "back");
+    assert_eq!(answer["code"], "busy", "{answer}");
+    let made = w.wait_for(|f| f["type"] == "response" && f["id"] == "make");
+    assert_eq!(made["success"], true, "{made}");
+    // It is over: nothing waits for it any more.
+    assert_ne!(refused(&mut w, "undo_restore", json!({})), "busy");
+}
+
+#[test]
+fn what_a_stop_left_of_a_new_bot_goes_at_the_next_start_and_no_other_folder() {
+    let home = home("bot-left");
+    let (left, other) = (home.join("bots/aaaa1111"), home.join("bots/bbbb2222"));
+    for folder in [&left, &other] {
+        fs::create_dir_all(folder).unwrap();
+        fs::write(folder.join("notes.md"), "x").unwrap();
+    }
+    fs::write(left.join(".arriving"), "").unwrap();
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    w.ok("list_bots", json!({}));
+    assert!(!left.exists());
+    assert!(other.join("notes.md").exists());
+}
+
+#[test]
+fn a_key_in_the_path_of_a_connectors_address_does_not_go_out_in_a_file() {
+    let home = home("bot-file-address");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let (known, unknown) = (made_up("known"), "a1B2c3D4e5F6g7H8");
+    w.ok(
+        "put_secret",
+        json!({"bot": bot, "name": "hosted_key", "site": "hosted.example", "value": known}),
+    );
+    for (name, path) in [
+        ("hosted", format!("s/{known}/mcp")),
+        ("other", format!("s/{unknown}/mcp")),
+        ("plain", "context/mcp".to_owned()),
+    ] {
+        let url = format!("https://{name}.example/{path}");
+        w.ok(
+            "set_connector",
+            json!({"bot": bot, "connector": {"name": name, "enabled": true,
+                "transport": {"type": "http", "url": url, "headers": {}}}}),
+        );
+    }
+    let exported = w.ok("export_bot", json!({"bot": bot, "notes": false}));
+    let path = exported["path"].as_str().unwrap();
+    assert!(!fs::read_to_string(path).unwrap().contains(&known));
+    assert!(!exported["warnings"].as_array().unwrap().is_empty());
+    // What only looks like a key is the person's to judge.
+    assert_eq!(
+        exported["check"],
+        json!([{"name": "other", "command": format!("https://other.example/s/{unknown}/mcp")}])
+    );
+    w.ok("preview_bot_file", json!({"path": path}));
+}
+
+#[test]
+fn an_upload_that_is_given_up_makes_room_for_another() {
+    let home = home("attach-cancel");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let first = json!({"bot": bot, "name": "a.txt", "data": "eA=="});
+    let mut uploads = Vec::new();
+    let code = loop {
+        let id = w.send("attach", first.clone());
+        let reply = w.wait_for(|f| f["type"] == "response" && f["id"] == id.as_str());
+        match reply["data"]["upload"].as_str() {
+            Some(upload) => uploads.push(upload.to_owned()),
+            None => break reply["code"].clone(),
+        }
+    };
+    assert_eq!(code, "bad_request");
+    let cancel = json!({"bot": bot, "upload": uploads[0], "cancel": true});
+    assert_eq!(w.ok("attach", cancel.clone()), json!({}));
+    w.ok("attach", first);
+    // Once more, for one that is gone.
+    assert_eq!(w.ok("attach", cancel), json!({}));
+}
+
+#[test]
+fn kept_replies_are_looked_up_by_as_many_characters_in_every_script() {
+    let home = home("kept-long");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    w.ok("list_kept", json!({"text": "水".repeat(200)}));
+    assert_eq!(
+        refused(&mut w, "list_kept", json!({"text": "水".repeat(201)})),
+        "bad_request"
+    );
 }
 
 #[test]

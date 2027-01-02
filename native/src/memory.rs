@@ -154,6 +154,8 @@ struct Moving {
     text: String,
     /// The replies the list had when the save began.
     replies: u64,
+    /// The editor was given something else to show since.
+    left: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -359,6 +361,9 @@ fn put(app: &mut App, id: &str, open: Option<String>, name: &str, text: &str, sa
     t.restored = false;
     t.done.clear();
     t.error = None;
+    if let Some(moving) = &mut t.moving {
+        moving.left = true;
+    }
 }
 
 fn clear_editor(app: &mut App, id: &str) {
@@ -515,9 +520,20 @@ fn sync_moving(app: &mut App, id: &str) {
         t.error = Some((t.open.clone().unwrap_or_default(), why));
     } else if saves.output(&m.key).is_some() && app.state.pages.replies(&list_key(id)) > m.replies {
         target(app, id).moving = None;
-        put(app, id, Some(m.name.clone()), &m.name, &m.text, &m.text);
-        target(app, id).done = m.name;
-        focus_later(app, text_key(id));
+        if m.left {
+            return;
+        }
+        if typed_text(app, id) == m.text {
+            put(app, id, Some(m.name.clone()), &m.name, &m.text, &m.text);
+            target(app, id).done = m.name;
+            focus_later(app, text_key(id));
+        } else {
+            // What was written since is not saved yet.
+            app.forms.set(&name_key(id), &m.name);
+            let t = target(app, id);
+            t.open = Some(m.name);
+            t.saved = m.text;
+        }
     }
 }
 
@@ -560,7 +576,7 @@ fn sync_forget(app: &mut App, id: &str) {
             {
                 clear_editor(app, id);
             }
-            app.forms.set(&forget_key(id), "");
+            app.forms.took(&forget_key(id));
             let t = target(app, id);
             t.forget_pending = None;
             t.forget_preview = None;
@@ -715,6 +731,7 @@ fn save(app: &mut App, which: &Which) {
         name: name.clone(),
         text: text.clone(),
         replies,
+        left: false,
     });
     let then = stale(app, &id);
     let then: Vec<&str> = then.iter().map(String::as_str).collect();
@@ -814,6 +831,7 @@ fn forget_request(app: &mut App, which: &Which, dry_run: bool) {
     if dry_run {
         app.run(&key, "forget_memory", fields, &[]);
     } else {
+        app.forms.send(&[&forget_key(&id)]);
         let then = stale(app, &id);
         let then: Vec<&str> = then.iter().map(String::as_str).collect();
         app.run(&key, "forget_memory", fields, &then);

@@ -36,6 +36,8 @@ fn trouble(run: &RoutineRun) -> Option<bool> {
 /// What a notice says.
 struct Told {
     bot: String,
+    /// Empty when it is of none.
+    conversation: String,
     kind: &'static str,
     payload: Value,
 }
@@ -302,7 +304,12 @@ impl Core {
             .iter()
             .filter_map(|(at, h)| self.still_so(h, *at))
             .collect();
-        let Told { bot, kind, payload } = match told.len() {
+        let Told {
+            bot,
+            conversation,
+            kind,
+            payload,
+        } = match told.len() {
             0 => return,
             1 => told.remove(0),
             _ => {
@@ -311,13 +318,18 @@ impl Core {
                     .collect();
                 Told {
                     bot: told[0].bot.clone(),
+                    conversation: told[0].conversation.clone(),
                     kind: "several",
                     payload: crate::push::payload_for_several(&titles),
                 }
             }
         };
-        self.broadcast(&json!({"type": "notice", "bot": bot, "kind": kind,
-            "title": payload["title"], "message": payload["body"]}));
+        let mut frame = json!({"type": "notice", "bot": bot, "kind": kind,
+            "title": payload["title"], "message": payload["body"]});
+        if !conversation.is_empty() {
+            frame["conversation"] = json!(conversation);
+        }
+        self.broadcast(&frame);
         self.lan.notify_push(payload);
     }
 
@@ -395,6 +407,7 @@ impl Core {
         };
         Some(Told {
             bot: bot.to_owned(),
+            conversation: held.conversation.clone(),
             kind,
             payload,
         })

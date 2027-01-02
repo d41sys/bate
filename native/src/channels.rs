@@ -260,8 +260,8 @@ pub fn sync(app: &mut App) {
         .cloned()
         .collect();
     for kind in sent {
-        app.forms.set(&key(&bot, &format!("token-{kind}")), "");
-        app.forms.set(&key(&bot, &format!("apptoken-{kind}")), "");
+        app.forms.took(&key(&bot, &format!("token-{kind}")));
+        app.forms.took(&key(&bot, &format!("apptoken-{kind}")));
         app.channels.sending.retain(|k| *k != kind);
     }
     app.channels.sending.retain(|k| !failed.contains(k));
@@ -307,6 +307,8 @@ fn set_token(app: &mut App, bot: &str, kind: &str) {
     }
     let at = key(bot, &format!("token-{kind}"));
     app.channels.sending.push(kind.to_owned());
+    app.forms
+        .send(&[&at, &key(bot, &format!("apptoken-{kind}"))]);
     let list = key(bot, "list");
     app.run(&at, "set_channel", fields, &[&list]);
 }

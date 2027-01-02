@@ -397,6 +397,60 @@ fn save_writes_the_note_and_the_editor_says_saved_once_the_list_has_it() {
 }
 
 #[test]
+fn what_is_written_while_a_note_is_saved_stays_and_is_not_saved_yet() {
+    let mut w = memory("b1");
+    press(&mut w, "bot:b1-add");
+    type_into(&mut w, "notes:bot:b1:name", "tools.md");
+    type_into(&mut w, "notes:bot:b1:text", "A ladder.");
+    w.service.hold("write_memory");
+    press(&mut w, "bot:b1-save");
+    w.service.wait_request(|r| r["type"] == "write_memory");
+    type_into(&mut w, "notes:bot:b1:text", " A saw.");
+    w.service.release("write_memory");
+    quiet(&mut w);
+    assert_eq!(
+        node(&mut w, "notes:bot:b1:text")["value"],
+        "A ladder. A saw."
+    );
+    press(&mut w, "bot:b1-save");
+    quiet(&mut w);
+    let r = last(&w, "write_memory");
+    assert_eq!(
+        (r["name"].as_str(), r["text"].as_str()),
+        (Some("tools.md"), Some("A ladder. A saw."))
+    );
+}
+
+#[test]
+fn a_save_and_a_forget_lost_with_the_connection_can_be_pressed_again() {
+    let mut w = memory("b1");
+    press(&mut w, "bot:b1-update-check.md-open");
+    quiet(&mut w);
+    type_into(&mut w, "notes:bot:b1:text", "Every 4 hours.");
+    w.service.hold("write_memory");
+    press(&mut w, "bot:b1-save");
+    w.service.wait_request(|r| r["type"] == "write_memory");
+    lose_connection(&mut w);
+    connect_again(&mut w);
+    press(&mut w, "bot:b1-save");
+    w.service.release("write_memory");
+    quiet(&mut w);
+    assert!(said(&mut w, "Saved"));
+
+    press(&mut w, "bot:b1-forget/summary");
+    type_into(&mut w, "notes:bot:b1:forget", "update");
+    w.service.hold("forget_memory");
+    press(&mut w, "bot:b1-forget-preview");
+    w.service.wait_request(|r| r["type"] == "forget_memory");
+    lose_connection(&mut w);
+    connect_again(&mut w);
+    press(&mut w, "bot:b1-forget-preview");
+    w.service.release("forget_memory");
+    quiet(&mut w);
+    assert!(has_key(&mut w.rt, "bot:b1-forget-hit-update-check.md"));
+}
+
+#[test]
 fn a_refused_save_says_why_in_the_row_and_keeps_the_text() {
     let mut w = memory("b1");
     press(&mut w, "bot:b1-update-check.md-open");
@@ -622,6 +676,25 @@ fn forget_a_topic_previews_first_invalidates_on_edit_and_removes_on_confirm() {
 }
 
 // ---- Channels ----
+
+#[test]
+fn a_token_typed_on_while_it_is_saved_stays_in_its_field() {
+    let mut w = channels();
+    quiet(&mut w);
+    let token = "channels:b1:token-discord";
+    w.service.hold("set_channel");
+    w.rt.update(|app, _| {
+        app.forms.set_open("channels:b1:setup-discord", true);
+        app.forms.set(token, "made-up");
+    });
+    native::window::rest(&mut w.rt);
+    press(&mut w, "channels-discord-save");
+    w.service.wait_request(|r| r["type"] == "set_channel");
+    type_into(&mut w, token, "-two");
+    w.service.release("set_channel");
+    quiet(&mut w);
+    assert_eq!(w.rt.state().forms.typed(token), Some("made-up-two"));
+}
 
 #[test]
 fn remove_takes_the_token_and_its_chats_away() {

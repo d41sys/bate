@@ -277,8 +277,9 @@ pub trait Notifier {
     }
     /// What a click on a notification does: `on_click` is called on any thread.
     fn listen(&self, on_click: Arc<dyn Fn(Click) + Send + Sync>);
-    /// Tells `on_change` when the window comes to the front (`true`: the app became active, the
-    /// window became key or visible) and when it stops being (`false`). Called on any thread.
+    /// Tells `on_change` when Bate comes to the front (`true`: the app became active, or a window of
+    /// it became key or visible while it is) and when it stops being (`false`). Called on any
+    /// thread.
     fn watch_front(&self, on_change: Arc<dyn Fn(bool) + Send + Sync>);
     /// Tells `on_away` when the person cannot see the screen any more: it is locked, the Mac or
     /// its screens go to sleep, or another user's session comes to the front. Called on any
@@ -314,6 +315,7 @@ pub struct Recorder {
     front: Arc<Mutex<bool>>,
     clicked: Arc<Mutex<Option<Handler>>>,
     fronted: Arc<Mutex<Option<Fronted>>>,
+    away: Arc<Mutex<Option<Away>>>,
 }
 
 /// The app in front, as a [`Recorder`] says it.
@@ -321,6 +323,8 @@ pub const FRONT_PID: i32 = 501;
 
 /// What is told when the window comes to the front or leaves it.
 type Fronted = Arc<dyn Fn(bool) + Send + Sync>;
+/// What is told when the person cannot see the screen any more.
+type Away = Arc<dyn Fn() + Send + Sync>;
 
 impl Recorder {
     /// The notifications posted so far, in order.
@@ -343,6 +347,12 @@ impl Recorder {
         if let Some(call) = call {
             call(front);
         }
+    }
+
+    /// The screen is locked.
+    pub fn go_away(&self) {
+        let call = self.away.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        call.expect("the window listens for it")();
     }
 
     /// The person clicks a notification (`action` is its body, or "allow" or "deny").
@@ -391,6 +401,10 @@ impl Notifier for Recorder {
     fn watch_front(&self, on_change: Fronted) {
         *self.fronted.lock().unwrap_or_else(|e| e.into_inner()) = Some(on_change);
     }
+
+    fn watch_away(&self, on_away: Away) {
+        *self.away.lock().unwrap_or_else(|e| e.into_inner()) = Some(on_away);
+    }
 }
 
 /// What the window keeps of what it told the system.
@@ -404,6 +418,19 @@ pub struct Page {
     unsent: Vec<Reply>,
     /// Those on their way into the draft of a conversation that is not open.
     saving: Vec<Reply>,
+    /// The buttons pressed in a notification that the service has not answered yet.
+    answers: Vec<Answer>,
+}
+
+/// What a person chose with a notification's button.
+#[derive(Debug)]
+struct Answer {
+    /// What its outcome is kept under; none while it waits for the connection.
+    key: Option<String>,
+    bot: String,
+    conversation: String,
+    question: String,
+    choice: &'static str,
 }
 
 /// What a person wrote into a notification's Reply.
@@ -545,6 +572,7 @@ fn told(app: &App, line: &str) -> bool {
 /// (`Act::set_badge`), so it holds with no window open.
 pub fn after_lines(app: &mut App, act: &mut Act) {
     follow_replies(app);
+    follow_answers(app);
     if app.state.attention.is_none() {
         return;
     }
@@ -589,7 +617,8 @@ fn follow_replies(app: &mut App) {
             Some(Ok(())) => {}
             Some(Err(why)) => {
                 let body = format!("It goes into the message box of that chat. {}", why.message);
-                tell_of_reply(app, &reply, "may not have reached", body);
+                let of = (&*reply.bot, &*reply.conversation);
+                tell_of(app, of, "reply", "may not have reached", body);
                 app.shell.notices.unsent.push(reply);
             }
         }
@@ -600,7 +629,8 @@ fn follow_replies(app: &mut App) {
             Some(Ok(())) => {}
             Some(Err(why)) if ["no_such_bot", "no_such_conversation"].contains(&&*why.code) => {
                 let body = format!("That chat was deleted. You wrote: {}", reply.text);
-                tell_of_reply(app, &reply, "did not reach", body);
+                let of = (&*reply.bot, &*reply.conversation);
+                tell_of(app, of, "reply", "did not reach", body);
             }
             // Saved or not: twice is better than not at all.
             Some(Err(why)) if why.code == "unavailable" => app.shell.notices.unsent.push(reply),
@@ -613,15 +643,51 @@ fn follow_replies(app: &mut App) {
     words_back(app);
 }
 
-fn tell_of_reply(app: &App, reply: &Reply, how: &str, body: String) {
+/// The buttons pressed in notifications: each answers its question once there is a connection. One
+/// that did not reach the bot is told, and not sent again: the question may have been answered.
+fn follow_answers(app: &mut App) {
+    for mut answer in std::mem::take(&mut app.shell.notices.answers) {
+        let Some(key) = answer.key.clone() else {
+            // The card of the question may have been pressed meanwhile.
+            if app.state.answered(&answer.question).is_some() {
+                continue;
+            }
+            if app.connected() {
+                let key = format!("notify:{}", app.nonce());
+                let fields = json!({"bot": answer.bot, "conversation": answer.conversation,
+                    "question": answer.question, "choice": answer.choice});
+                app.run(&key, "answer", fields, &[]);
+                answer.key = Some(key);
+            }
+            app.shell.notices.answers.push(answer);
+            continue;
+        };
+        match outcome(app, &key) {
+            None => app.shell.notices.answers.push(answer),
+            Some(Ok(())) => {}
+            Some(Err(why)) => {
+                let body = format!(
+                    "Open the chat to see whether it still asks. {}",
+                    why.message
+                );
+                let of = (&*answer.bot, &*answer.conversation);
+                tell_of(app, of, "answer", "may not have reached", body);
+            }
+        }
+    }
+}
+
+/// Posts that `what` the person gave in a notification did not get to the bot of `(bot,
+/// conversation)`, as far as is known (`how`).
+fn tell_of(app: &App, (bot, conversation): (&str, &str), what: &str, how: &str, body: String) {
     let bots = &app.state.bots;
-    let name = (bots.iter().find(|b| b.id == reply.bot)).map_or("the bot", |b| &b.name);
+    let name = (bots.iter().find(|b| b.id == bot)).map_or("the bot", |b| &b.name);
     let _ = app.shell.notifier.post(&Post {
-        bot: reply.bot.clone(),
-        conversation: reply.conversation.clone(),
-        question: "reply".to_owned(),
+        bot: bot.to_owned(),
+        conversation: conversation.to_owned(),
+        question: what.to_owned(),
         notice: Notice {
-            title: format!("Your reply {how} {name}"),
+            title: format!("Your {what} {how} {name}"),
             body,
             ..Notice::default()
         },
@@ -692,7 +758,16 @@ pub fn clicked(app: &mut App, act: &mut Act, click: Click) {
             conversation,
             question,
             choice,
-        } => app.answer_in(&bot, &conversation, &question, choice),
+        } => {
+            app.shell.notices.answers.push(Answer {
+                key: None,
+                bot,
+                conversation,
+                question,
+                choice,
+            });
+            follow_answers(app);
+        }
     }
 }
 
@@ -861,13 +936,14 @@ mod system {
         fn watch_front(&self, on_change: Arc<dyn Fn(bool) + Send + Sync>) {
             let center = NSNotificationCenter::defaultCenter();
             // A window that becomes visible again (un-minimized, uncovered) counts as coming
-            // back; the center keeps each observer for the life of the program.
+            // back, if Bate is in front: Quick Ask's panel has the keys over another app. The
+            // center keeps each observer for the life of the program.
             // SAFETY: these are AppKit's notification names, constants of the framework.
             let kinds: [(&objc2_foundation::NSNotificationName, Option<bool>); 5] = unsafe {
                 [
                     (NSApplicationDidBecomeActiveNotification, Some(true)),
                     (NSApplicationDidResignActiveNotification, Some(false)),
-                    (NSWindowDidBecomeKeyNotification, Some(true)),
+                    (NSWindowDidBecomeKeyNotification, None),
                     (NSWindowDidResignKeyNotification, Some(false)),
                     (NSWindowDidChangeOcclusionStateNotification, None),
                 ]
@@ -875,7 +951,7 @@ mod system {
             for (name, front) in kinds {
                 let on_change = on_change.clone();
                 let block = RcBlock::new(move |_: NonNull<NSNotification>| {
-                    // An occlusion change says only that visibility moved: the app is asked.
+                    // The other changes do not say whether Bate is in front: the app is asked.
                     let front = front.unwrap_or_else(|| {
                         MainThreadMarker::new()
                             .is_some_and(|main| NSApplication::sharedApplication(main).isActive())

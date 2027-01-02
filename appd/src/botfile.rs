@@ -244,6 +244,18 @@ fn plain_url(url: &str) -> String {
     }
 }
 
+/// Whether a part of the address's path may be a key: long, with a digit or a capital in it.
+fn may_hold_key(url: &str) -> bool {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    rest.split('/').skip(1).any(|part| {
+        part.len() >= 12
+            && !part.contains('[')
+            && part
+                .bytes()
+                .any(|b| b.is_ascii_digit() || b.is_ascii_uppercase())
+    })
+}
+
 /// Result of exporting a bot to a `.batebot` file.
 pub struct ExportResult {
     pub path: String,
@@ -258,6 +270,7 @@ pub struct ExportSnapshot {
     profile: Profile,
     routines: Vec<Routine>,
     connectors: Vec<Connector>,
+    marks: Vec<(String, String, String)>,
 }
 
 impl ExportSnapshot {
@@ -266,12 +279,14 @@ impl ExportSnapshot {
         let profile = store.profile(bot).map_err(err)?;
         let routines = store.routines(bot).map_err(err)?;
         let connectors = store.connectors_without_secrets(bot).map_err(err)?;
+        let marks = store.skill_marks(Some(bot)).map_err(err)?;
         Ok(Self {
             bot: bot.to_owned(),
             name: row.name,
             profile,
             routines,
             connectors,
+            marks,
         })
     }
 }
@@ -299,6 +314,7 @@ fn file_of(
         profile,
         routines,
         connectors,
+        marks: _,
     } = snapshot;
     let mut file = BotFile {
         format: FORMAT.into(),
@@ -390,6 +406,7 @@ pub fn copy_of(asked: CopyOf, secrets: &[(&str, &str)], now: u64) -> Result<Copy
     snapshot.name = name;
     let (bot, about) = (snapshot.bot.clone(), snapshot.profile.about.clone());
     let first = snapshot.connectors.clone();
+    let marks = std::mem::take(&mut snapshot.marks);
     let (file, warnings) = file_of(snapshot, parts, secrets, Some(&mut told))?;
     let mut file = check(file, now)?;
     file.profile.about = about;
@@ -428,14 +445,15 @@ pub fn copy_of(asked: CopyOf, secrets: &[(&str, &str)], now: u64) -> Result<Copy
             bot,
             settings,
             skills,
+            marks,
         },
     })
 }
 
 /// Writes the bot's file to `exports/` in the service's home and gives its path, the
-/// connectors whose command went in with arguments (name and the command line as written),
-/// and any redaction warnings produced while scrubbing secrets. What the import would refuse
-/// is refused here too.
+/// connectors whose command went in with arguments or whose address may hold a key (name and
+/// the command line or address as written), and any redaction warnings produced while scrubbing
+/// secrets. What the import would refuse is refused here too.
 pub fn export_snapshot(
     snapshot: ExportSnapshot,
     notes: bool,
@@ -452,7 +470,10 @@ pub fn export_snapshot(
     let (file, warnings) = file_of(snapshot, all, secrets, None)?;
     // Recomputed after scrubbing so `check[*].command` never leaks scrubbed secrets.
     let to_check: Vec<(String, String)> = (file.connectors.iter())
-        .filter(|c| matches!(&c.address, Address::Stdio { args, .. } if !args.is_empty()))
+        .filter(|c| match &c.address {
+            Address::Stdio { args, .. } => !args.is_empty(),
+            Address::Http { url } => may_hold_key(url),
+        })
         .map(|c| (c.name.clone(), c.address.text()))
         .collect();
     let bytes = serde_json::to_vec_pretty(&file).map_err(err)?;
@@ -971,11 +992,18 @@ fn scrub_bot_file(file: &mut BotFile, secrets: &[(&str, &str)]) -> Vec<String> {
         scrub_field(&mut routine.prompt, &section, secrets, &mut warnings);
     }
     for connector in &mut file.connectors {
-        if let Address::Stdio { command, args } = &mut connector.address {
-            let section = format!("connectors/{}", short(&connector.name));
-            scrub_field(command, &section, secrets, &mut warnings);
-            for arg in args {
-                scrub_field(arg, &section, secrets, &mut warnings);
+        let section = format!("connectors/{}", short(&connector.name));
+        match &mut connector.address {
+            Address::Stdio { command, args } => {
+                scrub_field(command, &section, secrets, &mut warnings);
+                for arg in args {
+                    scrub_field(arg, &section, secrets, &mut warnings);
+                }
+            }
+            Address::Http { url } => {
+                scrub_field(url, &section, secrets, &mut warnings);
+                // What stands for a key has spaces, which an address has not.
+                *url = url.replace(' ', "-");
             }
         }
     }
@@ -1780,12 +1808,41 @@ fn free_name(name: &str, taken: &[String]) -> String {
         .expect("the numbers do not run out")
 }
 
+/// In the folder of a bot that is not made yet: one that still has it at the next start, and no
+/// row, is what a stop left of an import or a copy.
+const ARRIVING: &str = ".arriving";
+
+/// At the start of the service: removes what a stop left of an import or a copy.
+pub fn sweep(store: &Store) {
+    for entry in fs::read_dir(paths::home().join("bots"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let (dir, id) = (entry.path(), entry.file_name());
+        let mark = dir.join(ARRIVING);
+        if !entry.file_type().is_ok_and(|t| t.is_dir()) || fs::symlink_metadata(&mark).is_err() {
+            continue;
+        }
+        let gone = match store.bot(&id.to_string_lossy()) {
+            Ok(Some(_)) => fs::remove_file(&mark),
+            Ok(None) => fs::remove_dir_all(&dir),
+            Err(_) => continue,
+        };
+        if let Err(e) = gone {
+            crate::log!("{} not cleaned up: {e}", dir.display());
+        }
+    }
+}
+
 /// Writes an imported bot's folder, notes, and skills on a worker thread. On any error, removes
 /// the newly created folder so nothing is left behind.
 pub fn write_import_files(id: &str, file: &Checked) -> Result<(), String> {
     let dir = paths::bot_dir(id);
     let written = (|| {
-        sys::create_private_dir(&dir).map_err(|e| format!("cannot make the bot's folder: {e}"))?;
+        sys::create_private_dir(&dir)
+            .and_then(|()| fs::write(dir.join(ARRIVING), ""))
+            .map_err(|e| format!("cannot make the bot's folder: {e}"))?;
         let place = Place::bot(id);
         for n in &file.notes {
             memory::write(&place, &n.name, n.text.as_bytes())
@@ -1821,7 +1878,19 @@ pub fn commit_import(
         .collect();
     let name = free_name(&file.name, &taken);
     let connectors: Vec<Connector> = file.connectors.iter().map(|(c, _)| c.clone()).collect();
-    store
+    if let Some(like) = like {
+        // The files were read on another thread: what is kept of a skill now may be of others.
+        let now = store.skill_marks(Some(&like.bot)).map_err(err)?;
+        let copied = |(_, name, _): &&(String, String, String)| like.skills.contains(name);
+        if !now
+            .iter()
+            .filter(copied)
+            .eq(like.marks.iter().filter(copied))
+        {
+            return Err("a skill was changed while the bot was copied: copy it again".into());
+        }
+    }
+    let made = store
         .create_bot_with(
             id,
             &name,
@@ -1829,7 +1898,10 @@ pub fn commit_import(
             Some((&file.profile, &file.routines, &connectors)),
             like,
         )
-        .map_err(err)
+        .map_err(err)?;
+    // One that stays is removed at the next start.
+    let _ = fs::remove_file(paths::bot_dir(id).join(ARRIVING));
+    Ok(made)
 }
 
 /// Versioned end-to-end encrypted envelope for a bot snapshot (Wave 24C sync foundation).
@@ -3048,6 +3120,37 @@ mod tests {
             redacted.contains("[redacted private key]\ntrailing"),
             "{redacted}"
         );
+    }
+
+    #[test]
+    fn a_copy_is_not_made_of_a_skill_that_changed_while_it_was_read() {
+        let path = std::env::temp_dir().join(format!("appd-copy-skill-{}", sys::random_hex(4)));
+        let store = Store::open(&path).unwrap();
+        store.create_bot("a", "Ada", 1).unwrap();
+        let copy = |id: &str, marks| {
+            let mut file = sample_bot_file();
+            file.routines.clear();
+            let like = Like {
+                bot: "a".into(),
+                settings: false,
+                skills: vec!["summarize".into()],
+                marks,
+            };
+            commit_import(&store, id, check(file, 2).unwrap(), 2, Some(&like))
+        };
+        let before = store.skill_marks(Some("a")).unwrap();
+        store.set_skill_off("a", "summarize", true).unwrap();
+        assert!(copy("copy-test-1", before).is_err());
+        assert!(store.bot("copy-test-1").unwrap().is_none());
+        // One that does not come along says nothing.
+        let now = store.skill_marks(Some("a")).unwrap();
+        store.set_skill_off("a", "another", true).unwrap();
+        assert!(copy("copy-test-2", now).is_ok());
+        assert_eq!(store.skills_off("copy-test-2").unwrap(), ["summarize"]);
+        drop(store);
+        for end in ["", "-wal", "-shm"] {
+            let _ = fs::remove_file(format!("{}{end}", path.display()));
+        }
     }
 
     #[test]

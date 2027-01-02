@@ -272,10 +272,9 @@ fn save_fast_model(app: &mut App) {
         return;
     };
     let saved = bot.fast_model.as_deref().unwrap_or("");
-    let typed = app
-        .forms
-        .value(&key(&bot.id, "fast-model-custom"), saved)
-        .to_owned();
+    let field = key(&bot.id, "fast-model-custom");
+    let typed = app.forms.value(&field, saved).to_owned();
+    app.forms.send(&[&field]);
     run(
         app,
         &bot.id,
@@ -502,6 +501,7 @@ fn save_command(app: &mut App) {
     } else {
         json!(words)
     };
+    app.forms.send(&[&key(&bot.id, "agent")]);
     run(
         app,
         &bot.id,

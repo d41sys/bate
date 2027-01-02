@@ -422,7 +422,96 @@ fn a_backup_needs_the_same_password_twice_and_a_restore_says_what_comes_back_fir
     assert_eq!(fields_of(&only(&w, "undo_restore")), json!({}));
 }
 
+/// The sheet of a new backup is filled in and its folder chosen.
+fn back_up(w: &mut World) {
+    press(w, "settings-backup");
+    type_into(w, "settings-backup-password", "orchard in June");
+    type_into(w, "settings-backup-again", "orchard in June");
+    press(w, "settings-backup-go");
+    assert!(w.rt.answer_panel(vec!["/Volumes/Orchard".into()]));
+}
+
+#[test]
+fn a_backup_that_went_does_not_shut_the_next_sheet_and_one_that_did_not_is_said_without_it() {
+    let mut w = shown();
+    category(&mut w, "backup");
+    back_up(&mut w);
+    idle(&mut w);
+    press(&mut w, "settings-backup");
+    hear(&mut w);
+    assert!(has_key(&mut w.rt, "settings-backup-sheet"));
+    press(&mut w, "settings-backup-cancel");
+
+    w.service
+        .refuse("make_backup", "no_space", "The disk has no room for it.");
+    back_up(&mut w);
+    idle(&mut w);
+    press(&mut w, "settings-backup-cancel");
+    assert!(!has_key(&mut w.rt, "settings-backup-sheet"));
+    assert!(shows(&mut w.rt, "The disk has no room for it."));
+}
+
+#[test]
+fn what_one_backup_holds_is_not_taken_for_the_next_one() {
+    let mut w = shown();
+    category(&mut w, "backup");
+    let choose = |w: &mut World, path: &str| {
+        press(w, "settings-restore");
+        assert!(w.rt.answer_panel(vec![path.into()]));
+        rest(&mut w.rt);
+        type_into(w, "settings-backup-password", "orchard in June");
+    };
+    w.service.hold("check_backup");
+    choose(&mut w, "/Volumes/Orchard/one.batebackup");
+    press(&mut w, "settings-restore-go");
+    sent(&w, |r| r["type"] == "check_backup");
+    press(&mut w, "settings-backup-cancel");
+    choose(&mut w, "/Volumes/Orchard/two.batebackup");
+    // The answer about the first one comes late.
+    w.service.release("check_backup");
+    hear(&mut w);
+    press(&mut w, "settings-restore-go");
+    sent(&w, |r| {
+        r["type"] == "check_backup" && r["path"] == "/Volumes/Orchard/two.batebackup"
+    });
+    idle(&mut w);
+    assert!(requests_of(&w.service, "restore_backup").is_empty());
+}
+
 // ---- Notifications ----
+
+// ---- What is typed while a save is on its way ----
+
+#[test]
+fn what_is_typed_while_a_save_is_on_its_way_stays() {
+    use native::settings_prompts::{NAME, NEW, SAVE, TEXT};
+    let mut w = shown();
+    w.service.answer("set_provider", json!({}));
+    w.service.hold("set_provider");
+    category(&mut w, "model");
+    type_into(&mut w, "settings:url", "/one");
+    press(&mut w, "settings-save");
+    sent(&w, |r| r["type"] == "set_provider");
+    type_into(&mut w, "settings:url", "/two");
+    let typed = node(&mut w, "settings:url")["value"].clone();
+    w.service.release("set_provider");
+    idle(&mut w);
+    assert_eq!(node(&mut w, "settings:url")["value"], typed);
+
+    w.service.answer("set_saved_prompt", json!({}));
+    w.service.hold("set_saved_prompt");
+    category(&mut w, "prompts");
+    press(&mut w, NEW);
+    type_into(&mut w, NAME, "letter");
+    type_into(&mut w, TEXT, "Hello");
+    press(&mut w, SAVE);
+    sent(&w, |r| r["type"] == "set_saved_prompt");
+    type_into(&mut w, TEXT, " there");
+    w.service.release("set_saved_prompt");
+    idle(&mut w);
+    rest(&mut w.rt);
+    assert_eq!(node(&mut w, TEXT)["value"], "Hello there");
+}
 
 // ---- Bug report ----
 

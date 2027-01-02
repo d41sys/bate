@@ -14,12 +14,15 @@ use weft::{Align, El, rich, row, span};
 
 type V = El<App>;
 
-/// What `export_bot` answers: where the file is, and the commands in it to look at before sharing.
+/// What `export_bot` answers: where the file is, and the commands and addresses in it to look at
+/// before sharing.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 struct Exported {
     path: String,
     check: Vec<Checked>,
+    /// What was taken out of it for looking like a key.
+    warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -261,10 +264,17 @@ pub fn export(cx: Ctx<'_>) -> V {
                 .color(k.fg_muted)
                 .pad_xy(0.0, SPACE_2),
         );
+        if !exported.warnings.is_empty() {
+            rows.push(forms::note(
+                k,
+                "What looked like a key was taken out of the file:",
+            ));
+            rows.extend(exported.warnings.iter().map(|w| forms::note(k, w)));
+        }
         if !exported.check.is_empty() {
             rows.push(forms::note(
                 k,
-                "Before you share it, check these commands for keys:",
+                "Before you share it, check these commands and addresses for keys:",
             ));
             rows.push(weft::col().gap(SPACE_1).pad_xy(0.0, SPACE_2).children(
                 exported.check.iter().enumerate().map(|(n, c)| {

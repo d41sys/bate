@@ -28,4 +28,8 @@ fn an_earlier_version_is_brought_back_into_the_field() {
     let app = w.rt.state();
     assert!(!app.forms.is_open("bot:b1:versions"), "the list closes");
     assert_eq!(app.bot().unwrap().instructions, "Be brief.\n");
+    // That it was brought back is no reason to shut the list again.
+    press(&mut w, "bot:b1:versions-open");
+    hear(&mut w);
+    assert!(w.rt.state().forms.is_open("bot:b1:versions"));
 }

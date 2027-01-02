@@ -238,7 +238,7 @@ fn send_puts_all_comments_in_one_message_to_the_bot_and_clears_them_when_it_is_i
         "{text}"
     );
     assert!(text.ends_with("Any more facts?"), "{text}");
-    settle(&mut w.rt, |a| a.state.pages.saves.saved("changes:send"));
+    settle(&mut w.rt, |a| a.state.pages.saves.saved("send-changes"));
     native::window::rest(&mut w.rt);
     assert!(kept(&mut w.rt).is_empty());
     assert!(!has_key(&mut w.rt, "changes-comments"));
@@ -261,7 +261,7 @@ fn sending_comments_leaves_the_draft_in_the_box() {
     comment_on_pears(&mut w, "line-notes/pears.md-4", "Why this month?");
     press(&mut w, "changes-send");
     settle(&mut w.rt, |a| {
-        a.state.pages.saves.saved("changes:send") && a.state.idle()
+        a.state.pages.saves.saved("send-changes") && a.state.idle()
     });
     // The service drops the draft with the message, and has it again after it.
     w.service
@@ -278,7 +278,7 @@ fn a_send_the_service_refuses_keeps_the_comments_and_says_why_by_the_button() {
         .refuse("prompt", "busy", "the bot is still answering");
     press(&mut w, "changes-send");
     settle(&mut w.rt, |a| {
-        a.state.pages.saves.error("changes:send").is_some()
+        a.state.pages.saves.error("send-changes").is_some()
     });
     native::window::rest(&mut w.rt);
     assert!(shows(&mut w.rt, "the bot is still answering"));
@@ -288,6 +288,38 @@ fn a_send_the_service_refuses_keeps_the_comments_and_says_why_by_the_button() {
     );
     assert!(!shows(&mut w.rt, "Sent to the bot."));
     assert!(!has_key(&mut w.rt, "error"), "not in the window's banner");
+}
+
+#[test]
+fn comments_whose_send_is_lost_with_the_connection_are_kept() {
+    let mut w = world_at((1280.0, 800.0));
+    open_pane(&mut w);
+    comment_on_pears(&mut w, "line-notes/pears.md-4", "Why this month?");
+    w.service.hold("prompt");
+    press(&mut w, "changes-send");
+    w.service
+        .send(json!({"type": "hello", "app": "appd", "protocols": [1]}));
+    settle(&mut w.rt, |a| {
+        a.connected() && a.state.pages.saves.error("send-changes").is_some()
+    });
+    assert!(texts(&mut w.rt).iter().any(|t| t == "1 comment"));
+    assert!(!shows(&mut w.rt, "Sent to the bot."));
+}
+
+#[test]
+fn a_comment_added_while_others_are_sent_is_not_sent_and_stays() {
+    let mut w = world_at((1280.0, 800.0));
+    open_pane(&mut w);
+    comment_on_pears(&mut w, "line-notes/pears.md-4", "Why this month?");
+    w.service.hold("prompt");
+    press(&mut w, "changes-send");
+    comment_on_pears(&mut w, "line-notes/pears.md-5", "And this?");
+    // The send goes on without the pane.
+    press(&mut w, "pane-close");
+    w.service.release("prompt");
+    settle(&mut w.rt, |a| a.state.pages.saves.saved("send-changes"));
+    open_pane(&mut w);
+    assert!(texts(&mut w.rt).iter().any(|t| t == "1 comment"));
 }
 
 #[test]

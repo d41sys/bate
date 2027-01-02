@@ -1056,11 +1056,11 @@ struct BriefApproval {
     revision: u32,
 }
 
-/// What a restore is told while a bot works: it would be cut off.
+/// What a restore is told while something runs that it would cut off.
 fn at_work() -> Refusal {
     (
         "busy",
-        "a bot is working, or conversations are being imported: wait, or stop it, and try again"
+        "a bot is working, or a backup, an import, an undo, an install or an approved action is under way: wait, or stop it, and try again"
             .into(),
     )
 }
@@ -2445,10 +2445,14 @@ pub struct Core {
     importing: HashSet<String>,
     /// A backup is being unpacked.
     restoring: bool,
+    /// How many backups are being made.
+    backups: usize,
     /// The import of conversations that runs, or the last one.
     imports: imports::Importing,
     /// Bots currently running an off-thread `undo_turn` or `undo_change`.
     undoing: HashSet<String>,
+    /// The approved Brief actions that run: bot, card and action.
+    acting: HashSet<(String, String, String)>,
     /// The proxy that holds each limited bot's browser to its hosts. Chrome cannot send a key, so
     /// each such bot has a listener of its own, shut down when the bot is deleted or the service
     /// stops.
@@ -2649,8 +2653,10 @@ impl Core {
             forgets: 0,
             importing: HashSet::new(),
             restoring: false,
+            backups: 0,
             imports: imports::Importing::default(),
             undoing: HashSet::new(),
+            acting: HashSet::new(),
             browser_proxies: HashMap::new(),
             lan,
             channels: HashMap::new(),
@@ -3330,7 +3336,12 @@ impl Core {
                 id,
                 command,
                 result,
-            } => self.reply(client, &id, command, result),
+            } => {
+                if command == "make_backup" {
+                    self.backups -= 1;
+                }
+                self.reply(client, &id, command, result);
+            }
             Msg::ClaudeConnector {
                 client,
                 id,
@@ -4537,12 +4548,7 @@ impl Core {
                     self.mcp_gate(&bot, turn, &pending.tool)
                         .map_err(|why| ("not_allowed", why))?;
                 }
-                self.store
-                    .put_secret_scoped(&bot, name, site, profile_scope, value)
-                    .map_err(internal)?;
-                self.cache_secret(&bot, name, value);
-                self.on_secrets_changed(&bot);
-                self.broadcast(&json!({"type": "secrets_changed", "bot": bot}));
+                self.keep_secret(&bot, name, site, profile_scope, value)?;
                 if bridged {
                     let wanted = proto::secrets::Wanted {
                         name: name.to_owned(),
@@ -4621,12 +4627,7 @@ impl Core {
                         }
                     }
                 };
-                self.store
-                    .put_secret_scoped(&bot, name, &host, &profile_scope, value)
-                    .map_err(internal)?;
-                self.cache_secret(&bot, name, value);
-                self.on_secrets_changed(&bot);
-                self.broadcast(&json!({"type": "secrets_changed", "bot": bot}));
+                self.keep_secret(&bot, name, &host, &profile_scope, value)?;
                 let mut reply = json!({
                     "name": name,
                     "site": host,
@@ -5277,8 +5278,8 @@ impl Core {
             }
             "list_kept" => {
                 let text = f.get("text").and_then(Value::as_str).unwrap_or_default();
-                if text.len() > 200 {
-                    return Err(bad("`text` must be at most 200 bytes"));
+                if text.chars().count() > 200 {
+                    return Err(bad("`text` must be at most 200 characters"));
                 }
                 let (kept, more) = self.store.kept_replies(text, 200).map_err(internal)?;
                 Ok(Some(json!({"kept": kept, "more": more})))
@@ -7100,6 +7101,14 @@ impl Core {
                 Ok(Some(json!({})))
             }
             "attach" => {
+                // Also one that is not there any more, or whose bot is gone: nothing is left of it.
+                if f.get("cancel").and_then(Value::as_bool) == Some(true) {
+                    let upload = str_field(f, "upload")?;
+                    if let Some(window) = self.clients.get_mut(&client) {
+                        window.uploads.remove(upload);
+                    }
+                    return Ok(Some(json!({})));
+                }
                 let bot = self.bot_of(f)?;
                 let full_path = self.project_of(&bot).map_err(internal)?.is_some();
                 let data = proto::base64::decode(str_field(f, "data")?)
@@ -7297,6 +7306,13 @@ impl Core {
             "make_backup" => {
                 let folder = PathBuf::from(str_field(f, "folder")?);
                 let password = str_field(f, "password")?.to_owned();
+                if self.restoring {
+                    return Err((
+                        "busy",
+                        "a backup is being restored: wait for it, and try again".into(),
+                    ));
+                }
+                self.backups += 1;
                 self.reply_later(client, id, "make_backup", move || {
                     let made = backup::make(&paths::home(), &folder, &password, now_ms())?;
                     Ok(serde_json::to_value(made).expect("serializable"))
@@ -7817,6 +7833,9 @@ impl Core {
                     .map_err(internal)?
                     .expect("checked")
                     .name;
+                // While macOS asks about one of its keys the bot could not be forgotten, and its
+                // folder would be gone already.
+                self.store.keys_answer(&bot).map_err(internal)?;
                 // Its folder to the Trash first, on a thread of its own: if that fails, the bot
                 // stays as it was. `BotTrashed` goes on.
                 let label = format!("{} {bot}", name.replace('/', "-"));
@@ -12223,9 +12242,14 @@ impl Core {
         std::process::exit(code)
     }
 
-    /// Whether a bot is in a turn, or about to be, or conversations or a backup come in from a file.
+    /// Whether a bot is in a turn, or about to be, or anything else runs that an exit would cut
+    /// off in the middle.
     fn at_work(&self) -> bool {
         self.restoring
+            || self.backups > 0
+            || self.installing
+            || !self.undoing.is_empty()
+            || !self.acting.is_empty()
             || !self.holds.is_empty()
             || self.imports.runs()
             || !self.starting.is_empty()
@@ -16000,6 +16024,8 @@ impl Core {
             })
             .map_err(internal)?
             .ok_or_else(|| bad("this brief action has already been settled"))?;
+        self.acting
+            .insert((bot.to_owned(), card.id.clone(), action_id.to_owned()));
         self.brief_changed(&claimed);
         self.broadcast(&json!({"type": "approvals_changed", "bot": bot}));
         let (tool, arguments) = (act.tool.clone(), act.arguments.clone());
@@ -16109,6 +16135,8 @@ impl Core {
         action_id: &str,
         outcome: Result<Value, (ActionStatus, String)>,
     ) {
+        self.acting
+            .remove(&(bot.to_owned(), brief_id.to_owned(), action_id.to_owned()));
         let status = match &outcome {
             Ok(_) => ActionStatus::Completed,
             Err((status, _)) => *status,
@@ -19380,16 +19408,51 @@ impl Core {
         Ok(users)
     }
 
+    /// Keeps the secret `name` of `bot` for `site`.
+    fn keep_secret(
+        &mut self,
+        bot: &str,
+        name: &str,
+        site: &str,
+        profile: &str,
+        value: &str,
+    ) -> Result<(), Refusal> {
+        // Before the new value can be read: an engine that runs has the way to the old site.
+        if let Some(proxy) = &self.cred_proxy {
+            proxy.revoke_where(bot, |secret, to| {
+                secret == name && !proto::secrets::host_allowed(site, to)
+            });
+        }
+        let kept = (self
+            .store
+            .put_secret_scoped(bot, name, site, profile, value))
+        .map_err(internal);
+        if kept.is_ok() {
+            self.cache_secret(bot, name, value);
+        }
+        // Also when it was not kept: the engine gets a new way to the old site.
+        self.on_secrets_changed(bot);
+        kept?;
+        self.broadcast(&json!({"type": "secrets_changed", "bot": bot}));
+        Ok(())
+    }
+
     /// Removes the connector `name` of `bot` with its sign-in and grants. `false`: no such one.
     fn drop_connector(&mut self, bot: &str, name: &str, by: AnsweredBy) -> Result<bool, Refusal> {
-        let old_tokens = self.store.tokens(bot, name).ok().flatten();
-        if !self.store.delete_connector(bot, name).map_err(internal)? {
+        let connectors = self
+            .store
+            .connectors_without_secrets(bot)
+            .map_err(internal)?;
+        if !connectors.iter().any(|c| c.name == name) {
             return Ok(false);
         }
+        let old_tokens = self.store.tokens(bot, name).ok().flatten();
+        // Before the connector: while macOS asks, it stays and can be removed again.
         self.store.delete_oauth(bot, name).map_err(internal)?;
         if let Some(tokens) = old_tokens {
             spawn_oauth_revoke(tokens);
         }
+        self.store.delete_connector(bot, name).map_err(internal)?;
         if let Some(m) = self.connector_reports.get_mut(bot) {
             m.remove(name);
         }
@@ -21793,6 +21856,20 @@ impl Core {
         mut replaced: store::Replaced,
         by: AnsweredBy,
     ) {
+        // Before its new keys can be read: an engine that runs has the way to the old server.
+        if let Some(proxy) = &self.cred_proxy {
+            let server = (self.store.connectors_without_secrets(bot).ok())
+                .and_then(|all| all.into_iter().find(|c| c.name == name))
+                .and_then(|c| match c.transport {
+                    Transport::Http { url, .. } => cred_proxy::split_origin_and_path(&url).ok(),
+                    Transport::Stdio { .. } => None,
+                })
+                .map(|(origin, ..)| origin);
+            let own = format!("{name}.");
+            proxy.revoke_where(bot, |secret, to| {
+                secret.starts_with(&own) && Some(to) != server.as_deref()
+            });
+        }
         self.store.settle_connector(bot, name, &replaced);
         if let Some(tokens) = replaced.tokens.take() {
             spawn_oauth_revoke(tokens);

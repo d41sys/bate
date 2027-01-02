@@ -582,6 +582,13 @@ fn look(app: &mut App, entry: Option<Value>, path: String) {
         path,
     });
     app.read_now(&key, command, fields);
+    // With no connection it is refused at once.
+    opened(app);
+}
+
+/// The preview that is on its way is for nobody any more.
+pub fn stop_looking(app: &mut App) {
+    app.workplaces.looking = None;
 }
 
 /// A folder with a workplace in it was chosen in the panel: it is looked at before anything is

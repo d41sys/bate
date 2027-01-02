@@ -112,7 +112,15 @@ fn fetch_list(app: &mut App) {
         fields["routineId"] = json!(routine);
     }
     app.filmstrip.list_replies = app.state.pages.replies(LIST_KEY);
-    app.read_now(LIST_KEY, "list_step_frames", fields);
+    ask(app, LIST_KEY, "list_step_frames", fields);
+}
+
+/// With no connection it is refused at once, and no line comes that would bring that.
+fn ask(app: &mut App, key: &str, command: &'static str, fields: Value) {
+    app.read_now(key, command, fields);
+    if !app.connected() {
+        after_lines(app);
+    }
 }
 
 /// Selects frame `frame_id` and requests its thumbnail payload via `get_step_frame`.
@@ -129,7 +137,8 @@ pub fn select(app: &mut App, frame_id: &str) {
     app.filmstrip.loading_frame = true;
     app.filmstrip.frame_replies = app.state.pages.replies(FRAME_KEY);
     app.filmstrip.error = None;
-    app.read_now(
+    ask(
+        app,
         FRAME_KEY,
         "get_step_frame",
         json!({"bot": bot, "frameId": frame_id}),
