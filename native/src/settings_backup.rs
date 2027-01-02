@@ -430,7 +430,7 @@ fn restoring(app: &App, cx: &Cx, k: &Tokens, path: &Path) -> Ask {
                 "They take the place of everything here. What is here now is not deleted: it is put aside in a folder.",
             ));
             rest.push(line(
-                "All bots come back paused. On another Mac their keys and sign-ins have to be given again. Bate restarts to do it.",
+                "All bots come back paused. On another Mac their keys and sign-ins have to be given again. Bate restarts.",
             ));
             match busy {
                 true => controls::busy(k, key, "Restoring", false),
