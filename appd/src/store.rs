@@ -883,6 +883,7 @@ fn index_triggers(conn: &Connection) -> Result<()> {
 /// `conversations`. A test compares it with the schema: a new table with a `bot` column that is
 /// not here fails it.
 const BOT_TABLES: &[&str] = &[
+    "queued_chats",
     "deleting",
     "ledger",
     "access",

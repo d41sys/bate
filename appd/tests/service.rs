@@ -23107,8 +23107,13 @@ while True:
     );
     w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
 
-    // Mouse and key input go to a web page only: a `chrome:` page gets none.
-    set_page("chrome:", "chrome://settings/", "settings", false);
+    // The bot reads a page: one that was not read is asked about before it gets any input.
+    set_page("https:", "https://127.0.0.2/", "127.0.0.2", false);
+    let read = browse(&mut w, &home, &bot, "i0", "look");
+    assert!(page(&read).starts_with("Title: Fake\n"), "{read}");
+    // Mouse and key input go to a web page only: one that is not gets none, also at the address
+    // that was read.
+    set_page("chrome:", "https://127.0.0.2/", "127.0.0.2", false);
     for (nonce, what) in [
         ("i1", "click_at 10 20"),
         ("i2", "press Enter"),

@@ -1572,9 +1572,10 @@ for name in [
         let denials = &combined[grants.len()..];
         assert!(!denials.contains("(allow"));
         // Write denials only for the read-write folder.
+        // Each protected place, and the `.git` of the folder itself.
         assert_eq!(
             denials.matches("deny file-write*").count(),
-            WRITE_PROTECTED.len()
+            WRITE_PROTECTED.len() + 1
         );
         assert!(!denials.contains("deny file-write* (regex \"^/Users/alice/ref"));
     }
