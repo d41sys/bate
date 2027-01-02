@@ -37797,6 +37797,27 @@ fn a_sign_in_left_in_the_keychain_is_not_the_next_connectors() {
 }
 
 #[test]
+fn a_connector_that_is_off_does_not_forget_a_sign_in_of_its_name() {
+    let home = home("off-keeps-sign-in");
+    let service = brief_service(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let (_service, mut w) = earlier_connector(&home, service, w, &bot);
+    let before = notes_secrets(&home, &bot);
+    // As a restore leaves one whose sign-in is of what was there before it.
+    rusqlite::Connection::open(home.join("app.db"))
+        .unwrap()
+        .execute_batch(
+            "DELETE FROM oauth; \
+             UPDATE connectors SET connector = json_set(connector, '$.enabled', json('false'));",
+        )
+        .unwrap();
+    work_turn(&mut w, &bot, "n1");
+    assert_eq!(signed_in_rows(&home, &bot), 0);
+    assert_eq!(notes_secrets(&home, &bot), before);
+}
+
+#[test]
 fn a_routine_that_only_reads_is_refused_what_acts_without_a_card_when_nobody_started_it() {
     let home = home("recipe-engine-unattended");
     let _service = brief_service(&home);

@@ -18365,21 +18365,22 @@ impl Core {
     fn engine_connectors(&self, bot: &str) -> rusqlite::Result<Vec<Connector>> {
         let mut connectors = self.store.connectors(bot)?;
         for c in connectors.iter_mut().filter(|c| c.oauth) {
-            let key = self.store.oauth_key(bot, &c.name, &sys::random_hex(16))?;
+            // One that is off gets no key: that would forget a sign-in of this name, which may be
+            // of what a restore put aside.
+            let key = match c.enabled {
+                true => self.store.oauth_key(bot, &c.name, &sys::random_hex(16))?,
+                false => String::new(),
+            };
             // Until the user is signed in there is nothing to reach: an engine does not try,
             // and tries anew once the connector comes on.
-            c.enabled &= self.store.tokens(bot, &c.name)?.is_some();
+            c.enabled =
+                c.enabled && self.hook_port.is_some() && self.store.tokens(bot, &c.name)?.is_some();
             c.oauth = false;
             c.client_id = None;
-            match self.hook_port {
-                Some(port) => {
-                    c.transport = Transport::Http {
-                        url: format!("http://127.0.0.1:{port}/mcp/{key}"),
-                        headers: Default::default(),
-                    }
-                }
-                None => c.enabled = false,
-            }
+            c.transport = Transport::Http {
+                url: format!("http://127.0.0.1:{}/mcp/{key}", self.hook_port.unwrap_or(0)),
+                headers: Default::default(),
+            };
         }
         // An attached plugin runs as the service's own worker, held to the plugin's hosts: the
         // engine reaches it through the local port and never starts the program.

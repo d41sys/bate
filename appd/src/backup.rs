@@ -734,16 +734,14 @@ pub fn go_back(home: &Path, now: u64) -> Result<(), Failed> {
             ("bad_request", why.to_owned())
         })?;
     let aside = home.join(from);
-    let again = store::unlink_keys_at(&aside.join(DB), &home.join(DB))
-        .map_err(|e| failed("the chats from before cannot be opened", e))?;
     let place = home.join(PLACE);
     clear(&place).map_err(cannot)?;
     sys::create_private_dir(&place).map_err(cannot)?;
     let ready = Ready {
-        made: last["at"].as_u64().unwrap_or(0),
+        made: last["asideAt"].as_u64().unwrap_or(0),
         aside: format!("{ASIDE}{now}"),
         extra: Vec::new(),
-        again,
+        again: Vec::new(),
         from: Some(from.to_owned()),
     };
     // First this: a folder in `PLACE` that nothing speaks of is thrown away.
@@ -844,17 +842,26 @@ pub fn finish(home: &Path, now: u64) -> io::Result<()> {
                     fs::rename(&ready, &moving)?;
                 }
                 let new = place.join("new");
-                move_all(&names(&new)?, &new, home)
+                // Not what else is in there: the home may have the like of it (a copy of the
+                // database before its form changed, what the Finder leaves).
+                move_all(&data(&new)?, &new, home)?;
+                match state.from {
+                    // Only now that they have changed places: what is cut is said once.
+                    Some(_) => store::unlink_keys_at(&home.join(DB), &aside.join(DB))
+                        .map_err(io::Error::other),
+                    None => Ok(state.again.clone()),
+                }
             })();
             match done {
-                Ok(()) => {
+                Ok(again) => {
                     log!(
                         "restored from a backup; what was there is in {}",
                         aside.display()
                     );
                     let told = serde_json::json!({
                         "at": now, "made": state.made, "aside": aside,
-                        "again": state.again, "wentBack": state.from.is_some(),
+                        "asideAt": now, "asideRestored": state.from.is_some(),
+                        "again": again, "wentBack": state.from.is_some(),
                     });
                     say(&home.join(TOLD), &told)?;
                     return clear(&place);
@@ -888,11 +895,14 @@ pub fn finish(home: &Path, now: u64) -> io::Result<()> {
         put_from_back(home, &place, from)?;
     }
     log!("the restore was taken back: {why}");
+    let last = told(home);
     say(
         &home.join(TOLD),
         &serde_json::json!({
             "at": now, "made": to_undo.made, "failed": why,
-            "aside": to_undo.from.as_ref().map(|from| home.join(from)),
+            // What an earlier one put aside is still there to go back to.
+            "aside": last["aside"], "asideAt": last["asideAt"],
+            "asideRestored": last["asideRestored"],
             "wentBack": to_undo.from.is_some(),
         }),
     )?;
@@ -983,6 +993,26 @@ mod tests {
 
     fn note(home: &Path) -> String {
         fs::read_to_string(home.join("bots/b1/notes.md")).unwrap()
+    }
+
+    /// A file in what comes in that neither moves nor goes.
+    fn stick(file: &Path, stuck: bool) {
+        if stuck {
+            fs::write(file, "x").unwrap();
+        }
+        let flag = if stuck { "uchg" } else { "nouchg" };
+        let done = std::process::Command::new("chflags")
+            .arg(flag)
+            .arg(file)
+            .status();
+        assert!(done.unwrap().success());
+    }
+
+    fn unstick_staging(home: &Path) {
+        for left in fs::read_dir(home.join("staging")).unwrap().flatten() {
+            stick(&left.path().join("new/stuck"), false);
+            fs::remove_dir_all(left.path()).unwrap();
+        }
     }
 
     fn told_of(home: &Path, what: &str) -> String {
@@ -1150,13 +1180,14 @@ mod tests {
             ("new".into(), "mine".into())
         );
 
-        // Something is in the way of the new data.
+        // Something of the new data does not move.
         let to = ready_in("taken-back");
         let _to = Gone(to.clone());
-        fs::create_dir(to.join(PLACE).join("new/logs")).unwrap();
+        stick(&to.join(PLACE).join("new/stuck"), true);
         finish(&to, 8).unwrap();
         assert_eq!(note(&to), "mine");
-        assert!(told_of(&to, "failed").contains("logs"), "{}", told(&to));
+        assert!(!told_of(&to, "failed").is_empty(), "{}", told(&to));
+        unstick_staging(&to);
         assert!(to.join(DB).is_file() && !to.join(&aside).exists() && !to.join(PLACE).exists());
         assert!(!to.join("bots/b1/run.sh").exists());
 
@@ -1176,11 +1207,7 @@ mod tests {
         let _to = Gone(to.clone());
         unpack(&to, Path::new(&made.path), PASSWORD, &made.about.id, 7).unwrap();
         let place = to.join(PLACE);
-        // It cannot be taken back with this in the way, nor can this be deleted.
-        let stuck = place.join("new/logs");
-        fs::create_dir(&stuck).unwrap();
-        fs::write(stuck.join("x"), "x").unwrap();
-        fs::set_permissions(&stuck, Permissions::from_mode(0o500)).unwrap();
+        stick(&place.join("new/stuck"), true);
         finish(&to, 8).unwrap();
         assert!(!place.exists());
         finish(&to, 9).unwrap();
@@ -1188,10 +1215,7 @@ mod tests {
             (note(&to), told(&to)["at"].as_u64()),
             ("mine".into(), Some(8))
         );
-        for left in fs::read_dir(to.join("staging")).unwrap().flatten() {
-            let stuck = left.path().join("new/logs");
-            fs::set_permissions(&stuck, Permissions::from_mode(0o700)).unwrap();
-        }
+        unstick_staging(&to);
     }
 
     #[test]
@@ -1248,13 +1272,25 @@ mod tests {
         unpack(&to, Path::new(&made.path), PASSWORD, &made.about.id, 7).unwrap();
         finish(&to, 8).unwrap();
         go_back(&to, 9).unwrap();
-        // Something is in the way.
-        fs::create_dir(to.join(PLACE).join("new/logs")).unwrap();
+        stick(&to.join(PLACE).join("new/stuck"), true);
         finish(&to, 10).unwrap();
         assert_eq!(note(&to), "new");
         let aside = PathBuf::from(told_of(&to, "aside"));
         assert_eq!(note(&aside), "mine", "{}", told(&to));
-        fs::remove_dir(aside.join("logs")).unwrap();
+        stick(&aside.join("stuck"), false);
+        fs::remove_file(aside.join("stuck")).unwrap();
+        // A restore that fails leaves the way back as it was.
+        unpack(&to, Path::new(&made.path), PASSWORD, &made.about.id, 10).unwrap();
+        stick(&to.join(PLACE).join("new/stuck"), true);
+        finish(&to, 10).unwrap();
+        unstick_staging(&to);
+        assert_eq!(told_of(&to, "aside"), aside.to_str().unwrap());
+        // What both have that is no data is in nobody's way.
+        for folder in [&to, &aside] {
+            for name in ["app.db.before-6", ".DS_Store"] {
+                fs::write(folder.join(name), "x").unwrap();
+            }
+        }
         go_back(&to, 11).unwrap();
         // Given up before the next start.
         forget(&to);

@@ -95,9 +95,12 @@ struct Restored {
     /// What has to be given its key again.
     #[serde(default)]
     again: Vec<String>,
-    /// It was the way back to before a restore, and `made` is when that restore was.
+    /// It was a way back, and `made` is when what came back was put aside.
     #[serde(default)]
     went_back: bool,
+    /// What is aside is what a backup brought, not what was here before it.
+    #[serde(default)]
+    aside_restored: Option<bool>,
 }
 
 fn make_key() -> String {
@@ -274,13 +277,13 @@ pub fn group(app: &App, k: &Tokens) -> V {
         let what = match (last.failed.as_str(), last.went_back) {
             ("", false) => format!("{at}: the backup made {made} was restored."),
             ("", true) => {
-                format!("{at}: what was here before the restore of {made} is here again.")
+                format!("{at}: what was put aside {made} is here again.")
             }
             (why, false) => format!(
                 "{at}: the backup made {made} was not restored, and everything is as it was: {why}"
             ),
             (why, true) => format!(
-                "{at}: what was here before the restore of {made} could not be brought back, and everything is as it was: {why}"
+                "{at}: what was put aside {made} could not be brought back, and everything is as it was: {why}"
             ),
         };
         rows.push(match last.failed.is_empty() {
@@ -299,7 +302,7 @@ pub fn group(app: &App, k: &Tokens) -> V {
             ));
         }
         if let Some(aside) = &last.aside {
-            let (name, hint) = match last.went_back && last.failed.is_empty() {
+            let (name, hint) = match last.aside_restored == Some(true) {
                 true => ("Go back to the restored data", "The data of the backup"),
                 false => ("Go back to before the restore", "What was here before"),
             };
@@ -444,7 +447,9 @@ fn going_back(app: &App, k: &Tokens) -> Ask {
         key: "settings-go-back-sheet".to_owned(),
         title: "Go back".to_owned(),
         body: col().gap(SPACE_3).child(line(
-            "The two change places: what is here now is put aside in a folder, with all that was done since, and nothing is deleted. Bate restarts.",
+            "What is in that folder comes back, and what is here now is put aside in its turn, with all that was done since. Nothing is deleted. Bate restarts.",
+        )).child(line(
+            "Keys and sign-ins you changed since then stay as they are now. Something a bot had planned for later may be done a second time.",
         )),
         error: forms::failure(app, k, &back_key()),
         actions: actions(k, go),
