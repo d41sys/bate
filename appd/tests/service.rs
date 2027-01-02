@@ -30648,7 +30648,7 @@ fn export_chat_supports_json_filters_0600_mode_and_scrubs_secrets_and_credential
 /// What Bate's own `read` finds in the PDF at `path`.
 fn read_pdf(path: &Path) -> String {
     build_engine();
-    let out = Command::new(Path::new(env!("CARGO_BIN_EXE_appd")).with_file_name("agentcore"))
+    let out = Command::new(scans::agentcore())
         .args(["__document", "pdf"])
         .stdin(fs::File::open(path).unwrap())
         .output()

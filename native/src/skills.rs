@@ -131,7 +131,7 @@ impl Preview {
 #[derive(Debug, Clone)]
 pub enum Ask {
     Install {
-        preview: Preview,
+        preview: Box<Preview>,
         source: Source,
         maker: String,
     },
@@ -335,7 +335,7 @@ pub fn opened(app: &mut App) {
         sheet::open(
             app,
             sheet::Ask::Skill(Ask::Install {
-                preview,
+                preview: Box::new(preview),
                 source,
                 maker: looking.maker,
             }),
