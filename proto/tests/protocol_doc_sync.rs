@@ -190,6 +190,7 @@ impl OpKind {
                 output: None,
                 error: None,
                 images: Vec::new(),
+                active_profile: None,
             },
             Self::DesktopResult => Op::DesktopResult {
                 request: String::new(),
