@@ -396,11 +396,13 @@ fn restoring(app: &App, cx: &Cx, k: &Tokens, path: &Path) -> Ask {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let about = checked(app);
     let (checking, busy) = (saves.busy(&check_key()), saves.busy(&restore_key()));
-    let mut body = col().gap(SPACE_3).child(forms::paragraph(k, &name));
+    let line = |text: &str| controls::words(text, SIZE_UI, LEADING, k.fg);
+    let mut file = col().gap(SPACE_1).child(line(&name));
+    let mut rest = Vec::new();
     let key = "settings-restore-go";
     let go = match &about {
         None => {
-            body = body.child(labelled(
+            rest.push(labelled(
                 k,
                 "Password",
                 password(app, k)
@@ -418,19 +420,18 @@ fn restoring(app: &App, cx: &Cx, k: &Tokens, path: &Path) -> Ask {
             }
         }
         Some(about) => {
-            let lines = [
-                format!(
-                    "Made {}: {}.",
-                    within(times::day_time(&app.zone, about.at, app.now)),
-                    holds(about.bots, about.conversations)
-                ),
-                "They take the place of everything here. What is here now is not deleted: it is put aside in a folder."
-                    .to_owned(),
-                "All bots come back paused. On another Mac their keys and sign-ins have to be given again."
-                    .to_owned(),
-                "Bate restarts to do it.".to_owned(),
-            ];
-            body = body.children(lines.iter().map(|line| forms::paragraph(k, line)));
+            let made = format!(
+                "Made {}: {}.",
+                within(times::day_time(&app.zone, about.at, app.now)),
+                holds(about.bots, about.conversations)
+            );
+            file = file.child(line(&made));
+            rest.push(line(
+                "They take the place of everything here. What is here now is not deleted: it is put aside in a folder.",
+            ));
+            rest.push(line(
+                "All bots come back paused. On another Mac their keys and sign-ins have to be given again. Bate restarts to do it.",
+            ));
             match busy {
                 true => controls::busy(k, key, "Restoring", false),
                 false => {
@@ -447,7 +448,7 @@ fn restoring(app: &App, cx: &Cx, k: &Tokens, path: &Path) -> Ask {
     Ask {
         key: "settings-restore-sheet".to_owned(),
         title: "Restore a backup".to_owned(),
-        body,
+        body: col().gap(SPACE_3).child(file).children(rest),
         error: forms::failure(app, k, &why),
         actions: actions(k, go),
         focus: about.is_none().then(|| PASSWORD.to_owned()),

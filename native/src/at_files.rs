@@ -23,8 +23,6 @@ const FOUND: &str = "at:files";
 const PAUSE: f32 = 0.12;
 /// The most lines seen at once: the half of one says that there are more under it.
 const SEEN: f32 = 8.5;
-/// How much sooner the folder is cut than the name (as in `slash`).
-const GIVES_WAY: f32 = 1e6;
 /// The longest name that is looked for: what is longer is a sentence.
 const LONGEST: usize = 80;
 
@@ -185,7 +183,8 @@ pub fn view(app: &App, k: &Tokens) -> Option<V> {
     ))
 }
 
-/// A line of the list: the file, and the folder it is in, which gives way first.
+/// A line of the list: the file, and the folder it is in. Both are cut when there is no room, so
+/// that two files of one name can be told apart.
 fn line(file: &File, i: usize, chosen: bool, k: &Tokens) -> V {
     let quiet = if chosen { k.fg } else { k.fg_muted };
     let glyph = match file.is_dir {
@@ -221,7 +220,6 @@ fn line(file: &File, i: usize, chosen: bool, k: &Tokens) -> V {
         .child(
             words(file.folder.as_str(), SIZE_SMALL, LEADING_SMALL, quiet)
                 .min_w(0.0)
-                .shrink(GIVES_WAY)
                 .max_lines(1),
         )
         .cursor(Cursor::Pointer)

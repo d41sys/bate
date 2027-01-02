@@ -390,6 +390,7 @@ fn a_backup_needs_the_same_password_twice_and_a_restore_says_what_comes_back_fir
         fields_of(&only(&w, "make_backup")),
         json!({"folder": "/Volumes/Orchard", "password": "orchard in June"})
     );
+    rest(&mut w.rt);
     assert!(!has_key(&mut w.rt, "settings-backup-sheet"));
     assert!(shows(
         &mut w.rt,
@@ -410,6 +411,7 @@ fn a_backup_needs_the_same_password_twice_and_a_restore_says_what_comes_back_fir
     let mut fields = fields;
     fields["backup"] = json!("b1");
     assert_eq!(fields_of(&only(&w, "restore_backup")), fields);
+    rest(&mut w.rt);
     assert!(!has_key(&mut w.rt, "settings-restore-sheet"));
 }
 
