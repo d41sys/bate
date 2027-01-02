@@ -1147,6 +1147,7 @@ mod tests {
             for _ in 0..3 {
                 write(&"x".repeat(50));
             }
+            #[allow(clippy::disallowed_methods)] // the process of this test has no children
             std::process::exit(42);
         }
         let dir = std::env::temp_dir().join(format!("appd-log-full-{}", std::process::id()));
