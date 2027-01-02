@@ -1258,6 +1258,8 @@ fn clean_hosts(hosts: Vec<String>) -> Result<Vec<String>, String> {
 }
 
 /// The channel a request names.
+const PAGE_READ_SINCE: &str = "The page was read after the person was asked about this, so nothing was done. Read it (`look`) and ask again.";
+
 const LOST_CHAT_MESSAGES: &str = "Bate restarted before the bot could answer the messages you sent while it was busy. Send them again.";
 
 fn kind_of(f: &Value) -> Result<&'static str, Refusal> {
@@ -16012,7 +16014,7 @@ impl Core {
         }
         let (kind, target, installed) = self.brief_allowed(&card, &act)?;
         if !looked && self.brief_page(bot, &act).is_some() {
-            return self.look_before_brief(approval);
+            return self.look_before_brief(approval, &act.arguments);
         }
         if let Err(refusal) = self.check_as_shown(&mut card, &act) {
             if refusal.0 == "stale_revision" {
@@ -16113,14 +16115,18 @@ impl Core {
     }
 
     /// Reads the page a Brief action acts on once more; the approval goes on when it is read.
-    fn look_before_brief(&mut self, approval: BriefApproval) -> Result<(), Refusal> {
+    fn look_before_brief(
+        &mut self,
+        approval: BriefApproval,
+        args: &serde_json::Map<String, Value>,
+    ) -> Result<(), Refusal> {
         let failed = |why| ("browser_failed", why);
         let bot = approval.bot.clone();
         let secrets = self.secrets_of(&bot).map_err(failed)?;
-        self.start_browser(&bot).map_err(failed)?;
+        let profile = self.start_browser_for(&bot, args).map_err(failed)?;
         let request = format!("brief-look-{}", sys::random_hex(6));
         self.brief_looks.insert(request.clone(), approval);
-        self.browsers[&bot].act(browser::Job {
+        self.browser_in(&bot, profile).act(browser::Job {
             request,
             generation: 0,
             action: browser::Action::Look,
@@ -16924,6 +16930,10 @@ impl Core {
         let risk = self.mcp_risk(&bot, &tool, &arguments);
         let reading = self.desktop_reading(&bot, &tool, &arguments);
         let mut page = self.mcp_page(&bot, &tool, &arguments);
+        if page.as_ref().is_some_and(|page| page.url.is_empty()) {
+            let why = Err(proto::browser::UNREAD_PAGE_ERROR.into());
+            return self.refuse_mcp(&bot, &conversation, &tool, arguments, why, reply);
+        }
         let decision = self.mcp_decision(
             &bot,
             &conversation,
@@ -17194,6 +17204,18 @@ impl Core {
                 self.refused(bot, &call_id);
             }
             self.finish_mcp_bridge(bot, conversation, call_id, refusal, pending.reply);
+        } else if pending.page.is_none()
+            && self
+                .mcp_page(bot, &pending.tool, &pending.arguments)
+                .is_some()
+        {
+            // The card was made about a page nobody had read, and there is one now: not what
+            // the person was asked about.
+            let call_id = format!("mcp-{}", sys::random_hex(6));
+            let args = pending.arguments;
+            self.record_bridge_call(bot, conversation, &call_id, &pending.tool, args);
+            let refusal = mcp_refusal(&pending.tool, PAGE_READ_SINCE.into());
+            self.finish_mcp_bridge(bot, conversation, call_id, refusal, pending.reply);
         } else {
             // A card that carried a risk was answered `Approve` just now: that is a person
             // approving this very call.
@@ -17329,11 +17351,11 @@ impl Core {
                 let prepared = browser::Action::parse(&args).and_then(|mut action| {
                     self.stamp_page_tool(bot, &args, &mut action, confirmed);
                     let secrets = self.secrets_of(bot)?;
-                    self.start_browser(bot)?;
-                    Ok((action, secrets))
+                    let profile = self.start_browser_for(bot, &args)?;
+                    Ok((action, secrets, profile))
                 });
                 match prepared {
-                    Ok((action, secrets)) => {
+                    Ok((action, secrets, profile)) => {
                         let req_id = format!("mcp-browser-{call_id}");
                         let cancelled = Arc::new(AtomicBool::new(false));
                         let not_sent = Arc::new(AtomicBool::new(false));
@@ -17380,7 +17402,7 @@ impl Core {
                             },
                         );
                         self.uses_browser(bot);
-                        self.browsers[bot].act(browser::Job {
+                        self.browser_in(bot, profile).act(browser::Job {
                             request: req_id,
                             generation,
                             action,
@@ -18938,16 +18960,17 @@ impl Core {
         if !self.engines.contains_key(bot) {
             return;
         }
-        let explicit_profile = action
-            .get("profile")
-            .and_then(Value::as_str)
-            .filter(|p| !p.is_empty());
         let page = self.page_of(bot, action).map(|c| c.url.clone());
         let prepared = proto::browser::permission_target(action, page.as_deref())
             .and_then(|(kind, target)| self.authorize_privileged(bot, kind, &target))
             .and_then(|()| browser::Action::parse(action))
             .and_then(|mut parsed| {
                 let mut confirmed = false;
+                let unread = self.page_of(bot, action).is_none_or(|p| p.url.is_empty());
+                // A number stands for nothing on a page that was not read.
+                if unread && self.guarded_page(bot, action).is_some() {
+                    return Err(proto::browser::UNREAD_PAGE_ERROR.into());
+                }
                 if let Some(summary) =
                     proto::risk::classify_browser_action(action, self.page_of(bot, action))
                 {
@@ -18959,7 +18982,12 @@ impl Core {
                         self.consume_risk_approval(bot, Kind::BrowserAct, &summary, &title, &target)
                     });
                     if !approved {
-                        return Err(risk_blocked_error(&summary));
+                        // The engine asked about a page this service does not know any more.
+                        return Err(if unread {
+                            proto::browser::UNREAD_PAGE_ERROR.into()
+                        } else {
+                            risk_blocked_error(&summary)
+                        });
                     }
                     confirmed = true;
                 }
@@ -18973,21 +19001,7 @@ impl Core {
                     page
                 });
                 let secrets = self.secrets_of(bot)?;
-                let active = self
-                    .store
-                    .browser_profile(bot)
-                    .map_err(|e| format!("the bot's browser profile could not be read: {e}"))?;
-                let sub_profile = match explicit_profile {
-                    None => None,
-                    Some(raw) => {
-                        let slug = proto::browser::normalize_profile(raw)?;
-                        if slug == active { None } else { Some(slug) }
-                    }
-                };
-                match &sub_profile {
-                    None => self.start_browser(bot)?,
-                    Some(profile_name) => self.start_browser_profile(bot, profile_name)?,
-                }
+                let sub_profile = self.start_browser_for(bot, action)?;
                 Ok((parsed, secrets, sub_profile, shown))
             });
         let (action, secrets, sub_profile, shown) = match prepared {
@@ -19013,11 +19027,7 @@ impl Core {
         }
         let generation = r.generation;
         self.uses_browser(bot);
-        let handle = match sub_profile {
-            None => &self.browsers[bot],
-            Some(profile_name) => &self.profile_browsers[&(bot.to_owned(), profile_name)],
-        };
-        handle.act(browser::Job {
+        self.browser_in(bot, sub_profile).act(browser::Job {
             request,
             generation,
             action,
@@ -19055,6 +19065,41 @@ impl Core {
                 .page_of(bot, args)
                 .and_then(|ctx| proto::browser::page_origin(&ctx.url));
             *confirmed = confirmed_now;
+        }
+    }
+
+    /// Starts the browser that the action `args` of `bot` runs in, and gives its profile when it
+    /// is not the bot's own. The risk, the card and the page are those of the same profile
+    /// ([`Self::page_of`]).
+    fn start_browser_for(
+        &mut self,
+        bot: &str,
+        args: &serde_json::Map<String, Value>,
+    ) -> Result<Option<String>, String> {
+        let named = args.get("profile").and_then(Value::as_str);
+        let other = match named.filter(|p| !p.is_empty()) {
+            None => None,
+            Some(raw) => {
+                let slug = proto::browser::normalize_profile(raw)?;
+                let active = self
+                    .store
+                    .browser_profile(bot)
+                    .map_err(|e| format!("the bot's browser profile could not be read: {e}"))?;
+                (slug != active).then_some(slug)
+            }
+        };
+        match &other {
+            None => self.start_browser(bot)?,
+            Some(profile_name) => self.start_browser_profile(bot, profile_name)?,
+        }
+        Ok(other)
+    }
+
+    /// The browser [`Self::start_browser_for`] started.
+    fn browser_in(&self, bot: &str, other: Option<String>) -> &browser::Handle {
+        match other {
+            None => &self.browsers[bot],
+            Some(profile_name) => &self.profile_browsers[&(bot.to_owned(), profile_name)],
         }
     }
 

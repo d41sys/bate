@@ -503,9 +503,16 @@ pub fn extra_folder_rules(folders: &[ExtraFolder]) -> Result<String, String> {
         }
         if !folder.read_only {
             // The `.git` entry itself, and not what is in it: what it leads to stays what it was.
+            // So no `.git` file is written, which would name other hooks and settings, and with it
+            // no worktree is made inside the folder. Removing such a file is allowed, for
+            // `git worktree remove`.
             let git = format!("^{}/(.*/)?\\.git$", escape_regex(validated));
             let git = escape_sbpl_string(&git);
             let _ = writeln!(rules, "(deny file-write* (regex \"{git}\"))");
+            let _ = writeln!(
+                rules,
+                "(allow file-write-unlink (require-all (regex \"{git}\") (vnode-type REGULAR-FILE)))"
+            );
             for segments in WRITE_PROTECTED {
                 deny_entry(&mut rules, "file-write*", validated, segments, true);
             }
@@ -1570,7 +1577,8 @@ for name in [
         );
         assert!(combined.starts_with(grants), "grants come before denials");
         let denials = &combined[grants.len()..];
-        assert!(!denials.contains("(allow"));
+        // The one thing given back: a `.git` file can be removed.
+        assert_eq!(denials.matches("(allow").count(), 1, "{denials}");
         // Write denials only for the read-write folder.
         // Each protected place, and the `.git` of the folder itself.
         assert_eq!(

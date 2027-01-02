@@ -35615,6 +35615,134 @@ fn a_brief_card_of_delegated_work_is_held_to_who_asked_for_it_after_a_restart_to
 }
 
 #[test]
+fn a_bridge_browser_call_runs_in_the_profile_it_names_and_only_on_a_page_that_was_read() {
+    let home = home("bridge-profiles");
+    let chrome = headless_chrome(&home);
+    let (site, seen) = web_site();
+    let shop = format!("{site}/shop");
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_CHROME", &chrome)
+            .env("BATE_BROWSER_ALLOW_LOCAL", "1");
+    });
+    let mut w = Window::connect(&home);
+    let (bot, bridge) = bridged_bot(&mut w, &home);
+    for kind in ["browser_read", "browser_act"] {
+        w.ok(
+            "set_permission",
+            json!({"bot": bot, "kind": kind, "level": "always"}),
+        );
+    }
+    let bought = || {
+        let seen = seen.lock().unwrap();
+        seen.iter().filter(|p| *p == "/bought").count()
+    };
+    // Approves every card the call raises but `left`, and gives what came of it and the cards.
+    let browse = |w: &mut Window, args: Value, left: &str| {
+        let call = call_in_background(&bridge, "browser", args);
+        let mut cards: Vec<Value> = Vec::new();
+        eventually("the browser call ends", || {
+            for card in questions(w, &bot) {
+                let id = card["question"].clone();
+                if id != left && cards.iter().all(|c| c["question"] != id) {
+                    w.ok(
+                        "answer",
+                        json!({"bot": bot, "question": id, "choice": "Approve"}),
+                    );
+                    cards.push(card);
+                }
+            }
+            call.is_finished()
+        });
+        (call.join().unwrap(), cards)
+    };
+    let open = |url: &str, profile: &str| json!({"action": "open", "url": url, "profile": profile});
+
+    // The shop in `work`, another page in the bot's own profile: a click in `work` is the shop's.
+    browse(&mut w, open(&shop, "work"), "");
+    browse(&mut w, open(&format!("{site}/other"), "default"), "");
+    let click = json!({"action": "click", "element": 1, "profile": "work"});
+    let (clicked, _) = browse(&mut w, click, "");
+    assert_eq!(clicked["isError"], false, "{clicked}");
+    assert_eq!(bought(), 1, "{clicked}");
+
+    // And the other way: input that names a profile does not reach the shop in the own one.
+    browse(&mut w, open(&shop, "default"), "");
+    let press = json!({"action": "click_at", "x": 20, "y": 15, "profile": "second"});
+    let (pressed, cards) = browse(&mut w, press.clone(), "");
+    assert_eq!(pressed["isError"], true, "{pressed}");
+    assert!(!cards.is_empty(), "the page was not read: asked about");
+    assert_eq!(bought(), 1, "{pressed}");
+
+    // A number on a page that was not read is refused, and nobody is asked.
+    let third = json!({"action": "click", "element": 1, "profile": "third"});
+    let (refused, cards) = browse(&mut w, third, "");
+    assert_refused(&refused, "Read it first");
+    assert!(cards.is_empty(), "{cards:?}");
+
+    // A card made while the page was not read does not do for the page read since.
+    let late = json!({"action": "click_at", "x": 20, "y": 15, "profile": "fourth"});
+    let waiting = call_in_background(&bridge, "browser", late);
+    let first = card(&mut w, &bot);
+    browse(&mut w, open(&shop, "fourth"), &first);
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": first, "choice": "Approve"}),
+    );
+    assert_refused(&waiting.join().unwrap(), "read after the person was asked");
+    assert_eq!(bought(), 1);
+}
+
+#[test]
+fn a_brief_page_action_of_another_profile_runs_in_that_profile() {
+    build_engine();
+    let home = home("brief-profile");
+    let chrome = headless_chrome(&home);
+    let (site, seen) = web_site();
+    let open = |id: &str, url: String, profile: &str| {
+        let args = json!({"action": "open", "url": url, "profile": profile});
+        tool_call_chunk(id, "browser", args)
+    };
+    let click = proposed(
+        "click",
+        "browser",
+        json!({"action": "click", "element": 1, "profile": "work"}),
+    );
+    let card = tool_call_chunk(
+        "c3",
+        "emit_brief_card",
+        json!({"title": "Shop", "summary": "Ready", "actions": [click]}),
+    );
+    let done = json!({"choices": [{"index": 0, "delta": {"content": "Done."}}]});
+    let (url, requests) = scripted_model(vec![
+        open("c1", format!("{site}/shop"), "work"),
+        open("c2", format!("{site}/other"), "default"),
+        card,
+        done,
+    ]);
+    std::thread::spawn(move || requests.iter().count());
+    let _service = Service::start_with(&home, |c| {
+        c.env_remove("APPD_ENGINE")
+            .env_remove("BATE_MODEL_API_KEY")
+            .env("BATE_MODEL_BASE_URL", &url)
+            .env("APPD_CHROME", &chrome)
+            .env("BATE_BROWSER_ALLOW_LOCAL", "1");
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok("set_model", json!({"bot": bot, "model": "m1"}));
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "connector", "level": "always"}),
+    );
+
+    let card = next_brief(&mut w, &bot, "n1");
+    let preview = card["actions"][0]["preview"].as_str().unwrap();
+    assert!(preview.contains(&format!("Page: {site}/shop")), "{preview}");
+    w.ok("act_brief", decide(&bot, &card, "click", "approve", 1));
+    assert!(seen.lock().unwrap().iter().any(|p| p == "/bought"));
+}
+
+#[test]
 fn a_brief_page_action_runs_only_on_the_page_the_person_was_shown() {
     build_engine();
     let home = home("brief-page");

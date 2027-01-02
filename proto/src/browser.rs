@@ -290,6 +290,9 @@ pub fn normalize_profile(raw: &str) -> Result<String, String> {
     Ok(slug)
 }
 
+/// What a bot is told when it acts on a page that nobody read.
+pub const UNREAD_PAGE_ERROR: &str = "Bate has not read this page, or no longer knows it (the browser was started again or handed back), so nothing was done. Read it first (`look`).";
+
 /// The profile the browser action `args` names, if it names a valid one.
 pub fn named_profile(args: &serde_json::Map<String, serde_json::Value>) -> Option<String> {
     let raw = args.get("profile").and_then(serde_json::Value::as_str)?;

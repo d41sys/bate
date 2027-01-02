@@ -4127,6 +4127,13 @@ impl Run<'_> {
         validate_args(BROWSER, browser_schema(), args)?;
         let url = page.as_ref().map(|p| p.url.as_str());
         let (kind, target) = proto::browser::permission_target(args, url)?;
+        // A number stands for nothing on a page that was not read: nobody is asked about it.
+        if number.is_some()
+            && proto::browser::acts_on_page(&action_name)
+            && url.is_none_or(str::is_empty)
+        {
+            return Err(proto::browser::UNREAD_PAGE_ERROR.into());
+        }
         let risk = proto::risk::classify_browser_action(args, page.as_ref());
         self.ask_person(kind, target, title, what, risk)?;
         // A sub-agent or another call may have gone on in the same browser meanwhile.
