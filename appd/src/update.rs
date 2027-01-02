@@ -302,7 +302,7 @@ fn replace_app(new: &Path, app: &Path) -> io::Result<()> {
 }
 
 /// Exchanges two paths atomically (`renamex_np` with `RENAME_SWAP`).
-fn exchange(a: &Path, b: &Path) -> io::Result<()> {
+pub(crate) fn exchange(a: &Path, b: &Path) -> io::Result<()> {
     let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_encoded_bytes());
     let (a, b) = (c(a)?, c(b)?);
     // SAFETY: two valid NUL-terminated paths.

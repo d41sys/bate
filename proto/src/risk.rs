@@ -298,6 +298,7 @@ pub fn classify_browser_action(
     let class_label;
     let norm_label = if is_call_page_tool {
         let mut text = element_label.to_owned();
+        push_camel_words(element_label, &mut text);
         if let Some(arguments) = args.get("arguments") {
             collect_argument_text(arguments, &mut text);
         }
@@ -373,6 +374,28 @@ pub fn classify_browser_action(
 const CLAIMED_CONSEQUENTIAL_IMPACT: &str =
     "The page says this tool has real effects. It may change something that cannot be undone.";
 
+/// Adds `name` once more as the words it is made of, when it is written like `sendInvoice`.
+fn push_camel_words(name: &str, out: &mut String) {
+    let letters: Vec<char> = name.chars().collect();
+    let begins = |i: usize| {
+        let (before, this) = (letters[i - 1], letters[i]);
+        this.is_uppercase()
+            && (before.is_lowercase()
+                || before.is_numeric()
+                || (before.is_uppercase() && letters.get(i + 1).is_some_and(|c| c.is_lowercase())))
+    };
+    if !(1..letters.len()).any(begins) {
+        return;
+    }
+    out.push(' ');
+    for (i, letter) in letters.iter().enumerate() {
+        if i > 0 && begins(i) {
+            out.push(' ');
+        }
+        out.push(*letter);
+    }
+}
+
 /// Appends every object key and string value of `value` to `out`, space separated. The arguments
 /// are already bounded (`MAX_PAGE_TOOL_ARGS_BYTES`) by the caller.
 fn collect_argument_text(value: &Value, out: &mut String) {
@@ -386,6 +409,7 @@ fn collect_argument_text(value: &Value, out: &mut String) {
             for (k, v) in map {
                 out.push(' ');
                 out.push_str(k);
+                push_camel_words(k, out);
                 collect_argument_text(v, out);
             }
         }
@@ -2176,6 +2200,15 @@ mod tests {
             risky(json!({"to": "x", "do": "send email"})).map(|r| r.category),
             Some(RiskCategory::ExternalSend)
         );
+        // A name of several words in one is read as its words.
+        let named = |name: &str| {
+            let call = json!({"action": "call_page_tool", "name": name});
+            classify_browser_action(&obj(call), Some(&benign)).map(|r| r.category)
+        };
+        assert_eq!(named("sendInvoice"), named("send_invoice"));
+        assert_eq!(named("sendInvoice"), Some(RiskCategory::ExternalSend));
+        assert!(named("listInvoices").is_none());
+        assert!(risky(json!({"thenDelete": 1})).is_some());
         // A hostile key counts as well; plain arguments do not.
         assert!(risky(json!({"delete": 1})).is_some());
         assert!(risky(json!({"q": "tea", "n": 3})).is_none());

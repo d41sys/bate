@@ -114,8 +114,12 @@ impl Push {
         }
         let this = Arc::clone(self);
         std::thread::spawn(move || {
-            let Ok(pair) = load_or_create_vapid_key() else {
-                return;
+            let pair = match load_or_create_vapid_key() {
+                Ok(pair) => pair,
+                Err(e) => {
+                    log!("web push not sent: its key cannot be read: {e}");
+                    return;
+                }
             };
             let plain = payload.to_string().into_bytes();
             let allow_local = allow_localhost();
@@ -132,7 +136,11 @@ impl Push {
                     Ok(status) if status == 404 || status == 410 => {
                         expired.push((sub.device, sub.endpoint));
                     }
-                    Ok(_) => {}
+                    Ok(200..=299) => {}
+                    Ok(status) => log!(
+                        "web push failed for {}: the push service answered {status}",
+                        sub.device
+                    ),
                     Err(e) => log!("web push failed for {}: {e}", sub.device),
                 }
             }
@@ -435,7 +443,7 @@ fn vapid_auth_header(pair: &EcdsaKeyPair, endpoint: &str) -> Result<String, Stri
     let claims = json!({
         "aud": aud,
         "exp": exp,
-        "sub": "mailto:bate@localhost",
+        "sub": "https://github.com/d41sys/bate",
     })
     .to_string();
     let claims_b64 = b64url_encode(claims.as_bytes());

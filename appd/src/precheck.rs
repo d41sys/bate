@@ -7,7 +7,7 @@ use std::io::Read;
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 use std::{io, thread};
 
@@ -68,11 +68,14 @@ pub fn run_on(
     // Closes this side of the pipe, so the reader sees the end of the output.
     drop(command);
     let (done, finished) = mpsc::channel();
+    let printed = Arc::new(Mutex::new((Vec::new(), false)));
+    let into = Arc::clone(&printed);
     thread::spawn(move || {
         let mut begun = Vec::new();
         let _ = (&mut reader).take(1).read_to_end(&mut begun);
         first();
-        let _ = done.send(read_bounded(io::Cursor::new(begun).chain(reader), most));
+        read_bounded(io::Cursor::new(begun).chain(reader), most, &into);
+        let _ = done.send(());
     });
     let started = Instant::now();
     let mut under = Vec::new();
@@ -99,9 +102,9 @@ pub fn run_on(
         under.clear();
     }
     end(&mut child, &under);
-    let (mut out, cut) = finished
-        .recv_timeout(Duration::from_secs(1))
-        .unwrap_or_default();
+    // What stays may hold the output open: then it is what has come so far.
+    let _ = finished.recv_timeout(Duration::from_secs(1));
+    let (mut out, cut) = std::mem::take(&mut *printed.lock().unwrap_or_else(|e| e.into_inner()));
     if cut {
         trim_incomplete_utf8(&mut out);
     }
@@ -124,25 +127,23 @@ pub fn run_on(
     })
 }
 
-/// Reads `reader` to EOF, retrying `EINTR`, keeping at most `limit` bytes.
-fn read_bounded(mut reader: impl Read, limit: usize) -> (Vec<u8>, bool) {
-    let (mut kept, mut cut, mut chunk) = (Vec::new(), false, [0u8; 1024]);
+/// Reads `reader` to EOF, retrying `EINTR`. `into` gets at most `limit` bytes as they come, and
+/// whether there were more.
+fn read_bounded(mut reader: impl Read, limit: usize, into: &Mutex<(Vec<u8>, bool)>) {
+    let mut chunk = [0u8; 1024];
     loop {
         match reader.read(&mut chunk) {
-            Ok(0) => break,
+            Ok(0) => return,
             Ok(n) => {
-                let room = limit - kept.len();
-                let take = n.min(room);
-                kept.extend_from_slice(&chunk[..take]);
-                if n > room {
-                    cut = true;
-                }
+                let mut into = into.lock().unwrap_or_else(|e| e.into_inner());
+                let room = limit - into.0.len();
+                into.0.extend_from_slice(&chunk[..n.min(room)]);
+                into.1 |= n > room;
             }
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            Err(_) => break,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(_) => return,
         }
     }
-    (kept, cut)
 }
 
 /// Drops an incomplete UTF-8 character left at the end when output was cut at a byte limit.
@@ -221,6 +222,18 @@ mod tests {
 
         let passed = run(sh("echo ok".into()), &off, WAIT, MAX_OUTPUT).unwrap();
         assert!(matches!(passed, Checked::Passed(out) if out == "ok\n"));
+    }
+
+    #[test]
+    fn what_a_command_printed_is_kept_when_it_leaves_a_program_running() {
+        let mut command = Command::new("/usr/bin/perl");
+        command.args(["-MPOSIX", "-e"]).arg(
+            "$| = 1; print qq(ok\\n); pipe R, W; \
+             if (fork) { close W; <R>; exit 0 } \
+             POSIX::setsid(); close R; close W; sleep 5",
+        );
+        let checked = run(command, &AtomicBool::new(false), WAIT, MAX_OUTPUT).unwrap();
+        assert!(matches!(checked, Checked::Passed(out) if out == "ok\n"));
     }
 
     #[test]

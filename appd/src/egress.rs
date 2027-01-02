@@ -7,6 +7,7 @@
 //! next connection.
 
 use crate::core::Msg;
+use crate::cred_proxy::accept_backoff;
 use crate::hooks::Until;
 use proto::base64::decode as base64;
 use std::collections::BTreeMap;
@@ -137,7 +138,7 @@ fn canonical_host(host: &str) -> Option<String> {
 fn permit<'a>(rules: &'a [Rule], host: &str, port: u16) -> Option<&'a Rule> {
     let host = canonical_host(host)?;
     let is_ipv6 = host.contains(':');
-    rules.iter().find(|r| {
+    let fits = |r: &&Rule| {
         let port_ok = r.port.map_or(port == 80 || port == 443, |p| p == port);
         let host_ok = match r.wild {
             true if is_ipv6 => false,
@@ -151,7 +152,9 @@ fn permit<'a>(rules: &'a [Rule], host: &str, port: u16) -> Option<&'a Rule> {
             false => host == r.host,
         };
         port_ok && host_ok
-    })
+    };
+    // A host named in full is allowed as such, whatever else matches it.
+    rules.iter().filter(fits).min_by_key(|r| r.wild)
 }
 
 /// The rule to dial `host:port` under, when every one of `lists` lets it through: a public-only
@@ -225,13 +228,17 @@ pub fn start(tx: Sender<Msg>, fixed: Option<String>) -> io::Result<Proxy> {
     let stop_flag = Arc::clone(&stop);
     static OPEN: AtomicUsize = AtomicUsize::new(0);
     let accept = thread::spawn(move || {
+        let mut failures = 0;
         while !stop_flag.load(Ordering::Acquire) {
             let Ok((stream, _)) = listener.accept() else {
                 if stop_flag.load(Ordering::Acquire) {
                     break;
                 }
+                failures += 1;
+                thread::sleep(accept_backoff(failures));
                 continue;
             };
+            failures = 0;
             if stop_flag.load(Ordering::Acquire) {
                 break;
             }
@@ -445,7 +452,7 @@ fn serve(stream: &TcpStream, tx: &Sender<Msg>, fixed: Option<&str>) -> Result<()
     }
     first.extend_from_slice(reader.buffer());
     to.write_all(&first).map_err(|e| (502, e.to_string()))?;
-    pipe(stream, &upstream);
+    pipe(stream, &upstream, IDLE);
     Ok(())
 }
 
@@ -521,21 +528,49 @@ fn connect_to(host: &str, port: u16, rule: &Rule) -> io::Result<TcpStream> {
     connect_addrs((host, port).to_socket_addrs()?, rule)
 }
 
-/// Copies both ways until the host is done; a client that is done only ends its own half.
-fn pipe(client: &TcpStream, host: &TcpStream) {
+/// Copies both ways until the host is done, or neither side has said anything for `idle`; a
+/// client that is done only ends its own half.
+fn pipe(client: &TcpStream, host: &TcpStream, idle: Duration) {
     let _ = (
-        client.set_read_timeout(Some(IDLE)),
-        host.set_read_timeout(Some(IDLE)),
+        client.set_read_timeout(Some(idle)),
+        host.set_read_timeout(Some(idle)),
     );
-    let (Ok(mut from), Ok(mut to)) = (client.try_clone(), host.try_clone()) else {
+    let (Ok(from), Ok(to)) = (client.try_clone(), host.try_clone()) else {
         return;
     };
+    let last = Arc::new(Mutex::new(Instant::now()));
+    let seen = Arc::clone(&last);
     thread::spawn(move || {
-        let _ = io::copy(&mut from, &mut to);
+        carry(&from, &to, &seen, idle);
         let _ = to.shutdown(Shutdown::Write);
     });
-    let _ = io::copy(&mut &*host, &mut &*client);
+    carry(host, client, &last, idle);
     let _ = host.shutdown(Shutdown::Both);
+}
+
+/// Copies one way. `last` is when either way last carried something: a side that only listens
+/// does not end the connection.
+fn carry(mut from: &TcpStream, mut to: &TcpStream, last: &Mutex<Instant>, idle: Duration) {
+    let last = || last.lock().unwrap_or_else(|e| e.into_inner());
+    let mut piece = [0; 16 * 1024];
+    loop {
+        match from.read(&mut piece) {
+            Ok(0) => return,
+            Ok(n) => {
+                if to.write_all(&piece[..n]).is_err() {
+                    return;
+                }
+                *last() = Instant::now();
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) && last().elapsed() < idle => {}
+            Err(_) => return,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -550,6 +585,41 @@ mod tests {
         // A connection that ended gives its place back.
         held.pop();
         assert!(Place::take("one").is_some());
+    }
+
+    #[test]
+    fn a_host_named_in_full_is_allowed_as_such_after_a_wildcard_too() {
+        for list in [
+            ["*.corp.example", "db.corp.example"],
+            ["db.corp.example", "*.corp.example"],
+        ] {
+            let rules = list.map(|r| parse(r).unwrap());
+            assert!(!permit(&rules, "db.corp.example", 443).unwrap().wild);
+            assert!(permit(&rules, "www.corp.example", 443).unwrap().wild);
+        }
+    }
+
+    #[test]
+    fn a_side_that_only_listens_does_not_end_the_connection() {
+        let pair = || {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let one = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            (one, listener.accept().unwrap().0)
+        };
+        let ((mut client, near), (far, mut host)) = (pair(), pair());
+        let idle = Duration::from_secs(1);
+        let piped = thread::spawn(move || pipe(&near, &far, idle));
+        host.set_read_timeout(Some(Duration::from_secs(20)))
+            .unwrap();
+        for n in 0..25 {
+            client.write_all(&[n]).unwrap();
+            let mut got = [255];
+            host.read_exact(&mut got).unwrap();
+            assert_eq!(got, [n]);
+            thread::sleep(Duration::from_millis(100));
+        }
+        // With both silent it ends by itself.
+        piped.join().unwrap();
     }
 
     fn allowed(rules: &[&str], host: &str, port: u16) -> bool {

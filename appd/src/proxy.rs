@@ -11,10 +11,12 @@ use crate::hooks::{Answer, Request};
 use crate::oauth::{self, Pending, Tokens};
 use crate::sys::now_ms;
 use crate::{plugins, project_server};
+use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// How long the service's one thread may take to look something up.
@@ -80,6 +82,13 @@ fn keep(tx: &Sender<Msg>, up: &Upstream, old: &Tokens, tokens: Option<Tokens>) {
         after: Some(old.access.clone()),
         tokens: tokens.map(Box::new),
     }));
+}
+
+/// Held while a connector's sign-in is renewed: a refresh token may be good for one use.
+fn renewal(bot: &str, name: &str) -> Arc<Mutex<()>> {
+    static ALL: Mutex<BTreeMap<String, Arc<Mutex<()>>>> = Mutex::new(BTreeMap::new());
+    let mut all = ALL.lock().unwrap_or_else(|e| e.into_inner());
+    all.entry(format!("{bot}/{name}")).or_default().clone()
 }
 
 /// The browser came back from a sign-in: trades its code for tokens. Gives the status and
@@ -162,21 +171,31 @@ pub fn forward(
     }
     let signed_out = || (401, "sign in to this connector in Bate first".to_owned());
     let mut tokens = up.tokens.take().ok_or_else(signed_out)?;
-    let renewed = |up: &Upstream, old: &Tokens| match oauth::renew(old) {
-        Ok(new) => {
-            keep(tx, up, old, Some(new.clone()));
-            Ok(new)
+    let renewed = |up: &Upstream, old: &Tokens| -> Result<Tokens, Answer> {
+        let one = renewal(&up.bot, &up.name);
+        let _one = one.lock().unwrap_or_else(|e| e.into_inner());
+        // Another request may have renewed it while this one waited.
+        let now = ask(tx, |answer| Ask::Upstream(key.to_owned(), answer));
+        let now = now.and_then(|up| up.tokens).ok_or_else(signed_out)?;
+        if now.access != old.access {
+            return Ok(now);
         }
-        Err(failed) => {
-            // Not a reason to forget the sign-in when the server merely cannot be reached.
-            if failed.refused {
-                keep(tx, up, old, None);
+        match oauth::renew(old) {
+            Ok(new) => {
+                keep(tx, up, old, Some(new.clone()));
+                Ok(new)
             }
-            let why = failed.why;
-            Err((
-                401,
-                format!("the sign-in ran out and was not renewed: {why}"),
-            ))
+            Err(failed) => {
+                // Not a reason to forget the sign-in when the server merely cannot be reached.
+                if failed.refused {
+                    keep(tx, up, old, None);
+                }
+                let why = failed.why;
+                Err((
+                    401,
+                    format!("the sign-in ran out and was not renewed: {why}"),
+                ))
+            }
         }
     };
     if tokens.expires_ms.is_some_and(|at| at < now_ms() + EARLY_MS) {

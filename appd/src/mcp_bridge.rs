@@ -7,6 +7,7 @@
 //! Runs completely off `Core::run` and shuts down cleanly when dropped.
 
 use crate::core::Msg;
+use crate::cred_proxy::accept_backoff;
 use crate::sys;
 use proto::connectors::{Connector, Transport};
 use proto::tooldefs;
@@ -298,13 +299,17 @@ impl BridgeHandle {
             acp,
         };
         thread::spawn(move || {
+            let mut failures = 0;
             for stream in listener.incoming() {
                 if ctx.stop.load(Ordering::SeqCst) {
                     break;
                 }
                 let Ok(stream) = stream else {
+                    failures += 1;
+                    thread::sleep(accept_backoff(failures));
                     continue;
                 };
+                failures = 0;
                 if open.fetch_add(1, Ordering::SeqCst) >= MAX_OPEN {
                     open.fetch_sub(1, Ordering::SeqCst);
                     continue;
