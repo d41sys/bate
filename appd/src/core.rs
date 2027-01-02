@@ -2445,7 +2445,9 @@ pub struct Core {
     coalescer: channels::ChannelCoalescer,
     /// `delivery_outbox` row ids currently being sent off `Core::run`.
     outbox_inflight: HashSet<i64>,
-    /// Short approval codes for remote Tier-2 channel approvals (`code -> (bot, conversation, question)`).
+    /// Approval codes for remote Tier-2 channel approvals (`code -> (bot, conversation, question)`):
+    /// a short one to type, and a long one in the card's buttons. An engine counts its questions
+    /// from 1 again when it starts, so a button never carries the question's own id.
     /// Tier-3 hard-stops, high-risk actions, and Secrets NEVER receive remote codes (Mac-only).
     remote_codes: HashMap<String, (String, String, String)>,
     /// Last browser page snapshot seen per bot, for fail-closed high-risk classification.
@@ -13457,13 +13459,13 @@ impl Core {
     }
 
     /// Sends an inline `Allow once` / `Deny` approval card to a paired chat, scrubbing all active
-    /// bot secrets first.
+    /// bot secrets first. `code` is the card's own, of `remote_codes`.
     fn ask_chat_in_thread(
         &self,
         bot: &str,
         kind: &'static str,
         chat: &str,
-        question: &str,
+        code: &str,
         text: &str,
         reply_to: Option<&str>,
     ) {
@@ -13473,7 +13475,7 @@ impl Core {
                 kind,
                 &token,
                 chat,
-                question,
+                code,
                 clean.as_str(),
                 reply_to,
             ),
@@ -14638,10 +14640,10 @@ impl Core {
         if !known {
             return;
         }
-        let (choice, question, label, approved) = if let Some(q) = data.strip_prefix("approve:") {
-            (APPROVE, q, "Allowed once.", true)
-        } else if let Some(q) = data.strip_prefix("deny:") {
-            (DENY, q, "Denied.", false)
+        let (choice, code, label, approved) = if let Some(code) = data.strip_prefix("approve:") {
+            (APPROVE, code, "Allowed once.", true)
+        } else if let Some(code) = data.strip_prefix("deny:") {
+            (DENY, code, "Denied.", false)
         } else {
             return self.ack_chat(
                 bot,
@@ -14651,7 +14653,8 @@ impl Core {
                 "Unsupported action.",
             );
         };
-        let Some(conversation) = self.engines.get(bot).map(|r| r.conversation.clone()) else {
+        let card = self.remote_codes.get(code).cloned();
+        let Some((_, conversation, question)) = card.filter(|(of, _, _)| of == bot) else {
             return self.ack_chat(
                 bot,
                 kind,
@@ -14660,6 +14663,7 @@ impl Core {
                 "That question is no longer open.",
             );
         };
+        let question = question.as_str();
         let asked = match self.validate_live_approval(bot, &conversation, question, choice, None) {
             Ok(asked) => asked,
             Err(("no_such_question", _)) => {
@@ -21147,11 +21151,13 @@ impl Core {
                             });
                             self.say_in_thread(bot, kind, &chat, &card, reply_to.as_deref());
                         } else {
-                            let short_code = sys::random_hex(2);
-                            self.remote_codes.insert(
-                                short_code.clone(),
-                                (bot.to_owned(), conversation.clone(), question.clone()),
-                            );
+                            let (short_code, button) = (sys::random_hex(2), sys::random_hex(12));
+                            for code in [&short_code, &button] {
+                                self.remote_codes.insert(
+                                    code.clone(),
+                                    (bot.to_owned(), conversation.clone(), question.clone()),
+                                );
+                            }
                             card.push_str(&format!(
                                 "\nReply \"approve {short_code}\" or \"deny {short_code}\"."
                             ));
@@ -21159,7 +21165,7 @@ impl Core {
                                 bot,
                                 kind,
                                 &chat,
-                                question,
+                                &button,
                                 &card,
                                 reply_to.as_deref(),
                             );
