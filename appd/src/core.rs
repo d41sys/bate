@@ -1074,6 +1074,13 @@ type Refusal = (&'static str, String);
 /// `Ok(None)`: the reply comes later, when the engine answers.
 type Reply = Result<Option<Value>, Refusal>;
 
+/// What `work` gives, or an error when it panics: who asked would else wait for ever. The panic is
+/// in the log as any other.
+fn ended(work: impl FnOnce() -> Result<Value, Refusal>) -> Result<Value, Refusal> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
+        .unwrap_or_else(|_| Err(("internal", "a fault in Bate stopped this".into())))
+}
+
 fn internal(e: rusqlite::Error) -> Refusal {
     // The keychain's answers (`store::kc` carries them) have codes of their own.
     if let rusqlite::Error::ToSqlConversionFailure(inner) = &e
@@ -3857,8 +3864,21 @@ impl Core {
         Ok(json!({"name": c.name}))
     }
 
+    /// The project a request names with `projectId`, if it names one.
+    fn project_asked(&self, f: &Value) -> Result<Option<Project>, Refusal> {
+        if matches!(f.get("projectId"), None | Some(Value::Null)) {
+            return Ok(None);
+        }
+        let id = str_field(f, "projectId")?;
+        let projects = self.store.projects().map_err(internal)?;
+        (projects.into_iter())
+            .find(|p| p.id.as_deref() == Some(id))
+            .map(Some)
+            .ok_or(("no_such_project", format!("no project `{id}`")))
+    }
+
     /// Answers a request with what `work` gives, which waits for the network: on a thread of its
-    /// own, so that the service goes on meanwhile.
+    /// own, so that the service goes on meanwhile. Work that breaks off is answered too.
     fn reply_later(
         &self,
         client: u64,
@@ -3868,7 +3888,7 @@ impl Core {
     ) {
         let (tx, id) = (self.tx.clone(), id.clone());
         thread::spawn(move || {
-            let result = work();
+            let result = ended(work);
             let _ = tx.send(Msg::Replied {
                 client,
                 id,
@@ -7726,26 +7746,68 @@ impl Core {
                     Some(Value::Null) | None => None,
                     Some(_) => Some(self.bot_of(f)?),
                 };
+                let project = self.project_asked(f)?.and_then(|p| p.id);
+                if bot.is_some() && project.is_some() {
+                    return Err(bad("give either `bot` or `projectId`, not both"));
+                }
                 let conversation = match (f.get("conversation"), &bot) {
                     (None | Some(Value::Null), _) => None,
                     (Some(_), Some(bot)) => Some(self.conversation_of(f, bot)?),
                     (Some(_), None) => return Err(bad("`conversation` needs its `bot`")),
                 };
+                let given = |name: &str| f.get(name).filter(|v| !v.is_null());
+                let time = |name: &str| {
+                    given(name)
+                        .map(|v| {
+                            v.as_u64().ok_or_else(|| {
+                                bad(format!("`{name}` must be a time in milliseconds"))
+                            })
+                        })
+                        .transpose()
+                };
+                let flag = |name: &str, unset: bool| match given(name) {
+                    None => Ok(unset),
+                    Some(v) => v
+                        .as_bool()
+                        .ok_or_else(|| bad(format!("`{name}` must be true or false"))),
+                };
+                let author = match given("kind").map(Value::as_str) {
+                    None => None,
+                    Some(Some("user")) => Some(store::search::Author::Person),
+                    Some(Some("reply")) => Some(store::search::Author::Bot),
+                    Some(_) => return Err(bad("`kind` must be `user` or `reply`")),
+                };
+                let from = given("next")
+                    .map(|v| {
+                        (v.as_str().and_then(store::search::Mark::parse))
+                            .ok_or_else(|| bad("`next` is not what a search gave"))
+                    })
+                    .transpose()?;
                 let limit = f
                     .get("limit")
                     .and_then(Value::as_u64)
                     .unwrap_or(50)
                     .min(200);
-                let hits = self
-                    .store
-                    .search(
-                        bot.as_deref(),
-                        conversation.as_deref(),
-                        text,
-                        limit as usize,
-                    )
-                    .map_err(internal)?;
-                Ok(Some(json!({"hits": hits})))
+                let of = store::search::Search {
+                    text: text.to_owned(),
+                    bot,
+                    project,
+                    conversation,
+                    since: time("since")?,
+                    until: time("until")?,
+                    author,
+                    no_archived: !flag("archived", true)?,
+                    from,
+                    sentence: flag("sentence", false)?,
+                    limit: limit as usize,
+                };
+                self.reply_later(client, id, "search", move || {
+                    let found = Store::open_readonly(&paths::db())
+                        .and_then(|store| store.search_page(&of))
+                        .map_err(internal)?;
+                    Ok(json!(found))
+                });
+                Ok(None)
             }
             "search_memory" => {
                 let text = str_field(f, "text")?.trim().to_owned();
@@ -7756,20 +7818,7 @@ impl Core {
                     Some(Value::Null) | None => None,
                     Some(_) => Some(self.bot_of(f)?),
                 };
-                let project = match f.get("projectId") {
-                    Some(Value::Null) | None => None,
-                    Some(_) => {
-                        let id = str_field(f, "projectId")?;
-                        let proj = self
-                            .store
-                            .projects()
-                            .map_err(internal)?
-                            .into_iter()
-                            .find(|p| p.id.as_deref() == Some(id))
-                            .ok_or(("no_such_project", format!("no project `{id}`")))?;
-                        Some(proj)
-                    }
-                };
+                let project = self.project_asked(f)?;
                 if bot.is_some() && project.is_some() {
                     return Err(bad("give either `bot` or `projectId`, not both"));
                 }
@@ -27358,6 +27407,18 @@ mod waits {
         assert_eq!(frames.len(), 1);
         assert_eq!((frames[0].step_index, step), (5, 6));
         assert_eq!(files(&bot_dir), 1);
+    }
+}
+
+#[cfg(test)]
+mod reply_tests {
+    use super::*;
+
+    #[test]
+    fn work_that_panics_is_answered_with_an_error() {
+        assert_eq!(ended(|| Ok(json!(1))).unwrap(), 1);
+        let broken = ended(|| panic!("for the test"));
+        assert_eq!(broken.unwrap_err().0, "internal");
     }
 }
 

@@ -100,7 +100,7 @@ pub fn unsaved(open: Option<&str>, name: &str, text: &str, saved: &str) -> bool 
 
 /// Whose notes: a bot's own, or a project's, which all its bots share.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Which {
+pub(crate) enum Which {
     Bot(String),
     Project(String),
 }
@@ -219,10 +219,10 @@ pub struct SearchHit {
     pub snippet: String,
 }
 
-#[derive(Deserialize)]
-struct SearchResults {
+#[derive(Default, Deserialize)]
+pub(crate) struct SearchResults {
     #[serde(default)]
-    hits: Vec<SearchHit>,
+    pub(crate) hits: Vec<SearchHit>,
 }
 
 /// Validates and constructs the `search_memory` request payload.
@@ -488,6 +488,7 @@ fn sync_pending(app: &mut App, id: &str) {
             let open = app.memory.targets[id].open.clone();
             match p.then {
                 Then::Delete => {
+                    app.search.forget_note(&which_of(id), &p.name);
                     if open.as_deref() == Some(p.name.as_str()) {
                         clear_editor(app, id);
                     }
@@ -643,6 +644,27 @@ fn read(app: &mut App, which: &Which, name: &str) {
     let key = read_key(&id);
     app.state.unwatch(&key);
     app.read_now(&key, "read_memory", which.about(name, &[]));
+}
+
+/// The note a search found opens on the page of whose it is. Text that is typed there and not
+/// saved stays instead.
+pub(crate) fn open_hit(app: &mut App, hit: &SearchHit) {
+    let which = match (&hit.bot, &hit.project) {
+        (Some(bot), _) => {
+            app.open(bot);
+            app.go(Screen::Memory);
+            Which::Bot(bot.clone())
+        }
+        (None, Some(project)) => {
+            app.open_project(project);
+            app.go(Screen::ProjectMemory);
+            Which::Project(project.clone())
+        }
+        (None, None) => return,
+    };
+    if !is_unsaved(app, &which.id()) {
+        read(app, &which, &hit.name);
+    }
 }
 
 /// The lists and any legacy first lines are asked for again (Reload).
@@ -943,7 +965,7 @@ fn clear_search(app: &mut App) {
     app.state.unwatch(SEARCH_RES);
 }
 
-fn hit_owner_label(app: &App, hit: &SearchHit) -> String {
+pub(crate) fn hit_owner_label(app: &App, hit: &SearchHit) -> String {
     if let Some(bot_id) = &hit.bot {
         app.state
             .bots

@@ -105,6 +105,10 @@ pub mod panel;
 #[cfg(feature = "gui")]
 pub mod plugins;
 #[cfg(feature = "gui")]
+pub mod search_made_up;
+#[cfg(feature = "gui")]
+pub mod search_page;
+#[cfg(feature = "gui")]
 pub mod settings;
 #[cfg(feature = "gui")]
 pub mod settings_about;

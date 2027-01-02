@@ -233,6 +233,8 @@ pub enum Do {
     BotPage(BotPage),
     ProjectPage(ProjectPage),
     Find,
+    /// The search page: with these words looked for everywhere, or as it was left.
+    Search(Option<String>),
     Aside,
     NewBot,
     NewProject,
@@ -417,6 +419,7 @@ pub fn choices(bots: &[Bot], projects: &[Project], front: Front<'_>) -> Vec<Choi
             all.push(c);
         }
     }
+    all.push(Choice::new(COMMANDS, "Search everything", Do::Search(None)).keys("⇧⌘F"));
     all.push(Choice::new(COMMANDS, "New bot", Do::NewBot).keys("⌘N"));
     all.push(Choice::new(COMMANDS, "New project", Do::NewProject));
     all.push(Choice::new(COMMANDS, "New window", Do::NewWindow).keys("⇧⌘N"));
@@ -469,6 +472,10 @@ pub struct Hit {
     pub kind: String,
     /// Another bot wrote it: a prompt it caused.
     pub by_bot: bool,
+    /// Its conversation is archived.
+    pub archived: bool,
+    /// What its conversation is called, if it has a name or a title.
+    pub title: String,
     pub snippet: String,
 }
 
@@ -477,12 +484,90 @@ pub struct Hit {
 #[serde(default)]
 pub struct Hits {
     pub hits: Vec<Hit>,
+    /// What asks for the hits after these, when there are more.
+    pub next: Option<String>,
 }
 
-/// The words to search conversations for: what is typed, when it is at least two characters long.
+/// The words to search conversations for: what is typed, when it is at least two characters long,
+/// or one that is a word of its own.
 pub fn search_words(query: &str) -> Option<&str> {
     let words = query.trim();
-    (words.chars().count() >= 2).then_some(words)
+    let mut chars = words.chars();
+    let first = chars.next()?;
+    (chars.next().is_some() || is_word(first)).then_some(words)
+}
+
+/// A character that Chinese, Japanese or Korean writes a word or a syllable with.
+fn is_word(c: char) -> bool {
+    matches!(c,
+        '\u{3040}'..='\u{30ff}'
+        | '\u{3400}'..='\u{4dbf}'
+        | '\u{4e00}'..='\u{9fff}'
+        | '\u{ac00}'..='\u{d7a3}'
+        | '\u{f900}'..='\u{faff}'
+        | '\u{20000}'..='\u{3ffff}')
+}
+
+/// The words of a search that a hit has in it, as they are matched (`proto::fold`): those left
+/// out (`-word`) and the days (`after:`, `before:`) are none, and a quoted phrase is one.
+pub fn needles(query: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut rest = query.trim_start();
+    while !rest.is_empty() {
+        let (out, body) = match rest.strip_prefix('-') {
+            Some(body) => (true, body),
+            None => (false, rest),
+        };
+        let (term, after) = match body.strip_prefix('"').and_then(|b| b.split_once('"')) {
+            Some(quoted) => quoted,
+            None => body.split_once(char::is_whitespace).unwrap_or((body, "")),
+        };
+        let day = (term.split_once(':')).is_some_and(|(name, _)| {
+            name.eq_ignore_ascii_case("after") || name.eq_ignore_ascii_case("before")
+        });
+        let term = fold(term);
+        if !out && !day && !term.is_empty() {
+            found.push(term);
+        }
+        rest = after.trim_start();
+    }
+    found
+}
+
+/// Where `text` has one of `needles` ([`needles`]), in order, none over another.
+pub fn marked(text: &str, needles: &[String]) -> Vec<std::ops::Range<usize>> {
+    // Each folded byte keeps the place of the character it came from, as its length changes.
+    let mut folded = String::with_capacity(text.len());
+    let mut from = Vec::with_capacity(text.len());
+    for (i, c) in text.char_indices() {
+        proto::fold::push(c, &mut folded);
+        from.resize(folded.len(), i);
+    }
+    // A mark that stands apart belongs to the letter before it.
+    let end_of = |at: usize| {
+        let mut chars = text[at..].char_indices().skip(1);
+        (chars.find(|(_, c)| !proto::fold::is_mark(*c))).map_or(text.len(), |(i, _)| at + i)
+    };
+    let mut places: Vec<std::ops::Range<usize>> = needles
+        .iter()
+        .flat_map(|n| folded.match_indices(n.as_str()))
+        .map(|(at, n)| from[at]..end_of(from[at + n.len() - 1]))
+        .collect();
+    places.sort_by_key(|p| p.start);
+    let mut apart: Vec<std::ops::Range<usize>> = Vec::new();
+    for place in places {
+        match apart.last_mut() {
+            Some(last) if place.start < last.end => last.end = last.end.max(place.end),
+            _ => apart.push(place),
+        }
+    }
+    apart
+}
+
+/// The last line under what was found in conversations: all of it, on the page for that.
+pub fn all_results(words: &str) -> Choice {
+    let run = Do::Search(Some(words.to_owned()));
+    Choice::new(IN_CONVERSATIONS, "See All Results", run).keys("⇧⌘F")
 }
 
 /// The line for a hit: the words round the match, and where and when they were said (`when` is the
@@ -705,7 +790,19 @@ mod tests {
         .unwrap();
         assert_eq!(with.browser_profile.as_deref(), Some("work"));
     }
-}
 
-#[cfg(test)]
-mod file_tests {}
+    #[test]
+    fn the_words_of_a_search_are_found_whole_however_their_marks_are_written() {
+        let needles = needles("ca \"phe sua\" -tra after:2026-01-01");
+        assert_eq!(needles, ["ca", "phe sua"]);
+        for text in [
+            "Một cà phê sữa.",
+            "Một ca\u{300} phe\u{302} su\u{31b}\u{303}a.",
+        ] {
+            let found: Vec<&str> = (marked(text, &needles).into_iter())
+                .map(|at| &text[at])
+                .collect();
+            assert_eq!(fold(&found.join("|")), "ca|phe sua", "{text}");
+        }
+    }
+}

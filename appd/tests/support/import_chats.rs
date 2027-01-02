@@ -191,6 +191,63 @@ fn an_export_is_looked_at_brought_in_once_found_and_gone_on_with() {
     );
 }
 
+#[test]
+fn a_search_keeps_to_its_choices_and_reads_on_from_where_it_stopped() {
+    let home = home("search-choices");
+    let _service = brief_service(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let path = home.join("conversations.json");
+    let said = [
+        "A plum?",
+        "Yes, a plum.",
+        "And a plum pie?",
+        "Plum pie too.",
+    ];
+    let export = json!([claude("c-plums", "Plums", 4, &said)]);
+    fs::write(&path, export.to_string()).unwrap();
+    let preview = w.ok("preview_conversations", json!({"path": path}));
+    import(&mut w, &path, &preview, json!({"bot": bot}));
+
+    let mut at = Vec::new();
+    let mut asked = json!({"text": "plum", "limit": 3});
+    loop {
+        let page = w.ok("search", asked.clone());
+        for hit in page["hits"].as_array().unwrap() {
+            assert_eq!(
+                (&hit["archived"], &hit["title"]),
+                (&json!(true), &json!("Plums"))
+            );
+            at.push(hit["atMs"].as_u64().unwrap());
+        }
+        let Some(next) = page.get("next") else { break };
+        asked["next"] = next.clone();
+    }
+    assert_eq!(at.len(), 4);
+    assert!(at.is_sorted_by(|a, b| a > b), "{at:?}");
+
+    let count = |w: &mut Window, choice: Value| {
+        let mut asked = json!({"text": "plum"});
+        (asked.as_object_mut().unwrap()).extend(choice.as_object().unwrap().clone());
+        w.ok("search", asked)["hits"].as_array().unwrap().len()
+    };
+    assert_eq!(count(&mut w, json!({"since": at[1]})), 2);
+    assert_eq!(count(&mut w, json!({"until": at[1]})), 2);
+    assert_eq!(count(&mut w, json!({"kind": "user"})), 2);
+    assert_eq!(count(&mut w, json!({"archived": false})), 0);
+    for (wrong, code) in [
+        (json!({"since": "today"}), "bad_request"),
+        (json!({"kind": "me"}), "bad_request"),
+        (json!({"archived": "no"}), "bad_request"),
+        (json!({"next": "4"}), "bad_request"),
+        (json!({"projectId": "none"}), "no_such_project"),
+    ] {
+        let mut asked = json!({"text": "plum"});
+        (asked.as_object_mut().unwrap()).extend(wrong.as_object().unwrap().clone());
+        assert_eq!(w.err("search", asked)["code"], code, "{wrong}");
+    }
+}
+
 /// Nothing was under way in what came in, nor in a fork of it, so the next start ends no turn
 /// there; one the bot then began is ended, and goes on without the import a second time.
 #[test]

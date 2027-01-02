@@ -23,6 +23,8 @@ pub fn bar(app: &App, cx: &Cx, k: &Tokens, title: V, sub: Option<V>, trailing: V
         true if inset.height > 0.0 => inset.leading,
         true => SPACE_4 - SPACE_2,
         // The edge the page's column has where the sheet is no wider than it.
+        // The room of a button round its sign is part of it.
+        false if app.search.came => SPACE_5 - SPACE_2,
         false => SPACE_5,
     };
     row()
@@ -40,6 +42,7 @@ pub fn bar(app: &App, cx: &Cx, k: &Tokens, title: V, sub: Option<V>, trailing: V
             bottom: 0.0,
         })
         .children(narrow.then(|| drawer_button(app, k)))
+        .children(crate::search_page::back(app, k))
         .child(
             row()
                 .w(0.0)
