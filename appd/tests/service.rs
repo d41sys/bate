@@ -17001,6 +17001,19 @@ fn a_copy_of_a_bot_has_its_instructions_model_and_limits_and_no_permission_key_o
         fs::write(skills.join(name).join("SKILL.md"), file).unwrap();
     }
     fs::write(skills.join("drawn/a.png"), [0x89, 0xff]).unwrap();
+    // Both as if they came from a link.
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    for name in ["words", "drawn"] {
+        db.execute(
+            "INSERT INTO skill_sources(bot, name, repository, folder, commit_id, unverified) VALUES (?1, ?2, 'ada/skills', ?2, 'c0ffee', 1)",
+            [&bot, name],
+        )
+        .unwrap();
+    }
+    w.ok(
+        "set_skill_enabled",
+        json!({"bot": bot, "name": "words", "enabled": false}),
+    );
     w.ok("set_model", json!({"bot": bot, "model": "deep-1"}));
     for (kind, level) in [("run", "never"), ("write", "always")] {
         w.ok(
@@ -17035,6 +17048,15 @@ fn a_copy_of_a_bot_has_its_instructions_model_and_limits_and_no_permission_key_o
     let copy = &made["bot"];
     let new = copy["id"].as_str().unwrap().to_owned();
     assert_ne!(new, bot);
+    let kept = w.ok("list_skills", json!({"bot": new}))["skills"].clone();
+    assert_eq!(kept.as_array().unwrap().len(), 1, "{kept}");
+    assert_eq!(kept[0]["enabled"], false);
+    assert_eq!(kept[0]["source"]["repository"], "ada/skills", "{kept}");
+    assert_eq!(kept[0]["source"]["unverified"], true, "{kept}");
+    // A skill that stayed behind leaves no word of a link for another of its name.
+    let of_copy = "SELECT count(*) FROM skill_sources WHERE bot = ?1";
+    let rows: i64 = db.query_row(of_copy, [&new], |r| r.get(0)).unwrap();
+    assert_eq!(rows, 1);
     for (key, value) in [
         ("name", json!("Ada for work")),
         ("instructions", json!("Be brief.")),

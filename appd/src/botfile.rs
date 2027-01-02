@@ -419,6 +419,7 @@ pub fn copy_of(asked: CopyOf, secrets: &[(&str, &str)], now: u64) -> Result<Copy
         }
     }
     told.extend(warnings);
+    let skills = (file.skills.iter().map(|(s, _)| s.name.clone())).collect();
     Ok(Copy {
         file,
         warnings: told,
@@ -426,7 +427,7 @@ pub fn copy_of(asked: CopyOf, secrets: &[(&str, &str)], now: u64) -> Result<Copy
         like: Like {
             bot,
             settings,
-            skills: parts.skills,
+            skills,
         },
     })
 }

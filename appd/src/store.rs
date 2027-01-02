@@ -653,8 +653,8 @@ pub struct Like {
     pub bot: String,
     /// Its model and limits.
     pub settings: bool,
-    /// Which of its skills are off.
-    pub skills: bool,
+    /// The skills that come along: whether each is off and where it came from does too.
+    pub skills: Vec<String>,
 }
 
 /// Hex-encoded SHA-256 of a prompt's text, stored in `ledger.text_hash` so reusing a nonce with
@@ -3531,18 +3531,18 @@ impl Store {
                 self.put_connector(id, c)?;
             }
         }
-        if let Some(Like {
-            bot, skills: true, ..
-        }) = like
+        for (like, skill) in like
+            .iter()
+            .flat_map(|l| l.skills.iter().map(|s| (&l.bot, s)))
         {
             tx.execute(
-                "INSERT INTO skills_off(bot, name) SELECT ?1, name FROM skills_off WHERE bot = ?2",
-                params![id, bot],
+                "INSERT INTO skills_off(bot, name) SELECT ?1, name FROM skills_off WHERE bot = ?2 AND name = ?3",
+                params![id, like, skill],
             )?;
             tx.execute(
                 "INSERT INTO skill_sources(bot, name, repository, folder, commit_id, unverified) \
-                 SELECT ?1, name, repository, folder, commit_id, unverified FROM skill_sources WHERE bot = ?2",
-                params![id, bot],
+                 SELECT ?1, name, repository, folder, commit_id, unverified FROM skill_sources WHERE bot = ?2 AND name = ?3",
+                params![id, like, skill],
             )?;
         }
         if let Some(Like {
