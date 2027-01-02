@@ -931,6 +931,7 @@ const BOT_TABLES: &[&str] = &[
     "note_proposals",
     "study_bot",
     "study_handoffs",
+    "instruction_versions",
 ];
 
 /// The tables that hold rows of a conversation, in their `conversation` column. A database of
