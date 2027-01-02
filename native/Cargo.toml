@@ -7,7 +7,7 @@ edition.workspace = true
 # The drawing: what the `native` program is made of. Building with `--no-default-features`
 # compiles only the connection and state rules (`bridge`, `chat`, `state`, ...).
 default = ["gui"]
-gui = ["dep:weft", "dep:weft-gfx", "dep:weft-kit", "dep:weft-md", "dep:weft-platform", "dep:weft-text", "dep:objc2", "dep:objc2-app-kit", "dep:block2", "dep:objc2-foundation", "dep:objc2-user-notifications"]
+gui = ["dep:weft", "dep:weft-gfx", "dep:weft-kit", "dep:weft-md", "dep:weft-platform", "dep:weft-text", "dep:pulldown-cmark", "dep:objc2", "dep:objc2-app-kit", "dep:block2", "dep:objc2-foundation", "dep:objc2-user-notifications"]
 
 [dependencies]
 proto = { path = "../proto" }
@@ -20,6 +20,9 @@ weft-kit = { git = "https://github.com/d41sys/weft", rev = "29b661a95f5168c2aaf9
 weft-md = { git = "https://github.com/d41sys/weft", rev = "29b661a95f5168c2aaf9efaed52ab715f077499b", optional = true }
 weft-platform = { git = "https://github.com/d41sys/weft", rev = "29b661a95f5168c2aaf9efaed52ab715f077499b", optional = true }
 weft-text = { git = "https://github.com/d41sys/weft", rev = "29b661a95f5168c2aaf9efaed52ab715f077499b", optional = true }
+
+# The parser weft-md draws a reply with, which shows its tables to no one else (`tables`).
+pulldown-cmark = { version = "0.13", default-features = false, optional = true }
 
 # What the window asks of macOS itself: a notification for a bot that needs the person, and the
 # system's Dictation. The Dock's badge, the menus and the window's panel options are weft's.
