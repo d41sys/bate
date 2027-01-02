@@ -1575,7 +1575,7 @@ fn answer(shared: &Shared, request: &Value) -> (String, Vec<Value>) {
                     if proto::recording::is_meeting(&name) {
                         inner.data.recordings.push(name.clone());
                     }
-                    json!({"path": format!("/attachments/{name}")})
+                    json!({"path": format!("attachments/{name}")})
                 }
                 Some(_) => json!({"upload": id}),
             }
