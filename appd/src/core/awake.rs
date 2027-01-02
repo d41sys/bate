@@ -100,7 +100,7 @@ impl Core {
         !self.starting.is_empty()
             || (self.holds.values()).any(|h| matches!(h.stage, Stage::Running(_)))
             || self.engines.iter().any(|(bot, r)| {
-                (self.occupied(bot) || r.compacting > 0)
+                (self.occupied(bot) || r.compacting > 0 || Self::asks_rows(r))
                     && !self.store.has_questions(bot).unwrap_or(false)
             })
     }

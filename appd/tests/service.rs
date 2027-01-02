@@ -11,6 +11,8 @@ mod chat_model;
 mod delete_conversation;
 #[path = "support/import_chats.rs"]
 mod import_chats;
+#[path = "support/rows.rs"]
+mod rows;
 #[path = "support/scans.rs"]
 mod scans;
 #[path = "support/stand_ins.rs"]
@@ -11789,6 +11791,16 @@ fn an_install_waits_for_the_reply_to_end_and_then_swaps_the_programs() {
     let bot = u.window.create_bot();
     assert_eq!(u.window.ok("check_update", json!({}))["state"], "ready");
 
+    // A table at work between two of its rows, when no engine is asked anything.
+    let db = rusqlite::Connection::open(u.home.join("app.db")).unwrap();
+    db.busy_timeout(TIMEOUT).unwrap();
+    db.execute(
+        "INSERT INTO row_runs(id, bot, file, sheets, semicolons, columns, state, upto, total, at) \
+         VALUES (1, ?1, 'a.csv', 0, 0, '[\"a\"]', 'running', 1, 1, 0)",
+        [&bot],
+    )
+    .unwrap();
+
     // A reply is under way (it takes a second): the install is asked for, and waits.
     u.window
         .ok("prompt", json!({"bot": bot, "nonce": "n1", "text": "hi"}));
@@ -11810,6 +11822,10 @@ fn an_install_waits_for_the_reply_to_end_and_then_swaps_the_programs() {
         .window
         .wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
     assert_eq!(end["entry"]["reason"], "done");
+    assert_eq!(u.window.ok("get_update", json!({}))["state"], "waiting");
+    assert!(u.untouched(), "the programs were swapped under a table");
+    u.window
+        .ok("act_rows", json!({"run": 1, "action": "pause"}));
     let service = &mut u.service;
     let mut code = None;
     eventually("the service to exit", || {
@@ -21114,6 +21130,11 @@ const NOT_WALKED: &[(&str, &str)] = &[(
 /// The walk holds their frames to "answered at last", and to the order of answers only for
 /// what the service refuses at once.
 const ANSWERS_LATER: &[&str] = &[
+    "read_table",
+    "try_rows",
+    "list_rows",
+    "open_rows",
+    "save_rows",
     "list_claude_connectors",
     "add_claude_connector",
     "delete_conversation",

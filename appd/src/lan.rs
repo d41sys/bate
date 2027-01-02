@@ -1751,6 +1751,13 @@ mod tests {
         "set_vault_bots",
         "list_proposals",
         "act_note",
+        // They read and write files of the person's on this Mac, and may ask a model 2,000 times.
+        "read_table",
+        "try_rows",
+        "act_rows",
+        "list_rows",
+        "open_rows",
+        "save_rows",
     ];
 
     /// The commands the service knows: the arms of the `match` in `Core::request`, read from its

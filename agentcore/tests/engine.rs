@@ -4210,6 +4210,7 @@ fn a_chat_400_to_the_usage_option_is_asked_again_without_it_and_the_server_is_no
         reported: false,
         model: Some("m1".into()),
         side: false,
+        request: None,
         tokens: Tokens::default(),
     };
     assert_eq!(
@@ -7503,6 +7504,7 @@ fn side_ask_is_tool_free_reads_session_snapshot_and_leaves_history_unchanged() {
     let req_id = engine.send(Op::SideAsk {
         text: "What code did I mention?".into(),
         session: Some(session.clone()),
+        row: None,
     });
     let mut side_answer = None;
     let mut saw_transcript_event = false;
@@ -7600,6 +7602,7 @@ fn a_question_asked_aside_is_answered_while_the_turn_waits_and_changes_nothing_o
     let id = engine.send(Op::SideAsk {
         text: "What are you doing?".into(),
         session: Some(session.clone()),
+        row: None,
     });
     assert_eq!(aside(&engine, &id).as_deref(), Ok("I am writing a.txt."));
     // It saw the call that waits, with a result, as a model server refuses one without.
@@ -7613,6 +7616,7 @@ fn a_question_asked_aside_is_answered_while_the_turn_waits_and_changes_nothing_o
     let id = engine.send(Op::SideAsk {
         text: "And here?".into(),
         session: None,
+        row: None,
     });
     assert_eq!(aside(&engine, &id).as_deref(), Ok("Nothing was said."));
     assert!(!sent(&model, 2).contains("a.txt"), "{}", sent(&model, 2));
@@ -7657,6 +7661,7 @@ fn stopping_a_question_asked_aside_ends_it_alone_and_an_abort_ends_only_the_turn
         let id = engine.send(Op::SideAsk {
             text: "What is this?".into(),
             session: Some(session.clone()),
+            row: None,
         });
         assert!(matches!(engine.next(), Event::Token { side: true, .. }));
         id
@@ -9345,6 +9350,7 @@ fn a_model_server_makes_a_picture_and_changes_one() {
         reported: true,
         model: Some("painter".into()),
         side: false,
+        request: None,
         tokens: Tokens {
             input: 12,
             output: 340,

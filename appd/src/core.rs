@@ -85,6 +85,7 @@ use missed::often;
 mod notes;
 mod pictures;
 mod routine_cards;
+mod rows;
 mod scans;
 mod search;
 mod spend;
@@ -115,6 +116,8 @@ type PlanList = Vec<(String, Option<usize>)>;
 
 pub enum Msg {
     Import(imports::News),
+    /// A table of which every row is asked the same thing.
+    Rows(rows::News),
     ClientConnected {
         id: u64,
         handle: ClientHandle,
@@ -647,6 +650,7 @@ impl Msg {
             Msg::RecoveryWaits(_) => "RecoveryWaits".into(),
             Msg::Shutdown => "Shutdown".into(),
             Msg::Import(_) => "Import".into(),
+            Msg::Rows(_) => "Rows".into(),
         }
     }
 }
@@ -1489,6 +1493,8 @@ enum Waiter {
         /// True when started by a local webhook (`POST /hooks/<token>`).
         webhook: bool,
     },
+    /// One row of a table, asked aside.
+    Row(rows::AskedRow),
     /// The service's own `start` or `open` of this conversation.
     Open(String),
     /// The service's own `connectors`.
@@ -2463,6 +2469,8 @@ pub struct Core {
     /// Local day (`YYYY-MM-DD`) on which an 80% daily `Token limit` soft warning was last emitted
     /// per bot, so the warning fires at most once per day per bot.
     warned_token_day: HashMap<String, String>,
+    /// For each run over a table, its rows that failed since the last answer.
+    strikes: HashMap<i64, u32>,
     /// Lazy-activating, idle-hibernating Layer-1 `.mcpb` plugin supervisor (`0` processes at boot).
     plugins: Arc<std::sync::Mutex<crate::plugins::PluginSupervisor>>,
     /// Engine request ids and engine generations.
@@ -2634,6 +2642,7 @@ impl Core {
             connector_reports: HashMap::new(),
             secret_cache: HashMap::new(),
             warned_token_day: HashMap::new(),
+            strikes: HashMap::new(),
             plugins: Arc::new(std::sync::Mutex::new(
                 crate::plugins::PluginSupervisor::new(),
             )),
@@ -3461,6 +3470,7 @@ impl Core {
                 result,
             } => self.on_vault_checked(client, &id, set, result),
             Msg::Import(news) => self.on_import(news),
+            Msg::Rows(news) => self.on_rows(news),
             Msg::VaultAnswered { bot, asker, found } => self.on_vault_answered(&bot, asker, found),
             Msg::FileLooked {
                 bot,
@@ -7148,6 +7158,27 @@ impl Core {
                 self.import_conversations(client, id, path, shown, into)?;
                 Ok(None)
             }
+            "read_table" => {
+                self.read_table(client, id, f)?;
+                Ok(None)
+            }
+            "try_rows" => {
+                self.try_rows(client, id, f)?;
+                Ok(None)
+            }
+            "act_rows" => self.act_rows(f).map(Some),
+            "list_rows" => {
+                self.list_rows(client, id);
+                Ok(None)
+            }
+            "open_rows" => {
+                self.open_rows(client, id, f)?;
+                Ok(None)
+            }
+            "save_rows" => {
+                self.save_rows(client, id, f)?;
+                Ok(None)
+            }
             "stop_import" => {
                 self.stop_import();
                 Ok(Some(json!({})))
@@ -9645,6 +9676,7 @@ impl Core {
         let op = Op::SideAsk {
             text: question,
             session: self.store.session(conversation).map_err(internal)?,
+            row: None,
         };
         let waiter = Waiter::Aside {
             asker,
@@ -11746,16 +11778,17 @@ impl Core {
         self.broadcast(&json!({"type": "update_changed"}));
     }
 
-    /// With an install asked for and no bot replying, swaps the programs and exits for launchd
-    /// to start the new ones. This thread is the only one that starts turns, so none begins
-    /// between the check and the exit.
+    /// With an install asked for, no bot replying and no table at work, swaps the programs and
+    /// exits for launchd to start the new ones. This thread is the only one that starts turns, so
+    /// none begins between the check and the exit.
     fn install_if_idle(&mut self) {
         if !self.update.install || self.update.ready.is_none() {
             return;
         }
         let busy = !self.holds.is_empty()
             || !self.starting.is_empty()
-            || (self.engines.iter()).any(|(bot, r)| self.occupied(bot) || r.compacting > 0);
+            || (self.engines.iter()).any(|(bot, r)| self.occupied(bot) || r.compacting > 0)
+            || self.tables_at_work();
         if busy {
             return;
         }
@@ -19558,8 +19591,23 @@ impl Core {
                 .engines
                 .get_mut(bot)
                 .and_then(|r| r.waiting.get_mut(request));
-            if let Some(Waiter::Aside { answer: slot, .. }) = waiting {
+            if let Some(
+                Waiter::Aside { answer: slot, .. }
+                | Waiter::Row(rows::AskedRow { answer: slot, .. }),
+            ) = waiting
+            {
                 *slot = Some(text.clone());
+            }
+            return;
+        }
+        if let Event::SideHeld { request } = &ev {
+            // Not for the transcript: the request's response says why.
+            let waiting = self
+                .engines
+                .get_mut(bot)
+                .and_then(|r| r.waiting.get_mut(request));
+            if let Some(Waiter::Row(asked)) = waiting {
+                asked.held = true;
             }
             return;
         }
@@ -19626,11 +19674,13 @@ impl Core {
             reported,
             model,
             side,
+            request,
             tokens,
         } = &ev
         {
             // Not for the transcript.
-            return self.count_usage(bot, *reported, model.as_deref(), *side, *tokens);
+            let row = request.as_deref();
+            return self.count_usage(bot, *reported, model.as_deref(), *side, row, *tokens);
         }
         if let Event::ModelGone { model } = &ev {
             // Not for the transcript: the notice says it.
@@ -22217,6 +22267,7 @@ impl Core {
                 };
                 self.settle_aside(bot, asker, answer);
             }
+            Waiter::Row(asked) => self.on_row(bot, asked, error),
             Waiter::Quiet => {}
             Waiter::Decision => {
                 if let Some(e) = error {
@@ -22485,6 +22536,7 @@ impl Core {
         if let Some(run) = r.routine.take() {
             self.routine_failed(bot, &run, "the engine stopped".into());
         }
+        let mut row_runs: Vec<i64> = Vec::new();
         for (req, waiter) in r.waiting {
             if let Waiter::Window {
                 settles: Settles::Prompt(p),
@@ -22558,6 +22610,11 @@ impl Core {
                 Waiter::Aside { asker, .. } => {
                     self.settle_aside(bot, asker, Err("the bot stopped before answering".into()))
                 }
+                Waiter::Row(asked) => {
+                    if !row_runs.contains(&asked.run) {
+                        row_runs.push(asked.run);
+                    }
+                }
                 Waiter::ChannelAnswer {
                     kind,
                     callback_id,
@@ -22581,6 +22638,7 @@ impl Core {
                 | Waiter::Queued { .. } => {}
             }
         }
+        self.rows_lost_engine(&row_runs);
         if let Some(call) = r.call {
             self.answer_caller(bot, call.caller, Err("its engine stopped".into()));
         }
@@ -23805,13 +23863,15 @@ impl Core {
 
     /// Counts one answered model request of `bot` into today, in the conversation its engine
     /// has open, into `token_events` attribution, and into the turn's total. Also emits the
-    /// once-per-day 80% daily `Token limit` soft warning notice if crossed.
+    /// once-per-day 80% daily `Token limit` soft warning notice if crossed. `row`: the request it
+    /// answered, when that was for a row of a table.
     fn count_usage(
         &mut self,
         bot: &str,
         reported: bool,
         answered: Option<&str>,
         side: bool,
+        row: Option<&str>,
         used: proto::Tokens,
     ) {
         let (conversation, source, recorded_model, billing) = {
@@ -23823,8 +23883,14 @@ impl Core {
                     Waiter::Aside { conversation, .. } if side => Some(conversation.clone()),
                     _ => None,
                 })
-                .unwrap_or_else(|| r.conversation.clone());
+                .filter(|_| row.is_none())
+                // A row of a table belongs to no conversation.
+                .unwrap_or_else(|| match row {
+                    Some(_) => String::new(),
+                    None => r.conversation.clone(),
+                });
             let source = match side {
+                true if row.is_some() => "rows".to_owned(),
                 true => "aside".to_owned(),
                 false => (r.last_token_source.take()).unwrap_or_else(|| token_source_for(r, false)),
             };
@@ -23852,6 +23918,9 @@ impl Core {
             true => billing.cost(answered, used),
             false => (matches!(billing, Billing::Free) && answered.is_some()).then_some(0),
         };
+        if let Some(request) = row {
+            self.count_for_row(bot, request, used, cost);
+        }
         // A question asked aside is none of the turn's work that may run beside it.
         if let Some(of) = self.routine_run_of(bot).filter(|_| !side) {
             self.count_for_run(&of, reported.then_some(used), cost);

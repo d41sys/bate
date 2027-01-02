@@ -1,0 +1,149 @@
+# The page Every row in every state: nothing chosen, a file that is refused, one with its columns,
+# the first rows asked and answered, and a table at work, paused, done and with rows that failed.
+# Light, then dark. Run it with `--scale 1`
+# and `--snapshots tests/snapshots`.
+size 1000 1000
+settle
+key k cmd
+settle
+type every row
+wait
+settle
+snapshot native-every-row-palette
+key Enter
+wait
+settle
+settle
+snapshot native-every-row-start-light
+dark on
+settle
+snapshot native-every-row-start-dark
+dark off
+settle
+press rows-choose
+expect-panel open every-row
+panel-pick /tables/comments.csv
+wait
+settle
+snapshot native-every-row-refused-light
+dark on
+settle
+snapshot native-every-row-refused-dark
+dark off
+settle
+press rows-choose
+panel-pick /tables/comments.xlsx
+wait
+settle
+focus rows:request
+type Is
+press rows-column-0
+type  praise, a complaint or a question? Answer with one word.
+focus rows:column
+type Kind
+settle
+snapshot native-every-row-chosen-light
+dark on
+settle
+snapshot native-every-row-chosen-dark
+dark off
+settle
+size 560 900
+settle
+snapshot native-every-row-chosen-narrow-light
+dark on
+settle
+snapshot native-every-row-chosen-narrow-dark
+dark off
+size 1000 1000
+settle
+press rows-try
+wait
+settle
+snapshot native-every-row-trying-light
+dark on
+settle
+snapshot native-every-row-trying-dark
+dark off
+settle
+press rows-back
+wait
+settle
+press rows-open-1
+wait
+settle
+snapshot native-every-row-tried-light
+dark on
+settle
+snapshot native-every-row-tried-dark
+dark off
+settle
+press rows-back
+wait
+settle
+press rows-open-2
+wait
+settle
+snapshot native-every-row-running-light
+dark on
+settle
+snapshot native-every-row-running-dark
+dark off
+settle
+press rows-back
+wait
+settle
+press rows-open-3
+wait
+settle
+snapshot native-every-row-paused-light
+dark on
+settle
+snapshot native-every-row-paused-dark
+dark off
+settle
+press rows-back
+wait
+settle
+press rows-open-4
+wait
+settle
+press rows-save
+wait
+settle
+snapshot native-every-row-done-light
+dark on
+settle
+snapshot native-every-row-done-dark
+dark off
+settle
+press rows-back
+wait
+settle
+press rows-open-5
+wait
+settle
+press rows-which:1
+wait
+settle
+snapshot native-every-row-failed-light
+dark on
+settle
+snapshot native-every-row-failed-dark
+dark off
+settle
+press rows-back
+wait
+settle
+press rows-open-5
+wait
+settle
+press rows-delete
+size 560 900
+settle
+snapshot native-every-row-narrow-light
+dark on
+settle
+snapshot native-every-row-narrow-dark
+dark off
+settle

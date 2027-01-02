@@ -36,6 +36,7 @@ pub mod recording;
 pub mod reveal;
 pub mod risk;
 pub mod routines;
+pub mod rows;
 pub mod safety;
 pub mod schema;
 pub mod secrets;
@@ -212,6 +213,10 @@ pub enum Op {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         session: Option<String>,
+        /// One row of a table the question is about, which is outside text: it is asked of no
+        /// conversation then, whatever `session` says.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        row: Option<String>,
     },
     /// End the `side_ask` whose id is `request`; a turn that runs goes on.
     StopSideAsk { request: String },
@@ -673,6 +678,12 @@ pub enum Event {
         request: String,
         text: String,
     },
+    /// The `side_ask` `request`, of a row, found no model that answers now: the limit of a server,
+    /// a server or a connection that is down, or no model to ask. The next row would meet the same.
+    /// Sent before the response, whose error says why. Not part of the transcript.
+    SideHeld {
+        request: String,
+    },
     /// What one model request used, as the model server reported it. Sent after each request
     /// that was answered, also when the server reported nothing (`reported` false, the numbers
     /// 0). Not part of the transcript.
@@ -685,6 +696,9 @@ pub enum Event {
         /// The request answered a question asked aside, not the turn that may run beside it.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         side: bool,
+        /// The `side_ask` it answered, when that was of a row.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request: Option<String>,
         #[serde(flatten)]
         tokens: Tokens,
     },

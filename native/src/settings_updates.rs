@@ -27,8 +27,8 @@ fn says(state: &str) -> &'static str {
         "off" => "This build has no update key, so it does not update itself.",
         "current" => "It is up to date.",
         "checking" => "Checking…",
-        "waiting" => "Waiting for the replies to end. Bate restarts then.",
-        "ready" => "Installs when no reply is running.",
+        "waiting" => "Waiting for the replies and tables to end. Bate restarts then.",
+        "ready" => "Installs when no reply or table is running.",
         _ => "",
     }
 }

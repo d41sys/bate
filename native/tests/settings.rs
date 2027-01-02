@@ -359,7 +359,7 @@ fn a_release_that_is_ready_is_installed_when_the_person_says() {
     assert!(shows(&mut w.rt, "Bate 0.9.0"));
     assert!(shows(
         &mut w.rt,
-        "Version 0.9.1 is ready. Installs when no reply is running."
+        "Version 0.9.1 is ready. Installs when no reply or table is running."
     ));
     assert!(has_key(&mut w.rt, "settings-check-update"));
     press(&mut w, "settings-install-update");

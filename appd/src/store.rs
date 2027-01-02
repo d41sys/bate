@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 pub mod imported;
+pub mod rows;
 
 pub type Result<T, E = rusqlite::Error> = std::result::Result<T, E>;
 
@@ -763,6 +764,9 @@ CREATE INDEX IF NOT EXISTS brief_cards_bot ON brief_cards(bot, at);
 CREATE TABLE IF NOT EXISTS routine_cards(id TEXT PRIMARY KEY, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, conversation TEXT NOT NULL, card TEXT NOT NULL, notice TEXT, at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS routine_cards_bot ON routine_cards(bot, at);
 CREATE TABLE IF NOT EXISTS notification_prefs(id INTEGER PRIMARY KEY CHECK (id = 1), level TEXT NOT NULL, quiet_start TEXT NOT NULL, quiet_end TEXT NOT NULL, snooze_until_ms INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS row_runs(id INTEGER PRIMARY KEY AUTOINCREMENT, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, file TEXT NOT NULL, sheet TEXT, sheets INTEGER NOT NULL, semicolons INTEGER NOT NULL, columns TEXT NOT NULL, request TEXT NOT NULL DEFAULT '', name TEXT NOT NULL DEFAULT '', state TEXT NOT NULL, reason TEXT, round INTEGER NOT NULL DEFAULT 0, upto INTEGER NOT NULL DEFAULT 0, total INTEGER NOT NULL, at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS run_rows(run INTEGER NOT NULL REFERENCES row_runs(id) ON DELETE CASCADE, row INTEGER NOT NULL, answer TEXT, error TEXT, tokens INTEGER, cost INTEGER, cells TEXT NOT NULL, PRIMARY KEY(run, row));
+CREATE INDEX IF NOT EXISTS run_rows_open ON run_rows(run, row) WHERE answer IS NULL AND error IS NULL;
 CREATE TABLE IF NOT EXISTS step_limits(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, steps INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS checks(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, kind TEXT NOT NULL, with_what TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS paused(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, by_all INTEGER NOT NULL DEFAULT 0);
@@ -918,6 +922,7 @@ const BOT_TABLES: &[&str] = &[
     "note_proposals",
     "study_bot",
     "study_handoffs",
+    "row_runs",
 ];
 
 /// The tables that hold rows of a conversation, in their `conversation` column. A database of
@@ -3149,6 +3154,7 @@ impl Store {
             .map_or(0, |since| since.as_millis() as u64);
         moved_off_the_old_claude_adapter(&store, at)?;
         lost_runs(&tx)?;
+        rows::interrupted(&tx)?;
         tx.commit()?;
         move_secrets(&store.0)?;
         Ok(store)

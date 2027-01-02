@@ -149,6 +149,7 @@ impl OpKind {
             Self::SideAsk => Op::SideAsk {
                 text: String::new(),
                 session: None,
+                row: None,
             },
             Self::StopSideAsk => Op::StopSideAsk {
                 request: String::new(),
@@ -327,6 +328,7 @@ enum EventKind {
     ConnectorHealth,
     CallOutput,
     SideAnswer,
+    SideHeld,
     Usage,
     Context,
     ContextReport,
@@ -379,6 +381,7 @@ impl EventKind {
         Self::ConnectorHealth,
         Self::CallOutput,
         Self::SideAnswer,
+        Self::SideHeld,
         Self::Usage,
         Self::Context,
         Self::ContextReport,
@@ -544,10 +547,14 @@ impl EventKind {
                 request: String::new(),
                 text: String::new(),
             },
+            Self::SideHeld => Event::SideHeld {
+                request: String::new(),
+            },
             Self::Usage => Event::Usage {
                 reported: false,
                 model: None,
                 side: false,
+                request: None,
                 tokens: Tokens::default(),
             },
             Self::Context => Event::Context { used: 0, size: 0 },
@@ -668,6 +675,7 @@ impl EventKind {
             Event::ConnectorHealth { .. } => Self::ConnectorHealth,
             Event::CallOutput { .. } => Self::CallOutput,
             Event::SideAnswer { .. } => Self::SideAnswer,
+            Event::SideHeld { .. } => Self::SideHeld,
             Event::Usage { .. } => Self::Usage,
             Event::Context { .. } => Self::Context,
             Event::ContextReport { .. } => Self::ContextReport,
