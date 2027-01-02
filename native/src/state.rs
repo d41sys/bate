@@ -290,6 +290,9 @@ pub struct State {
     /// The messages that no reply came for before the connection was lost: whether one is in, its
     /// conversation says when it is read again.
     lost: Vec<Unsent>,
+    /// The requests of timed messages that no reply came for before the connection was lost: they
+    /// are asked again with the next one.
+    timed: Vec<(u64, Asked)>,
     /// The messages of the open conversation that were sent and are not in it yet, in the order
     /// they went.
     pub sending: Vec<Sending>,
@@ -413,6 +416,14 @@ enum Asked {
     /// `prompt`, `steer`: a message of `sending` or `queue`. Its words go back to the person if
     /// the service refuses it.
     Send(Unsent),
+    /// `send_later`, `take_back_timed`: a message that goes at a time of the person's. The service
+    /// does either once however often it is asked, so a lost connection has it asked `again`.
+    Timed {
+        command: &'static str,
+        fields: Value,
+        message: Unsent,
+        again: bool,
+    },
     /// `abort` and the like: nothing to do with the reply but keep a refusal.
     Other,
     /// `set_draft`, for the text in `drafts`.
@@ -464,6 +475,7 @@ impl Asked {
             | Asked::Fetch { .. }
             | Asked::Run { .. }
             | Asked::Send(_)
+            | Asked::Timed { .. }
             | Asked::Other
             | Asked::SaveDraft(_)
             | Asked::Quiet => None,
@@ -538,6 +550,8 @@ pub struct Returned {
     pub text: String,
     /// The nonce of the message it was to replace, which is there still.
     pub instead: Option<String>,
+    /// It was to be planned first.
+    pub plan: bool,
 }
 
 /// A message as it can be given back to the person.
@@ -557,6 +571,8 @@ struct Unsent {
     instead: Option<String>,
     /// The person wrote it (Edit); otherwise the message is only sent again (Retry).
     edit: bool,
+    /// It was to be planned first: said of a message that goes later alone.
+    plan: bool,
 }
 
 impl Unsent {
@@ -961,6 +977,7 @@ impl State {
             unsaved: BTreeSet::new(),
             returned: Vec::new(),
             lost: Vec::new(),
+            timed: Vec::new(),
             sending: Vec::new(),
             sending_revision: 0,
             files: Vec::new(),
@@ -1373,7 +1390,78 @@ impl State {
             after: self.items.last().map_or(0, Item::id),
             instead: None,
             edit: false,
+            plan: false,
         });
+        self.request(asked, command, fields)
+    }
+
+    /// The message of `fields` (`text`, `nonce`, its mode and its time) goes later, in the open
+    /// conversation.
+    pub fn send_later(&mut self, mut fields: Value) -> Vec<String> {
+        let Some(open) = self.connected_open() else {
+            return Vec::new();
+        };
+        let Some(conversation) = open.conversation else {
+            return Vec::new();
+        };
+        fields["bot"] = json!(open.bot);
+        fields["conversation"] = json!(conversation);
+        let words = |name: &str| fields[name].as_str().map(str::to_owned);
+        let message = Unsent {
+            id: self.next_id + 1,
+            bot: open.bot,
+            conversation: Some(conversation),
+            nonce: words("nonce"),
+            text: words("text").unwrap_or_default(),
+            after: 0,
+            instead: None,
+            edit: false,
+            plan: fields["mode"] == "plan",
+        };
+        vec![self.ask_timed("send_later", fields, message, false)]
+    }
+
+    /// The message `id` of the open conversation does not go later: it comes back into the box.
+    /// `text` is what the list says of it, for when the answer is lost.
+    pub fn take_back_timed(&mut self, id: i64, nonce: &str, text: &str) -> Vec<String> {
+        let Some(open) = self.connected_open() else {
+            return Vec::new();
+        };
+        let asked = self.asked.values().any(|asked| {
+            matches!(asked, Asked::Timed { command: "take_back_timed", fields, .. }
+                if fields["timed"] == id)
+        });
+        if asked {
+            return Vec::new();
+        }
+        let fields = json!({"bot": open.bot, "timed": id});
+        let message = Unsent {
+            id: self.next_id + 1,
+            bot: open.bot,
+            conversation: open.conversation,
+            nonce: Some(nonce.to_owned()),
+            text: text.to_owned(),
+            after: 0,
+            instead: None,
+            edit: false,
+            plan: false,
+        };
+        vec![self.ask_timed("take_back_timed", fields, message, false)]
+    }
+
+    fn ask_timed(
+        &mut self,
+        command: &'static str,
+        fields: Value,
+        message: Unsent,
+        again: bool,
+    ) -> String {
+        let asked = Asked::Timed {
+            command,
+            fields: fields.clone(),
+            message,
+            again,
+        };
         self.request(asked, command, fields)
     }
 
@@ -1412,6 +1500,7 @@ impl State {
                     .clone()
                     .filter(|_| m.replaced_is_in(read.0, read.1)),
                 text: m.text,
+                plan: m.plan,
             })
             .collect()
     }
@@ -1842,6 +1931,7 @@ impl State {
                     .map_or(0, Item::id),
                 instead: Some(entry.to_owned()),
                 edit,
+                plan: false,
             },
             command,
             fields,
@@ -2046,14 +2136,20 @@ impl State {
     }
 
     /// Whether a message whose words pass `test` is sent and not yet in its conversation: on its
-    /// way, in the open one's queue, or about to be back in the message box.
+    /// way, in the open one's queue, waiting there for its time, or about to be back in the message
+    /// box.
     pub fn has_sent(&self, test: impl Fn(&str) -> bool) -> bool {
-        self.queue.iter().any(|q| test(&q.text))
+        let timed = self.pages.get("chat:timed").map(|t| &t["timed"]);
+        (timed.and_then(Value::as_array).into_iter().flatten())
+            .any(|t| t["text"].as_str().is_some_and(&test))
+            || self.queue.iter().any(|q| test(&q.text))
             || self.sending.iter().any(|s| test(&s.text))
             || (self.returned.iter().chain(&self.lost)).any(|m| test(&m.text))
             || self.asked.values().any(|asked| match asked {
                 Asked::Rewind { follow } => test(&follow.message.text),
-                Asked::Prompt(message) | Asked::Send(message) => test(&message.text),
+                Asked::Prompt(message) | Asked::Send(message) | Asked::Timed { message, .. } => {
+                    test(&message.text)
+                }
                 _ => false,
             })
     }
@@ -2345,6 +2441,10 @@ impl State {
             .filter(|v| !v.is_empty())
             .map(str::to_owned);
         let from = self.lost.len();
+        let timed = (self.asked).extract_if(|_, asked| matches!(asked, Asked::Timed { .. }));
+        self.timed.extend(timed);
+        // Two for one time go in the order they were written.
+        self.timed.sort_by_key(|(id, _)| *id);
         self.lost
             .extend(self.asked.drain().filter_map(|(_, asked)| match asked {
                 Asked::Send(message) | Asked::Prompt(message) => Some(message),
@@ -2473,6 +2573,19 @@ impl State {
                     }
                     self.returned.push(message.clone());
                 }
+                Asked::Timed {
+                    command: "send_later",
+                    message,
+                    ..
+                } => self.returned.push(message.clone()),
+                // The first time it was asked may have taken it back: then the conversation, which
+                // is read next, does not have it.
+                Asked::Timed { message, again, .. }
+                    if *again && response.code.as_str() == Some("no_such_timed") =>
+                {
+                    self.lost.push(message.clone());
+                    return Vec::new();
+                }
                 _ => {}
             }
             self.error = Some(text.to_owned());
@@ -2489,6 +2602,18 @@ impl State {
                     .filter_map(|place| self.save_draft(place))
                     .collect();
                 lines.extend([self.ask_bots(), self.ask_projects(), self.ask_attention()]);
+                // Before the conversation is read: that says what became of one taken back.
+                for (_, asked) in std::mem::take(&mut self.timed) {
+                    if let Asked::Timed {
+                        command,
+                        fields,
+                        message,
+                        ..
+                    } = asked
+                    {
+                        lines.push(self.ask_timed(command, fields, message, true));
+                    }
+                }
                 if let Some(open) = self.open.clone() {
                     lines.push(self.ask_open(open.conversation));
                     lines.push(self.ask_conversations(&open.bot));
@@ -2639,6 +2764,20 @@ impl State {
                 }
                 taken.into_iter().collect()
             }
+            Asked::Timed {
+                command, message, ..
+            } => {
+                if command == "take_back_timed"
+                    && let Some(back) = self.read::<Value>(command, data)
+                {
+                    self.returned.push(Unsent {
+                        text: back["text"].as_str().unwrap_or(&message.text).to_owned(),
+                        plan: back["mode"] == "plan",
+                        ..message
+                    });
+                }
+                Vec::new()
+            }
             Asked::Fork {
                 bot,
                 conversation,
@@ -2656,6 +2795,7 @@ impl State {
                     after: 0,
                     instead: None,
                     edit: false,
+                    plan: false,
                 });
                 // The person may have gone elsewhere: then it is in the list, and nothing moves.
                 if self.is_here(&bot, conversation.as_ref()) {
@@ -3613,6 +3753,7 @@ mod tests {
             vec![Returned {
                 text: "hi there".to_owned(),
                 instead: instead.map(str::to_owned),
+                plan: false,
             }]
         };
         for (end, there, back) in [
@@ -3655,6 +3796,35 @@ mod tests {
                 assert!(!state.changing());
             }
         }
+    }
+
+    #[test]
+    fn a_message_for_later_is_asked_for_again_when_the_connection_was_lost() {
+        let again = |state: &mut State, command: &str| {
+            let hello = find(
+                &state.line(r#"{"type":"hello","app":"appd","protocols":[1]}"#),
+                "hello",
+            );
+            let lines = state.line(&ok(&hello, json!({"protocol": 1})));
+            (find(&lines, command), find(&lines, "open_bot"))
+        };
+        let mut state = opened();
+        let fields = json!({"text": "later", "nonce": "n1", "atMs": 5});
+        let first = find(&state.send_later(fields), "send_later");
+        let (second, _) = again(&mut state, "send_later");
+        for field in ["bot", "conversation", "text", "nonce", "atMs"] {
+            assert_eq!(first[field], second[field], "{field}");
+        }
+        state.line(&ok(&second, json!({"duplicate": true})));
+        assert!(state.take_returned().is_empty());
+        // The first answer was lost, and it was taken back: the words are not.
+        find(&state.take_back_timed(7, "n1", "later"), "take_back_timed");
+        let (back, open) = again(&mut state, "take_back_timed");
+        let mut gone: Value = serde_json::from_str(&refused(&back, "no")).unwrap();
+        gone["code"] = json!("no_such_timed");
+        state.line(&gone.to_string());
+        state.line(&ok(&open, history("c1", Vec::new())));
+        assert_eq!(given_back(&mut state), ["later"]);
     }
 
     #[test]
@@ -3772,6 +3942,7 @@ mod tests {
         let back = Returned {
             text: "hi there".to_owned(),
             instead: None,
+            plan: false,
         };
         assert_eq!(state.take_returned(), [back]);
     }

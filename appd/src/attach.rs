@@ -2,8 +2,13 @@
 //! chat written out as Markdown.
 
 use crate::{memory, paths};
+use proto::dir::Dir;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::fs::File;
 use std::io::{self, Write};
+use std::os::unix::fs::MetadataExt;
+use std::path::Path;
 
 /// Most bytes of one attached file.
 pub const MAX_BYTES: usize = 25 * 1024 * 1024;
@@ -46,34 +51,139 @@ pub fn check_name(name: &str) -> Result<(), String> {
 /// bot's folder (`full`: the full path). A link the bot left in the way is never followed.
 pub fn save(bot: &str, name: &str, bytes: &[u8], full: bool) -> io::Result<String> {
     let dir = memory::made(bot, DIR)?;
+    let file = under_free_name(name, |file| {
+        let written = dir.create(file)?.write_all(bytes);
+        if written.is_err() {
+            // A part of the file must not keep the name.
+            let _ = dir.remove(file);
+        }
+        written
+    })?;
+    let relative = format!("{DIR}/{file}");
+    Ok(if full {
+        paths::bot_dir(bot)
+            .join(relative)
+            .to_string_lossy()
+            .into_owned()
+    } else {
+        relative
+    })
+}
+
+/// The first of `name`, `1-name`, `2-name`… under which `make` can make its file: it fails with
+/// `AlreadyExists` for one that is taken.
+fn under_free_name(name: &str, mut make: impl FnMut(&str) -> io::Result<()>) -> io::Result<String> {
     for n in 0..1000 {
         let file = if n == 0 {
             name.to_owned()
         } else {
             format!("{n}-{name}")
         };
-        match dir.create(&file) {
-            Ok(mut out) => {
-                if let Err(e) = out.write_all(bytes) {
-                    // A part of the file must not keep the name.
-                    let _ = dir.remove(&file);
-                    return Err(e);
-                }
-                let relative = format!("{DIR}/{file}");
-                return Ok(if full {
-                    paths::bot_dir(bot)
-                        .join(relative)
-                        .to_string_lossy()
-                        .into_owned()
-                } else {
-                    relative
-                });
-            }
+        match make(&file) {
+            Ok(()) => return Ok(file),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
         }
     }
     Err(io::Error::other(format!("too many files named {name}")))
+}
+
+/// An attached file as it was when its message was set to go later. The copy's name is its place
+/// in the list.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct KeptFile {
+    name: String,
+    bytes: u64,
+    /// When it was last changed, in seconds and nanoseconds: the bot can change it meanwhile.
+    modified: (i64, i64),
+}
+
+impl KeptFile {
+    fn of(name: &str, file: &File) -> io::Result<KeptFile> {
+        let meta = file.metadata()?;
+        Ok(KeptFile {
+            name: name.to_owned(),
+            bytes: meta.len(),
+            modified: (meta.mtime(), meta.mtime_nsec()),
+        })
+    }
+
+    fn same(&self, other: &KeptFile) -> bool {
+        (self.bytes, self.modified) == (other.bytes, other.modified)
+    }
+}
+
+/// What precedes the list of files under a message, and the list.
+fn list_of(text: &str) -> Option<(&str, &str)> {
+    let at = text.rfind("Attached:\n")? + "Attached:\n".len();
+    let (before, list) = text.split_at(at);
+    let words = &before[..before.len() - "Attached:\n".len()];
+    (words.is_empty() || words.ends_with("\n\n")).then_some((before, list))
+}
+
+/// The name of the file in the bot's `attachments/` that a line of the list says.
+fn attached_name<'l>(bot: &str, line: &'l str) -> Option<&'l str> {
+    let (dir, name) = line.strip_prefix("- ")?.rsplit_once('/')?;
+    (dir == DIR || Path::new(dir) == paths::bot_dir(bot).join(DIR)).then_some(name)
+}
+
+/// Copies the attached files that `text` lists into the folder `into`, made for them, where the
+/// bot cannot change them. Without any, no folder is made.
+pub fn keep(bot: &str, text: &str, into: &Path) -> io::Result<Vec<KeptFile>> {
+    let Some((_, list)) = list_of(text) else {
+        return Ok(Vec::new());
+    };
+    let Some(dir) = memory::folder(bot, DIR)? else {
+        return Ok(Vec::new());
+    };
+    let mut kept = Vec::new();
+    for name in list.lines().filter_map(|line| attached_name(bot, line)) {
+        let Some(file) = dir.regular(name)? else {
+            continue;
+        };
+        if kept.is_empty() {
+            std::fs::create_dir_all(into)?;
+        }
+        Dir::open(into)?.copy_in(&file, &kept.len().to_string())?;
+        kept.push(KeptFile::of(name, &file)?);
+    }
+    Ok(kept)
+}
+
+/// Has the attached files of `text` be in the bot's folder as they were when they were kept in
+/// `from`, and gives the text that lists them: one that was changed meanwhile stays, and the kept
+/// one goes beside it under another name.
+pub fn put_back(bot: &str, text: &str, kept: &[KeptFile], from: &Path) -> io::Result<String> {
+    let Some((before, list)) = list_of(text).filter(|_| !kept.is_empty()) else {
+        return Ok(text.to_owned());
+    };
+    let dir = memory::made(bot, DIR)?;
+    let mut renamed = Vec::new();
+    for (n, file) in kept.iter().enumerate() {
+        if let Some(now) = dir.regular(&file.name)?
+            && KeptFile::of(&file.name, &now)?.same(file)
+        {
+            continue;
+        }
+        let Some(copy) = Dir::open(from)?.regular(&n.to_string())? else {
+            crate::sys::log!("bot {bot}: the kept copy of an attached file is gone");
+            continue;
+        };
+        let name = under_free_name(&file.name, |name| dir.copy_in(&copy, name))?;
+        if name != file.name {
+            renamed.push((file.name.as_str(), name));
+        }
+    }
+    let list: Vec<String> = (list.lines())
+        .map(|line| {
+            let was = attached_name(bot, line);
+            match renamed.iter().find(|(old, _)| Some(*old) == was) {
+                Some((old, new)) => format!("{}{new}", &line[..line.len() - old.len()]),
+                None => line.to_owned(),
+            }
+        })
+        .collect();
+    Ok(format!("{before}{}", list.join("\n")))
 }
 
 /// A file in the bot's folder that is a copy of a meeting Bate recorded.

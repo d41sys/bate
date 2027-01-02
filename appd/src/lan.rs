@@ -1689,6 +1689,12 @@ mod tests {
         "open_helper_settings",
         // A device takes such a turn back, and sends a prompt itself; it leaves none to start.
         "continue_later",
+        // What the person sends from this Mac at a time of theirs is chosen and read here only.
+        "send_later",
+        "list_timed",
+        "move_timed",
+        "send_timed",
+        "take_back_timed",
         "get_about_you",
         "set_about_you",
         // They read and use files of the person's on this Mac.

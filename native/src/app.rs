@@ -306,6 +306,7 @@ pub struct App {
     pub deleting: Option<crate::conversation_delete::Asked>,
     pub talk: crate::talk::Page,
     pub later: crate::later::Page,
+    pub send_later: crate::send_later::Page,
     pub routines: crate::routines::Page,
     pub jobs: crate::jobs::Page,
     pub memory: crate::memory::Page,
@@ -462,6 +463,7 @@ impl App {
             deleting: None,
             talk: Default::default(),
             later: Default::default(),
+            send_later: Default::default(),
             routines: Default::default(),
             jobs: Default::default(),
             memory: Default::default(),
@@ -652,6 +654,7 @@ impl App {
         crate::addons::after_lines(self);
         crate::projects::after_lines(self);
         crate::later::follow(self);
+        crate::send_later::follow(self);
         crate::routines::sync(self);
         crate::jobs::sync(self);
         crate::memory::sync(self);
@@ -759,6 +762,7 @@ impl App {
         // Each goes before what is there, so the last one first.
         for message in returned.iter().rev() {
             self.take_back(&message.text);
+            self.plan_mode |= message.plan;
         }
         any
     }
@@ -766,7 +770,7 @@ impl App {
     /// A message that did not go is in the box again, before what was typed since, and its files
     /// are attached again.
     fn take_back(&mut self, message: &str) {
-        let (typed, files) = chat::attached(message);
+        let (typed, files) = chat::listed_files(message);
         for path in files {
             self.state.attach_again(path);
         }
@@ -1159,6 +1163,8 @@ impl App {
         crate::slash::forget(self);
         crate::later::leave(self);
         crate::later::follow(self);
+        crate::send_later::leave(self);
+        crate::send_later::follow(self);
         crate::mail::follow(self);
     }
 
@@ -2027,27 +2033,43 @@ impl App {
         self.send_all(requests);
     }
 
+    /// Whether what is in the message box can go to the bot.
+    pub fn can_send(&self) -> bool {
+        self.bot()
+            .is_some_and(|bot| !bot.paused && !crate::first_run::signs_in(self, bot))
+            && self.state.open.is_some()
+            && !self.message().is_empty()
+            && !self.state.uploading()
+            && !self.state.changing()
+            && !self.anew
+    }
+
+    /// What was in the message box goes with `requests`: the box is empty, and no draft is kept.
+    pub(crate) fn message_went(&mut self, requests: Vec<String>) {
+        self.stop_reading();
+        self.cancel_voice_ptt();
+        self.send_all(requests);
+        self.text.clear();
+        self.saved.clear();
+        self.dropped = false;
+        self.state.draft_sent();
+        crate::meeting::sent(self);
+        self.state.files.clear();
+        self.state.compacted = false;
+        self.refold();
+    }
+
     /// The person sends what is in the message box. While the bot works the service queues the
     /// message, or, with `steer`, it goes into the turn that runs (not for an installed agent,
     /// which cannot take it). A message while a question waits denies the question: "not this,
     /// do that", and the bot reads it as a steer. After a message that replaces another (Edit) the
     /// box holds again what it held before. True when it went.
     pub fn submit(&mut self, steer: bool) -> bool {
-        let message = self.message();
-        let Some(bot) = self.bot() else {
+        let Some(bot) = self.bot().filter(|_| self.can_send()) else {
             return false;
         };
-        if message.is_empty()
-            || bot.paused
-            || self.state.open.is_none()
-            || self.state.uploading()
-            || self.state.changing()
-            || self.anew
-            || crate::first_run::signs_in(self, bot)
-        {
-            return false;
-        }
         let agent = bot.agent.as_ref().is_some_and(|a| !a.is_empty());
+        let message = self.message();
         let working = self.working();
         if working && self.editing.is_some() {
             return false;
@@ -2097,17 +2119,7 @@ impl App {
         if requests.is_empty() {
             return false;
         }
-        self.stop_reading();
-        self.cancel_voice_ptt();
-        self.send_all(requests);
-        self.text.clear();
-        self.saved.clear();
-        self.dropped = false;
-        self.state.draft_sent();
-        crate::meeting::sent(self);
-        self.state.files.clear();
-        self.state.compacted = false;
-        self.refold();
+        self.message_went(requests);
         self.to_end = true;
         true
     }
@@ -2178,6 +2190,7 @@ impl App {
         self.addons.sheet.is_some()
             || self.rooms.dialog.is_some()
             || self.deleting.is_some()
+            || crate::send_later::is_choosing(self)
             || crate::call_pictures::is_large(self)
             || crate::meeting::asks(self)
     }

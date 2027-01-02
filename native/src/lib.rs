@@ -16,6 +16,8 @@ pub mod nav;
 pub mod notes;
 pub mod resource;
 pub mod reveal;
+#[cfg(feature = "gui")]
+pub mod send_later;
 pub mod service;
 pub mod state;
 pub mod study;

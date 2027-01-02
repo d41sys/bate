@@ -1,0 +1,53 @@
+# A message sent later: the arrow beside Send and its menu, the dialog of a time of one's own (also
+# with a day that has passed), and the messages that wait over the message box, in the pear
+# conversation. Light, then dark, then narrow. Run it with `--scale 1`.
+# `wait` is this window's own line: the script goes on when the service has answered everything.
+size 900 720
+press talk-c-b1-pears
+wait
+settle
+snapshot native-send-later-empty-light
+focus composer
+type Water the young trees before the sun is on them.
+settle
+hover send-later
+settle
+snapshot native-send-later-hover-light
+press send-later
+settle
+snapshot native-send-later-menu-light
+press send-later-menu:3
+settle
+snapshot native-send-later-dialog-light
+dark on
+settle
+snapshot native-send-later-dialog-dark
+focus send-later-time:dd
+type 02
+settle
+snapshot native-send-later-passed-dark
+dark off
+settle
+snapshot native-send-later-passed-light
+press send-later-cancel
+settle
+dark on
+hover timed-now-2
+settle
+snapshot native-send-later-hover-dark
+press send-later
+settle
+snapshot native-send-later-menu-dark
+press send-later
+settle
+press timed-when-2
+settle
+snapshot native-send-later-move-dark
+press timed-when-2
+settle
+size 480 720
+settle
+snapshot native-send-later-narrow-dark
+dark off
+settle
+snapshot native-send-later-narrow-light

@@ -232,6 +232,9 @@ pub struct Data {
     /// The later turns the bots set for themselves, soonest first: `{id, bot, conversation,
     /// dueMs, note}`. `list_later` leaves `bot` out, as the service does.
     pub later: Vec<Value>,
+    /// The messages the person sends later, in the order they go: `{id, bot, conversation, dueMs,
+    /// nonce, text, mode, asks}`.
+    pub timed: Vec<Value>,
     /// The most rows `open_bot` gives at once, whatever `limit` asks: the rest is older, and is
     /// read with `before`. None: as many as `limit` says.
     pub page: Option<usize>,
@@ -464,6 +467,26 @@ impl Data {
                 "note": "Ask what to do with the leftover plums."}),
             json!({"id": 3, "bot": "b1", "conversation": "c-b1-pears", "dueMs": due(2, 9, 0),
                 "note": "Look at the pear trees again."}),
+        ];
+        // In the pear one, one was too late to go, and two wait for their time.
+        let timed = |id: i64, due: i64, text: &str, asks: bool| {
+            json!({"id": id, "bot": "b1", "conversation": "c-b1-pears", "dueMs": due,
+                "nonce": format!("timed-{id}"), "text": text, "mode": "act", "asks": asks})
+        };
+        data.timed = vec![
+            timed(
+                1,
+                Fixed(0).ms(2026, 11, 30, 7, 0),
+                "Which pears are ripe today?",
+                true,
+            ),
+            timed(2, due(1, 8, 0), "Write the list for the market.", false),
+            timed(
+                3,
+                due(4, 17, 30),
+                "Compare these two photos of the old tree with the ones from last year, and say what to cut before the frost.\n\nAttached:\n- attachments/north.jpg\n- attachments/south.jpg",
+                false,
+            ),
         ];
         data
     }
@@ -1070,6 +1093,24 @@ fn record(inner: &mut Inner, bot: &str, entry: Value) -> Value {
         "seq": seq, "at": at, "entry": entry})
 }
 
+/// The time that a request sets for a message that goes later; the clock of the made-up Mac is UTC.
+fn timed_due(request: &Value) -> Value {
+    let Some(at) = request["at"].as_str() else {
+        return request["atMs"].clone();
+    };
+    let (date, time) = at.split_once('T').expect("a date and a time");
+    let (year, month, day) = crate::times::parse_date(date).expect("a date");
+    let (hour, minute) = time.split_once(':').expect("a time");
+    let number = |text: &str| text.parse().expect("a number");
+    json!(Fixed(0).ms(year, month, day, number(hour), number(minute)))
+}
+
+/// The message of Today that was too late to go by itself.
+pub fn unsent() -> Value {
+    json!([{"id": 1, "bot": "b1", "conversation": "c-b1-pears",
+        "dueMs": Fixed(0).ms(2026, 11, 30, 7, 0), "text": "Which pears are ripe today?"}])
+}
+
 /// Whether a turn runs in `bot`'s conversation: its last turn began and has not ended.
 fn running(inner: &Inner, bot: &str) -> bool {
     inner.data.transcripts.get(bot).is_some_and(|rows| {
@@ -1398,6 +1439,49 @@ fn answer(shared: &Shared, request: &Value) -> (String, Vec<Value>) {
             frames.push(json!({"type": "later_changed", "bot": bot_id,
                 "conversation": gone["conversation"]}));
             json!({})
+        }
+        "send_later" => {
+            let id = 50 + inner.data.timed.len() as i64;
+            let conversation = &request["conversation"];
+            inner.data.timed.push(json!({"id": id, "bot": bot_id,
+                "conversation": conversation, "dueMs": timed_due(request),
+                "nonce": request["nonce"], "text": request["text"], "mode": request["mode"],
+                "asks": false}));
+            (inner.data.timed).sort_by_key(|t| t["dueMs"].as_i64());
+            frames.push(json!({"type": "timed_changed", "bot": bot_id,
+                "conversation": conversation}));
+            json!({"timed": id})
+        }
+        "list_timed" => {
+            let conversation = &request["conversation"];
+            let timed: Vec<&Value> = (inner.data.timed.iter())
+                .filter(|t| t["bot"] == bot_id && t["conversation"] == *conversation)
+                .collect();
+            json!({"timed": timed})
+        }
+        "move_timed" | "send_timed" | "take_back_timed" => {
+            let found = (inner.data.timed.iter())
+                .position(|t| t["bot"] == bot_id && t["id"] == request["timed"]);
+            let Some(at) = found else {
+                let reply = json!({"id": request["id"], "type": "response", "command": command,
+                    "success": false, "error": "That message no longer waits to be sent.",
+                    "code": "no_such_timed"});
+                return (reply.to_string(), frames);
+            };
+            let mut timed = inner.data.timed.remove(at);
+            frames.push(json!({"type": "timed_changed", "bot": bot_id,
+                "conversation": timed["conversation"]}));
+            if command == "move_timed" {
+                timed["dueMs"] = timed_due(request);
+                timed["asks"] = json!(false);
+                inner.data.timed.push(timed.clone());
+                (inner.data.timed).sort_by_key(|t| t["dueMs"].as_i64());
+            } else if command == "send_timed" {
+                let entry = json!({"type": "prompt", "nonce": timed["nonce"],
+                    "text": timed["text"], "own": true});
+                frames.push(record(&mut inner, bot_id, entry));
+            }
+            timed
         }
         "prompt" => {
             // The service drops the draft with any message it takes.
