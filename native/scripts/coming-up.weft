@@ -1,0 +1,31 @@
+# Coming up on Today: off, then the events once the button is pressed, light and dark, and in a
+# narrow window; then Prepare me. Run it with `--scale 1 --calendar off`.
+size 1180 2200
+wait
+settle
+snapshot native-coming-up-off-light
+dark on
+settle
+snapshot native-coming-up-off-dark
+press coming-up-show
+wait
+settle
+snapshot native-coming-up-events-dark
+dark off
+settle
+snapshot native-coming-up-events-light
+size 480 3400
+settle
+snapshot native-coming-up-narrow-light
+dark on
+settle
+snapshot native-coming-up-narrow-dark
+size 1180 760
+settle
+press coming-up-prepare-3
+wait
+settle
+snapshot native-coming-up-prepared-dark
+dark off
+settle
+snapshot native-coming-up-prepared-light

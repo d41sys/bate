@@ -36,7 +36,7 @@ pub fn comment(app: &mut App, act: &mut Act, picked: &str) {
 }
 
 /// `quote` in a paragraph of its own after what is `typed`, and the line for the comment.
-fn below(typed: &str, quote: &str) -> String {
+pub(crate) fn below(typed: &str, quote: &str) -> String {
     let gap = match typed.len() - typed.trim_end_matches('\n').len() {
         _ if typed.is_empty() => "",
         0 => BLANK,
@@ -48,7 +48,7 @@ fn below(typed: &str, quote: &str) -> String {
 
 /// Every line of `words` as a line of a quote, so that none of them reads as the person's own; a
 /// passage that is too long ends in a mark.
-fn quoted(words: &str) -> String {
+pub(crate) fn quoted(words: &str) -> String {
     let words = words.trim_start_matches('\n').trim_end();
     let (words, cut) = match words.char_indices().nth(MAX_PASSAGE) {
         Some((at, _)) => (words[..at].trim_end(), "…"),

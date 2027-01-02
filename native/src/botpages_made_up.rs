@@ -1,4 +1,4 @@
-//! What the made-up service answers to a bot's Routines, Memory, Channels and Mail: a small world
+//! What the made-up service answers to a bot's Routines, Memory, Files, Channels and Mail: a small world
 //! that changes as the window changes it (and says so with the frames the real service sends), so
 //! that a test or a picture sees what the service would say after each change. Nothing here is the
 //! service.
@@ -184,7 +184,7 @@ fn world() -> Held {
     h
 }
 
-/// Has the service answer, and change, what a bot's Routines, Memory, Channels and Mail ask of it.
+/// Has the service answer, and change, what a bot's Routines, Memory, Files, Channels and Mail ask of it.
 pub fn install(service: &Fixture) {
     service.change(|data| {
         // Bram is run by an installed agent, which keeps its own memory.
@@ -199,6 +199,45 @@ pub fn install(service: &Fixture) {
     memory(service, &held);
     channels(service, &held);
     mail(service, &held);
+    files(service);
+}
+
+/// What Maple made: a file for each way a row can be.
+fn files(service: &Fixture) {
+    service.answer_with("bot_files", |_, request| {
+        let file = |path: &str, kind: &str, minutes: i64, more: Value| {
+            let mut file = json!({"path": format!("/Users/sam/orchard/{path}"),
+                "name": path.rsplit('/').next(), "kind": kind, "opens": false,
+                "atMs": ago(minutes), "turnId": format!("turn-{minutes}")});
+            for (k, v) in more.as_object().into_iter().flatten() {
+                file[k] = v.clone();
+            }
+            file
+        };
+        let all = [
+            file("reports/harvest.pdf", "PDF", 40,
+                json!({"bytes": 482_300, "opens": true, "conversation": "c-b1"})),
+            file("notes/plum-jam.md", "Text", 1_560,
+                json!({"bytes": 3_120, "opens": true, "conversation": "c-b1-plums"})),
+            file("tools/count-trees.sh", "Script", 4_400, json!({"bytes": 640,
+                "note": "It is marked as a program, so it is only shown in Finder.",
+                "conversation": "c-b1-pears"})),
+            file("old/frost.csv", "Spreadsheet", 5_900, json!({
+                "refused": "It was moved or removed.", "conversation": "c-b1-pears"})),
+            file("The yields of every tree on the south wall, by variety and by year, 2019 to 2026.xlsx",
+                "Spreadsheet", 130_000, json!({"bytes": 48_200, "opens": true})),
+        ];
+        let text = text(request, "text").to_lowercase();
+        let maple = request["bot"] == "b1";
+        let found: Vec<&Value> = (all.iter())
+            .filter(|f| maple && f["name"].as_str().is_some_and(|n| n.to_lowercase().contains(&text)))
+            .collect();
+        json!({"files": found, "more": false})
+    });
+    service.answer_with(
+        "turn_file",
+        |_, request| json!({"path": request["path"], "opens": true}),
+    );
 }
 
 fn routines(service: &Fixture, held: &Arc<Mutex<Held>>) {

@@ -87,7 +87,8 @@ try {
     });
 
   const look = async ({ scheme, width }) => {
-    const { targetId } = await call("Target.createTarget", { url: "about:blank" });
+    // A window each: a tab behind another one is not drawn, so a list that waits for its next frame never gets to its end.
+    const { targetId } = await call("Target.createTarget", { url: "about:blank", newWindow: true });
     const { sessionId } = await call("Target.attachToTarget", { targetId, flatten: true });
     const page = (method, params) => call(method, params, sessionId);
     const size = (height) => page("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });

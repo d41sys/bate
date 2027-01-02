@@ -199,6 +199,7 @@ pub fn start(app: &mut App) {
                 crate::settings_voice::sync(app);
                 if front_now {
                     app.maybe_mark_seen();
+                    app.tell_windows(|app, _| crate::coming_up::came_back(app));
                 } else {
                     app.talk_lost();
                 }
@@ -281,6 +282,7 @@ pub fn install_system(app: &mut App, home: std::path::PathBuf) {
         app.shell
             .quick
             .set_keys(Box::new(crate::quick_ask::SystemKeys));
+        crate::coming_up::install_system(app);
     }
     let recorder = (std::env::current_exe().ok())
         .and_then(|exe| crate::meeting::Helper::beside(&exe))

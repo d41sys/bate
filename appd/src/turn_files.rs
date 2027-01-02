@@ -1,4 +1,5 @@
-//! The files a turn changed, and opening one of them (see "Files of a turn" in `PROTOCOL.md`).
+//! The files a turn changed, or all of a bot's, and opening one of them (see "Files of a turn" and
+//! "Files of a bot" in `PROTOCOL.md`).
 //!
 //! Only a file the service kept a copy for is known here, so a path from a window names nothing by
 //! itself. Each time, the file is looked at again: it is where the change left it, no link is in
@@ -8,6 +9,8 @@
 //! what is at the path when macOS gets there is handed to that app and not run.
 
 use crate::desktop;
+use crate::store::Store;
+use proto::fold::fold;
 use proto::undo::{MAX_FILE, hex};
 use ring::digest::{Context, SHA256};
 use serde_json::{Value, json};
@@ -157,7 +160,8 @@ fn look(file: &Changed, rights: &Rights) -> Result<Found, &'static str> {
         return Err("It is over 64 MiB, too large to check that it is what the bot wrote.");
     };
     if !file.left.contains(&sum) {
-        return Err("It has changed since the bot wrote it.");
+        // By anyone, or by this bot in a conversation whose records are gone.
+        return Err("It was changed since the last version Bate has on record.");
     }
     Ok(Found {
         bytes,
@@ -357,40 +361,86 @@ fn name(path: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// `{files: [{path, name, kind, bytes?, opens, note?, refused?}], more}`: what `turn_files`
-/// answers.
+/// `{path, name, kind, bytes?, opens, changes?, note?, refused?}`: a file as it is now.
+fn entry(file: &Changed, rights: &Rights) -> Value {
+    let mut entry = json!({
+        "path": file.path,
+        "name": name(&file.path),
+        "kind": kind(&file.path),
+        "opens": false,
+    });
+    if let Some(within) = rights
+        .work
+        .as_ref()
+        .and_then(|work| file.path.strip_prefix(work).ok())
+    {
+        entry["changes"] = json!(within);
+    }
+    match look(file, rights) {
+        Ok(found) => {
+            entry["bytes"] = json!(found.bytes);
+            entry["opens"] = json!(found.only_shown.is_none());
+            if let Some(note) = found.only_shown {
+                entry["note"] = json!(note);
+            }
+        }
+        Err(why) => entry["refused"] = json!(why),
+    }
+    entry
+}
+
+/// `{files: [entry], more}`: what `turn_files` answers.
 pub fn list(files: &[Changed], rights: &Rights) -> Value {
-    let shown: Vec<Value> = files
-        .iter()
-        .take(MAX_FILES)
-        .map(|file| {
-            let mut entry = json!({
-                "path": file.path,
-                "name": name(&file.path),
-                "kind": kind(&file.path),
-                "opens": false,
-            });
-            if let Some(within) = rights
-                .work
-                .as_ref()
-                .and_then(|work| file.path.strip_prefix(work).ok())
-            {
-                entry["changes"] = json!(within);
-            }
-            match look(file, rights) {
-                Ok(found) => {
-                    entry["bytes"] = json!(found.bytes);
-                    entry["opens"] = json!(found.only_shown.is_none());
-                    if let Some(note) = found.only_shown {
-                        entry["note"] = json!(note);
-                    }
-                }
-                Err(why) => entry["refused"] = json!(why),
-            }
-            entry
-        })
+    let shown: Vec<Value> = (files.iter().take(MAX_FILES))
+        .map(|file| entry(file, rights))
         .collect();
     json!({"files": shown, "more": files.len() > MAX_FILES})
+}
+
+/// `{files: [entry and {atMs, turnId?, conversation?}], more}`: what `bot_files` answers, the
+/// newest `limit` of the files of `bot` with `text` in their name, matched whatever its case and
+/// marks. `None` when `wanted_still` says no before a file is read.
+pub fn list_of_bot(
+    store: &Store,
+    bot: &str,
+    text: &str,
+    limit: usize,
+    rights: &Rights,
+    wanted_still: &dyn Fn() -> bool,
+) -> rusqlite::Result<Option<Value>> {
+    let wanted = fold(text.trim());
+    let mut found = (store.files_left(bot)?.into_iter())
+        .filter(|left| wanted.is_empty() || fold(&name(Path::new(&left.path))).contains(&wanted));
+    let mut shown = Vec::new();
+    for left in found.by_ref().take(limit) {
+        if !wanted_still() {
+            return Ok(None);
+        }
+        let file = Changed {
+            left: store.left_at(bot, &left.path)?,
+            path: left.path.into(),
+        };
+        let mut entry = entry(&file, rights);
+        entry["atMs"] = json!(left.at);
+        match left.turn_id {
+            Some(turn) => entry["turnId"] = json!(turn),
+            // `turn_file` finds a file by its turn.
+            None if entry.get("refused").is_none() => {
+                entry["opens"] = json!(false);
+                entry["refused"] = json!(
+                    "Bate has no record of the turn that changed it, so it is not opened from here."
+                );
+            }
+            None => {}
+        }
+        if let Some(conversation) = left.conversation {
+            entry["conversation"] = json!(conversation);
+        }
+        shown.push(entry);
+    }
+    Ok(Some(
+        json!({"files": shown, "more": found.next().is_some()}),
+    ))
 }
 
 /// What a press on a file asks for.
