@@ -8305,11 +8305,6 @@ impl Core {
                                 retry_after_ms,
                                 error,
                             }) => {
-                                // It may say the address or the argument it failed with.
-                                let error = match hidden {
-                                    true => "It failed. The details show on this computer.",
-                                    false => error.as_str(),
-                                };
                                 shown["health"] = json!(health);
                                 if *consecutive_failures > 0 {
                                     shown["consecutiveFailures"] = json!(consecutive_failures);
@@ -8318,7 +8313,7 @@ impl Core {
                                     shown["retryAfterMs"] = json!(ms);
                                 }
                                 if let Some(why) = error {
-                                    shown["error"] = json!(why);
+                                    shown["error"] = shown_error(hidden, why);
                                 }
                             }
                             Some(ConnectorReport::Loaded {
@@ -8354,7 +8349,7 @@ impl Core {
                                     shown["retryAfterMs"] = json!(ms);
                                 }
                                 if let Some(why) = last_error {
-                                    shown["error"] = json!(why);
+                                    shown["error"] = shown_error(hidden, why);
                                 }
                             }
                             None => {}
@@ -26743,6 +26738,14 @@ fn hide_values(shown: &mut Value) -> bool {
         *args = json!(masked);
     }
     hidden
+}
+
+/// Why a connector failed, as it is shown: it may say the address or argument it failed with.
+fn shown_error(hidden: bool, why: &str) -> Value {
+    match hidden {
+        true => json!("It failed. The details show on this computer."),
+        false => json!(why),
+    }
 }
 
 /// Takes the names a device sent back with no value out of the connector it `sent`.
