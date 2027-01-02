@@ -280,7 +280,7 @@ impl Pages {
     /// The reply to request `id` for `key`; false when a newer request was made since, and the
     /// reply is dropped.
     pub fn take(&mut self, key: &str, id: u64, reply: Result<Value, Failure>) -> bool {
-        if !self.is_newest(key, id) {
+        if self.latest.get(key) != Some(&id) {
             return false;
         }
         self.latest.remove(key);

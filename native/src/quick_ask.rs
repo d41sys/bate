@@ -26,7 +26,7 @@ use crate::chat::{CheckResult, Item};
 use crate::controls::{self, Tip, words};
 use crate::forms::{self, Kind};
 use crate::icons::Glyph;
-use crate::resource::{Failure, LOST, Resource};
+use crate::resource::{Failure, Resource};
 use crate::reveal;
 use crate::settings::{Section, run_key};
 use crate::settings_quick::display;
@@ -1092,7 +1092,10 @@ pub fn after_lines(app: &mut App, act: &mut Act) {
         if saves.saved(REPLACE) {
             app.state.unwatch(REPLACE);
             shut(app, act);
-        } else if saves.failure(REPLACE) == Some(&Failure::lost()) {
+        } else if saves
+            .failure(REPLACE)
+            .is_some_and(|f| f.code == crate::resource::LOST)
+        {
             // It was sent, and nobody knows whether it went in.
             let unsure = Failure {
                 message: format!("{LOST} {MAYBE_PUT_IN}"),
@@ -1438,7 +1441,7 @@ fn step(app: &mut App) {
     // The panel opened while the connection went: its text and field are asked for again.
     if (app.state.pages.fetched(CONTEXT))
         .and_then(|f| f.error.as_ref())
-        .is_some_and(|e| e.code == LOST)
+        .is_some_and(|e| e.code == crate::resource::LOST)
     {
         app.state.unwatch(CONTEXT);
         panel_mut(app).context_asked = false;
