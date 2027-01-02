@@ -58,7 +58,7 @@ impl Core {
     /// Tells the window that the turn the person asked for at `began` is over, and the first of
     /// what it says. Not kept for later: by then they have seen it.
     pub(super) fn tell_done(
-        &self,
+        &mut self,
         bot: &str,
         conversation: &str,
         reason: proto::TurnEnd,
