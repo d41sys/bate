@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { listen, request } from "./service.ts";
-import { type Editor, filterNotes, forgetSummary, keep, kept, size, unsaved } from "./memory.ts";
+import { type Failure, listen, request } from "./service.ts";
+import { afterSave, type Editor, filterNotes, forgetSummary, keep, kept, size, unsaved } from "./memory.ts";
 import { RowMenu } from "./RowMenu.tsx";
 import { dayTime } from "./times.ts";
 
@@ -10,8 +10,9 @@ type ListedNote = Omit<Note, "first"> & { first?: string };
 type Version = { id: string; atMs: number; bytes: number; by: "bot" | "user" };
 /** A note that is gone, with its newest earlier version's id. */
 type Deleted = { name: string; bytes: number; atMs: number; by: "bot" | "user"; id: string };
-type ForgetResult = { removedNotes: string[]; redactedTranscripts: number; dryRun: boolean };
-type ForgetPreview = { text: string; removedNotes: string[]; redactedTranscripts: number };
+/** `revision`, of a preview only: what the service has to find again for these to be forgotten. */
+type ForgetResult = { removedNotes: string[]; redactedTranscripts: number; dryRun: boolean; revision?: string };
+type ForgetPreview = { text: string; removedNotes: string[]; redactedTranscripts: number; revision?: string };
 const WHO = { bot: "the bot", user: "you" };
 const NONE: Editor = { open: null, name: "", text: "", saved: "" };
 
@@ -87,7 +88,9 @@ export function Memory({ target, title }: { target: { bot: string } | { projectI
     }
     // The list has the note before the editor moves to its row.
     await load();
-    put({ open: name, name, text, saved: text });
+    setEditor((now) => afterSave(now, editor));
+    setRestored(false);
+    setError(undefined);
     setSaved(name);
     area.current?.focus();
   };
@@ -132,7 +135,7 @@ export function Memory({ target, title }: { target: { bot: string } | { projectI
     setForgetPreview(undefined);
     try {
       const d = await request<ForgetResult>("forget_memory", { bot: target.bot, text, dryRun: true });
-      setForgetPreview({ text, removedNotes: d.removedNotes, redactedTranscripts: d.redactedTranscripts });
+      setForgetPreview({ text, removedNotes: d.removedNotes, redactedTranscripts: d.redactedTranscripts, revision: d.revision });
     } catch (e) {
       setForgetError((e as Error).message);
     } finally {
@@ -142,18 +145,21 @@ export function Memory({ target, title }: { target: { bot: string } | { projectI
 
   const confirmForget = async () => {
     if (!("bot" in target) || !forgetPreview) return;
-    const text = forgetPreview.text;
+    const { text, revision } = forgetPreview;
     setForgetBusy(true);
     setForgetError("");
     try {
-      const d = await request<ForgetResult>("forget_memory", { bot: target.bot, text, dryRun: false });
+      const d = await request<ForgetResult>("forget_memory", { bot: target.bot, text, dryRun: false, revision });
       if (editor.open && d.removedNotes.includes(editor.open)) put(NONE);
       setForgetText("");
       setForgetPreview(undefined);
       setForgetStatus(forgetSummary(d.removedNotes, d.redactedTranscripts, true));
       void load();
     } catch (e) {
-      setForgetError((e as Error).message);
+      const { code, message } = e as Failure;
+      // What was shown is not what there is now.
+      if (code === "stale_revision" || code === "not_all_deleted") await previewForget();
+      setForgetError(message);
     } finally {
       setForgetBusy(false);
     }

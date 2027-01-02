@@ -88,7 +88,71 @@ fn read_only_tools_are_confirmed_and_a_tool_is_blocked_or_let_back() {
     assert_eq!(r["tool"], "docs__delete_page");
 }
 
+#[test]
+fn connectors_of_one_name_and_address_that_differ_have_a_row_each() {
+    let mut w = world();
+    w.service.change(|d| {
+        for (bot, team) in [("b4", "north"), ("b6", "south")] {
+            let one = json!({"name": "wiki", "enabled": true, "transport": {"type": "http",
+                "url": "https://wiki.example.net/mcp", "headers": {"X-Team": team}}});
+            d.addons.connectors.insert(bot.into(), vec![one]);
+        }
+    });
+    press(&mut w, "addons");
+    quiet(&mut w);
+    assert!(has_key(&mut w.rt, "connector-wiki@b4"));
+    assert!(has_key(&mut w.rt, "connector-wiki@b6"));
+}
+
 // ---- Skills -----------------------------------------------------------------------------
+
+#[test]
+fn what_to_look_at_in_a_skill_is_shown_before_it_is_installed() {
+    for (folder, warned) in [("/tmp/storm-watch", true), ("/tmp/greenhouse", false)] {
+        let mut w = on_page("Skills");
+        choose_in_panel(&mut w, "skills-choose", "skills-folder", true, folder);
+        quiet(&mut w);
+        assert!(sheet_is_open(&mut w));
+        assert_eq!(has_key(&mut w.rt, "skill-warnings"), warned, "{folder}");
+        assert_eq!(
+            shows(&mut w.rt, "words that are not shown"),
+            warned,
+            "{folder}"
+        );
+        assert_eq!(count(&mut w, "install_skill"), 0);
+    }
+}
+
+#[test]
+fn two_skills_of_one_name_found_on_this_mac_are_each_looked_at() {
+    let mut w = world();
+    w.service.change(|d| {
+        d.addons.discovered = ["/made-up/one/pruning", "/made-up/two/pruning"]
+            .iter()
+            .map(|path| json!({"name": "pruning", "description": "Prunes.", "path": path}))
+            .collect();
+    });
+    press(&mut w, "addons");
+    go_addons_page(&mut w, "Skills");
+    quiet(&mut w);
+    press(&mut w, "install-discovered-/made-up/two/pruning");
+    let asked = sent(&w, |r| r["type"] == "preview_skill");
+    assert_eq!(asked["path"], "/made-up/two/pruning");
+    assert!(has_key(&mut w.rt, "discovered-skill-/made-up/one/pruning"));
+}
+
+#[test]
+fn a_recording_starts_for_the_one_bot_that_was_chosen() {
+    let mut w = on_page("Skills");
+    press(&mut w, "skills-record");
+    assert!(!has_key(&mut w.rt, "sheet-who-b1"));
+    choose(&mut w, "skills:record:bot", "Quill");
+    assert_eq!(chosen(&mut w.rt, "skills:record:bot"), "Quill");
+    confirm(&mut w);
+    let asked = requests_of(&w.service, "start_recording");
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0]["bot"], "b2");
+}
 
 #[test]
 fn a_skill_of_the_catalog_is_installed_by_the_archive_that_was_shown() {

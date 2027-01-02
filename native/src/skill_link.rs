@@ -137,7 +137,7 @@ struct File {
     lines: Option<Vec<String>>,
 }
 
-fn strings(v: &Value) -> Vec<String> {
+pub(crate) fn strings(v: &Value) -> Vec<String> {
     v.as_array()
         .into_iter()
         .flatten()
@@ -500,34 +500,43 @@ fn from(k: &Tokens, source: &Origin) -> V {
 }
 
 fn warnings(k: &Tokens, source: &Origin, said: &[String]) -> V {
-    let part = |title: &str, lines: Vec<V>| {
-        col()
-            .gap(SPACE_1)
-            .child(words(title, SIZE_UI, LEADING, k.warn).weight(WEIGHT_STRONG))
-            .children(lines)
-    };
-    let line = |s: String| words(s, SIZE_SMALL, LEADING_SMALL, k.fg);
     let whose = source.unverified.then(|| {
         let repository = &source.repository;
-        part(
+        caution(
+            k,
             "It may be someone else's",
-            vec![line(format!(
+            &[format!(
                 "Bate did not find this commit in the main branch of {repository}. It may come from someone else's copy of it, so the name says nothing about who wrote it."
-            ))],
+            )],
         )
     });
-    let said = (!said.is_empty()).then(|| {
-        let lines = said.iter().map(|w| line(mark_plain(w)));
-        part("Read these parts first", lines.collect())
-    });
+    let said = (!said.is_empty()).then(|| caution(k, "Read these parts first", said));
+    cautious(k, "skill-link-warnings")
+        .children(whose)
+        .children(said)
+}
+
+/// The box of what the service `said` to look at in a thing before it is installed or shared, if
+/// it said anything.
+pub(crate) fn cautions(k: &Tokens, key: &str, title: &str, said: &[String]) -> Option<V> {
+    (!said.is_empty()).then(|| cautious(k, key).child(caution(k, title, said)))
+}
+
+fn cautious(k: &Tokens, key: &str) -> V {
     col()
-        .key("skill-link-warnings")
+        .key(key.to_owned())
         .gap(PART_GAP)
         .pad(SPACE_3)
         .radius(RADIUS_M)
         .fill(k.warn_soft)
-        .children(whose)
-        .children(said)
+}
+
+fn caution(k: &Tokens, title: &str, said: &[String]) -> V {
+    let line = |s: &String| words(mark_plain(s), SIZE_SMALL, LEADING_SMALL, k.fg);
+    col()
+        .gap(SPACE_1)
+        .child(words(title, SIZE_UI, LEADING, k.warn).weight(WEIGHT_STRONG))
+        .children(said.iter().map(line))
 }
 
 fn files(app: &App, k: &Tokens, files: &[File]) -> V {

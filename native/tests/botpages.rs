@@ -617,8 +617,36 @@ fn forget_a_topic_previews_first_invalidates_on_edit_and_removes_on_confirm() {
         !has_key(&mut w.rt, "bot:b1-update-check.md"),
         "confirmed forget removes the matched note"
     );
+    assert!(r["revision"].as_str().is_some_and(|r| !r.is_empty()));
     assert!(said_part(&mut w, "Deleted notes (2)"));
     assert!(said_part(&mut w, "Removed 1 note"));
+}
+
+#[test]
+fn a_forget_of_what_was_not_shown_is_shown_again_and_says_why() {
+    let mut w = memory("b1");
+    press(&mut w, "bot:b1-forget/summary");
+    type_into(&mut w, "notes:bot:b1:forget", "UPDATE");
+    press(&mut w, "bot:b1-forget-preview");
+    quiet(&mut w);
+    assert!(has_key(&mut w.rt, "bot:b1-forget-hit-update-check.md"));
+
+    w.service
+        .refuse("forget_memory", "stale_revision", "It changed.");
+    press(&mut w, "bot:b1-forget-confirm");
+    quiet(&mut w);
+    quiet(&mut w);
+    let r = last(&w, "forget_memory");
+    assert_eq!(
+        (r["text"].as_str(), r["dryRun"].as_bool()),
+        (Some("UPDATE"), Some(true))
+    );
+    assert!(said_part(&mut w, "It changed."));
+    assert!(
+        !has_key(&mut w.rt, "bot:b1-forget-confirm"),
+        "what was shown before cannot be confirmed"
+    );
+    assert!(has_key(&mut w.rt, "bot:b1-update-check.md"));
 }
 
 // ---- Channels ----

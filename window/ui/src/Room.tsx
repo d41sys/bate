@@ -4,6 +4,7 @@ import { Avatar } from "./Avatar.tsx";
 import { Markdown } from "./Markdown.ts";
 import { leadOf, mentionAt, withoutMention } from "./room.ts";
 import type { Bot, Project } from "./types.ts";
+import { drafts, useBox } from "./useBox.ts";
 import { ArrowUp, X } from "./icons.ts";
 
 type Line = { seq: number; from: string; to: string; text: string; atMs: number };
@@ -15,9 +16,9 @@ const Said = memo(({ text }: { text: string }) => <Markdown text={text} />);
 export function Room({ project, bots }: { project: Project; bots: Bot[] }) {
   const id = project.id!;
   const [room, setRoom] = useState<Line[]>([]);
-  const [text, setText] = useState("");
-  // The bot picked from the "@" list: the message is sent to it by id, not by the name's letters.
-  const [to, setTo] = useState<string>();
+  // The service keeps no draft for a room: this page does. `to`: the bot picked from the "@" list; the message is sent to it by id, not by the name's letters.
+  const draft = { bot: "", conversation: `room/${id}` };
+  const { text, to } = useBox(draft);
   const [caret, setCaret] = useState(0);
   const [closed, setClosed] = useState(false);
   const [active, setActive] = useState(0);
@@ -77,16 +78,17 @@ export function Room({ project, bots }: { project: Project; bots: Bot[] }) {
     if (!text.trim() || !lead || inFlight.current) return;
     inFlight.current = true;
     atBottom.current = true;
+    const sent = drafts.begin(draft, text);
     request("send_room", { projectId: id, text, ...(chosen && { to: chosen.id }) })
       .then(
-        () => (setText(""), setTo(undefined), setError("")),
-        (e: Error) => setError(e.message),
+        () => (drafts.accepted(draft, sent, true), setError("")),
+        (e: Error) => (drafts.refused(draft), setError(e.message)),
       )
       .finally(() => (inFlight.current = false));
   };
   const pick = (bot: Bot, start: number) => {
-    setText(withoutMention(text, start, caret));
-    setTo(bot.id);
+    drafts.type(draft, withoutMention(text, start, caret));
+    drafts.pick(draft, bot.id);
     setCaret(start);
     place.current = start;
   };
@@ -154,7 +156,7 @@ export function Room({ project, bots }: { project: Project; bots: Bot[] }) {
         {chosen && (
           <span className="mention">
             <Avatar bot={chosen} />@{chosen.name}
-            <button type="button" aria-label={`Do not write to ${chosen.name} only`} onClick={() => { setTo(undefined); box.current?.focus(); }}><X /></button>
+            <button type="button" aria-label={`Do not write to ${chosen.name} only`} onClick={() => { drafts.pick(draft, undefined); box.current?.focus(); }}><X /></button>
           </span>
         )}
         <textarea
@@ -170,7 +172,7 @@ export function Room({ project, bots }: { project: Project; bots: Bot[] }) {
           disabled={!lead}
           value={text}
           onChange={(e) => {
-            setText(e.target.value);
+            drafts.type(draft, e.target.value);
             setCaret(e.target.selectionStart);
             setClosed(false);
             setActive(0);
@@ -190,7 +192,7 @@ export function Room({ project, bots }: { project: Project; bots: Bot[] }) {
               e.preventDefault();
               send();
             } else if (e.key === "Backspace" && !text && chosen) {
-              setTo(undefined);
+              drafts.pick(draft, undefined);
             }
           }}
         />

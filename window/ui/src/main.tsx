@@ -145,8 +145,8 @@ function App() {
     if (inShell) request("watch_surfaces", { projectId: surfaceProject ?? null, uri: surfaceUri }).catch(() => {});
   }, [surfaceProject, surfaceUri, connection]);
 
+  const load = () => request<{ bots: Bot[] }>("list_bots").then((d) => setBots(d.bots), (e: Error) => setError(e.message));
   useEffect(() => {
-    const load = () => request<{ bots: Bot[] }>("list_bots").then((d) => setBots(d.bots), (e) => setError(e.message));
     const loadProjects = () => request<{ projects: Project[] }>("list_projects").then((d) => setProjects(d.projects), (e) => setError(e.message));
     return listen((frame) => {
       if (frame.type === "unpaired") {
@@ -192,7 +192,11 @@ function App() {
     if (ordered.length !== bots.length) return;
     // At once, so a quick second move starts from this order.
     setBots(ordered);
-    request("order_bots", { bots: ids }).catch((e: Error) => setError(e.message));
+    request("order_bots", { bots: ids }).catch((e: Error) => {
+      setError(e.message);
+      // The order on the page is not the service's.
+      void load();
+    });
   };
   const move = (id: string, by: number) => {
     const onto = neighbour(bots, id, by);
@@ -229,7 +233,8 @@ function App() {
       setFind(true);
     },
     "new-bot": () => setView({ page: "new-bot" }),
-    "new-project": () => setView({ page: "projects", asked: Date.now() }),
+    // Only Bate's own window makes a project.
+    ...(inShell && { "new-project": () => setView({ page: "projects", asked: Date.now() }) }),
     "new-window": () => void newWindow().catch((e: Error) => setError(e.message)),
     settings: () => setView({ page: "settings" }),
     "previous-bot": () => goBot(stepBot(order, bot?.id, -1)),
@@ -316,7 +321,7 @@ function App() {
     ...(project ? projectTabs.map((t) => ({ group: `In ${project.name}`, label: PROJECT_TABS[t], run: () => openProject(project.id!, t) })) : []),
     ...(bot ? [{ group: "Commands", label: "Find in chat", keys: "⌘F", run: actions.find }] : []),
     { group: "Commands", label: "New bot", keys: "⌘N", run: actions["new-bot"] },
-    { group: "Commands", label: "New project", run: actions["new-project"] },
+    ...(inShell ? [{ group: "Commands", label: "New project", run: actions["new-project"] }] : []),
     { group: "Commands", label: "New window", keys: "⇧⌘N", run: actions["new-window"] },
     ...(bots.some((b) => !b.paused) ? [{ group: "Commands", label: "Pause all bots", run: () => setPaused(true) }] : []),
     ...(bots.some((b) => b.paused) ? [{ group: "Commands", label: "Resume all bots", run: () => setPaused(false) }] : []),
@@ -397,7 +402,7 @@ function App() {
         </ul>
         <div className="heading">
           <h2>Projects</h2>
-          <button className="round ghost" aria-label="New project" data-tip="New project" onClick={actions["new-project"]}><Plus /></button>
+          {inShell && <button className="round ghost" aria-label="New project" data-tip="New project" onClick={actions["new-project"]}><Plus /></button>}
         </div>
         <ul>
           {lists.projects.map(({ project: p, bots: members }) => (
@@ -461,7 +466,7 @@ function App() {
         {view?.page === "projects" && (
           <>
             <header data-tauri-drag-region=""><div className="who" data-tauri-drag-region="deep"><h1>Projects</h1></div></header>
-            <Projects key={`${connection}-${view.asked}`} adding={view.asked !== undefined} bots={bots} projects={projects} open={openProject} />
+            <Projects key={view.asked} adding={view.asked !== undefined} bots={bots} projects={projects} open={openProject} />
           </>
         )}
         {view?.page === "addons" && (
@@ -473,15 +478,15 @@ function App() {
                 </PageMenu>
               </div>
             </header>
-              {view.tab === "connectors" && <Connectors key={connection} bots={bots} />}
-              {view.tab === "skills" && <Skills key={connection} bots={bots} />}
-              {view.tab === "workplaces" && <Workplaces key={connection} projects={projects} />}
+              {view.tab === "connectors" && <Connectors bots={bots} />}
+              {view.tab === "skills" && <Skills bots={bots} />}
+              {view.tab === "workplaces" && <Workplaces projects={projects} />}
           </>
         )}
         {view?.page === "settings" && (
           <>
             <header data-tauri-drag-region=""><div className="who" data-tauri-drag-region="deep"><h1>Settings</h1></div></header>
-            <AppSettings key={connection} section={view.section} choose={(section) => setView({ page: "settings", section })} />
+            <AppSettings section={view.section} choose={(section) => setView({ page: "settings", section })} />
           </>
         )}
         {view?.page === "project" && project && (
@@ -494,7 +499,7 @@ function App() {
               </div>
             </header>
             {view.tab === "room" && <Room key={`${project.id}-${connection}`} project={project} bots={bots} />}
-            {view.tab === "bots" && <ProjectBots key={`${project.id}-${connection}`} project={project} bots={bots} />}
+            {view.tab === "bots" && <ProjectBots key={project.id} project={project} bots={bots} />}
             {/* Surfaces open in the window's pane only, not on other devices. */}
             {view.tab === "surfaces" && inShell && (
               <Surfaces
@@ -508,7 +513,7 @@ function App() {
             {view.tab === "memory" && <Memory key={`${project.id}-${connection}`} target={{ projectId: project.id! }} title="Project notes" />}
             {view.tab === "settings" && (
               <>
-                <ProjectForm key={`${project.id}-${connection}`} project={project} bots={bots} />
+                <ProjectForm key={project.id} project={project} bots={bots} />
                 <DeleteProject key={`delete-${project.id}`} project={project} bots={bots} gone={() => setView({ page: "projects" })} />
               </>
             )}
@@ -569,7 +574,7 @@ function App() {
                 />}
               </Conversations>
             )}
-            {view.tab === "routines" && <Routines key={`${bot.id}-${connection}`} bot={bot.id} />}
+            {view.tab === "routines" && <Routines key={bot.id} bot={bot.id} />}
             {view.tab === "memory" && (
               <>
                 {bot.agent && <p className="banner" role="status">{agentNotes(bot.agent)}</p>}
@@ -578,7 +583,7 @@ function App() {
               </>
             )}
             {view.tab === "channels" && inShell && <Channels key={`${bot.id}-${connection}`} bot={bot.id} />}
-            {view.tab === "settings" && <Settings key={`${bot.id}-${connection}`} bot={bot} onDeleted={() => setView(undefined)} />}
+            {view.tab === "settings" && <Settings key={bot.id} bot={bot} onDeleted={() => setView(undefined)} />}
           </>
         )}
         {!state && !(view?.page === "bot" ? bot : view?.page === "project" ? project : view) && !(inShell && needed && !later) && (

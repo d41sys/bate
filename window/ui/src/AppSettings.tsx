@@ -10,12 +10,15 @@ import {
   isSnoozed,
   type NotificationPolicy,
   ONE_HOUR_MS,
+  quietBoxes,
+  type QuietHours,
   snoozeSummary,
   untilTomorrowMs,
 } from "./notifications.ts";
 import { QuickSettings } from "./QuickSettings.tsx";
 import { Updates } from "./Updates.tsx";
-import { inShell, listen, type Look, openInBrowser, request, savedLook, setLook } from "./service.ts";
+import { allowWebPush, inShell, listen, type Look, openInBrowser, pushPermission, registerWebPush, request, savedLook, setLook } from "./service.ts";
+import { useConnection } from "./useConnection.ts";
 
 /** The app's own settings, in one scroll. `settings-<key>` is the id of a section's heading, which the list and the palette focus. */
 const SECTIONS = { appearance: "Appearance", chatgpt: "ChatGPT", model: "Model server", devices: "Other devices", helper: "Bate Helper", quick: "Quick Ask", updates: "Updates", notifications: "Notifications", report: "Bug report" };
@@ -27,6 +30,7 @@ export const settingsSections = (Object.keys(SECTIONS) as SettingsSection[]).fil
 
 /** What belongs to the app, not to a bot: the appearance, the sign-in, the model server, devices, the helper, updates and the bug report. */
 export function AppSettings({ section, choose }: { section?: SettingsSection; choose: (s: SettingsSection) => void }) {
+  const connection = useConnection();
   const at = section && settingsSections.includes(section) ? section : settingsSections[0];
   return (
     <div className="settings">
@@ -52,7 +56,8 @@ export function AppSettings({ section, choose }: { section?: SettingsSection; ch
       <div>
         {settingsSections.map((s) => {
           const Page = PAGES[s];
-          return <Page key={s} />;
+          // Every section loads again on a new connection; this one does it itself, as it has boxes to type in.
+          return <Page key={s === "notifications" ? s : `${s}-${connection}`} />;
         })}
       </div>
     </div>
@@ -177,19 +182,60 @@ function ModelServer() {
   );
 }
 
+/** Whether this phone or browser is told too. A browser asks the person only on a click. */
+function ThisDevice() {
+  const [permission, setPermission] = useState(pushPermission);
+  const [on, setOn] = useState(false);
+  const { run, error } = useSaves();
+  const connection = useConnection();
+  useEffect(() => {
+    let gone = false;
+    void registerWebPush().then((done) => gone || setOn(done));
+    return () => {
+      gone = true;
+    };
+  }, [connection]);
+  const turnOn = () =>
+    void run(
+      "push",
+      allowWebPush().then((said) => {
+        setPermission(said);
+        setOn(said === "granted");
+      }),
+    );
+  const hint =
+    permission === "none"
+      ? "This browser cannot show them. On an iPhone or iPad, add this page to the Home Screen and open it from there."
+      : permission === "denied"
+        ? "Blocked for this page: allow them in the browser's settings."
+        : on
+          ? "This device is told too, also when the page is closed."
+          : "The browser asks you to allow them.";
+  return (
+    <Setting title="On this device" hint={hint} error={error("push")}>
+      {on ? <span>On</span> : <button type="button" disabled={permission === "none" || permission === "denied"} onClick={turnOn}>Turn on</button>}
+    </Setting>
+  );
+}
+
 function Notifications() {
   const [policy, setPolicy] = useState<NotificationPolicy>();
-  const [quietStart, setQuietStart] = useState("");
-  const [quietEnd, setQuietEnd] = useState("");
+  const [quiet, setQuiet] = useState<QuietHours>({ quietStart: "", quietEnd: "" });
+  const { quietStart, quietEnd } = quiet;
+  const connection = useConnection();
   const [now, setNow] = useState(() => Date.now());
-  const { run, fail, edit, saved, error } = useSaves();
+  const { run, fail, clear, edit, saved, error } = useSaves();
   const gone = useRef(false);
   const latest = useRef(0);
 
-  const apply = (next: NotificationPolicy) => {
+  // What the service was last known to have: the boxes that still show it take what comes.
+  const known = useRef<QuietHours>({ quietStart: "", quietEnd: "" });
+  /** `saved`: what was in the boxes when they were saved. */
+  const apply = (next: NotificationPolicy, saved?: QuietHours) => {
+    const had = saved ?? known.current;
+    known.current = next;
     setPolicy(next);
-    setQuietStart(next.quietStart);
-    setQuietEnd(next.quietEnd);
+    setQuiet((typed) => quietBoxes(typed, had, next));
     setNow(Date.now());
   };
 
@@ -201,6 +247,7 @@ function Notifications() {
         (next) => {
           if (gone.current || mine !== latest.current) return;
           apply(next);
+          clear("load");
         },
         (e: Error) => {
           if (gone.current || mine !== latest.current) return;
@@ -216,7 +263,7 @@ function Notifications() {
       gone.current = true;
       stop();
     };
-  }, []);
+  }, [connection]);
 
   const snoozed = policy ? isSnoozed(policy.snoozeUntilMs, now) : false;
 
@@ -228,6 +275,7 @@ function Notifications() {
 
   return (
     <Group id="settings-notifications" title="Notifications">
+      {!inShell && <ThisDevice />}
       {!policy && !error("load") && <p className="note">Loading…</p>}
       <Problem text={error("load")} />
       {policy && (
@@ -238,7 +286,7 @@ function Notifications() {
               onChange={(e) => {
                 const level = e.target.value;
                 if (!isNotificationLevel(level)) return;
-                void run("level", request<NotificationPolicy>("set_notifications", { level }).then(apply));
+                void run("level", request<NotificationPolicy>("set_notifications", { level }).then((next) => apply(next)));
               }}
             >
               <option value="approvals_only">Approvals and problems</option>
@@ -251,7 +299,7 @@ function Notifications() {
               e.preventDefault();
               void run(
                 "quiet",
-                request<NotificationPolicy>("set_notifications", { quietStart: quietStart.trim(), quietEnd: quietEnd.trim() }).then(apply),
+                request<NotificationPolicy>("set_notifications", { quietStart: quietStart.trim(), quietEnd: quietEnd.trim() }).then((next) => apply(next, quiet)),
               );
             }}
           >
@@ -260,7 +308,7 @@ function Notifications() {
                 className="short"
                 placeholder="22:00"
                 value={quietStart}
-                onChange={(e) => (edit("quiet"), setQuietStart(e.target.value))}
+                onChange={(e) => (edit("quiet"), setQuiet({ ...quiet, quietStart: e.target.value }))}
               />
             </Setting>
             <Setting id="notifications-quiet-end" title="Quiet hours end" hint="Local 24-hour HH:MM.">
@@ -268,7 +316,7 @@ function Notifications() {
                 className="short"
                 placeholder="08:00"
                 value={quietEnd}
-                onChange={(e) => (edit("quiet"), setQuietEnd(e.target.value))}
+                onChange={(e) => (edit("quiet"), setQuiet({ ...quiet, quietEnd: e.target.value }))}
               />
             </Setting>
             <div className="actions">
@@ -277,7 +325,7 @@ function Notifications() {
                 <button
                   type="button"
                   onClick={() =>
-                    void run("quiet", request<NotificationPolicy>("set_notifications", { quietStart: "", quietEnd: "" }).then(apply))
+                    void run("quiet", request<NotificationPolicy>("set_notifications", { quietStart: "", quietEnd: "" }).then((next) => apply(next, quiet)))
                   }
                 >
                   Clear
@@ -291,7 +339,7 @@ function Notifications() {
               <button
                 type="button"
                 onClick={() =>
-                  void run("snooze", request<NotificationPolicy>("set_notifications", { snoozeUntilMs: Date.now() + ONE_HOUR_MS }).then(apply))
+                  void run("snooze", request<NotificationPolicy>("set_notifications", { snoozeUntilMs: Date.now() + ONE_HOUR_MS }).then((next) => apply(next)))
                 }
               >
                 1 hour
@@ -299,7 +347,7 @@ function Notifications() {
               <button
                 type="button"
                 onClick={() =>
-                  void run("snooze", request<NotificationPolicy>("set_notifications", { snoozeUntilMs: untilTomorrowMs(Date.now()) }).then(apply))
+                  void run("snooze", request<NotificationPolicy>("set_notifications", { snoozeUntilMs: untilTomorrowMs(Date.now()) }).then((next) => apply(next)))
                 }
               >
                 Until tomorrow
@@ -308,7 +356,7 @@ function Notifications() {
                 type="button"
                 disabled={!snoozed}
                 onClick={() =>
-                  void run("snooze", request<NotificationPolicy>("set_notifications", { snoozeUntilMs: 0 }).then(apply))
+                  void run("snooze", request<NotificationPolicy>("set_notifications", { snoozeUntilMs: 0 }).then((next) => apply(next)))
                 }
               >
                 Clear

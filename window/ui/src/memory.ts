@@ -15,6 +15,9 @@ export type Editor = { open: string | null; name: string; text: string; saved: s
 /** Whether the editor holds what the service does not have. */
 export const unsaved = (e: Editor): boolean => (e.open === "" ? e.name !== "" || e.text !== "" : e.open !== null && e.text !== e.saved);
 
+/** The editor once the service has `sent`: words typed while it was on its way stay, unsaved. */
+export const afterSave = (now: Editor, sent: Editor): Editor => (now.open === sent.open ? { open: sent.name, name: sent.name, text: now.text, saved: sent.text } : now);
+
 // Typed text outlives the screen: a tab or a bot chosen meanwhile takes the screen away, not the text.
 const drafts = new Map<string, Editor>();
 

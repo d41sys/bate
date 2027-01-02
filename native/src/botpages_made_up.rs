@@ -473,33 +473,20 @@ fn memory(service: &Fixture, held: &Arc<Mutex<Held>>) {
     service.answer_with("forget_memory", move |_, request| {
         let mut h = h.lock().expect("lock");
         let bot = text(request, "bot").to_owned();
-        let query = text(request, "text").trim().to_ascii_lowercase();
+        let query = text(request, "text").trim().to_owned();
+        let has = |text: &str| !proto::fold::places(text, &query).is_empty();
         let dry_run = request["dryRun"].as_bool().unwrap_or(false);
         let whose = format!("bot:{bot}");
-        let matched: Vec<Note> = h
-            .notes
-            .get(&whose)
-            .into_iter()
-            .flatten()
-            .filter(|n| {
-                !query.is_empty()
-                    && (n.name.to_ascii_lowercase().contains(&query)
-                        || n.text.to_ascii_lowercase().contains(&query))
-            })
+        let matched: Vec<Note> = (h.notes.get(&whose).into_iter().flatten())
+            .filter(|n| has(&n.name) || has(&n.text))
             .cloned()
             .collect();
         let removed_notes: Vec<String> = matched.iter().map(|n| n.name.clone()).collect();
-        let redacted_transcripts = if query.is_empty() {
-            0
-        } else {
-            h.mail
-                .iter()
-                .filter(|m| {
-                    (m["from"] == bot || m["to"] == bot)
-                        && m.to_string().to_ascii_lowercase().contains(&query)
-                })
-                .count() as u64
-        };
+        // The mail stands in for what was said.
+        let redacted_transcripts = (h.mail.iter())
+            .filter(|m| m["from"] == bot || m["to"] == bot)
+            .filter(|m| ["text", "answer"].iter().any(|key| has(text(m, key))))
+            .count();
         let mut then = Vec::new();
         if !dry_run && !matched.is_empty() {
             if let Some(list) = h.notes.get_mut(&whose) {
@@ -533,6 +520,7 @@ fn memory(service: &Fixture, held: &Arc<Mutex<Held>>) {
                 "removedNotes": removed_notes,
                 "redactedTranscripts": redacted_transcripts,
                 "dryRun": dry_run,
+                "revision": format!("{}-{redacted_transcripts}", removed_notes.join(",")),
             }),
             then,
         }

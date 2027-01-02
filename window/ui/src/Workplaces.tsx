@@ -7,20 +7,22 @@ import { Sheet } from "./Sheet.tsx";
 import { sent } from "./projects.ts";
 import { inShell, listen, request } from "./service.ts";
 import type { CatalogEntry, CatalogPreview, Project, Workplace, WorkplacePreview } from "./types.ts";
+import { useConnection } from "./useConnection.ts";
 import { downloadText, needsLines, newlyLines, progressText, sizeText, unusable } from "./workplaces.ts";
 
 /** The installed workplaces, read again when they or the projects change. */
 export function useWorkplaces() {
   const [workplaces, setWorkplaces] = useState<Workplace[]>([]);
   const [error, setError] = useState("");
+  const connection = useConnection();
   useEffect(() => {
     const load = () =>
-      request<{ workplaces: Workplace[] }>("list_workplaces").then((d) => setWorkplaces(d.workplaces), (e) => setError(e.message));
+      request<{ workplaces: Workplace[] }>("list_workplaces").then((d) => (setWorkplaces(d.workplaces), setError("")), (e) => setError(e.message));
     load();
     return listen((frame) => {
       if (frame.type === "workplaces_changed" || frame.type === "projects_changed") load();
     });
-  }, []);
+  }, [connection]);
   return { workplaces, error };
 }
 

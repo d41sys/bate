@@ -484,7 +484,14 @@ fn daemon_lazy_boot_mcpb_hibernation_recipes_spend_cap_forget_and_mcp_sidecar() 
             .any(|n| n["name"] == "sites/example.com.md"),
         "{mem_list}"
     );
-    let forgot = c.ok("forget_memory", json!({"bot": bot, "text": "ZEPHYR"}));
+    let preview = c.ok(
+        "forget_memory",
+        json!({"bot": bot, "text": "ZEPHYR", "dryRun": true}),
+    );
+    let forgot = c.ok(
+        "forget_memory",
+        json!({"bot": bot, "text": "ZEPHYR", "revision": preview["revision"]}),
+    );
     assert_eq!(forgot["removedNotes"], json!(["sites/example.com.md"]));
     let deleted = c.ok("list_deleted_memory", json!({"bot": bot}));
     assert!(

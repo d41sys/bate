@@ -3,14 +3,16 @@
 //! the system's `git` shows it; in any other folder it is the copies the service keeps of what the
 //! bot's own `write` and `edit` replaced (`undo`), compared with the files as they are now.
 //!
-//! The folder is the bot's, and the bot may write anything in it, `.git` included. So `git` runs
-//! with no configuration of the user's or the system's, with the repository's helpers that run
-//! programs (a filter, a text converter, an external diff, the file watcher) off, and is not run at
-//! all in a repository that defines a filter. Every call is bounded in time and in output, and the
-//! work runs on a thread of its own (`Core::reply_later`).
+//! The folder is the bot's, and the bot may write anything in it, `.git` included. So every `git`
+//! runs in a sandbox that writes nothing, connects to nothing and starts no other program
+//! (`limit::look`), and never without it. Behind that wall it also has no configuration of the
+//! user's or the system's, with what of the repository runs programs (a hook, the fetch of a
+//! missing object, a text converter, an external diff, the file watcher) off, and is not asked for
+//! changes in a repository that defines a filter. Every call is bounded in time and in output, and
+//! the work runs on a thread of its own (`Core::reply_later`).
 
 use crate::sys;
-use crate::{login_path, project_server};
+use crate::{limit, login_path, project_server};
 use proto::dir::Dir;
 use serde_json::{Value, json};
 use std::fs::File;
@@ -225,8 +227,8 @@ fn compare(git: &Path, old: &[u8], new: &[u8]) -> Result<Value, Refusal> {
         sys::create_private_dir(&dir).map_err(failed)?;
         fs::write(dir.join("a"), old).map_err(failed)?;
         fs::write(dir.join("b"), new).map_err(failed)?;
-        let mut cmd = git_command(git);
-        cmd.current_dir(&dir).args([
+        let mut cmd = git_command(git, &dir)?;
+        cmd.args([
             "diff",
             "--no-index",
             "--no-ext-diff",
@@ -248,20 +250,23 @@ fn compare(git: &Path, old: &[u8], new: &[u8]) -> Result<Value, Refusal> {
     result
 }
 
-/// The Git of the system, if there is one. On a Mac without the developer tools `/usr/bin/git` is
-/// a stub that asks, on the person's screen, to install them: it is not run then.
+/// The Git of the system, if there is one. `/usr/bin/git` only starts the one of the developer
+/// tools, which the sandbox does not let it do, so that one is named itself. On a Mac without the
+/// tools it asks, on the person's screen, to install them: it is not run then.
 fn git_path() -> Option<PathBuf> {
     let git = project_server::on_path_in(login_path::get(), "git")?;
-    let ready = || {
-        Command::new("/usr/bin/xcode-select")
-            .arg("-p")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
-    };
-    (git != Path::new("/usr/bin/git") || ready()).then_some(git)
+    if git != Path::new("/usr/bin/git") {
+        return Some(git);
+    }
+    let tools = Command::new("/usr/bin/xcode-select")
+        .arg("-p")
+        .stdin(Stdio::null())
+        .output()
+        .ok()
+        .filter(|out| out.status.success())?;
+    let tools = String::from_utf8(tools.stdout).ok()?;
+    let own = Path::new(tools.trim_end()).join("usr/bin/git");
+    own.is_file().then_some(own)
 }
 
 /// Whether `root` is a Git repository of its own: a real `.git` folder, not a link or a file that
@@ -272,32 +277,32 @@ fn is_repo(root: &Path) -> bool {
         .is_ok()
 }
 
-/// A `git` command with nothing of the user's or the system's configuration and no way to ask
-/// anything or to lock the repository.
-fn git_command(git: &Path) -> Command {
-    let mut cmd = Command::new(git);
-    cmd.env_clear()
-        .env("PATH", login_path::get())
+/// A `git` command in `root`, in the sandbox, with nothing of the user's or the system's
+/// configuration and no way to ask anything, to fetch or to lock the repository.
+fn git_command(git: &Path, root: &Path) -> Result<Command, Refusal> {
+    let mut cmd = limit::look(git, root).map_err(failed)?;
+    cmd.current_dir(root)
         .env("LC_ALL", "C")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_NO_LAZY_FETCH", "1")
         .args(["--no-pager", "--literal-pathspecs"])
-        .args(["-c", "core.fsmonitor=false", "-c", "core.quotepath=false"]);
-    cmd
+        .args(["-c", "core.fsmonitor=false", "-c", "core.quotepath=false"])
+        .args(["-c", "core.hooksPath=/dev/null"]);
+    Ok(cmd)
 }
 
 /// `git_command` for the repository `root`, whatever its own configuration says of where the
 /// files are.
-fn repo_command(git: &Path, root: &Path) -> Command {
-    let mut cmd = git_command(git);
+fn repo_command(git: &Path, root: &Path) -> Result<Command, Refusal> {
+    let mut cmd = git_command(git, root)?;
     cmd.arg("--git-dir")
         .arg(root.join(".git"))
         .arg("--work-tree")
-        .arg(root)
-        .current_dir(root);
-    cmd
+        .arg(root);
+    Ok(cmd)
 }
 
 struct Out {
@@ -366,7 +371,7 @@ fn capture(mut cmd: Command, cap: usize) -> Result<Out, Refusal> {
 
 /// Runs `git` in the repository `root`; an error when it fails.
 fn git_run(git: &Path, root: &Path, args: &[&str], cap: usize) -> Result<Out, Refusal> {
-    let mut cmd = repo_command(git, root);
+    let mut cmd = repo_command(git, root)?;
     cmd.args(args);
     let out = capture(cmd, cap)?;
     if out.cut || out.code == Some(0) {
@@ -524,6 +529,103 @@ mod tests {
             .status()
             .unwrap();
         assert!(status.success(), "git {args:?} failed");
+    }
+
+    /// A repository with one commit, and a program that leaves the file `marker` behind.
+    fn repo_with_program(git: &Path, dir: &TempDir) -> (PathBuf, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+
+        git_setup(git, &dir.0, &["init", "-q"]);
+        fs::write(dir.0.join("a.txt"), "one\n").unwrap();
+        fs::write(dir.0.join("b.txt"), "two\n").unwrap();
+        git_setup(git, &dir.0, &["add", "."]);
+        git_setup(
+            git,
+            &dir.0,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-q",
+                "-m",
+                "first",
+            ],
+        );
+        fs::write(dir.0.join("b.txt"), "two\nthree\n").unwrap();
+        let marker = dir.0.join(".git/ran");
+        let program = dir.0.join(".git/program");
+        let script = format!("#!/bin/sh\necho x > '{}'\n", marker.display());
+        fs::write(&program, script).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        (program, marker)
+    }
+
+    #[test]
+    fn looking_at_changes_runs_no_hook_of_the_repository() {
+        let git = git_path().expect("git must be installed");
+        let dir = TempDir::new("hook");
+        let (program, marker) = repo_with_program(&git, &dir);
+        let hooks = dir.0.join(".git/hooks");
+        fs::create_dir_all(&hooks).unwrap();
+        fs::rename(&program, hooks.join("post-index-change")).unwrap();
+        // As it was, but with another date: Git then brings its index up to date.
+        let old = std::time::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        let kept = File::options().write(true).open(dir.0.join("a.txt"));
+        kept.unwrap().set_modified(old).unwrap();
+
+        let listed = list(&dir.0, Vec::new()).unwrap();
+        assert_eq!(
+            listed["files"],
+            json!([{"path": "b.txt", "status": "modified"}])
+        );
+        let shown = read(&dir.0, "b.txt", None).unwrap();
+        assert!(shown["diff"].as_str().unwrap().contains("+three\n"));
+        assert!(!marker.exists());
+
+        // Git by itself does run it.
+        git_setup(&git, &dir.0, &["diff", "HEAD"]);
+        assert!(marker.exists());
+    }
+
+    #[test]
+    fn looking_at_changes_fetches_no_missing_object() {
+        let git = git_path().expect("git must be installed");
+        let dir = TempDir::new("fetch");
+        let (program, marker) = repo_with_program(&git, &dir);
+        for (key, value) in [
+            ("core.repositoryformatversion", "1"),
+            ("extensions.partialClone", "origin"),
+            ("remote.origin.promisor", "true"),
+            ("remote.origin.url", dir.0.to_str().unwrap()),
+            ("remote.origin.uploadpack", program.to_str().unwrap()),
+        ] {
+            git_setup(&git, &dir.0, &["config", key, value]);
+        }
+        let plain = |args: &[&str]| {
+            Command::new(&git)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .current_dir(&dir.0)
+                .args(args)
+                .output()
+                .unwrap()
+        };
+        let tree = String::from_utf8(plain(&["rev-parse", "HEAD^{tree}"]).stdout).unwrap();
+        let (folder, file) = tree.trim().split_at(2);
+        fs::remove_file(dir.0.join(".git/objects").join(folder).join(file)).unwrap();
+
+        assert_eq!(list(&dir.0, Vec::new()).unwrap_err().0, "changes_failed");
+        let refused = read(&dir.0, "b.txt", None).unwrap_err();
+        assert_eq!(refused.0, "changes_failed");
+        assert!(!marker.exists());
+
+        // Git by itself does run it.
+        plain(&["status"]);
+        assert!(marker.exists());
     }
 
     #[test]

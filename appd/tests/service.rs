@@ -11,6 +11,8 @@ mod chat_files;
 mod chat_model;
 #[path = "support/delete_conversation.rs"]
 mod delete_conversation;
+#[path = "support/forget.rs"]
+mod forget;
 #[path = "support/import_chats.rs"]
 mod import_chats;
 #[path = "support/scans.rs"]
@@ -6479,10 +6481,8 @@ fn list_memory_returns_first_preview_and_scrubs_bot_secrets() {
     assert_eq!(dry["removedNotes"], json!(["heading.md"]));
     assert_eq!(names_of(&mut w, &bot), ["heading.md", "leaked.md"]);
 
-    let applied = w.ok(
-        "forget_memory",
-        json!({"bot": bot, "text": "Build notes", "dryRun": false}),
-    );
+    let args = forget::shown(&mut w, &bot, "Build notes");
+    let applied = w.ok("forget_memory", args);
     assert_eq!(applied["dryRun"], false);
     assert_eq!(applied["removedNotes"], json!(["heading.md"]));
     assert_eq!(names_of(&mut w, &bot), ["leaked.md"]);
@@ -15601,7 +15601,7 @@ fn forget_memory_deletes_no_note_when_its_version_cannot_be_kept() {
     );
 
     refuse_kept_copies(&home);
-    let args = json!({"bot": bot, "text": "tea", "dryRun": false});
+    let args = forget::shown(&mut w, &bot, "tea");
     assert_eq!(refused(&mut w, "forget_memory", args.clone()), "internal");
     assert_eq!(names_of(&mut w, &bot), ["tea.md"]);
 
@@ -17119,6 +17119,49 @@ fn a_copy_of_a_bot_has_its_instructions_model_and_limits_and_no_permission_key_o
 }
 
 #[test]
+fn nothing_is_exported_while_a_stored_secret_cannot_be_read() {
+    let home = home("export-unread");
+    let value = format!("made-up-{}-value", std::process::id());
+    let bot = {
+        let _service = Service::start(&home);
+        let mut w = Window::connect(&home);
+        let bot = w.create_bot();
+        w.ok(
+            "set_bot",
+            json!({"bot": bot, "instructions": format!("Sign in with {value}.")}),
+        );
+        w.ok(
+            "put_secret",
+            json!({"bot": bot, "name": "site_key", "site": "site.example.com", "value": value}),
+        );
+        bot
+    };
+
+    let _service = start_asking(&home, |_| {});
+    let mut w = Window::connect(&home);
+    for (command, fields, code) in [
+        ("export_bot", json!({"bot": bot}), "export_failed"),
+        ("export_chat", json!({"bot": bot}), "export_failed"),
+        (
+            "copy_bot",
+            json!({"bot": bot, "name": "Copy"}),
+            "copy_failed",
+        ),
+    ] {
+        assert_eq!(refused(&mut w, command, fields), code, "{command}");
+    }
+    assert!(!home.join("exports").exists());
+
+    say_yes(&home, &format!("secret:{bot}:site_key"));
+    w.wait_for(|f| f["type"] == "keychain_changed");
+    w.ok("export_chat", json!({"bot": bot}));
+    let exported = w.ok("export_bot", json!({"bot": bot}));
+    let text = fs::read_to_string(exported["path"].as_str().unwrap()).unwrap();
+    assert!(text.contains("Sign in with [redacted secret]."), "{text}");
+    assert!(!text.contains(&value), "{text}");
+}
+
+#[test]
 fn export_bot_scrubs_cached_secrets_and_preview_flags_risky_bot_files() {
     let home = home("bot-file-security");
     let _service = Service::start(&home);
@@ -17184,6 +17227,7 @@ fn export_bot_scrubs_cached_secrets_and_preview_flags_risky_bot_files() {
     let file_text = fs::read_to_string(&path).unwrap();
     assert!(!file_text.contains(&cached_secret), "{file_text}");
     assert!(!file_text.contains(&raw_gh), "{file_text}");
+    assert!(!file_text.contains("vault_key"), "{file_text}");
 
     let check_cmd = exported["check"][0]["command"].as_str().unwrap();
     assert!(!check_cmd.contains(&cached_secret), "{check_cmd}");
@@ -32857,10 +32901,8 @@ fn offloaded_rpcs_preserve_responses_and_keep_core_responsive() {
     assert_eq!(dry["dryRun"], true);
     assert!(mem_dir.join("telemetry.md").exists());
 
-    let forgot = w.ok(
-        "forget_memory",
-        json!({"bot": bot, "text": "nonblocking", "dryRun": false}),
-    );
+    let args = forget::shown(&mut w, &bot, "nonblocking");
+    let forgot = w.ok("forget_memory", args);
     assert_eq!(forgot["removedNotes"], json!(["telemetry.md"]));
     assert!(!mem_dir.join("telemetry.md").exists());
 
@@ -40014,6 +40056,71 @@ fn a_crash_at_any_step_ends_honestly_after_a_restart() {
     assert_eq!(p["status"], "uncertain", "{p}");
     assert_eq!(n.read("plan.md").unwrap(), "mine\n");
     assert_eq!(n.act_refused(&p, "approve")["code"], "bad_request");
+}
+
+#[test]
+fn a_device_sees_no_value_of_a_connectors_headers_and_keeps_them_for_their_address_only() {
+    let home = home("device-connector-values");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let (bot, other) = (w.create_bot(), w.create_bot());
+    let http = json!({"name": "web", "enabled": true, "transport": {"type": "http",
+        "url": "https://web.example.com/mcp", "headers": {"X-Key": "made-up-header"}}});
+    let stdio = json!({"name": "files", "enabled": true, "transport": {"type": "stdio",
+        "command": "npx", "args": ["-y", "pkg"], "env": {"TOKEN": "made-up-env"}}});
+    for connector in [&http, &stdio] {
+        w.ok("set_connector", json!({"bot": bot, "connector": connector}));
+    }
+    let transport = |w: &mut Window, bot: &str, name: &str| -> Value {
+        let listed = w.ok("list_connectors", json!({"bot": bot}));
+        let all = listed["connectors"].as_array().unwrap();
+        let found = all.iter().find(|c| c["name"] == name);
+        found.map_or(Value::Null, |c| c["transport"].clone())
+    };
+
+    let mut device = Window::connect(&home);
+    device.ok("hello", json!({"protocol": 1, "device": true}));
+    let listed = device.ok("list_connectors", json!({"bot": bot}));
+    assert!(!listed.to_string().contains("made-up"), "{listed}");
+    let mut web = http.clone();
+    web["transport"]["headers"]["X-Key"] = Value::Null;
+    let mut files = stdio.clone();
+    files["transport"]["env"]["TOKEN"] = Value::Null;
+    assert_eq!(transport(&mut device, &bot, "web"), web["transport"]);
+    assert_eq!(transport(&mut device, &bot, "files"), files["transport"]);
+
+    // Sent back as they were shown, the values stay; another bot gets them when it is said whose
+    // they are.
+    for connector in [&mut web, &mut files] {
+        connector["enabled"] = json!(false);
+        let set = device.ok("set_connector", json!({"bot": bot, "connector": connector}));
+        assert_eq!(set["connector"]["transport"], connector["transport"]);
+        device.ok(
+            "set_connector",
+            json!({"bot": other, "connector": connector, "from": bot}),
+        );
+    }
+    for bot in [&bot, &other] {
+        assert_eq!(transport(&mut w, bot, "web"), http["transport"]);
+        assert_eq!(transport(&mut w, bot, "files"), stdio["transport"]);
+    }
+
+    web["transport"]["url"] = json!("https://elsewhere.example.com/mcp");
+    files["transport"]["args"] = json!(["-y", "another"]);
+    let unknown = json!({"name": "web", "enabled": true, "transport": {"type": "http",
+        "url": "https://web.example.com/mcp", "headers": {"X-Other": null}}});
+    for connector in [web, files, unknown] {
+        assert_eq!(
+            refused(
+                &mut device,
+                "set_connector",
+                json!({"bot": bot, "connector": connector})
+            ),
+            "invalid_connector"
+        );
+    }
+    assert_eq!(transport(&mut w, &bot, "web"), http["transport"]);
+    assert_eq!(transport(&mut w, &bot, "files"), stdio["transport"]);
 }
 
 #[test]
@@ -47709,10 +47816,8 @@ fn memory_provenance_tracks_user_bot_untrusted_turn_and_detects_disk_tampering()
     );
     let before_forget = note_entry(&mut w, json!({"bot": bot}), "ephemeral.md");
     assert_eq!(before_forget["origin"], "user");
-    let forgotten = w.ok(
-        "forget_memory",
-        json!({"bot": bot, "text": "forget-me-provenance-token", "dryRun": false}),
-    );
+    let args = forget::shown(&mut w, &bot, "forget-me-provenance-token");
+    let forgotten = w.ok("forget_memory", args);
     assert!(
         forgotten["removedNotes"]
             .as_array()

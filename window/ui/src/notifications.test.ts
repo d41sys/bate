@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { isNotificationLevel, isSnoozed, ONE_HOUR_MS, snoozeSummary, untilTomorrowMs } from "./notifications.ts";
+import { isNotificationLevel, isSnoozed, ONE_HOUR_MS, quietBoxes, snoozeSummary, untilTomorrowMs } from "./notifications.ts";
 
 test("isNotificationLevel accepts only the three protocol levels", () => {
   assert.equal(isNotificationLevel("approvals_only"), true);
@@ -38,4 +38,14 @@ test("isSnoozed and snoozeSummary reflect active and expired snoozes", () => {
   assert.equal(snoozeSummary(now, now), "Hold all notifications for a while. What still waits is told after.");
   assert.match(snoozeSummary(now + ONE_HOUR_MS, now), /^Snoozed until Today /);
   assert.match(snoozeSummary(untilTomorrowMs(now), now), /^Snoozed until Tomorrow /);
+});
+
+test("the quiet hours typed and not saved stay when another setting is saved", () => {
+  const had = { quietStart: "22:00", quietEnd: "08:00" };
+  const next = { quietStart: "23:00", quietEnd: "07:00" };
+  const typed = { quietStart: "21:15", quietEnd: "08:00" };
+  assert.deepEqual(quietBoxes(typed, had, had), typed);
+  assert.deepEqual(quietBoxes(had, had, next), next);
+  // Saved from the boxes themselves, as the service writes them.
+  assert.deepEqual(quietBoxes({ quietStart: "9:00", quietEnd: "" }, { quietStart: "9:00", quietEnd: "" }, next), next);
 });

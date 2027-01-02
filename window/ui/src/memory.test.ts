@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { filterNotes, firstLine, forgetSummary, keep, kept, size, unsaved } from "./memory.ts";
+import { afterSave, filterNotes, firstLine, forgetSummary, keep, kept, size, unsaved } from "./memory.ts";
 
 test("sizes read in bytes, then KiB", () => {
   assert.equal(size(0), "0 B");
@@ -30,6 +30,16 @@ test("unsaved text is kept for the screen that comes back, and let go when saved
   assert.equal(kept("bot:b2"), undefined);
   keep("bot:b1", { ...dirty, saved: "xy" });
   assert.equal(kept("bot:b1"), undefined);
+});
+
+test("words typed while a note is saved stay, unsaved", () => {
+  const sent = { open: "", name: "a.md", text: "one", saved: "" };
+  const after = afterSave({ ...sent, text: "one two" }, sent);
+  assert.deepEqual(after, { open: "a.md", name: "a.md", text: "one two", saved: "one" });
+  assert.equal(unsaved(after), true);
+  assert.equal(unsaved(afterSave(sent, sent)), false);
+  const other = { open: "b.md", name: "b.md", text: "x", saved: "x" };
+  assert.deepEqual(afterSave(other, sent), other);
 });
 
 test("filterNotes matches case-insensitively on file name or preview line", () => {

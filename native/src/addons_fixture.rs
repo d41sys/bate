@@ -546,7 +546,12 @@ pub fn answer(
                 if folder.is_empty() {
                     return Some(Err("there is no SKILL.md in that folder"));
                 }
-                json!({"skill": {"name": folder, "description": "Made from a folder."}, "entries": 4, "bytes": 3_600})
+                let mut found = json!({"skill": {"name": folder, "description": "Made from a folder."}, "entries": 4, "bytes": 3_600});
+                if folder == "storm-watch" {
+                    found["safetyWarnings"] =
+                        json!(["SKILL.md: words that are not shown, on line 12"]);
+                }
+                found
             }
         }
         "install_skill" => {

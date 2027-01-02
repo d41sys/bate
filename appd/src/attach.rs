@@ -164,10 +164,10 @@ impl Default for ExportOptions {
 const REDACTED: &str = "[redacted]";
 
 /// What an export must not hold, made once for the whole of it: every form of each secret, and
-/// the marker that stands for one already taken out.
-type Forms<'a> = [(String, &'a str)];
+/// the marker that stands for one already taken out, which has its name.
+pub type Forms<'a> = [(String, &'a str)];
 
-fn export_forms<'a>(secrets: &[(&'a str, &'a str)]) -> Vec<(String, &'a str)> {
+pub fn export_forms<'a>(secrets: &[(&'a str, &'a str)]) -> Vec<(String, &'a str)> {
     let mut forms = proto::secrets::scrub_forms(secrets);
     forms.extend((secrets.iter()).map(|&(name, _)| (proto::secrets::marker(name), name)));
     forms.sort_by_key(|(form, _)| std::cmp::Reverse(form.len()));
@@ -371,48 +371,6 @@ fn redact_auth_headers(text: &str) -> String {
     out
 }
 
-#[derive(Clone, Copy)]
-enum TokenCharset {
-    Alnum,
-    AlnumUnderscore,
-    AlnumDash,
-    AlnumDashUnderscore,
-}
-
-impl TokenCharset {
-    fn contains(self, b: u8) -> bool {
-        match self {
-            TokenCharset::Alnum => b.is_ascii_alphanumeric(),
-            TokenCharset::AlnumUnderscore => b.is_ascii_alphanumeric() || b == b'_',
-            TokenCharset::AlnumDash => b.is_ascii_alphanumeric() || b == b'-',
-            TokenCharset::AlnumDashUnderscore => {
-                b.is_ascii_alphanumeric() || b == b'-' || b == b'_'
-            }
-        }
-    }
-}
-
-const PROVIDER_PREFIXES: &[(&[u8], usize, TokenCharset)] = &[
-    (b"github_pat_", 16, TokenCharset::AlnumUnderscore),
-    (b"sk-", 16, TokenCharset::AlnumDashUnderscore),
-    (b"ghp_", 16, TokenCharset::AlnumUnderscore),
-    (b"gho_", 16, TokenCharset::AlnumUnderscore),
-    (b"ghu_", 16, TokenCharset::AlnumUnderscore),
-    (b"ghs_", 16, TokenCharset::AlnumUnderscore),
-    (b"ghr_", 16, TokenCharset::AlnumUnderscore),
-    (b"xoxb-", 12, TokenCharset::AlnumDash),
-    (b"xoxp-", 12, TokenCharset::AlnumDash),
-    (b"xoxa-", 12, TokenCharset::AlnumDash),
-    (b"xoxr-", 12, TokenCharset::AlnumDash),
-    (b"xoxs-", 12, TokenCharset::AlnumDash),
-    (b"xapp-", 12, TokenCharset::AlnumDash),
-    (b"AIza", 20, TokenCharset::AlnumDashUnderscore),
-    (b"glpat-", 16, TokenCharset::AlnumDashUnderscore),
-    (b"npm_", 20, TokenCharset::Alnum),
-    (b"pypi-", 20, TokenCharset::AlnumDashUnderscore),
-    (b"hf_", 20, TokenCharset::Alnum),
-];
-
 fn is_token_boundary_before(bytes: &[u8], pos: usize) -> bool {
     pos == 0 || !(bytes[pos - 1].is_ascii_alphanumeric() || bytes[pos - 1] == b'_')
 }
@@ -437,20 +395,7 @@ fn redact_provider_tokens(text: &str) -> String {
                 i += 20;
                 continue;
             }
-            let mut matched_end = None;
-            for &(prefix, min_tail, charset) in PROVIDER_PREFIXES {
-                if bytes[i..].starts_with(prefix) {
-                    let mut end = i + prefix.len();
-                    while end < bytes.len() && charset.contains(bytes[end]) {
-                        end += 1;
-                    }
-                    if end - (i + prefix.len()) >= min_tail {
-                        matched_end = Some(end);
-                        break;
-                    }
-                }
-            }
-            if let Some(end) = matched_end {
+            if let Some((end, _)) = proto::secrets::key_at(bytes, i) {
                 out.push_str(REDACTED);
                 i = end;
                 continue;

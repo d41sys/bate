@@ -8,6 +8,7 @@ import { CodeBlock, Group, Problem, Saved, Setting, useSaves } from "./Form.tsx"
 import { Revealed } from "./Reveal.tsx";
 import { inShell, listen, request } from "./service.ts";
 import { hostLines, hostsHint } from "./network.ts";
+import { useConnection } from "./useConnection.ts";
 import { spentText, usedText } from "./usage.ts";
 import { named } from "./Question.tsx";
 import { KINDS, type Bot, type Kind, type Level, type Permissions, type Usage } from "./types.ts";
@@ -25,6 +26,7 @@ const ACTIONS: Record<Kind, string> = {
 };
 
 export function Settings({ bot, onDeleted }: { bot: Bot; onDeleted: () => void }) {
+  const connection = useConnection();
   const [permissions, setPermissions] = useState<Permissions>();
   const looks = () => ({ name: bot.name, instructions: bot.instructions, avatar: bot.avatar, color: bot.color, stepLimit: bot.stepLimit });
   const [look, setLook] = useState(looks);
@@ -46,21 +48,22 @@ export function Settings({ bot, onDeleted }: { bot: Bot; onDeleted: () => void }
     setOther(false);
   }, [bot.id, savedAgent]);
   const lookForAgents = () => request<Found>("list_agents").then(setFound, () => setFound({ agents: [], missing: [] }));
-  useEffect(() => void lookForAgents(), []);
+  useEffect(() => void lookForAgents(), [connection]);
   const saves = useSaves();
   const { run, edit, saved, error } = saves;
   // What can check this bot's answers: the models on offer, and the other bots of its project.
   const [models, setModels] = useState<string[]>([]);
   const [mates, setMates] = useState<Bot[]>([]);
   useEffect(() => {
-    if (!inShell || bot.agent) return;
+    if (bot.agent) return;
     const load = () => {
       request<{ models: string[] }>("list_models").then((d) => setModels(d.models), () => setModels([]));
-      request<{ bots: Bot[] }>("list_bots").then((d) => setMates(d.bots.filter((b) => b.id !== bot.id && !b.agent && b.project?.id === bot.project?.id && bot.project)), () => setMates([]));
+      // Only Bate's own window chooses who checks.
+      if (inShell) request<{ bots: Bot[] }>("list_bots").then((d) => setMates(d.bots.filter((b) => b.id !== bot.id && !b.agent && b.project?.id === bot.project?.id && bot.project)), () => setMates([]));
     };
     load();
     return listen((frame) => (frame.type === "bots_changed" || frame.type === "projects_changed" || frame.type === "chatgpt_changed") && load());
-  }, [bot.id, bot.project?.id, bot.agent]);
+  }, [bot.id, bot.project?.id, bot.agent, connection]);
   const onPlan = bot.searcher === "provider";
   const picturesOff = bot.network !== null && onPlan;
   // A device may turn Bate's own search off, and not on.
@@ -68,12 +71,12 @@ export function Settings({ bot, onDeleted }: { bot: Bot; onDeleted: () => void }
 
   useEffect(() => {
     const load = () =>
-      request<Permissions>("get_permissions", { bot: bot.id }).then(setPermissions, (e) => saves.fail("load", e.message));
+      request<Permissions>("get_permissions", { bot: bot.id }).then((p) => (setPermissions(p), saves.clear("load")), (e) => saves.fail("load", e.message));
     load();
     return listen((frame) => {
       if (frame.type === "permissions_changed" && frame.bot === bot.id) load();
     });
-  }, [bot.id]);
+  }, [bot.id, connection]);
 
   const [usage, setUsage] = useState<Usage>();
   const [caps, setCaps] = useState({ day: "", month: "", spend: "", stops: "unattended" as Usage["limit"]["stops"] });
@@ -81,11 +84,12 @@ export function Settings({ bot, onDeleted }: { bot: Bot; onDeleted: () => void }
   const loadUsage = (fill: boolean) =>
     request<Usage>("get_usage", { bot: bot.id }).then((u) => {
       setUsage(u);
+      saves.clear("usage");
       if (fill) setCaps({ day: u.limit.day?.toString() ?? "", month: u.limit.month?.toString() ?? "", spend: u.spend.dailyCapCents === null ? "" : (u.spend.dailyCapCents / 100).toFixed(2), stops: u.limit.stops });
     }, (e: Error) => saves.fail("usage", e.message));
   useEffect(() => void loadUsage(true), [bot.id]);
   // A turn that ended has counted.
-  useEffect(() => void loadUsage(false), [bot.busy]);
+  useEffect(() => void loadUsage(!usage), [bot.busy, connection]);
 
   // Only Bate's own window may list or remove a bot's secrets, as only it may type one.
   const [secrets, setSecrets] = useState<{ name: string; site: string }[]>([]);
@@ -96,7 +100,7 @@ export function Settings({ bot, onDeleted }: { bot: Bot; onDeleted: () => void }
     return listen((frame) => {
       if (frame.type === "secrets_changed" && frame.bot === bot.id) load();
     });
-  }, [bot.id]);
+  }, [bot.id, connection]);
 
   const words = agent.trim().split(/\s+/).filter(Boolean);
   const choice = other ? OTHER : agentChoice(bot.agent, found?.agents ?? []);
@@ -296,21 +300,21 @@ export function Settings({ bot, onDeleted }: { bot: Bot; onDeleted: () => void }
           id="bot-disk"
           inline
           title="Whole disk (otherwise only the bot's folder)"
-          hint={bot.network !== null ? "Off while commands reach only some hosts." : undefined}
+          hint={!inShell ? "Only Bate's own window changes this." : bot.network !== null ? "Off while commands reach only some hosts." : undefined}
           saved={saved("disk")}
           error={error("disk")}
         >
-          <input type="checkbox" role="switch" checked={bot.wholeDisk} disabled={bot.network !== null} onChange={(e) => run("disk", request("set_disk_access", { bot: bot.id, wholeDisk: e.target.checked }))} />
+          <input type="checkbox" role="switch" checked={bot.wholeDisk} disabled={!inShell || bot.network !== null} onChange={(e) => run("disk", request("set_disk_access", { bot: bot.id, wholeDisk: e.target.checked }))} />
         </Setting>
         <Setting
           id="bot-network"
           inline
           title="Commands reach only these hosts (otherwise any host)"
-          hint={bot.wholeDisk ? "Needs the folder limit: turn off the whole disk first." : undefined}
+          hint={!inShell ? "Only Bate's own window changes this." : bot.wholeDisk ? "Needs the folder limit: turn off the whole disk first." : undefined}
           saved={saved("network")}
           error={error("network")}
         >
-          <input type="checkbox" role="switch" checked={bot.network !== null} disabled={bot.wholeDisk} onChange={(e) => run("network", request("set_network", { bot: bot.id, hosts: e.target.checked ? hostLines(hosts) : null }))} />
+          <input type="checkbox" role="switch" checked={bot.network !== null} disabled={!inShell || bot.wholeDisk} onChange={(e) => run("network", request("set_network", { bot: bot.id, hosts: e.target.checked ? hostLines(hosts) : null }))} />
         </Setting>
         {bot.network !== null && (
           <form onSubmit={(e) => { e.preventDefault(); run("hosts", request("set_network", { bot: bot.id, hosts: hostLines(hosts) })); }}>
@@ -321,10 +325,10 @@ export function Settings({ bot, onDeleted }: { bot: Bot; onDeleted: () => void }
               hint={`${hostsHint} The hosts of the bot's project are added. A tool that ignores the proxy Bate sets cannot connect. The bot's model is reached as before. Needs the folder limit (not the whole disk).`}
               error={error("hosts")}
             >
-              <textarea rows={4} placeholder="example.com" value={hosts} onChange={(e) => (edit("hosts"), setHosts(e.target.value))} />
+              <textarea rows={4} placeholder="example.com" disabled={!inShell} value={hosts} onChange={(e) => (edit("hosts"), setHosts(e.target.value))} />
             </Setting>
             <div className="actions">
-              <button>Save hosts</button>
+              <button disabled={!inShell}>Save hosts</button>
               <Saved on={saved("hosts")} />
             </div>
           </form>
@@ -409,13 +413,14 @@ export function Settings({ bot, onDeleted }: { bot: Bot; onDeleted: () => void }
               </Setting>
             </form>
           )}
-          {found.agents.map((a) => a.adapter?.version != null && <AdapterRow key={a.label} label={a.label} adapter={a.adapter} reload={lookForAgents} />)}
+          {/* A device on the network does not install programs on this Mac. */}
+          {inShell && found.agents.map((a) => a.adapter?.version != null && <AdapterRow key={a.label} label={a.label} adapter={a.adapter} reload={lookForAgents} />)}
           {found.missing.map((m) => (
             <Fragment key={m.label}>
               <Setting icon={<BrandGlyph namespace="agent" id={m.label} />} title={`${m.label} (not installed)`} wide={!!m.install}>
                 {m.install && <CodeBlock key={m.install} text={m.install} label={`the install command for ${m.label}`} />}
               </Setting>
-              {m.adapter && <AdapterRow label={m.label} adapter={m.adapter} reload={lookForAgents} />}
+              {inShell && m.adapter && <AdapterRow label={m.label} adapter={m.adapter} reload={lookForAgents} />}
             </Fragment>
           ))}
           {found.missing.length > 0 && <p className="note">Bate looks again each time these settings are opened.</p>}

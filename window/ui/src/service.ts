@@ -9,6 +9,8 @@ const shell = (win as unknown as { __TAURI_INTERNALS__?: { invoke: Invoke } } | 
 export const inShell = shell !== undefined;
 
 const RETRY_MS = 2000;
+/** How long an answer may take: the service holds `recv` for 25 s when there is no line. A network that went away says nothing, so the page stops waiting by itself. */
+const DEADLINE_MS = 60_000;
 const sleep = (ms: number) => new Promise<void>((wait) => setTimeout(wait, ms));
 
 const ALLOWED_EXTERNAL_PROTOCOLS = new Set(["http:", "https:", "mailto:"]);
@@ -37,8 +39,8 @@ async function readError(r: Response): Promise<string> {
 
 type FetchFn = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
-const fetchApi = (fetchFn: FetchFn, path: string, body?: string) =>
-  fetchFn(path, { method: body === undefined ? "GET" : "POST", headers: { "x-bate": "1" }, body, cache: "no-store" });
+const fetchApi = (fetchFn: FetchFn, path: string, body?: string, signal?: AbortSignal) =>
+  fetchFn(path, { method: body === undefined ? "GET" : "POST", headers: { "x-bate": "1" }, body, cache: "no-store", signal });
 
 export type NetworkDeps = {
   fetch: FetchFn;
@@ -47,7 +49,11 @@ export type NetworkDeps = {
   tell: (frame: Frame) => void;
   sleep: (ms: number) => Promise<void>;
   retryMs?: number;
+  deadlineMs?: number;
 };
+
+/** The commands that change nothing: they need not wait for each other. */
+const READS = /^(list|get|read|open|search|preview)(_|$)/;
 
 /** Creates the LAN HTTPS transport used when running in a browser on another device. */
 export function createNetworkTransport(deps: NetworkDeps) {
@@ -57,26 +63,36 @@ export function createNetworkTransport(deps: NetworkDeps) {
   const lines: string[] = [];
   let paired: () => void = () => {};
 
-  const api = (path: string, body?: string) => fetchApi(deps.fetch, path, body);
+  // The session whose commands wait for each other, and the last of them that changes something.
+  let ordered: Promise<string> | undefined;
+  let change: Promise<unknown> = Promise.resolve();
+
+  /** Calls the service and reads its answer with `read`, body and all, before the deadline. */
+  const api = async <T>(path: string, body: string | undefined, read: (r: Response) => T | Promise<T>): Promise<T> => {
+    // Not `AbortSignal.timeout`: an older phone may not have it.
+    const late = new AbortController();
+    const timer = setTimeout(() => late.abort(), deps.deadlineMs ?? DEADLINE_MS);
+    try {
+      return await read(await fetchApi(deps.fetch, path, body, late.signal));
+    } finally {
+      clearTimeout(timer);
+    }
+  };
 
   const openSession = (): Promise<string> => {
     if (session) return session;
     const current = (async (): Promise<string> => {
       for (;;) {
-        let r: Response | undefined;
+        let status: number | undefined;
         try {
-          r = await api("/api/session", "");
+          const answer = await api("/api/session", "", async (r) => ({ status: r.status, data: r.ok ? ((await r.json()) as { session?: unknown } | null) : undefined }));
+          status = answer.status;
+          const id = answer.data?.session;
+          if (typeof id === "string" && id.length > 0) return id;
         } catch {
-          r = undefined;
+          // No answer, or one that cannot be read: tried again.
         }
-        if (r?.ok) {
-          try {
-            const data = (await r.json()) as { session?: unknown };
-            if (typeof data?.session === "string" && data.session.length > 0) return data.session;
-          } catch {
-            // Malformed JSON on 200: treat as transient failure and retry.
-          }
-        } else if (r?.status === 401) {
+        if (status === 401) {
           // Asks to pair, then tries again once paired; keep `session` shared so only one gate exists.
           unpaired = true;
           deps.tell({ type: "unpaired" });
@@ -103,41 +119,48 @@ export function createNetworkTransport(deps: NetworkDeps) {
     }
     if (command === "send") {
       const current = openSession();
-      const id = await current;
-      const r = await api(`/api/send?session=${encodeURIComponent(id)}`, String(args?.line));
-      if (!r.ok) {
-        if (r.status === 401 || r.status === 410) {
-          if (session === current) session = undefined;
-        }
-        throw new Error(await readError(r));
+      if (ordered !== current) {
+        ordered = current;
+        change = Promise.resolve();
       }
-      return;
+      const post = async () => {
+        const id = await current;
+        // The page has already said that this one failed: it must not be done later.
+        if (session !== current) throw new Error("the service restarted");
+        await api(`/api/send?session=${encodeURIComponent(id)}`, String(args?.line), async (r) => {
+          if (r.ok) return;
+          if ((r.status === 401 || r.status === 410) && session === current) session = undefined;
+          throw new Error(await readError(r));
+        });
+      };
+      const type = String(args?.type);
+      // A part of a file is long on its way, and only its next part waits for it.
+      if (type === "attach") return post();
+      // Each call is a request of its own, and the network may swap two: what comes after a change waits for it.
+      const sent = change.then(post);
+      if (!READS.test(type)) change = sent.catch(() => {});
+      return sent;
     }
     if (command === "recv") {
       // recv: the next line, asking for more when there is none.
       while (!lines.length) {
-        let current: Promise<string> | undefined;
-        let r: Response | undefined;
+        const current = openSession();
+        let batch: unknown;
+        // Its lines are lost, or it has none to give: another session starts anew, with a new hello.
+        let over = false;
         try {
-          current = openSession();
           const id = await current;
-          r = await api(`/api/recv?session=${encodeURIComponent(id)}`);
+          await api(`/api/recv?session=${encodeURIComponent(id)}`, undefined, async (r) => {
+            over = r.ok || r.status === 401 || r.status === 410;
+            if (r.ok) batch = await r.json();
+          });
         } catch {
-          r = undefined;
+          over = true;
         }
-        // Gone, dropped, or timed out: a new connection, a new hello.
-        if (!r || r.status === 410 || r.status === 401) {
-          if (current !== undefined && session === current) session = undefined;
-          await deps.sleep(retryMs);
-        } else if (r.ok) {
-          try {
-            const batch = (await r.json()) as unknown;
-            if (Array.isArray(batch)) lines.push(...batch.map((v) => JSON.stringify(v)));
-            else await deps.sleep(retryMs);
-          } catch {
-            await deps.sleep(retryMs);
-          }
+        if (Array.isArray(batch)) {
+          lines.push(...batch.map((v) => JSON.stringify(v)));
         } else {
+          if (over && session === current) session = undefined;
           await deps.sleep(retryMs);
         }
       }
@@ -147,8 +170,9 @@ export function createNetworkTransport(deps: NetworkDeps) {
   };
 
   const pair = async (code: string, name: string) => {
-    const r = await api("/api/pair", JSON.stringify({ code, name }));
-    if (!r.ok) throw new Error(await readError(r));
+    await api("/api/pair", JSON.stringify({ code, name }), async (r) => {
+      if (!r.ok) throw new Error(await readError(r));
+    });
     paired();
   };
 
@@ -169,6 +193,9 @@ let next = 0;
 const pending = new Map<number, { resolve: (data: unknown) => void; reject: (e: Error) => void }>();
 const listeners = new Set<(frame: Frame) => void>();
 let connected = false;
+let connections = 0;
+/** How many connections have said hello. */
+export const connectionCount = () => connections;
 
 // One screen's mistake must not stop the others hearing the service.
 const tell = (frame: Frame) =>
@@ -205,25 +232,52 @@ function decodeBase64Url(s: string): Uint8Array<ArrayBuffer> {
   return out;
 }
 
+const canPush = () =>
+  !inShell && typeof navigator !== "undefined" && typeof window !== "undefined" && typeof Notification !== "undefined" && "serviceWorker" in navigator && "PushManager" in window;
+
+/** Whether this browser can show what Bate has to tell: `none` when it cannot at all, else what the person has said of it. */
+export const pushPermission = (): NotificationPermission | "none" => (canPush() ? Notification.permission : "none");
+
+/** Subscribes this device with the key the service has now: a subscription made with another one gets nothing. */
+async function subscribePush() {
+  const reg = await navigator.serviceWorker.ready;
+  let sub = await reg.pushManager.getSubscription();
+  const r = await fetchApi(fetch, "/api/push/key");
+  if (!r.ok) throw new Error(await readError(r));
+  const { publicKey } = (await r.json()) as { publicKey: string };
+  const key = decodeBase64Url(publicKey);
+  const used = sub?.options?.applicationServerKey;
+  if (sub && used && !sameBytes(new Uint8Array(used), key)) {
+    await sub.unsubscribe();
+    sub = null;
+  }
+  sub ??= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+  const saved = await fetchApi(fetch, "/api/push/subscribe", JSON.stringify(sub.toJSON()));
+  if (!saved.ok) throw new Error(await readError(saved));
+}
+const sameBytes = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((byte, i) => byte === b[i]);
+
 /** Registers `/sw.js` and subscribes this paired device to Web Push when the browser already grants Notification permission. */
 export async function registerWebPush(): Promise<boolean> {
-  if (inShell || typeof navigator === "undefined" || typeof window === "undefined" || !("serviceWorker" in navigator) || !("PushManager" in window)) return false;
+  if (!canPush()) return false;
   try {
     await navigator.serviceWorker.register("/sw.js");
-    if (typeof Notification === "undefined" || Notification.permission !== "granted") return false;
-    const reg = await navigator.serviceWorker.ready;
-    let sub = await reg.pushManager.getSubscription();
-    if (!sub) {
-      const r = await fetchApi(fetch, "/api/push/key");
-      if (!r.ok) return false;
-      const { publicKey } = (await r.json()) as { publicKey: string };
-      sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: decodeBase64Url(publicKey) });
-    }
-    const resp = await fetchApi(fetch, "/api/push/subscribe", JSON.stringify(sub.toJSON()));
-    return resp.ok;
+    if (Notification.permission !== "granted") return false;
+    await subscribePush();
+    return true;
   } catch {
     return false;
   }
+}
+
+/** Asks the person to allow notifications on this device, then subscribes it. To be called from a click itself: a browser asks at no other time. */
+export async function allowWebPush(): Promise<NotificationPermission> {
+  const permission = await Notification.requestPermission();
+  if (permission === "granted") {
+    await navigator.serviceWorker.register("/sw.js");
+    await subscribePush();
+  }
+  return permission;
 }
 
 if (!inShell && typeof window !== "undefined") {
@@ -326,7 +380,7 @@ export function request<T = unknown>(type: string, fields: Record<string, unknow
   // Not `Promise.withResolvers`: the system web view of macOS 13 may not have it.
   return new Promise<T>((resolve, reject) => {
     pending.set(id, { resolve: (data) => resolve(data as T), reject });
-    invoke("send", { line: JSON.stringify({ ...fields, id, type }) }).catch((e) => {
+    invoke("send", { type, line: JSON.stringify({ ...fields, id, type }) }).catch((e) => {
       pending.delete(id);
       reject(new Error(String(e)));
     });
@@ -363,6 +417,7 @@ function handleFrame(frame: Frame) {
       () => {
         net.clearUnpaired();
         connected = true;
+        connections += 1;
         tell({ type: "connected" });
       },
       (e) => tell({ type: "failed", error: String(e) }),

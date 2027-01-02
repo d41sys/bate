@@ -267,9 +267,9 @@ impl Core {
             self.vault_refuses_new_bot()?;
         }
         let secrets = match &into {
-            Into::Bot(bot) => (self.secret_cache.get(bot).into_iter().flatten())
-                .map(|(name, value)| (name.clone(), value.clone()))
-                .collect(),
+            Into::Bot(bot) => {
+                self.secrets_to_take_out(&[bot.as_str()], "import_failed", "import the file again")?
+            }
             Into::New(_) => Vec::new(),
         };
         let stop = Arc::new(AtomicBool::new(false));

@@ -324,7 +324,17 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> Option<[V; 2]> {
             k,
             "Made as a new bot, with the usual permissions and none of the old bot's answers.",
         ))
-        .child(gap(SPACE_3))
+        .child(gap(SPACE_3));
+    let said = crate::skill_link::cautions(
+        k,
+        "newbot-import-warnings",
+        "Read these parts first",
+        &preview.warnings,
+    );
+    if let Some(said) = said {
+        body = body.child(said).child(gap(SPACE_3));
+    }
+    body = body
         .child(h3("Made by"))
         .child(gap(SPACE_1))
         .child(forms::paragraph(k, MADE_BY))
@@ -342,6 +352,13 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> Option<[V; 2]> {
                 )
                 .child(words(line, SIZE_UI, LEADING, k.fg).w(0.0).grow(1.0)),
         );
+    }
+    if !preview.instructions_preview.is_empty() {
+        body = body
+            .child(gap(SPACE_3))
+            .child(h3("How its instructions start"))
+            .child(gap(SPACE_1))
+            .child(forms::paragraph(k, &preview.instructions_preview));
     }
     let error = forms::failure(app, k, IMPORT).map(|why| why.key("newbot-import-failed"));
     let go = if busy {

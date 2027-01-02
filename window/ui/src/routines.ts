@@ -1,6 +1,23 @@
 import { connectorTools } from "./addons.ts";
-import { dayTime } from "./times.ts";
-import type { After, Backoff, Check, Connector, Permissions, RoutineRun, Watch } from "./types.ts";
+import { dayTime, localTime } from "./times.ts";
+import type { After, Backoff, Check, Connector, Frequency, Permissions, Routine, RoutineRun, Watch } from "./types.ts";
+
+/** What only Bate's own window sets: the service refuses a frame of a device that has one of these, whatever its value, and keeps what there is (the list is in `appd/src/lan.rs`). */
+const WINDOW_ONLY = ["precheck", "watch", "deliverChannel", "deliverChat", "deliverFiles", "outputSchema", "webhookSecret", "webhookHmacHeader", "webhookRateLimit", "activeHours", "cooldownSecs", "dedupeHistory"];
+
+/** The routine as a device on the network may save it. */
+export const allowedRoutine = (r: Routine): Routine => Object.fromEntries(Object.entries(r).filter(([field]) => !WINDOW_ONLY.includes(field))) as Routine;
+
+/** The schedule the dialog's fields make of the one there was. `at`: when a routine that runs once does, as its field has it. */
+export function scheduleOf({ frequency, interval, time, at }: { frequency: Frequency; interval: number; time: string; at: string }, old?: Routine["schedule"]): NonNullable<Routine["schedule"]> {
+  if (frequency !== "once") return { ...old, frequency, interval, time, runAtMs: undefined };
+  // Not touched: its seconds, which the field does not show, stay too.
+  if (old?.frequency === "once" && at === localTime(old.runAtMs)) return old;
+  const runAtMs = new Date(at).getTime();
+  if (!Number.isFinite(runAtMs)) throw new Error("Choose the day and the time it runs.");
+  // The time it had is of the old moment: the service works it out again.
+  return { ...old, frequency, interval: 1, time: undefined, runAtMs };
+}
 
 const ENDS: Record<After["outcome"], string> = { done: "finishes a turn", failed: "fails a turn", any: "ends a turn" };
 
