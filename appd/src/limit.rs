@@ -101,6 +101,21 @@ const NETWORK: &str = r#"
   (global-name "com.apple.nehelper"))
 "#;
 
+/// Added for a program of the service that only looks at a folder a bot may write: it changes
+/// nothing, connects to nothing and starts no other program, whatever it finds in the folder.
+// As above, a plain deny leaves the sockets that were allowed by name: they are denied by name.
+const LOOK: &str = r#"
+(deny file-write* (subpath "/"))
+(allow file-write* (literal "/dev/null"))
+(deny network*)
+(deny network-outbound (remote unix-socket (subpath (param "FOLDER"))))
+(deny network-outbound (remote unix-socket
+  (path-literal "/private/var/run/mDNSResponder") (path-literal "/private/var/run/syslog")))
+(deny mach-lookup)
+(deny process-exec*)
+(allow process-exec (literal (param "ENGINE")))
+"#;
+
 /// Where a limited process may connect, and how it is told to use it.
 pub struct Egress<'a> {
     /// The service's proxy (`egress`).
@@ -730,11 +745,6 @@ fn sandbox_command_with_extra(
     }
     let extra_file_rules = extra_read_file_rules(&resolved_read_files).map_err(io::Error::other)?;
     let tmp = prepare_tmp(&folder)?;
-    let param = |name: &str, path: &Path| {
-        let mut param = OsString::from(format!("{name}="));
-        param.push(path);
-        param
-    };
     // Without one, the program again: the sandbox needs a value, and that is let through anyway.
     let read = read.map_or(Ok(program.clone()), real_path)?;
     let mut policy = LandlockPolicy::for_bot(&program, &folder, &work, Some(&read), egress)
@@ -795,6 +805,35 @@ fn sandbox_command_with_extra(
         for name in proto::safety::PROXY_ENV {
             command.env(name, &proxy);
         }
+    }
+    command.arg(&program);
+    Ok(command)
+}
+
+/// A parameter of a sandbox profile, as `sandbox-exec -D` takes it.
+fn param(name: &str, path: &Path) -> OsString {
+    let mut param = OsString::from(format!("{name}="));
+    param.push(path);
+    param
+}
+
+/// The command that starts `program` to look at `folder` (see [`LOOK`]), with an empty
+/// environment. There is no way to have it without the sandbox.
+pub fn look(program: &Path, folder: &Path) -> io::Result<Command> {
+    let home = paths::home();
+    let app = real_path(&home).unwrap_or(home);
+    let (program, folder) = (real_path(program)?, real_path(folder)?);
+    let mut command = Command::new("/usr/bin/sandbox-exec");
+    command.env_clear().arg("-p").arg([PROFILE, LOOK].concat());
+    for (name, path) in [
+        ("FOLDER", &folder),
+        ("WORK", &folder),
+        ("APP", &app),
+        ("READ", &program),
+        ("SPEECH", &program),
+        ("ENGINE", &program),
+    ] {
+        command.arg("-D").arg(param(name, path));
     }
     command.arg(&program);
     Ok(command)
@@ -1123,6 +1162,36 @@ mod tests {
         }
         // With no home known, the whole disk is still refused.
         assert!(super::refused(Path::new("/"), None, &app).is_some());
+    }
+
+    #[test]
+    fn a_program_that_looks_at_a_folder_changes_connects_to_and_starts_nothing() {
+        let dir = TempDir::new("look");
+        let folder = dir.join("bot");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("a"), "one\n").unwrap();
+        fs::write(dir.join("other"), "two\n").unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let script = format!(
+            "read l < a; echo \"$l\"; echo x > made; /usr/bin/touch touched; \
+             read l < ../other && echo \"$l\"; (exec 3<>/dev/tcp/127.0.0.1/{port}) && echo in"
+        );
+        let out = look(Path::new("/bin/bash"), &folder)
+            .unwrap()
+            .args(["-c", &script])
+            .current_dir(&folder)
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "one\n",
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!folder.join("made").exists() && !folder.join("touched").exists());
+        assert!(listener.accept().is_err());
     }
 
     #[test]

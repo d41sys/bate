@@ -1,6 +1,7 @@
 //! A conversation deleted for good: by the person, or an off-the-record one when it expires.
 //! `Store` forgets what the database holds of it; its files and what the search index still
-//! keeps of its words go here, off the core thread.
+//! keeps of its words go here, off the core thread. And `forget_memory`: some words taken out of
+//! the notes and the conversations of a bot.
 
 use super::*;
 
@@ -60,6 +61,110 @@ impl Core {
             Ok(json!({"current": current}))
         });
         Ok(())
+    }
+
+    /// `forget_memory`, once `notes`, which have the words, are found. With `shown`, the
+    /// `revision` of the preview the person agreed to, they are forgotten; without, this is that
+    /// preview. `None`: answered once the words are out of the files too.
+    pub(super) fn forget_words(
+        &mut self,
+        client: u64,
+        id: &Value,
+        bot: &str,
+        query: &str,
+        shown: Option<&str>,
+        notes: &[memory::Match],
+    ) -> Reply {
+        if self.deleting.contains(bot) || self.store.bot(bot).map_err(internal)?.is_none() {
+            return Err(("no_such_bot", format!("no bot `{bot}`")));
+        }
+        let said = self.store.find_said(bot, query).map_err(internal)?;
+        let revision = revision_of(notes, &said);
+        let redacted = said.entries.len();
+        let Some(shown) = shown else {
+            let names: Vec<&str> = notes.iter().map(|n| n.name.as_str()).collect();
+            return Ok(Some(json!({
+                "removedNotes": names,
+                "redactedTranscripts": redacted,
+                "dryRun": true,
+                "revision": revision,
+            })));
+        };
+        if shown != revision {
+            return Err((
+                "stale_revision",
+                "What has these words changed since it was shown. Look at it again.".into(),
+            ));
+        }
+        // Every note's version is kept before anything is changed: a copy that cannot be stored
+        // forgets nothing.
+        let place = memory::Place::bot(bot);
+        let failed = |e: io::Error| ("internal", e.to_string());
+        for note in notes {
+            let name = &note.name;
+            if memory::current(&place, name).map_err(failed)?.is_none()
+                && memory::read(&place, name).map_err(failed)?.is_some()
+            {
+                return Err((
+                    "internal",
+                    format!(
+                        "{name} is over {} MiB, too large to keep an earlier version of. \
+                         Nothing was forgotten: delete that note first.",
+                        proto::undo::MAX_FILE >> 20
+                    ),
+                ));
+            }
+            self.keep_note(Owner::Bot(bot), &place, name)?;
+        }
+        for card in (self.store.forget_said(bot, query, &said)).map_err(internal)? {
+            self.brief_changed(&card);
+        }
+        let (mut removed, mut left) = (Vec::new(), Vec::new());
+        for note in notes {
+            let name = &note.name;
+            if let Err(e) = memory::delete(&place, name) {
+                left.push(format!("{name} was not removed: {e}"));
+                continue;
+            }
+            let unlisted = (self.store.delete_memory_entry(Owner::Bot(bot), name))
+                .and_then(|()| self.store.delete_memory_provenance(bot, name));
+            if let Err(e) = unlisted {
+                left.push(format!("{name} is still in the search of notes: {e}"));
+            }
+            removed.push(name.clone());
+        }
+        if !removed.is_empty() {
+            self.forgets += 1;
+            self.broadcast(&json!({"type": "memory_changed", "bot": bot}));
+        }
+        for conversation in &said.conversations {
+            self.broadcast(
+                &json!({"type": "history_changed", "bot": bot, "conversation": conversation}),
+            );
+        }
+        self.reply_later(client, id, "forget_memory", move || {
+            if redacted > 0
+                && let Err(e) = (Store::open_writer(&paths::db()).map_err(|e| e.to_string()))
+                    .and_then(|store| store.clear_deleted_words())
+            {
+                left.push(format!("the search index was not cleared: {e}"));
+            }
+            if left.is_empty() {
+                return Ok(json!({
+                    "removedNotes": removed,
+                    "redactedTranscripts": redacted,
+                    "dryRun": false,
+                }));
+            }
+            let why = format!(
+                "Notes removed: {}. Transcript entries redacted: {redacted}. Left behind: {}",
+                removed.len(),
+                left.join("; ")
+            );
+            log!("{why}");
+            Err(("not_all_deleted", why))
+        });
+        Ok(None)
     }
 
     /// Whether a chat app writes to `bot`.
@@ -135,6 +240,12 @@ impl Core {
         }
         self.shrunk.insert(bot.to_owned());
     }
+}
+
+/// Changes when what has the words does: what a person agreed to lose is this and nothing else.
+fn revision_of(notes: &[memory::Match], said: &store::Said) -> String {
+    let notes: Vec<_> = notes.iter().map(|n| (&n.name, &n.digest)).collect();
+    proto::undo::digest(json!([notes, said.entries]).to_string().as_bytes())
 }
 
 /// Removes the files of the deleted conversations that still have some, then what the search index

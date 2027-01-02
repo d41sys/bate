@@ -161,6 +161,8 @@ struct ForgetPreview {
     text: String,
     removed_notes: Vec<String>,
     redacted_transcripts: u64,
+    /// What the service has to find again for these to be forgotten.
+    revision: String,
 }
 
 #[derive(Debug, Clone)]
@@ -531,10 +533,16 @@ fn sync_forget(app: &mut App, id: &str) {
         return;
     };
     let saves = &app.state.pages.saves;
-    if let Some(why) = saves.error(&pending.key).map(str::to_owned) {
+    if let Some(failure) = saves.failure(&pending.key).cloned() {
         let t = target(app, id);
         t.forget_pending = None;
-        t.forget_error = why;
+        let shown_again = matches!(failure.code.as_str(), "stale_revision" | "not_all_deleted");
+        if shown_again && !pending.dry_run {
+            // What was shown is not what there is now.
+            t.forget_preview = None;
+            forget_request(app, &which_of(id), true);
+        }
+        target(app, id).forget_error = failure.message;
     } else if let Some(out) = saves.output(&pending.key).cloned() {
         let removed_notes: Vec<String> = out["removedNotes"]
             .as_array()
@@ -552,6 +560,7 @@ fn sync_forget(app: &mut App, id: &str) {
                 text: pending.text,
                 removed_notes,
                 redacted_transcripts,
+                revision: out["revision"].as_str().unwrap_or_default().to_owned(),
             });
         } else {
             let open = app.memory.targets[id].open.clone();
@@ -778,8 +787,8 @@ fn forget_request(app: &mut App, which: &Which, dry_run: bool) {
     {
         return;
     }
-    let text = if dry_run {
-        typed_forget(app, &id).trim().to_owned()
+    let (text, revision) = if dry_run {
+        (typed_forget(app, &id).trim().to_owned(), None)
     } else {
         let Some(preview) = app
             .memory
@@ -792,7 +801,7 @@ fn forget_request(app: &mut App, which: &Which, dry_run: bool) {
         if preview.removed_notes.is_empty() && preview.redacted_transcripts == 0 {
             return;
         }
-        preview.text.clone()
+        (preview.text.clone(), Some(preview.revision.clone()))
     };
     if text.is_empty() || text.len() > 200 {
         return;
@@ -810,7 +819,7 @@ fn forget_request(app: &mut App, which: &Which, dry_run: bool) {
         text: text.clone(),
         dry_run,
     });
-    let fields = json!({"bot": bot, "text": text, "dryRun": dry_run});
+    let fields = json!({"bot": bot, "text": text, "dryRun": dry_run, "revision": revision});
     if dry_run {
         app.run(&key, "forget_memory", fields, &[]);
     } else {

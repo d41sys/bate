@@ -352,22 +352,24 @@ pub fn delete(place: &Place, name: &str) -> io::Result<bool> {
     }
 }
 
-/// Searches all notes in `place` matching `query` (case-insensitive substring in name or content).
-pub fn matching(place: &Place, query: &str) -> io::Result<Vec<String>> {
-    let q = query.trim().to_ascii_lowercase();
-    if q.is_empty() {
-        return Ok(Vec::new());
-    }
+/// A note that has the words the person wants forgotten, and the digest of what it says.
+pub struct Match {
+    pub name: String,
+    pub digest: String,
+}
+
+/// The notes of `place` with `query` in their name or text, as [`proto::fold::places`] finds it.
+pub fn matching(place: &Place, query: &str) -> io::Result<Vec<Match>> {
+    let has = |text: &str| !proto::fold::places(text, query).is_empty();
     let mut hits = Vec::new();
     for note in list(place)? {
-        if note.name.to_ascii_lowercase().contains(&q) {
-            hits.push(note.name);
-            continue;
-        }
         if let Some(text) = read(place, &note.name)?
-            && text.to_ascii_lowercase().contains(&q)
+            && (has(&note.name) || has(&text))
         {
-            hits.push(note.name);
+            hits.push(Match {
+                name: note.name,
+                digest: proto::undo::digest(text.as_bytes()),
+            });
         }
     }
     Ok(hits)

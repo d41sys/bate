@@ -398,6 +398,26 @@ impl Core {
         unread
     }
 
+    /// Every stored secret of `bots`, to be taken out of what leaves Bate. While one of them
+    /// cannot be read nothing may leave: that is the refusal, with `code`, and `again` is what
+    /// the person does after they answered macOS.
+    pub(super) fn secrets_to_take_out(
+        &mut self,
+        bots: &[&str],
+        code: &'static str,
+        again: &str,
+    ) -> Result<Vec<(String, String)>, Refusal> {
+        if let Some(unread) = self.read_secrets(bots) {
+            let (why, help) = (unread.why(), unread.help(again));
+            return Err((code, format!("nothing was written: the text {why}.{help}")));
+        }
+        Ok((bots.iter())
+            .filter_map(|bot| self.secret_cache.get(*bot))
+            .flatten()
+            .cloned()
+            .collect())
+    }
+
     fn study_card(&self, f: &Value) -> Result<(String, BriefCard), Refusal> {
         let bot = self.bot_of(f)?;
         let brief = str_field(f, "brief")?;

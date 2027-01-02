@@ -288,14 +288,15 @@ pub enum Msg {
         upserts: Vec<(OwnedOwner, String, String, u64)>,
         deletes: Vec<(OwnedOwner, String)>,
     },
-    /// Matching memory note files were scanned (and deleted when not dry-run) off `Core::run`.
-    MemoryForgotten {
+    /// The notes that have the words to forget were looked for off `Core::run`. `shown`: the
+    /// `revision` the person agreed to, none for a preview.
+    MemoryMatched {
         client: u64,
         id: Value,
         bot: String,
         query: String,
-        dry_run: bool,
-        result: Result<Vec<String>, Refusal>,
+        shown: Option<String>,
+        notes: io::Result<Vec<memory::Match>>,
     },
     /// A recipe and its installed plugin dependencies were resolved off `Core::run`.
     RecipeInstalled {
@@ -610,7 +611,7 @@ impl Msg {
             Msg::Recovered(..) => "Recovered".into(),
             Msg::ChangeUndone { .. } => "ChangeUndone".into(),
             Msg::MemorySearchSynced { .. } => "MemorySearchSynced".into(),
-            Msg::MemoryForgotten { .. } => "MemoryForgotten".into(),
+            Msg::MemoryMatched { .. } => "MemoryMatched".into(),
             Msg::RecipeInstalled { .. } => "RecipeInstalled".into(),
             Msg::WorkplaceProgress { .. } => "WorkplaceProgress".into(),
             Msg::WorkplacePrepared { .. } => "WorkplacePrepared".into(),
@@ -3643,41 +3644,22 @@ impl Core {
                     Ok(json!({"hits": hits}))
                 });
             }
-            Msg::MemoryForgotten {
+            Msg::MemoryMatched {
                 client,
                 id,
                 bot,
                 query,
-                dry_run,
-                result,
+                shown,
+                notes,
             } => {
-                let reply = result.and_then(|matched_notes| {
-                    if self.deleting.contains(&bot)
-                        || self.store.bot(&bot).map_err(internal)?.is_none()
-                    {
-                        return Err(("no_such_bot", format!("no bot `{bot}`")));
-                    }
-                    if !dry_run {
-                        for name in &matched_notes {
-                            let _ = self.store.delete_memory_entry(Owner::Bot(&bot), name);
-                            let _ = self.store.delete_memory_provenance(&bot, name);
-                        }
-                        if !matched_notes.is_empty() {
-                            self.forgets += 1;
-                            self.broadcast(&json!({"type": "memory_changed", "bot": bot}));
-                        }
-                    }
-                    let redacted_transcripts = self
-                        .store
-                        .forget_transcript(&bot, &query, dry_run)
-                        .map_err(internal)?;
-                    Ok(json!({
-                        "removedNotes": matched_notes,
-                        "redactedTranscripts": redacted_transcripts,
-                        "dryRun": dry_run,
-                    }))
+                let reply = (notes.map_err(|e| ("internal", e.to_string()))).and_then(|notes| {
+                    self.forget_words(client, &id, &bot, &query, shown.as_deref(), &notes)
                 });
-                self.reply(client, &id, "forget_memory", reply);
+                match reply {
+                    Ok(Some(data)) => self.reply(client, &id, "forget_memory", Ok(data)),
+                    Ok(None) => {}
+                    Err(e) => self.reply(client, &id, "forget_memory", Err(e)),
+                }
             }
             Msg::RecipeInstalled {
                 client,
@@ -7179,11 +7161,10 @@ impl Core {
                     .map_err(internal)?
                     .expect("checked")
                     .name;
-                let secrets: Vec<(String, String)> = self
-                    .secret_cache
-                    .values()
-                    .flat_map(|entries| entries.iter().map(|(n, v)| (n.clone(), v.clone())))
-                    .collect();
+                let bots = self.store.bots().map_err(internal)?;
+                let bots: Vec<&str> = bots.iter().map(|b| b.id.as_str()).collect();
+                let secrets =
+                    self.secrets_to_take_out(&bots, "export_failed", "export the chat again")?;
                 let db_path = paths::db();
                 let now = now_ms();
                 self.reply_later(client, id, "export_chat", move || {
@@ -7214,8 +7195,8 @@ impl Core {
                 let notes = f.get("notes").and_then(Value::as_bool).unwrap_or(false);
                 let snapshot = botfile::ExportSnapshot::load(&self.store, &bot)
                     .map_err(|e| ("export_failed", e))?;
-                let secrets: Vec<(String, String)> =
-                    self.secret_cache.get(&bot).cloned().unwrap_or_default();
+                let secrets =
+                    self.secrets_to_take_out(&[&bot], "export_failed", "export the bot again")?;
                 let now = now_ms();
                 self.reply_later(client, id, "export_bot", move || {
                     let secret_refs: Vec<(&str, &str)> = secrets
@@ -7366,8 +7347,8 @@ impl Core {
                     with_keys: self.store.connectors_with_keys(&bot).map_err(internal)?,
                     told,
                 };
-                let secrets: Vec<(String, String)> =
-                    self.secret_cache.get(&bot).cloned().unwrap_or_default();
+                let secrets =
+                    self.secrets_to_take_out(&[&bot], "copy_failed", "copy the bot again")?;
                 let bot_id = self.reserve_bot_id()?;
                 let (tx, id, now) = (self.tx.clone(), id.clone(), now_ms());
                 thread::spawn(move || {
@@ -8299,6 +8280,7 @@ impl Core {
                     let tokens = self.store.tokens(&bot, &c.name).map_err(internal)?;
                     c.signed_in = Some(tokens.is_some());
                 }
+                let device = self.is_device(client);
                 let reports = self.connector_reports.get(&bot);
                 let level = self.store.level(&bot, Kind::Connector).map_err(internal)?;
                 let confirmed = self.store.confirmed_reads(&bot).map_err(internal)?;
@@ -8307,6 +8289,9 @@ impl Core {
                     .iter()
                     .map(|c| {
                         let mut shown = json!(c);
+                        if device {
+                            hide_values(&mut shown);
+                        }
                         match reports.and_then(|m| m.get(&c.name)) {
                             Some(ConnectorReport::Failed {
                                 health,
@@ -8413,13 +8398,29 @@ impl Core {
             }
             "set_connector" => {
                 let bot = self.bot_of(f)?;
-                let c: Connector =
-                    serde_json::from_value(f.get("connector").cloned().unwrap_or(Value::Null))
-                        .map_err(|e| ("invalid_connector", e.to_string()))?;
-                let mut c = c;
+                let device = self.is_device(client);
+                let mut sent = f.get("connector").cloned().unwrap_or(Value::Null);
+                let kept = match device {
+                    true => take_hidden(&mut sent),
+                    false => Vec::new(),
+                };
+                let mut c: Connector = serde_json::from_value(sent)
+                    .map_err(|e| ("invalid_connector", e.to_string()))?;
                 c.signed_in = None;
+                if !kept.is_empty() {
+                    let from = match f.get("from") {
+                        None | Some(Value::Null) => bot.clone(),
+                        Some(from) => self.bot_of(&json!({"bot": from}))?,
+                    };
+                    let stored = self.store.connectors(&from).map_err(internal)?;
+                    keep_values(&mut c, kept, &stored).map_err(|e| ("invalid_connector", e))?;
+                }
                 self.put_connector(client, &bot, &c)?;
-                Ok(Some(json!({"connector": c})))
+                let mut shown = json!(c);
+                if device {
+                    hide_values(&mut shown);
+                }
+                Ok(Some(json!({"connector": shown})))
             }
             "list_claude_connectors" => {
                 self.reply_later(client, id, "list_claude_connectors", || {
@@ -8752,51 +8753,21 @@ impl Core {
                     return Err(bad("`text` must be 1 to 200 bytes"));
                 }
                 let dry_run = f.get("dryRun").and_then(Value::as_bool).unwrap_or(false);
-                let (tx, id, db_path) = (self.tx.clone(), id.clone(), paths::db());
+                let shown = match f.get("revision").and_then(Value::as_str) {
+                    _ if dry_run => None,
+                    Some(shown) => Some(shown.to_owned()),
+                    None => return Err(bad("`revision` must be the one of the preview")),
+                };
+                let (tx, id) = (self.tx.clone(), id.clone());
                 thread::spawn(move || {
-                    let place = memory::Place::bot(&bot);
-                    let result = memory::matching(&place, &query)
-                        .map_err(|e| ("internal", e.to_string()))
-                        .and_then(|matched_notes| {
-                            if dry_run || matched_notes.is_empty() {
-                                return Ok(matched_notes);
-                            }
-                            // Every note's version is kept before any note is deleted: a copy
-                            // that cannot be stored deletes nothing.
-                            let store = Store::open_writer(&db_path).map_err(internal)?;
-                            for name in &matched_notes {
-                                let before = memory::current(&place, name)
-                                    .map_err(|e| ("internal", e.to_string()))?;
-                                let Some(before) = before else { continue };
-                                let copy = Kept {
-                                    id: format!("forget-{}", sys::random_hex(6)),
-                                    bot: Some(bot.clone()),
-                                    conversation: String::new(),
-                                    path: place.path(name),
-                                    earlier: Some(before),
-                                    after: None,
-                                    who: "user",
-                                    at: now_ms(),
-                                    change: None,
-                                    copies: 1,
-                                    turn_id: None,
-                                    undone: false,
-                                    state: CopyState::Done,
-                                };
-                                store.keep(Owner::Bot(&bot), &copy).map_err(internal)?;
-                            }
-                            for name in &matched_notes {
-                                let _ = memory::delete(&place, name);
-                            }
-                            Ok(matched_notes)
-                        });
-                    let _ = tx.send(Msg::MemoryForgotten {
+                    let notes = memory::matching(&memory::Place::bot(&bot), &query);
+                    let _ = tx.send(Msg::MemoryMatched {
                         client,
                         id,
                         bot,
                         query,
-                        dry_run,
-                        result,
+                        shown,
+                        notes,
                     });
                 });
                 Ok(None)
@@ -26743,6 +26714,73 @@ fn claude_connectors() -> Result<(Vec<from_claude::Found>, Vec<from_claude::Prob
             e.oauth && matches!(&e.transport, Transport::Http { url, .. } if same(url, address))
         })
     }))
+}
+
+/// The parts of a connector whose values may be keys.
+const HIDDEN: [&str; 2] = ["/transport/headers", "/transport/env"];
+
+/// A connector as a device on the network is shown it: what its headers or environment are called,
+/// each with `null` for its value.
+fn hide_values(shown: &mut Value) {
+    for part in HIDDEN {
+        if let Some(values) = shown.pointer_mut(part).and_then(Value::as_object_mut) {
+            values.values_mut().for_each(|value| *value = Value::Null);
+        }
+    }
+}
+
+/// Takes the names a device sent back with no value out of the connector it `sent`.
+fn take_hidden(sent: &mut Value) -> Vec<String> {
+    let mut names = Vec::new();
+    for part in HIDDEN {
+        if let Some(values) = sent.pointer_mut(part).and_then(Value::as_object_mut) {
+            values.retain(|name, value| {
+                if value.is_null() {
+                    names.push(name.clone());
+                }
+                !value.is_null()
+            });
+        }
+    }
+    names
+}
+
+/// Gives `c` the stored values of `names`. They were given for one address, or one command, and go
+/// to no other.
+fn keep_values(c: &mut Connector, names: Vec<String>, stored: &[Connector]) -> Result<(), String> {
+    let old = (stored.iter())
+        .find(|old| old.name == c.name)
+        .map(|old| &old.transport);
+    let (values, kept) = match (&mut c.transport, old) {
+        (
+            Transport::Http { url, headers },
+            Some(Transport::Http {
+                url: own,
+                headers: kept,
+            }),
+        ) if *url == *own => (headers, kept),
+        (
+            Transport::Stdio { command, args, env },
+            Some(Transport::Stdio {
+                command: own,
+                args: own_args,
+                env: kept,
+            }),
+        ) if *command == *own && *args == *own_args => (env, kept),
+        _ => {
+            return Err(
+                "its headers and environment are kept only for the address they were given for: \
+                 give their values again"
+                    .into(),
+            );
+        }
+    };
+    for name in names {
+        let value = (kept.get(&name))
+            .ok_or_else(|| format!("no value is kept for `{name}`: give it again"))?;
+        values.insert(name, value.clone());
+    }
+    Ok(())
 }
 
 pub fn check_connector(c: &Connector) -> Result<(), String> {
