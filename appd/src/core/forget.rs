@@ -102,9 +102,7 @@ impl Core {
         let failed = |e: io::Error| ("internal", e.to_string());
         for note in notes {
             let name = &note.name;
-            if memory::current(&place, name).map_err(failed)?.is_none()
-                && memory::read(&place, name).map_err(failed)?.is_some()
-            {
+            if memory::too_large_to_keep(&place, name).map_err(failed)? {
                 return Err((
                     "internal",
                     format!(

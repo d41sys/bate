@@ -5991,6 +5991,13 @@ impl Core {
                                 memory::MAX_NOTE
                             )));
                         }
+                        if memory::too_large_to_keep(&place, name).map_err(failed)? {
+                            return Err(bad(format!(
+                                "{name} is over {} MiB, too large to keep an earlier version of, \
+                                 so it is not written over",
+                                proto::undo::MAX_FILE >> 20
+                            )));
+                        }
                         self.keep_note(owner, &place, name)?;
                         memory::write(&place, name, text.as_bytes()).map_err(failed)?;
                         let now = now_ms();

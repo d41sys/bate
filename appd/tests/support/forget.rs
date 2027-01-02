@@ -111,3 +111,19 @@ fn a_note_that_cannot_be_kept_or_removed_is_not_said_to_be_gone() {
     );
     assert_eq!(names_of(&mut w, &bot), ["tea.md"]);
 }
+
+#[test]
+fn a_note_too_large_to_keep_a_version_of_is_not_written_over() {
+    let home = home("note-large");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let mut args = json!({"bot": bot, "name": "big.md", "text": "a"});
+    w.ok("write_memory", args.clone());
+    let file = home.join("bots").join(&bot).join("memory/big.md");
+    let large = "tea ".repeat(300_000);
+    fs::write(&file, &large).unwrap();
+    args["text"] = json!("short");
+    assert_eq!(refused(&mut w, "write_memory", args), "bad_request");
+    assert_eq!(fs::read_to_string(&file).unwrap(), large);
+}

@@ -352,6 +352,11 @@ pub fn delete(place: &Place, name: &str) -> io::Result<bool> {
     }
 }
 
+/// Whether the note is there and too large for [`current`], so that no version of it can be kept.
+pub fn too_large_to_keep(place: &Place, name: &str) -> io::Result<bool> {
+    Ok(current(place, name)?.is_none() && read(place, name)?.is_some())
+}
+
 /// A note that has the words the person wants forgotten, and the digest of what it says.
 pub struct Match {
     pub name: String,
