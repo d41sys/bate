@@ -30379,8 +30379,8 @@ fn a_pdf_of_a_chat_is_whole_asks_for_nothing_and_gives_no_secret_its_marks_kept_
     let rows: String = (0..90)
         .map(|n| format!("| row-{n:03} | một giá trị khá dài để xuống dòng trong ô này | {n} |\n"))
         .collect();
-    // So long that the letters lose their order when it is laid out whole.
-    let arabic: String = (1000..3600)
+    // Its numbers are no year and no port. So long that the letters lose their order when it is laid out whole.
+    let arabic: String = (100_000..102_600)
         .map(|n| match n % 10 {
             0 => format!("كتاب{n} "),
             _ => "كتاب ".to_owned(),
@@ -30390,7 +30390,7 @@ fn a_pdf_of_a_chat_is_whole_asks_for_nothing_and_gives_no_secret_its_marks_kept_
         "## Kết quả 🎉\n\nTiếng Việt: Thử nghiệm đường dẫn. Token {marked} and {starred} \
          [there](http://{at}/?t={marked})\n\n\
          ![a plum](http://{at}/plum.png) [site](http://{at}/page) [local](file:///etc/hosts) \
-         [https://bank.example](https://other.example/in)\n\n\
+         [https://bank.example](https://other.example/in) [nowhere](http://)\n\n\
          ```sh\n{long}\n```\n\n| Name | Words | n |\n|---|---|--:|\n{rows}\n{arabic}\n\nThe end.\n"
     );
     let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
@@ -30423,9 +30423,9 @@ fn a_pdf_of_a_chat_is_whole_asks_for_nothing_and_gives_no_secret_its_marks_kept_
     }
     let numbers: Vec<usize> = (text.split(|c: char| !c.is_ascii_digit()))
         .filter_map(|n| n.parse().ok())
-        .filter(|n| (1000..3600).contains(n) && n % 10 == 0)
+        .filter(|n| (100_000..102_600).contains(n) && n % 10 == 0)
         .collect();
-    let in_order: Vec<usize> = (1000..3600).step_by(10).collect();
+    let in_order: Vec<usize> = (100_000..102_600).step_by(10).collect();
     assert_eq!(numbers, in_order, "right-to-left words out of order");
     assert!(
         !text.contains(&token) && text.contains("[redacted]"),
