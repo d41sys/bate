@@ -58,6 +58,10 @@ type Held = {
   cancel?: () => void;
   /** The message that was sent last and not taken, as far as this page knows. */
   tried?: { message: string; sent: Sent };
+  /** The nonces of the messages of the conversation seen here, each with when: -1 for one from further back. */
+  heard: Map<string, number>;
+  /** How many were seen when `saved` was last set: only a later one can have been made from it. */
+  mark: number;
 };
 
 const later = (run: () => void) => {
@@ -75,7 +79,7 @@ export function createDrafts(save: (place: Place, text: string) => Promise<unkno
     const key = keyOf(place);
     let held = all.get(key);
     if (!held) {
-      held = { place, box: EMPTY, read: false, dropped: false, saving: false, sending: false };
+      held = { place, box: EMPTY, read: false, dropped: false, saving: false, sending: false, heard: new Map(), mark: 0 };
       all.set(key, held);
     }
     return held;
@@ -93,6 +97,10 @@ export function createDrafts(save: (place: Place, text: string) => Promise<unkno
     const text = draftOf(held);
     return held.read && !held.sending && !held.saving && text !== held.saved && utf8.encode(text).length <= MAX_DRAFT_BYTES;
   };
+  const since = (held: Held, draft: string, message: Said) => (held.heard.get(message.nonce) ?? held.mark) >= held.mark && madeFrom(draft, message.text);
+  const hear = (held: Held, messages: readonly Said[]) => {
+    for (const { nonce } of messages) if (!held.heard.has(nonce)) held.heard.set(nonce, held.heard.size);
+  };
   const callOff = (held: Held) => {
     held.cancel?.();
     held.cancel = undefined;
@@ -106,6 +114,7 @@ export function createDrafts(save: (place: Place, text: string) => Promise<unkno
       () => {
         held.saving = false;
         held.saved = text;
+        held.mark = held.heard.size;
         held.dropped = false;
         soon(held);
       },
@@ -160,6 +169,9 @@ export function createDrafts(save: (place: Place, text: string) => Promise<unkno
     },
     pick: (place: Place, to: string | undefined) => show(at(place), { to }),
 
+    /** Whether what was in the box is on its way. A `steer` or a room's message has no nonce, so nothing else goes
+     * out until it is answered, on whatever screen the box is shown again. */
+    sending: (place: Place): boolean => at(place).sending,
     /** Whether a save is on its way: a change the service tells of meanwhile is older than that save, or is that save. */
     saving: (place: Place): boolean => at(place).saving,
     /** The service says its draft is `draft`; `said`: the messages of the conversation, those that wait too. */
@@ -182,23 +194,32 @@ export function createDrafts(save: (place: Place, text: string) => Promise<unkno
         held.saved = draft;
         held.dropped = false;
         if (own !== draft) setDraft(held, draft);
-      } else if (own && said.some((m) => madeFrom(own, m.text))) {
+      } else if (own && said.some((m) => since(held, own, m))) {
         held.saved = "";
         held.dropped = false;
         setDraft(held, "");
       } else if (own) {
         held.dropped = true;
       }
+      hear(held, said);
+      // The service's draft is `draft`: what was said by now was not made from it.
+      if (draft) held.mark = held.heard.size;
       soon(held);
     },
     /** A message came into the chat: the one a draft that went away was made into, maybe. */
     said: (place: Place, message: Said) => {
       const held = at(place);
       const own = draftOf(held);
-      if (!held.dropped || held.sending || own !== held.saved || !madeFrom(own, message.text)) return;
+      const made = held.dropped && !held.sending && own === held.saved && since(held, own, message);
+      hear(held, [message]);
+      if (!made) return;
       held.saved = "";
       held.dropped = false;
       setDraft(held, "");
+    },
+    /** Messages from further back were read: none of them is news. */
+    older: (place: Place, messages: readonly Said[]) => {
+      for (const { nonce } of messages) at(place).heard.set(nonce, -1);
     },
     /** The screen with the box goes away. */
     leave: (place: Place) => {
@@ -219,6 +240,7 @@ export function createDrafts(save: (place: Place, text: string) => Promise<unkno
       const held = at(place);
       callOff(held);
       held.sending = true;
+      show(held, {});
       const { text, files } = held.box;
       const nonce = held.tried?.message === message ? held.tried.sent.nonce : crypto.randomUUID();
       const sent = { text, files, nonce };
@@ -234,6 +256,7 @@ export function createDrafts(save: (place: Place, text: string) => Promise<unkno
       if (again) held.tried = undefined;
       // The draft may be gone all the same.
       held.saved = undefined;
+      show(held, {});
       soon(held);
     },
     /** A message that did not come from the box was taken, and the service dropped the draft with it. */

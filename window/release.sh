@@ -121,7 +121,9 @@ publish)
     appd="$work/Bate.app/Contents/MacOS/appd"
     if [ -z "${BATE_UPDATE_KEY:-}" ]; then
         # Every copy of it, and of those before it, would look for a feed that is not there.
-        [ -z "$(env -u GH_TOKEN -u GITHUB_TOKEN "$appd" update key)" ] ||
+        key=$(env -u GH_TOKEN -u GITHUB_TOKEN "$appd" update key) ||
+            fail "the accepted app could not say whether it updates itself"
+        [ -z "$key" ] ||
             fail "the accepted app updates itself: BATE_UPDATE_KEY is needed to sign its feed"
     else
         # The accepted app's own program signs the feed for the accepted file, and only with the

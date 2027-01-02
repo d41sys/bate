@@ -16,6 +16,7 @@ document.addEventListener("visibilitychange", () => {
 
 /** What the box of `place` holds now. */
 export const useBox = (place: Place): Box => useSyncExternalStore(drafts.watch, () => drafts.get(place));
+export const useSending = (place: Place): boolean => useSyncExternalStore(drafts.watch, () => drafts.sending(place));
 
 // One file at a time: the service takes only a few at once from a window.
 let queue: Promise<unknown> = Promise.resolve();
