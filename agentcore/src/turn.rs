@@ -16,7 +16,7 @@ use proto::deadlines;
 use proto::permissions::{APPROVE, DENY, Kind};
 use proto::pictures::Maker;
 use proto::projects::Peer;
-use proto::risk::{BrowserContext, DesktopContext, RiskSummary};
+use proto::risk::{BrowserContext, BrowserPages, DesktopContext, RiskSummary};
 use proto::sources::Searcher;
 use proto::tooldefs::{self, browser_schema, desktop_schema};
 use proto::{
@@ -216,8 +216,9 @@ pub struct Turn {
     /// Static system prompt snapshot pinned once per turn so mid-turn `memory/*.md` edits do not
     /// mutate message 0 and invalidate provider prompt prefix caches.
     pub pinned_system: OnceLock<String>,
-    /// Last browser page snapshot seen in this engine, used for deterministic high-risk gates.
-    pub browser_ctx: Arc<Mutex<Option<BrowserContext>>>,
+    /// Last browser page seen in this engine in each profile, used for deterministic high-risk
+    /// gates.
+    pub browser_ctx: Arc<Mutex<BrowserPages>>,
     /// Last desktop accessibility tree per app (lowercased), used for deterministic high-risk gates.
     pub desktop_ctx: Arc<Mutex<HashMap<String, DesktopContext>>>,
 }
@@ -4022,16 +4023,23 @@ impl Run<'_> {
             })
         };
         let action_name = arg("action");
-        // A number says nothing to the person: the card shows what it stands for, and where.
-        let what = args
+        let page = lock(&self.browser_ctx).of(args).cloned();
+        let number = args
             .get("element")
             .and_then(Value::as_u64)
-            .and_then(|n| u32::try_from(n).ok())
-            .and_then(|n| {
-                let ctx = lock(&self.browser_ctx);
-                let page = ctx.as_ref()?;
-                Some(format!("{}\n{}", page.element_desc(n)?, page.url))
+            .and_then(|n| u32::try_from(n).ok());
+        // A number says nothing to the person: the card shows what it stands for, and where.
+        let mut what = number.and_then(|n| {
+            let page = page.as_ref()?;
+            Some(format!("{}\n{}", page.element_desc(n)?, page.url))
+        });
+        if let Some(profile) = proto::browser::named_profile(args) {
+            let said = format!("Browser profile: {profile}");
+            what = Some(match what {
+                Some(what) => format!("{what}\n{said}"),
+                None => said,
             });
+        }
         // The service makes the same title itself and binds the person's yes to it: the number stays.
         let element = format!("element {}", arg("element"));
         // What the card says is all of what the page will be given: nothing is cut.
@@ -4117,23 +4125,38 @@ impl Run<'_> {
             }
         };
         validate_args(BROWSER, browser_schema(), args)?;
-        let page = lock(&self.browser_ctx).as_ref().map(|c| c.url.clone());
-        let (kind, target) = proto::browser::permission_target(args, page.as_deref())?;
-        let risk = {
-            let ctx = lock(&self.browser_ctx);
-            proto::risk::classify_browser_action(args, ctx.as_ref())
-        };
+        let url = page.as_ref().map(|p| p.url.as_str());
+        let (kind, target) = proto::browser::permission_target(args, url)?;
+        let risk = proto::risk::classify_browser_action(args, page.as_ref());
         self.ask_person(kind, target, title, what, risk)?;
+        // A sub-agent or another call may have gone on in the same browser meanwhile.
+        let acts_on = |page: Option<&BrowserContext>| {
+            page.map(|p| {
+                let element = number.and_then(|n| p.element_desc(n)).map(str::to_owned);
+                (p.url.clone(), element)
+            })
+        };
+        if proto::browser::acts_on_page(&action_name)
+            && acts_on(lock(&self.browser_ctx).of(args)) != acts_on(page.as_ref())
+        {
+            return Err(
+                "The page changed before this could be done, so nothing was done. Read the page again (`look`)."
+                    .into(),
+            );
+        }
         let wait = self.wait_on("b");
         self.out.send(&Event::Browser {
             request: wait.id.clone(),
             action: args.clone(),
         });
-        match self.answer(&wait) {
-            Some(Ok(output)) => {
-                BrowserContext::update(&mut lock(&self.browser_ctx), &output);
-                Ok(output)
-            }
+        let answer = self.answer(&wait);
+        let output = match &answer {
+            Some(Ok(output)) => Some(output.as_str()),
+            _ => None,
+        };
+        lock(&self.browser_ctx).after(args, output);
+        match answer {
+            Some(Ok(output)) => Ok(output),
             Some(Err(e)) => Err(e),
             None => Err("Aborted by the user".into()),
         }

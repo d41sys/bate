@@ -2759,6 +2759,7 @@ fn the_browser_tool_asks_once_for_the_browser_and_waits_for_what_the_service_did
         output: output.map(str::to_owned),
         error: error.map(str::to_owned),
         images: Vec::new(),
+        active_profile: None,
     };
     // Only the open request takes a result, and a reply to a message is not one.
     assert!(engine.request(result("b999", Some("x"), None)).is_some());
@@ -2803,7 +2804,6 @@ fn the_browser_tool_asks_once_for_the_browser_and_waits_for_what_the_service_did
 #[test]
 fn a_page_tool_the_page_marks_consequential_gets_a_card_that_says_so_and_a_read_only_mark_does_not()
 {
-    let dir = workdir("browser-claims");
     let page = "Title: Docs\nAddress: https://docs.example.com/page\n\nBody\n\nElements:\nnone";
     let listing = concat!(
         "[Untrusted page tool descriptors from https://docs.example.com/page — x]\n",
@@ -2825,6 +2825,43 @@ fn a_page_tool_the_page_marks_consequential_gets_a_card_that_says_so_and_a_read_
             false,
         ),
     ];
+    browses("browser-claims", &steps);
+}
+
+#[test]
+fn a_browser_action_is_judged_by_the_page_of_the_profile_it_is_done_in() {
+    let news = "Title: News\nAddress: https://news.example.com/\n\nBody\n\nElements:\nnone";
+    let shop = "Title: Shop\nAddress: https://shop.example/checkout\n\nBody\n\nElements:\nnone";
+    let press = |profile: Option<&str>| {
+        let mut args = json!({"action": "click_at", "x": 5, "y": 5});
+        if let Some(profile) = profile {
+            args["profile"] = json!(profile);
+        }
+        args
+    };
+    browses(
+        "browser-profiles",
+        &[
+            (json!({"action": "look", "profile": "work"}), shop, false),
+            (json!({"action": "look"}), news, false),
+            (press(Some("work")), shop, true),
+            (press(None), news, false),
+            (
+                json!({"action": "page_watch_hash", "url": "https://shop.example/checkout"}),
+                "{\"changed\": false}",
+                false,
+            ),
+            // The tab shows a page now that nobody read.
+            (press(None), news, true),
+            (press(None), news, false),
+        ],
+    );
+}
+
+/// A turn that takes `steps` in the browser: each the action, what comes of it, and whether its
+/// question carries a risk.
+fn browses(name: &str, steps: &[(Value, &str, bool)]) {
+    let dir = workdir(name);
     let mut replies: Vec<_> = steps
         .iter()
         .enumerate()
@@ -2835,7 +2872,7 @@ fn a_page_tool_the_page_marks_consequential_gets_a_card_that_says_so_and_a_read_
     let mut engine = Engine::start(&dir, &model);
     engine.open_new();
     engine.prompt("use the browser");
-    for (args, output, risky) in &steps {
+    for (args, output, risky) in steps {
         let events = answer(&mut engine, "Approve");
         let Some(Event::Question { risk, .. }) = events.last() else {
             unreachable!()
@@ -2850,6 +2887,7 @@ fn a_page_tool_the_page_marks_consequential_gets_a_card_that_says_so_and_a_read_
             output: Some((*output).into()),
             error: None,
             images: Vec::new(),
+            active_profile: None,
         };
         assert_eq!(engine.request(done), None);
     }
@@ -2954,6 +2992,7 @@ fn each_new_browser_action_is_asked_about_as_the_browser_with_what_it_will_do() 
             ),
             error: None,
             images: Vec::new(),
+            active_profile: None,
         };
         assert_eq!(engine.request(done), None);
     }
@@ -3064,6 +3103,7 @@ fn browser_vault_fill_validates_opaque_refs_and_forwards_to_service() {
             output: Some("Title: Signed in".into()),
             error: None,
             images: Vec::new(),
+            active_profile: None,
         }),
         None
     );
@@ -3100,6 +3140,7 @@ fn browser_vault_fill_validates_opaque_refs_and_forwards_to_service() {
             output: Some("Title: Saved".into()),
             error: None,
             images: Vec::new(),
+            active_profile: None,
         }),
         None
     );
@@ -3190,6 +3231,7 @@ fn an_apple_app_tool_shows_the_exact_recipient_and_text_and_runs_only_what_was_a
         output: Some("x".into()),
         error: None,
         images: Vec::new(),
+        active_profile: None,
     };
     assert!(engine.request(browser).is_some());
     assert_eq!(engine.request(result(request, Some("sent"), None)), None);
@@ -3295,6 +3337,7 @@ fn the_desktop_tool_asks_for_the_app_and_waits_for_what_the_service_did() {
         output: Some("x".into()),
         error: None,
         images: Vec::new(),
+        active_profile: None,
     };
     assert!(engine.request(browser).is_some());
     assert_eq!(
@@ -4983,6 +5026,7 @@ fn untrusted_tool_outputs_and_workspace_files_are_wrapped_for_the_model_only() {
             output: Some(browser_raw.into()),
             error: None,
             images: Vec::new(),
+            active_profile: None,
         }),
         None
     );

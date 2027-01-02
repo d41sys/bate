@@ -169,7 +169,7 @@ struct Engine {
     /// Last model context window reported by a `token` answer.
     last_context: Arc<Mutex<Option<usize>>>,
     auto_route_fast: bool,
-    browser_ctx: Arc<Mutex<Option<proto::risk::BrowserContext>>>,
+    browser_ctx: Arc<Mutex<proto::risk::BrowserPages>>,
     desktop_ctx: Arc<Mutex<std::collections::HashMap<String, proto::risk::DesktopContext>>>,
 }
 
@@ -777,7 +777,12 @@ impl Engine {
                 output: text,
                 error,
                 images,
+                active_profile,
             } => {
+                if let Some(active) = active_profile {
+                    let mut pages = self.browser_ctx.lock().unwrap_or_else(|e| e.into_inner());
+                    pages.set_active(&active);
+                }
                 let image = images
                     .into_iter()
                     .next()

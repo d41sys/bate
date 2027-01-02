@@ -742,9 +742,11 @@ impl Vault {
                 let tmp = tmp_name(job);
                 let mut kept = None;
                 if dir.exists(&tmp).unwrap_or(false) {
-                    // A file of this change that was left: dropped if it is a text already held.
+                    // A file of this change that was left: dropped if it is a text already held,
+                    // or the first part of one, as far as it was written.
                     let known = matches!(read_note(&dir, &tmp), Ok(Some(t))
-                        if Some(t.as_slice()) == job.note.base.as_deref() || t == job.content);
+                        if job.content.starts_with(&t)
+                            || (job.note.base.as_ref()).is_some_and(|base| base.starts_with(&t)));
                     if known {
                         let _ = dir.remove(&tmp);
                     } else {

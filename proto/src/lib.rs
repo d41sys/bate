@@ -274,6 +274,9 @@ pub enum Op {
         error: Option<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         images: Vec<Image>,
+        /// The bot's own browser profile now: an action that names none is done in it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        active_profile: Option<String>,
     },
     /// What came of the open `desktop` request: what the helper saw or did, or why not.
     DesktopResult {

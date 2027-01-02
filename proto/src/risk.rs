@@ -103,6 +103,21 @@ impl BrowserContext {
         }
     }
 
+    /// Takes in what came of an action: `output` is what it returned, none when it failed. With
+    /// `unread` the tab may show another page than the one read, so there is none any more.
+    pub fn after(slot: &mut Option<BrowserContext>, unread: bool, output: Option<&str>) {
+        if unread {
+            if let Some(ctx) = slot {
+                *ctx = BrowserContext {
+                    claims: std::mem::take(&mut ctx.claims),
+                    ..BrowserContext::default()
+                };
+            }
+        } else if let Some(output) = output {
+            Self::update(slot, output);
+        }
+    }
+
     /// True when the page at this context's address claims that its tool `name` is consequential.
     fn claims_consequential(&self, name: &str) -> bool {
         page_origin(&self.url).is_some_and(|origin| {
@@ -142,6 +157,64 @@ impl BrowserContext {
     /// Returns the raw element description (e.g. `button "Place order"`) for element `n`.
     pub fn element_desc(&self, n: u32) -> Option<&str> {
         self.elements.get(&n).map(String::as_str)
+    }
+}
+
+/// The pages an engine was last shown, one for each browser profile of its bot: an action is
+/// judged by the page of the profile it is done in.
+#[derive(Debug)]
+pub struct BrowserPages {
+    /// The profile of an action that names none.
+    active: String,
+    pages: BTreeMap<String, BrowserContext>,
+}
+
+impl Default for BrowserPages {
+    fn default() -> Self {
+        BrowserPages {
+            active: crate::browser::DEFAULT_PROFILE.to_owned(),
+            pages: BTreeMap::new(),
+        }
+    }
+}
+
+impl BrowserPages {
+    /// The page the action `args` would be done on, if it was read.
+    pub fn of(&self, args: &Map<String, Value>) -> Option<&BrowserContext> {
+        self.page(&crate::browser::profile_of(args, &self.active)?)
+    }
+
+    /// The page last read in `profile`.
+    pub fn page(&self, profile: &str) -> Option<&BrowserContext> {
+        self.pages.get(profile)
+    }
+
+    /// The service says which profile is the bot's own now. With another one its browsers were
+    /// started anew.
+    pub fn set_active(&mut self, active: &str) {
+        if self.active != active {
+            self.active = active.to_owned();
+            self.pages.clear();
+        }
+    }
+
+    /// Takes in what came of the action `args` (see [`BrowserContext::after`]).
+    pub fn after(&mut self, args: &Map<String, Value>, output: Option<&str>) {
+        let Some(profile) = crate::browser::profile_of(args, &self.active) else {
+            return;
+        };
+        let action = args.get("action").and_then(Value::as_str).unwrap_or("");
+        let unread = crate::browser::leaves_page_unread(action);
+        self.put(&profile, unread, output);
+    }
+
+    /// [`BrowserContext::after`] for the page of `profile`.
+    pub fn put(&mut self, profile: &str, unread: bool, output: Option<&str>) {
+        let mut slot = self.pages.remove(profile);
+        BrowserContext::after(&mut slot, unread, output);
+        if let Some(page) = slot {
+            self.pages.insert(profile.to_owned(), page);
+        }
     }
 }
 
@@ -236,7 +309,8 @@ fn is_link_element(desc: Option<&str>) -> bool {
 ///
 /// State-changing actions (`click`, `click_at`, `hover`, `type`/`vault_fill` with `submit: true`,
 /// `press` with `Enter`, `call_page_tool`) are checked against payment, delete, external-send,
-/// and sensitive-domain rules after Unicode and punctuation normalization.
+/// and sensitive-domain rules after Unicode and punctuation normalization. `ctx` is the page of the
+/// profile the action is done in; while that page is not known, each of them is asked about.
 pub fn classify_browser_action(
     args: &Map<String, Value>,
     ctx: Option<&BrowserContext>,
@@ -354,22 +428,30 @@ pub fn classify_browser_action(
                     .trim(),
             )
         });
-    let claimed_only = category.is_none() && claimed;
-    let category = category.or(claimed.then_some(RiskCategory::SensitiveSubmit))?;
+    // 6. A page that was not read: nothing says what the action does there.
+    let unknown = page_url.is_empty();
+    let impact = match category {
+        Some(category) => category.default_impact(),
+        None if claimed => CLAIMED_CONSEQUENTIAL_IMPACT,
+        None => UNKNOWN_PAGE_IMPACT,
+    };
+    let category = category.or((claimed || unknown).then_some(RiskCategory::SensitiveSubmit))?;
 
     let action_desc = format_browser_action_desc(action_name, element_num, element_label);
-    let target = format_url_target(page_url, &url_info);
+    let mut target = format_url_target(page_url, &url_info);
+    if let Some(profile) = crate::browser::named_profile(args) {
+        target.push_str(&format!(" (browser profile {profile})"));
+    }
     Some(RiskSummary {
         category,
         action: action_desc,
         target,
-        impact: if claimed_only {
-            CLAIMED_CONSEQUENTIAL_IMPACT.to_owned()
-        } else {
-            category.default_impact().to_owned()
-        },
+        impact: impact.to_owned(),
     })
 }
+
+/// What the card of an action says that is asked about because its page was not read.
+pub const UNKNOWN_PAGE_IMPACT: &str = "Bate has not read the page this is done on, so it cannot say what it does. It may change something that cannot be undone.";
 
 const CLAIMED_CONSEQUENTIAL_IMPACT: &str =
     "The page says this tool has real effects. It may change something that cannot be undone.";
@@ -1625,6 +1707,47 @@ mod tests {
         assert_eq!(dctx.app, "Mail");
         assert_eq!(dctx.window_title, "Compose");
         assert_eq!(dctx.element_desc(2), Some("Button \"Send\""));
+    }
+
+    #[test]
+    fn an_action_is_judged_by_the_page_of_its_own_profile_and_asked_about_when_none_was_read() {
+        let page = |url: &str| format!("Title: T\nAddress: {url}\n\nBody\n\nElements:\nnone");
+        let click_at = |profile: Option<&str>| {
+            let mut args = obj(json!({"action": "click_at", "x": 5, "y": 5}));
+            if let Some(profile) = profile {
+                args.insert("profile".into(), json!(profile));
+            }
+            args
+        };
+        let mut pages = BrowserPages::default();
+        let risk = |pages: &BrowserPages, args: &Map<String, Value>| {
+            classify_browser_action(args, pages.of(args))
+        };
+        let look = |profile: &str| obj(json!({"action": "look", "profile": profile}));
+        let unread = risk(&pages, &click_at(None)).expect("no page was read");
+        assert_eq!(unread.category, RiskCategory::SensitiveSubmit);
+        assert_eq!(unread.impact, UNKNOWN_PAGE_IMPACT);
+
+        pages.after(&look("work"), Some(&page("https://shop.example/checkout")));
+        pages.after(&look("default"), Some(&page("https://news.example/")));
+        assert_eq!(risk(&pages, &click_at(None)), None);
+        assert_eq!(risk(&pages, &click_at(Some("default"))), None);
+        let work = risk(&pages, &click_at(Some("Work"))).unwrap();
+        assert_eq!(work.category, RiskCategory::Payment);
+        assert!(work.target.ends_with("(browser profile work)"), "{work:?}");
+        // A name that is none has no page.
+        assert!(risk(&pages, &click_at(Some("../x"))).is_some());
+
+        // These leave another page in the tab, whether they end well or not.
+        for (action, output) in [("page_watch_hash", Some("{}")), ("close_tab", None)] {
+            pages.after(&obj(json!({"action": action})), output);
+            assert!(risk(&pages, &click_at(None)).is_some(), "{action}");
+            pages.after(&look("default"), Some(&page("https://news.example/")));
+            assert_eq!(risk(&pages, &click_at(None)), None);
+        }
+        // With another profile as the bot's own, what was read is not its page.
+        pages.set_active("work");
+        assert!(risk(&pages, &click_at(None)).is_some());
     }
 
     #[test]

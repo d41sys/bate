@@ -23012,6 +23012,8 @@ def value(expr):
         return page['protocol'] in ('http:', 'https:')
     if expr.startswith('({host: location.hostname'):
         return {'host': page['host'], 'filled': page['filled']}
+    if 'window.__bateDescribe(e) : null' in expr:
+        return {'url': page['href'], 'element': None}
     if 'window.__bate = shown' in expr:
         return {'title': 'Fake', 'url': page['href'], 'text': 'fake page', 'cut': False, 'elements': ''}
     return None
@@ -23187,6 +23189,8 @@ def value(expr):
         return 'complete'
     if expr.startswith('location.protocol ==='):
         return True
+    if 'window.__bateDescribe(e) : null' in expr:
+        return {'url': p['href'], 'element': None}
     if 'window.__bate = shown' in expr:
         return {'title': 'Fake', 'url': p['href'], 'text': 'fake page', 'cut': False, 'elements': ''}
     return None
@@ -39747,6 +39751,11 @@ fn a_crash_at_any_step_ends_honestly_after_a_restart() {
         n.act_later(&p, "approve");
         n.service.0.wait().unwrap();
         n.release(&format!("crash-{step}"));
+        if step == "staged" {
+            // It ended in the middle of writing the new text.
+            let staged = format!(".bate-{}.tmp", p["id"].as_str().unwrap());
+            fs::write(n.vault.join(staged), "bo").unwrap();
+        }
         n.restart();
         eventually("the recovery", || {
             n.proposal(&p["id"])["status"] != "applying"

@@ -25,7 +25,7 @@ use proto::permissions::{
 };
 use proto::projects::{Peer, Project, ProjectConnector, Room};
 use proto::prompts::SavedPrompt;
-use proto::risk::{BrowserContext, DesktopContext, RiskSummary};
+use proto::risk::{BrowserContext, BrowserPages, DesktopContext, RiskSummary};
 use proto::routines::{
     After, AfterMiss, AfterOutcome, Backoff, CapWord, Check, ENDED_PAUSED, ENDED_RESTART,
     ENDED_STOPPED, Frequency, MissWhy, REASON_ROUTINE_LIMIT, Routine, RoutineRun, RunOutcome,
@@ -372,6 +372,10 @@ pub enum Msg {
         bot: String,
         generation: u64,
         request: String,
+        /// The profile of the browser that did it.
+        profile: String,
+        /// The tab may show another page than the one read.
+        unread: bool,
         result: Result<browser::Output, String>,
     },
     /// Browser screenshots written to the bot's filmstrip folder by a thread of their own; the
@@ -2086,6 +2090,8 @@ struct McpPending {
     risk: Option<RiskSummary>,
     /// The reading of the window that the card was made from, for an action in another app.
     reading: Option<u64>,
+    /// The page the card was made from, for an action on a page.
+    page: Option<browser::Shown>,
     reply: McpReply,
 }
 
@@ -2095,6 +2101,8 @@ struct Shown {
     confirmed: bool,
     /// The reading of the window that the element was shown from.
     reading: Option<u64>,
+    /// The page the call was judged by, as it was read when it came in: it runs on that one only.
+    page: Option<browser::Shown>,
 }
 
 /// An in-flight async browser call initiated by an MCP tool call.
@@ -2487,7 +2495,7 @@ pub struct Core {
     /// Tier-3 hard-stops, high-risk actions, and Secrets NEVER receive remote codes (Mac-only).
     remote_codes: HashMap<String, (String, String, String)>,
     /// Last browser page snapshot seen per bot, for fail-closed high-risk classification.
-    browser_ctx: HashMap<String, BrowserContext>,
+    browser_ctx: HashMap<String, BrowserPages>,
     /// Last desktop accessibility tree seen per bot and lowercased app name.
     desktop_ctx: HashMap<String, HashMap<String, DesktopContext>>,
     /// The bot and lowercased app of the last window read: the helper keeps one tree for all of
@@ -3066,15 +3074,13 @@ impl Core {
                 bot,
                 generation,
                 request,
+                profile,
+                unread,
                 result,
             } => {
-                if let Ok(output) = &result {
-                    let mut slot = self.browser_ctx.remove(&bot);
-                    BrowserContext::update(&mut slot, &output.text);
-                    if let Some(ctx) = slot {
-                        self.browser_ctx.insert(bot.clone(), ctx);
-                    }
-                }
+                let output = result.as_ref().ok().map(|out| out.text.as_str());
+                let pages = self.browser_ctx.entry(bot.clone()).or_default();
+                pages.put(&profile, unread, output);
                 if let Some(approval) = self.brief_looks.remove(&request) {
                     let (client, id) = (approval.client, approval.id.clone());
                     let looked = result
@@ -3125,6 +3131,7 @@ impl Core {
                     output,
                     error,
                     images,
+                    active_profile: self.store.browser_profile(&bot).ok(),
                 };
                 if let Err((_, e)) = self.send_op(&bot, op, Waiter::Quiet) {
                     log!("bot {bot}: browser result not sent: {e}");
@@ -15534,28 +15541,36 @@ impl Core {
     /// What a Brief browser action acts on, as the service last read the bot's page. `None` for
     /// an action that does not act on what the page shows.
     fn brief_page(&self, bot: &str, act: &BriefAction) -> Option<browser::Shown> {
-        let action = act.arguments.get("action").and_then(Value::as_str)?;
-        let acts = matches!(
-            action,
-            "click"
-                | "click_at"
-                | "hover"
-                | "type"
-                | "vault_fill"
-                | "press"
-                | "select"
-                | "call_page_tool"
-        );
-        if act.tool != "browser" || !acts {
+        if act.tool != "browser" {
             return None;
         }
-        let ctx = self.browser_ctx.get(bot);
-        let element =
-            named_element(&act.arguments).and_then(|n| Some((n, ctx?.element_desc(n)?.to_owned())));
+        self.shown_page(bot, &act.arguments)
+    }
+
+    /// The page the browser action `args` acts on, as it was last read; `None` for an action that
+    /// acts on no page. Its address is empty while it was not read.
+    fn shown_page(
+        &self,
+        bot: &str,
+        args: &serde_json::Map<String, Value>,
+    ) -> Option<browser::Shown> {
+        let action = args.get("action").and_then(Value::as_str)?;
+        if !proto::browser::acts_on_page(action) {
+            return None;
+        }
+        let ctx = self.page_of(bot, args);
+        let element = named_element(args).and_then(|n| Some((n, ctx?.element_desc(n)?.to_owned())));
         Some(browser::Shown {
             url: ctx.map(|c| c.url.clone()).unwrap_or_default(),
             element,
         })
+    }
+
+    /// The page last read in the profile that the browser action `args` of `bot` is done in.
+    fn page_of(&self, bot: &str, args: &serde_json::Map<String, Value>) -> Option<&BrowserContext> {
+        let pages = self.browser_ctx.get(bot)?;
+        let active = self.store.browser_profile(bot).ok()?;
+        pages.page(&proto::browser::profile_of(args, &active)?)
     }
 
     /// What the bot, and every bot whose work proposed the action, may do now. Gives the
@@ -15691,6 +15706,7 @@ impl Core {
                 confirmed: act.risk == Risk::High,
                 // `check_as_shown` found just now that the card says what this reading does.
                 reading: self.desktop_reading(bot, &tool, &arguments),
+                page: None, // a Brief's page is the one of its card
             };
             self.run_mcp_bridge_tool(bot, &card.conversation, tool, arguments, reply, shown);
             return Ok(());
@@ -15913,6 +15929,24 @@ impl Core {
         }
     }
 
+    /// The page a bridge call of `bot` acts on; `None` when it acts on none or none was read.
+    fn mcp_page(
+        &self,
+        bot: &str,
+        tool: &str,
+        arguments: &serde_json::Map<String, Value>,
+    ) -> Option<browser::Shown> {
+        let mut args = arguments.clone();
+        match tool {
+            "browser" => {}
+            "browser_vault_fill" => {
+                args.insert("action".into(), Value::String("vault_fill".into()));
+            }
+            _ => return None,
+        }
+        (self.shown_page(bot, &args)).filter(|page| !page.url.is_empty())
+    }
+
     fn mcp_risk(
         &self,
         bot: &str,
@@ -15920,11 +15954,13 @@ impl Core {
         arguments: &serde_json::Map<String, Value>,
     ) -> Option<RiskSummary> {
         match tool {
-            "browser" => proto::risk::classify_browser_action(arguments, self.browser_ctx.get(bot)),
+            "browser" => {
+                proto::risk::classify_browser_action(arguments, self.page_of(bot, arguments))
+            }
             "browser_vault_fill" => {
                 let mut forwarded = arguments.clone();
                 forwarded.insert("action".into(), Value::String("vault_fill".into()));
-                proto::risk::classify_browser_action(&forwarded, self.browser_ctx.get(bot))
+                proto::risk::classify_browser_action(&forwarded, self.page_of(bot, &forwarded))
             }
             "desktop" => {
                 proto::risk::classify_desktop_action(arguments, self.desktop_window(bot, arguments))
@@ -15991,7 +16027,7 @@ impl Core {
                 let (kind, target) = match opened {
                     Some(url) => (Kind::BrowserRead, site_target(url)),
                     None => {
-                        let page = self.browser_ctx.get(bot).map(|c| c.url.as_str());
+                        let page = self.page_of(bot, arguments).map(|c| c.url.as_str());
                         proto::browser::permission_target(arguments, page)?
                     }
                 };
@@ -16526,6 +16562,7 @@ impl Core {
         }
         let risk = self.mcp_risk(&bot, &tool, &arguments);
         let reading = self.desktop_reading(&bot, &tool, &arguments);
+        let mut page = self.mcp_page(&bot, &tool, &arguments);
         let decision = self.mcp_decision(
             &bot,
             &conversation,
@@ -16549,9 +16586,14 @@ impl Core {
                 if risk.is_none() && !self.is_hard_stop_action(&bot, kind, &target, &title) {
                     self.log_rule_approval(&bot, kind, &target, Some(&conversation));
                 }
+                // Nobody saw a card: the element's label is not held against it.
+                if let Some(page) = &mut page {
+                    page.element = None;
+                }
                 let shown = Shown {
                     confirmed: false,
                     reading,
+                    page,
                 };
                 self.run_mcp_bridge_tool(&bot, &conversation, tool, arguments, reply, shown);
             }
@@ -16625,6 +16667,7 @@ impl Core {
                         title,
                         risk,
                         reading,
+                        page,
                         reply,
                     },
                 );
@@ -16796,6 +16839,7 @@ impl Core {
             let shown = Shown {
                 confirmed: pending.risk.is_some(),
                 reading: pending.reading,
+                page: pending.page,
             };
             self.run_mcp_bridge_tool(
                 bot,
@@ -16817,7 +16861,11 @@ impl Core {
         tool: String,
         arguments: serde_json::Map<String, Value>,
         reply: McpReply,
-        Shown { confirmed, reading }: Shown,
+        Shown {
+            confirmed,
+            reading,
+            page,
+        }: Shown,
     ) {
         let call_id = format!("mcp-{}", sys::random_hex(6));
         if is_untrusted_tool(&format!("bate__{tool}"))
@@ -16918,7 +16966,7 @@ impl Core {
                     args.insert("action".into(), Value::String("vault_fill".into()));
                 }
                 let prepared = browser::Action::parse(&args).and_then(|mut action| {
-                    self.stamp_page_tool(bot, &mut action, confirmed);
+                    self.stamp_page_tool(bot, &args, &mut action, confirmed);
                     let secrets = self.secrets_of(bot)?;
                     self.start_browser(bot)?;
                     Ok((action, secrets))
@@ -16929,8 +16977,8 @@ impl Core {
                         let cancelled = Arc::new(AtomicBool::new(false));
                         let not_sent = Arc::new(AtomicBool::new(false));
                         let generation = reply.generation().unwrap_or(0);
-                        // An approved action runs only on the page the person was shown, and
-                        // only while it is still allowed when the browser gets to it.
+                        // An action runs only on the page it was judged or approved on; a
+                        // Brief's also only while it is still allowed when the browser gets to it.
                         let (shown, may_run) = match &reply {
                             McpReply::Brief {
                                 bot: owner,
@@ -16947,7 +16995,7 @@ impl Core {
                                 };
                                 (shown, Some(Box::new(may)))
                             }
-                            _ => (None, None),
+                            _ => (page, None),
                         };
                         // An opening the person allowed for a site stays on allowed sites.
                         let within = match (reply.turn(), &action) {
@@ -18531,18 +18579,18 @@ impl Core {
             .get("profile")
             .and_then(Value::as_str)
             .filter(|p| !p.is_empty());
-        let page = self.browser_ctx.get(bot).map(|c| c.url.clone());
+        let page = self.page_of(bot, action).map(|c| c.url.clone());
         let prepared = proto::browser::permission_target(action, page.as_deref())
             .and_then(|(kind, target)| self.authorize_privileged(bot, kind, &target))
             .and_then(|()| browser::Action::parse(action))
             .and_then(|mut parsed| {
                 let mut confirmed = false;
                 if let Some(summary) =
-                    proto::risk::classify_browser_action(action, self.browser_ctx.get(bot))
+                    proto::risk::classify_browser_action(action, self.page_of(bot, action))
                 {
                     let approved = browser_risk_binding(
                         &parsed,
-                        self.browser_ctx.get(bot).map(|c| c.url.as_str()),
+                        self.page_of(bot, action).map(|c| c.url.as_str()),
                     )
                     .is_some_and(|(title, target)| {
                         self.consume_risk_approval(bot, Kind::BrowserAct, &summary, &title, &target)
@@ -18552,7 +18600,18 @@ impl Core {
                     }
                     confirmed = true;
                 }
-                self.stamp_page_tool(bot, &mut parsed, confirmed);
+                self.stamp_page_tool(bot, action, &mut parsed, confirmed);
+                // It runs only on the page it was judged by. The element is compared only where a
+                // person saw it: a page may redraw its own labels.
+                let shown = self
+                    .shown_page(bot, action)
+                    .filter(|page| !page.url.is_empty())
+                    .map(|mut page| {
+                        if !confirmed {
+                            page.element = None;
+                        }
+                        page
+                    });
                 let secrets = self.secrets_of(bot)?;
                 let active = self
                     .store
@@ -18569,9 +18628,9 @@ impl Core {
                     None => self.start_browser(bot)?,
                     Some(profile_name) => self.start_browser_profile(bot, profile_name)?,
                 }
-                Ok((parsed, secrets, sub_profile))
+                Ok((parsed, secrets, sub_profile, shown))
             });
-        let (action, secrets, sub_profile) = match prepared {
+        let (action, secrets, sub_profile, shown) = match prepared {
             Ok(prepared) => prepared,
             Err(e) => {
                 let op = Op::BrowserResult {
@@ -18579,6 +18638,7 @@ impl Core {
                     output: None,
                     error: Some(e),
                     images: Vec::new(),
+                    active_profile: self.store.browser_profile(bot).ok(),
                 };
                 if let Err((_, e)) = self.send_op(bot, op, Waiter::Quiet) {
                     log!("bot {bot}: browser result not sent: {e}");
@@ -18603,7 +18663,7 @@ impl Core {
             action,
             cancelled,
             not_sent: Arc::default(),
-            shown: None,
+            shown,
             within: None,
             may_run: None,
             secrets,
@@ -18620,14 +18680,19 @@ impl Core {
     /// Sets what only the service knows about a page tool call: the origin of the page the
     /// approval card showed (the one this service last read for `bot`), and whether a person
     /// approved this very call. The engine never sets either.
-    fn stamp_page_tool(&self, bot: &str, action: &mut browser::Action, confirmed_now: bool) {
+    fn stamp_page_tool(
+        &self,
+        bot: &str,
+        args: &serde_json::Map<String, Value>,
+        action: &mut browser::Action,
+        confirmed_now: bool,
+    ) {
         if let browser::Action::CallPageTool {
             origin, confirmed, ..
         } = action
         {
             *origin = self
-                .browser_ctx
-                .get(bot)
+                .page_of(bot, args)
                 .and_then(|ctx| proto::browser::page_origin(&ctx.url));
             *confirmed = confirmed_now;
         }
