@@ -3439,12 +3439,25 @@ fn a_recording_is_not_deleted_while_the_bot_works_with_it() {
     let home = home("recordings-turn");
     let _service = Service::start(&home);
     let mut w = Window::connect(&home);
-    let bot = w.create_bot();
     let name = "meeting-2026-11-30-101500.aac";
-    let fields = json!({"bot": bot, "name": name, "data": "eA==", "last": true});
-    let path = w.ok("attach", fields)["path"].as_str().unwrap().to_owned();
-    let text = format!("Attached:\n- {path}\nhang");
-    w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": text}));
+    let given = |w: &mut Window, does: &str| {
+        let bot = w.create_bot();
+        let fields = json!({"bot": bot, "name": name, "data": "eA==", "last": true});
+        let path = w.ok("attach", fields)["path"].as_str().unwrap().to_owned();
+        let text = format!("Attached:\n- {path}{does}");
+        w.send("prompt", json!({"bot": bot, "nonce": "n1", "text": text}));
+        (bot, path)
+    };
+    // The engine has the message and has not taken it yet.
+    let (bot, _) = given(&mut w, "\nhang");
+    eventually("the engine to receive n1", || {
+        prompts_received(&home, &bot, "n1") == 1
+    });
+    let id = w.send("delete_recording", json!({"bot": bot, "name": name}));
+    let refused = w.wait_for(|f| f["type"] == "response" && f["id"] == id.as_str());
+    assert_eq!(refused["code"], "busy");
+
+    let (bot, path) = given(&mut w, "\n\nwork");
     w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_start");
     let found = w.ok("list_recordings", json!({"bot": bot}))["recordings"][0].clone();
     assert_eq!(

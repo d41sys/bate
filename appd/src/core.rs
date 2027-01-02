@@ -10997,12 +10997,32 @@ impl Core {
         Ok((files, self.file_rights(bot)?))
     }
 
-    /// The person's messages in the turn that `bot` is in; none when it is in none.
+    /// The messages that `bot` works with: those of the turn it is in, and those on their way to
+    /// its engine, which are in no conversation yet.
     fn said_in_turn(&self, bot: &str) -> Result<Vec<String>, Refusal> {
-        match self.engines.get(bot).filter(|r| r.busy) {
-            Some(r) => self.store.said_in_turn(&r.conversation).map_err(internal),
-            None => Ok(Vec::new()),
-        }
+        let Some(r) = self.engines.get(bot) else {
+            return Ok(Vec::new());
+        };
+        let mut said = match r.busy {
+            true => self.store.said_in_turn(&r.conversation).map_err(internal)?,
+            false => Vec::new(),
+        };
+        said.extend(r.waiting.values().filter_map(|waiter| match waiter {
+            Waiter::Window {
+                settles: Settles::Prompt(p),
+                ..
+            }
+            | Waiter::Routine { prompt: p, .. }
+            | Waiter::Peer { prompt: p, .. }
+            | Waiter::Later { prompt: p, .. }
+            | Waiter::Queued { prompt: p, .. } => Some(p.text.clone()),
+            Waiter::Window {
+                settles: Settles::Steer(text, _),
+                ..
+            } => Some(text.clone()),
+            _ => None,
+        }));
+        Ok(said)
     }
 
     /// Where the files of `bot` may be opened from.
