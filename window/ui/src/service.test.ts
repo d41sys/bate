@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  allowWebPush,
   createNetworkTransport,
   openInBrowser,
   registerWebPush,
@@ -213,6 +214,81 @@ test("overNetwork encodes session query param, handles non-JSON errors, clears s
   await assert.rejects(() => transport.pair("000000", "Phone"), /HTTP 503/);
 });
 
+/** A transport whose `recv` is answered by `answers`, one each; sessions are `s1`, `s2`, and so on. */
+function receiving(answers: ((signal: AbortSignal) => Promise<Response>)[]) {
+  const asked: string[] = [];
+  let sessions = 0;
+  const transport = createNetworkTransport({
+    fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "/api/session") return jsonResponse({ session: `s${++sessions}` });
+      asked.push(url);
+      const answer = answers.shift();
+      assert.ok(answer, `unexpected fetch: ${url}`);
+      assert.ok(init?.signal);
+      return answer(init.signal);
+    },
+    open: () => null,
+    locationHref: () => "https://bate.local/",
+    tell: () => {},
+    sleep: async () => {},
+    retryMs: 0,
+    deadlineMs: 1,
+  });
+  return { transport, asked };
+}
+
+test("lines that cannot be read are not skipped: the page starts a new session", async () => {
+  for (const body of ["[{\"type\":\"transc", "{}"]) {
+    const { transport, asked } = receiving([async () => new Response(body), async () => jsonResponse([{ type: "hello" }])]);
+    assert.equal(await transport.invoke("recv"), JSON.stringify({ type: "hello" }));
+    assert.deepEqual(asked, ["/api/recv?session=s1", "/api/recv?session=s2"]);
+  }
+});
+
+test("a wait for lines that nobody answers ends, and the page starts a new session", async () => {
+  const { transport, asked } = receiving([
+    (signal) => new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason))),
+    async () => jsonResponse([{ type: "hello" }]),
+  ]);
+  assert.equal(await transport.invoke("recv"), JSON.stringify({ type: "hello" }));
+  assert.deepEqual(asked, ["/api/recv?session=s1", "/api/recv?session=s2"]);
+});
+
+test("a command waits for the change asked before it, also when that one fails; a file's part holds up nothing", async () => {
+  const sent: string[] = [];
+  const answer = new Map<string, (r: Response) => void>();
+  const transport = createNetworkTransport({
+    fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input) === "/api/session") return jsonResponse({ session: "s1" });
+      const line = String(init?.body);
+      sent.push(line);
+      return new Promise<Response>((done) => answer.set(line, done));
+    },
+    open: () => null,
+    locationHref: () => "https://bate.local/",
+    tell: () => {},
+    sleep: async () => {},
+    retryMs: 0,
+  });
+  const settled = () => new Promise<void>((done) => setImmediate(done));
+  const send = (type: string) => transport.invoke("send", { type, line: type });
+
+  const calls = [send("attach"), send("list_bots"), send("list_queue"), send("set_draft"), send("prompt"), send("get_draft")];
+  const draft = assert.rejects(calls[3], /HTTP 500/);
+  await settled();
+  assert.deepEqual(sent.sort(), ["attach", "list_bots", "list_queue", "set_draft"]);
+  answer.get("set_draft")!(new Response("", { status: 500 }));
+  await draft;
+  await settled();
+  assert.deepEqual(sent.slice(4), ["prompt"]);
+  answer.get("prompt")!(jsonResponse({}));
+  await settled();
+  assert.deepEqual(sent.slice(5), ["get_draft"]);
+  for (const type of ["attach", "list_bots", "list_queue", "get_draft"]) answer.get(type)!(jsonResponse({}));
+  await Promise.all(calls.filter((_, i) => i !== 3));
+});
+
 test("request places id and type after caller fields so they cannot be clobbered", async () => {
   let sentBody = "";
   const restoreFetch = stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -316,6 +392,67 @@ test("registerWebPush awaits navigator.serviceWorker.ready before calling pushMa
     assert.deepEqual(order, ["register:/sw.js", "ready-resolved", "getSubscription", "subscribe", "post-subscribe"]);
   } finally {
     for (const restore of restores.reverse()) restore();
+  }
+});
+
+/** A browser with a subscription made with the key `used`, if given, and a service whose key is `AQID` (1, 2, 3). */
+function pushBrowser(used?: number[], permission = "granted") {
+  const did: string[] = [];
+  const subscription = (endpoint: string, key?: number[]) => ({
+    options: { applicationServerKey: key ? new Uint8Array(key).buffer : null },
+    unsubscribe: async () => did.push("unsubscribe"),
+    toJSON: () => ({ endpoint }),
+  });
+  const pushManager = {
+    getSubscription: async () => (used ? subscription("old", used) : null),
+    subscribe: async () => (did.push("subscribe"), subscription("new")),
+  };
+  const Notification = {
+    permission: "default",
+    requestPermission: async () => (did.push("ask"), (Notification.permission = permission)),
+  };
+  const restores = [
+    stubGlobal("window", { PushManager: function PushManager() {} }),
+    stubGlobal("Notification", Notification),
+    stubGlobal("navigator", { serviceWorker: { register: async () => {}, ready: Promise.resolve({ pushManager }) } }),
+    stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input) === "/api/push/key") return jsonResponse({ publicKey: "AQID" });
+      did.push(`post ${(JSON.parse(String(init?.body)) as { endpoint: string }).endpoint}`);
+      return jsonResponse({ ok: true });
+    }),
+  ];
+  return { did, Notification, restore: () => restores.reverse().forEach((put) => put()) };
+}
+
+test("a subscription made with another key is made anew, one with the service's key is kept", async () => {
+  for (const [used, expected] of [
+    [[1, 2, 3], ["post old"]],
+    [[9, 9, 9], ["unsubscribe", "subscribe", "post new"]],
+  ] as const) {
+    const browser = pushBrowser([...used]);
+    browser.Notification.permission = "granted";
+    try {
+      assert.equal(await registerWebPush(), true);
+      assert.deepEqual(browser.did, expected);
+    } finally {
+      browser.restore();
+    }
+  }
+});
+
+test("notifications are asked for, and the device subscribed once they are allowed", async () => {
+  for (const [permission, expected] of [
+    ["granted", ["ask", "subscribe", "post new"]],
+    ["denied", ["ask"]],
+  ] as const) {
+    const browser = pushBrowser(undefined, permission);
+    try {
+      assert.equal(await registerWebPush(), false);
+      assert.equal(await allowWebPush(), permission);
+      assert.deepEqual(browser.did, expected);
+    } finally {
+      browser.restore();
+    }
   }
 });
 

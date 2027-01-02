@@ -186,8 +186,25 @@ impl Core {
         true
     }
 
-    /// Takes the later turn off the list and says `text` in its conversation: its chat is not
-    /// paired any more.
+    /// The later turn `row` cannot run as the bot is set up now: it is over, and where its answer
+    /// would have gone is told `why`.
+    pub(super) fn refuse_later(&mut self, bot: &str, row: &Later, why: &str) {
+        let text = format!(
+            "This was for {}. It was not run: {}. The note was: {}",
+            clock(row.due_ms, now_ms()),
+            why.trim_end_matches('.'),
+            row.note
+        );
+        match &row.chat {
+            Some(chat) if self.paired(bot, &chat.kind, &chat.chat) => {
+                self.settle_later(bot, row.id, &row.conversation, chat, &text);
+            }
+            _ => self.keep_here(bot, row.id, &row.conversation, &text),
+        }
+    }
+
+    /// Takes the later turn off the list and says `text` in its conversation: no paired chat
+    /// waits for it.
     fn keep_here(&mut self, bot: &str, id: i64, conversation: &str, text: &str) {
         if let Err((_, e)) = self.drop_later(bot, id) {
             return log!("bot {bot}: later turn {id} not removed: {e}");

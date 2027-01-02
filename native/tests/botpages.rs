@@ -255,6 +255,90 @@ fn a_routine_sends_files_only_to_the_chat_it_was_allowed_for() {
     quiet(&mut w);
     assert_eq!(last(&w, "set_routine")["routine"]["deliverFiles"], true);
     assert!(said(&mut w, "Sends reply and files to Telegram (1001)"));
+
+    // Switched off again, it is off.
+    press(&mut w, "routine-r-made-5-more");
+    press(&mut w, "routine-r-made-5-menu:0");
+    if !has_key(&mut w.rt, "routines-files") {
+        more_options(&mut w);
+    }
+    press(&mut w, "routines-files");
+    press(&mut w, "routines-go");
+    quiet(&mut w);
+    let off = last(&w, "set_routine");
+    assert_eq!(off["routine"]["id"], "r-made-5");
+    assert!(off["routine"]["deliverFiles"].is_null(), "{off}");
+}
+
+#[test]
+fn a_routine_saved_before_keeps_its_dialog_open_until_this_save_is_answered() {
+    let mut w = routines();
+    let edit = |w: &mut World| {
+        press(w, "routine-r1-more");
+        press(w, "routine-r1-menu:0");
+        type_into(w, "routines:dialog:name", " more");
+        press(w, "routines-go");
+    };
+    edit(&mut w);
+    quiet(&mut w);
+    assert!(!has_key(&mut w.rt, "routines-dialog"));
+
+    w.service
+        .refuse("set_routine", "invalid_routine", "the name is taken");
+    w.service.hold("set_routine");
+    edit(&mut w);
+    // Something else the service says is not the answer.
+    w.service.change(|d| d.bots[1]["name"] = json!("Pip"));
+    w.service.send(json!({"type": "bots_changed"}));
+    settle(&mut w.rt, |a| a.state.bots.iter().any(|b| b.name == "Pip"));
+    native::window::rest(&mut w.rt);
+    assert!(has_key(&mut w.rt, "routines-dialog"));
+    w.service.release("set_routine");
+    quiet(&mut w);
+    assert!(has_key(&mut w.rt, "routines-dialog"));
+    assert!(said_part(&mut w, "the name is taken"));
+}
+
+#[test]
+fn a_described_schedule_is_added_only_as_it_is_understood_and_a_change_by_hand_is_what_counts() {
+    let mut w = routines();
+    press(&mut w, "routines-new");
+    type_into(&mut w, "routines:dialog:name", "Frost");
+    type_into(&mut w, "routines:dialog:prompt", "Look for frost.");
+    type_into(
+        &mut w,
+        "routines:dialog:describe",
+        "monthly on the 15th at 9am America/New_York",
+    );
+    quiet(&mut w);
+    retype(
+        &mut w,
+        "routines:dialog:describe",
+        "when the pears are ripe",
+    );
+    assert!(
+        !w.rt.press_key("routines-go"),
+        "the schedule from before is not what the words say"
+    );
+
+    retype(
+        &mut w,
+        "routines:dialog:describe",
+        "monthly on the 15th at 9am America/New_York",
+    );
+    quiet(&mut w);
+    if !has_key(&mut w.rt, "routines:dialog:time") {
+        press(&mut w, "routines:dialog:exact/summary");
+    }
+    retype(&mut w, "routines:dialog:time", "10:15");
+    assert_eq!(node(&mut w, "routines:dialog:describe")["value"], "");
+    press(&mut w, "routines-go");
+    quiet(&mut w);
+    let schedule = last(&w, "set_routine")["routine"]["schedule"].clone();
+    assert_eq!(schedule["frequency"], "monthly");
+    assert_eq!(schedule["time"], "10:15");
+    assert_eq!(schedule["monthDay"], 15);
+    assert_eq!(schedule["timezone"], "America/New_York");
 }
 
 #[test]
@@ -451,6 +535,47 @@ fn a_save_and_a_forget_lost_with_the_connection_can_be_pressed_again() {
 }
 
 #[test]
+fn what_is_typed_while_a_note_is_being_saved_stays_and_is_unsaved() {
+    let mut w = memory("b1");
+    press(&mut w, "bot:b1-update-check.md-open");
+    quiet(&mut w);
+    type_into(&mut w, "notes:bot:b1:text", "First. ");
+    w.service.hold("write_memory");
+    press(&mut w, "bot:b1-save");
+    sent(&w, |r| r["type"] == "write_memory");
+    type_into(&mut w, "notes:bot:b1:text", "Second. ");
+    w.service.release("write_memory");
+    quiet(&mut w);
+    let text = node(&mut w, "notes:bot:b1:text")["value"].clone();
+    let text = text.as_str().expect("the text");
+    assert!(
+        text.contains("First. ") && text.contains("Second. "),
+        "{text}"
+    );
+    assert!(said(
+        &mut w,
+        "Unsaved. Save or discard before opening another note."
+    ));
+}
+
+#[test]
+fn the_notes_of_a_project_come_when_the_bot_is_put_in_it() {
+    let mut w = memory("b5");
+    w.service
+        .change(|d| d.bots[4]["project"] = json!({"id": "p1", "name": "Orchard"}));
+    w.service.send(json!({"type": "bots_changed"}));
+    settle(&mut w.rt, |a| {
+        a.state.idle() && a.bot().is_some_and(|b| b.project.is_some())
+    });
+    quiet(&mut w);
+    assert!(
+        (requests_of(&w.service, "list_memory").iter()).any(|r| r["projectId"] == "p1"),
+        "the project's notes are asked for"
+    );
+    assert!(said_part(&mut w, "findings.md"));
+}
+
+#[test]
 fn a_refused_save_says_why_in_the_row_and_keeps_the_text() {
     let mut w = memory("b1");
     press(&mut w, "bot:b1-update-check.md-open");
@@ -626,6 +751,12 @@ fn forget_a_topic_previews_first_invalidates_on_edit_and_removes_on_confirm() {
     assert!(said_part(&mut w, "Forget a topic…"));
     press(&mut w, "bot:b1-forget/summary");
 
+    // Two bytes a letter: more than the service takes, which is said.
+    type_into(&mut w, "notes:bot:b1:forget", &"é".repeat(150));
+    assert!(!w.rt.press_key("bot:b1-forget-preview"));
+    assert!(said_part(&mut w, "This topic is too long"));
+    retype(&mut w, "notes:bot:b1:forget", "");
+
     // Empty-match preview disables Confirm.
     type_into(&mut w, "notes:bot:b1:forget", "no-such-topic-xyz");
     press(&mut w, "bot:b1-forget-preview");
@@ -671,8 +802,36 @@ fn forget_a_topic_previews_first_invalidates_on_edit_and_removes_on_confirm() {
         !has_key(&mut w.rt, "bot:b1-update-check.md"),
         "confirmed forget removes the matched note"
     );
+    assert!(r["revision"].as_str().is_some_and(|r| !r.is_empty()));
     assert!(said_part(&mut w, "Deleted notes (2)"));
     assert!(said_part(&mut w, "Removed 1 note"));
+}
+
+#[test]
+fn a_forget_of_what_was_not_shown_is_shown_again_and_says_why() {
+    let mut w = memory("b1");
+    press(&mut w, "bot:b1-forget/summary");
+    type_into(&mut w, "notes:bot:b1:forget", "UPDATE");
+    press(&mut w, "bot:b1-forget-preview");
+    quiet(&mut w);
+    assert!(has_key(&mut w.rt, "bot:b1-forget-hit-update-check.md"));
+
+    w.service
+        .refuse("forget_memory", "stale_revision", "It changed.");
+    press(&mut w, "bot:b1-forget-confirm");
+    quiet(&mut w);
+    quiet(&mut w);
+    let r = last(&w, "forget_memory");
+    assert_eq!(
+        (r["text"].as_str(), r["dryRun"].as_bool()),
+        (Some("UPDATE"), Some(true))
+    );
+    assert!(said_part(&mut w, "It changed."));
+    assert!(
+        !has_key(&mut w.rt, "bot:b1-forget-confirm"),
+        "what was shown before cannot be confirmed"
+    );
+    assert!(has_key(&mut w.rt, "bot:b1-update-check.md"));
 }
 
 // ---- Channels ----

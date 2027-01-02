@@ -184,7 +184,11 @@ pub fn follow(app: &mut App) {
 /// Another bot's past briefs are asked for too. Run after every line taken in.
 pub fn after_lines(app: &mut App) {
     follow(app);
-    if app.screen == crate::app::Screen::Today && app.today.tab == Tab::Briefs {
+    if app.screen != crate::app::Screen::Today {
+        return;
+    }
+    activity::forget_stops(app);
+    if app.today.tab == Tab::Briefs {
         activity::watch_briefs(app);
     }
 }

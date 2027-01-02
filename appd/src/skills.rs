@@ -1137,10 +1137,20 @@ pub fn discard(path: Option<PathBuf>) {
 }
 
 fn discard_now(path: &Path) {
-    if !fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir()) {
+    if let Err(e) = remove_tree(path)
+        && e.kind() != io::ErrorKind::NotFound
+    {
+        log!("{} not removed: {e}", path.display());
+    }
+}
+
+/// Deletes what is at `path`, folders nobody may write in too.
+pub fn remove_tree(path: &Path) -> io::Result<()> {
+    if !fs::symlink_metadata(path)?.is_dir() {
         // A link too: the link itself goes.
-        let _ = fs::remove_file(path);
-    } else if fs::remove_dir_all(path).is_err() {
+        return fs::remove_file(path);
+    }
+    if fs::remove_dir_all(path).is_err() {
         // A bot can leave folders nobody may enter; the owner may still open them up.
         let child = {
             let _spawning = sys::SPAWN.lock().unwrap_or_else(|e| e.into_inner());
@@ -1155,10 +1165,9 @@ fn discard_now(path: &Path) {
         if let Ok(mut child) = child {
             let _ = child.wait();
         }
-        if let Err(e) = fs::remove_dir_all(path) {
-            log!("{} not removed: {e}", path.display());
-        }
+        return fs::remove_dir_all(path);
     }
+    Ok(())
 }
 
 /// Empties the staging folder of what a crash left there.

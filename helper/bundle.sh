@@ -8,6 +8,7 @@
 # when that is not one of the user's); the default, "-", signs ad hoc, which macOS treats as a
 # new app after every rebuild (the permissions must be given again).
 # BATE_HELPER_BIN names a built bate-helper to wrap instead of building one.
+# BATE_BUILD_VERSION is the build number it says, the app's when it is made for one.
 # BATE_DEBUG_SIGN=1 adds helper/dev-debug.entitlements (get-task-allow) for local debugging;
 # release builds stay entitlement-free with the Hardened Runtime enabled.
 set -eu
@@ -30,11 +31,13 @@ fi
 
 mkdir -p "$dest"
 stage=$(mktemp -d "$dest/.bate-helper-stage.XXXXXX")
-trap 'rm -rf "$stage"' EXIT INT TERM
+trap 'rm -rf "$stage"' EXIT
+trap 'exit 1' HUP INT TERM
 
 mkdir -p "$stage/Bate Helper.app/Contents/MacOS"
 cp "$bin" "$stage/Bate Helper.app/Contents/MacOS/bate-helper"
-cat > "$stage/Bate Helper.app/Contents/Info.plist" <<'EOF'
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/Cargo.toml" | head -1)
+cat > "$stage/Bate Helper.app/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -44,8 +47,8 @@ cat > "$stage/Bate Helper.app/Contents/Info.plist" <<'EOF'
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
     <key>CFBundleName</key><string>Bate Helper</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>0.1.0</string>
-    <key>CFBundleVersion</key><string>1</string>
+    <key>CFBundleShortVersionString</key><string>$version</string>
+    <key>CFBundleVersion</key><string>${BATE_BUILD_VERSION:-1}</string>
     <key>LSMinimumSystemVersion</key><string>13.0</string>
     <key>LSUIElement</key><true/>
     <key>NSAppleEventsUsageDescription</key><string>Bate Helper sends Apple Events to other apps when you allow a bot to automate them.</string>

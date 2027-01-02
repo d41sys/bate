@@ -44,7 +44,8 @@ export function Connectors({ bots }: { bots: Bot[] }) {
     legend: "Add for",
     items: bots.map((b) => ({ id: b.id, bot: b, label: b.name, note: taken.includes(b.id) ? "Has it already" : hasName(b.id, c.name) ? "Has one of this name: this replaces it" : undefined, off: taken.includes(b.id) })),
   });
-  const put = (c: Connector) => (ids: string[]) => each(ids, (bot) => request("set_connector", { bot, connector: sent(c) }));
+  /** `from`: the bot it is copied from, whose header and environment values a device is not shown. */
+  const put = (c: Connector, from?: string) => (ids: string[]) => each(ids, (bot) => request("set_connector", { bot, connector: sent(c), from }));
   const built = buildConnectorPayload(form);
   const draft = built.ok ? built.connector : connectorOf(form);
 
@@ -77,7 +78,7 @@ export function Connectors({ bots }: { bots: Bot[] }) {
                 <RowMenu
                   label={r.name}
                   items={[
-                    { label: "Add to bots…", run: () => setAsk({ copy: r.users[0].item, from: botName(r.users[0].bot), has: r.users.map((u) => u.bot) }) },
+                    { label: "Add to bots…", run: () => setAsk({ copy: r.users[0].item, from: r.users[0].bot, has: r.users.map((u) => u.bot) }) },
                     { label: "Remove…", danger: true, run: () => setAsk({ remove: r.name, users: r.users.map((u) => u.bot) }) },
                   ]}
                 />
@@ -217,12 +218,12 @@ export function Connectors({ bots }: { bots: Bot[] }) {
         <Sheet
           title={`Add ${ask.copy.name} to more bots`}
           about={address(ask.copy)}
-          maker={madeBy.copy(ask.from)}
+          maker={madeBy.copy(botName(ask.from))}
           facts={ask.copy.oauth ? ["It signs in on its own for each bot: you sign in once per bot."] : undefined}
           may={connectorMay(ask.copy)}
           who={who(ask.copy, ask.has)}
           action="Add"
-          go={put(ask.copy)}
+          go={put(ask.copy, ask.from)}
           close={() => setAsk(undefined)}
         />
       )}

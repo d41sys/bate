@@ -280,6 +280,8 @@ pub struct App {
     pub kept: crate::kept::Page,
     /// The next events of the calendars of this Mac, on Today.
     pub coming_up: crate::coming_up::Page,
+    /// The new bot the service is making.
+    pub making: Option<crate::newbot::Making>,
     /// The Brief actions whose editor is open.
     pub brief_editors: crate::brief::Editors,
     /// The Brief card of Today whose Start Study is open.
@@ -321,6 +323,7 @@ pub struct App {
     pub meeting: crate::meeting::Page,
     pub filmstrip: crate::filmstrip::Page,
     pub call_pictures: crate::call_pictures::Pictures,
+    pub tables: crate::table_view::Page,
     /// The list a `/` in the message box calls up.
     pub slash: crate::slash::Page,
     /// The list an `@` in the message box calls up.
@@ -338,8 +341,6 @@ pub struct App {
     pub later: crate::later::Page,
     pub routines: crate::routines::Page,
     pub jobs: crate::jobs::Page,
-    /// The bot that is being made.
-    pub newbot: crate::newbot::Page,
     pub memory: crate::memory::Page,
     pub channels: crate::channels::Page,
     pub mail: crate::mail::Page,
@@ -465,6 +466,7 @@ impl App {
             usage: Default::default(),
             kept: Default::default(),
             coming_up: Default::default(),
+            making: None,
             brief_editors: Default::default(),
             study: None,
             editing: None,
@@ -492,6 +494,7 @@ impl App {
             meeting: Default::default(),
             filmstrip: Default::default(),
             call_pictures: Default::default(),
+            tables: Default::default(),
             slash: Default::default(),
             at_files: Default::default(),
             names: Default::default(),
@@ -503,7 +506,6 @@ impl App {
             later: Default::default(),
             routines: Default::default(),
             jobs: Default::default(),
-            newbot: Default::default(),
             memory: Default::default(),
             channels: Default::default(),
             mail: Default::default(),
@@ -917,20 +919,29 @@ impl App {
     /// A read that is made when the person asks, kept under `key` (`State::read_now`).
     pub fn read_now(&mut self, key: &str, command: &'static str, fields: serde_json::Value) {
         let lines = self.state.read_now(key, command, fields);
+        self.send_asked(lines);
+    }
+
+    /// Sends `lines`. None: what was asked for has failed already, and no line of the service will
+    /// come to tell the screen that waits for it.
+    fn send_asked(&mut self, lines: Vec<String>) {
+        if lines.is_empty() {
+            self.later(|app, act| app.take_in(act));
+        }
         self.send_all(lines);
     }
 
     /// A change the person makes (`State::run`): `then` are the resources to read again after it.
     pub fn run(&mut self, key: &str, command: &str, fields: serde_json::Value, then: &[&str]) {
         let lines = self.state.run(key, command, fields, then);
-        self.send_all(lines);
+        self.send_asked(lines);
     }
 
     /// A sign-in the person asks for: the browser opens at the address the service answers with
     /// (`State::sign_in`).
     pub fn sign_in(&mut self, key: &str, command: &str, fields: serde_json::Value) {
         let lines = self.state.sign_in(key, command, fields);
-        self.send_all(lines);
+        self.send_asked(lines);
     }
 
     /// Makes `shown` and `days` again if the conversation's items changed.
@@ -1225,6 +1236,10 @@ impl App {
                 crate::bot_settings::shut(self);
             }
             Screen::ProjectSettings => self.state.unwatch("psettings:"),
+            Screen::NewBot => {
+                crate::newbot::leave(self);
+                self.forget_asked(shown);
+            }
             _ => self.forget_asked(shown),
         }
         shown
@@ -1256,6 +1271,7 @@ impl App {
         crate::meeting::leave(self);
         crate::filmstrip::forget(self);
         crate::call_pictures::forget(self);
+        crate::table_view::forget(self);
         crate::slash::forget(self);
         self.at_files = Default::default();
         crate::later::leave(self);
@@ -1862,7 +1878,7 @@ impl App {
 
     /// A file panel was answered. A panel that was cancelled changes nothing.
     pub fn file_chosen(&mut self, choice: &FileChoice) {
-        if choice.cancelled() {
+        if crate::table_view::file_chosen(self, choice) || choice.cancelled() {
             return;
         }
         let paths = choice.paths.clone();
@@ -2382,6 +2398,7 @@ impl App {
             || self.rooms.dialog.is_some()
             || self.deleting.is_some()
             || crate::call_pictures::is_large(self)
+            || self.tables.is_large()
             || crate::meeting::asks(self)
     }
 

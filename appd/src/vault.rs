@@ -397,9 +397,9 @@ pub enum Wrote {
     Unsure(String),
 }
 
-/// In a debug build, a test holds the writer between two steps, or ends the service there, by
-/// files in the folder `BATE_VAULT_GATE` names.
-fn gate(undo: bool, step: &str) {
+/// In a debug build, a test holds the writer between two steps, or a proposal before its note is
+/// read, or ends the service there, by files in the folder `BATE_VAULT_GATE` names.
+pub fn gate(undo: bool, step: &str) {
     if cfg!(debug_assertions)
         && let Some(gates) = std::env::var_os("BATE_VAULT_GATE")
     {
@@ -742,9 +742,11 @@ impl Vault {
                 let tmp = tmp_name(job);
                 let mut kept = None;
                 if dir.exists(&tmp).unwrap_or(false) {
-                    // A file of this change that was left: dropped if it is a text already held.
+                    // A file of this change that was left: dropped if it is a text already held,
+                    // or the first part of one, as far as it was written.
                     let known = matches!(read_note(&dir, &tmp), Ok(Some(t))
-                        if Some(t.as_slice()) == job.note.base.as_deref() || t == job.content);
+                        if job.content.starts_with(&t)
+                            || (job.note.base.as_ref()).is_some_and(|base| base.starts_with(&t)));
                     if known {
                         let _ = dir.remove(&tmp);
                     } else {

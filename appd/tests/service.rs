@@ -11,6 +11,8 @@ mod chat_files;
 mod chat_model;
 #[path = "support/delete_conversation.rs"]
 mod delete_conversation;
+#[path = "support/forget.rs"]
+mod forget;
 #[path = "support/import_chats.rs"]
 mod import_chats;
 #[path = "support/scans.rs"]
@@ -79,6 +81,7 @@ use serde_json::{Value, json};
 /// answered in its place) asks for the model server first, as an engine does before each model call, and
 /// says it used that many input tokens of the model it was given.
 /// `later_turns` asks for the later turns that wait, `later_turns <id>` cancels one.
+/// While the file `note-unsaved` is there, a `compact` also sends the event that it holds.
 /// `check_back <minutes> <note>` (or `at=<time>` for the minutes) calls the `check_back` tool; what the service
 /// answers is logged to `later.log`, and the turn ends.
 const FAKE_ENGINE: &str = r#"#!/bin/sh
@@ -417,7 +420,8 @@ while IFS= read -r line; do
         *) text=$(printf '%s' "$line" | sed 's/.*"text":"\([^"]*\)".*/\1/'); echo "{\"type\":\"steered\",\"text\":\"$text\"}" ;;
       esac ;;
     *'"type":"abort"'*) rm -f pending_apple pending_apple_replay; [ -e die ] && exit 1; kept=; [ -e hold-abort ] && kept=1; echo "$ok"; [ -e reports.jsonl ] && cat reports.jsonl; [ "$kept" ] || echo '{"type":"turn_end","reason":"aborted"}' ;;
-    *'"type":"compact"'*) sleep 0.3; echo '{"type":"context","used":7,"size":100}'; echo "$ok" ;;
+    *'"type":"compact"'*) sleep 0.3; [ -e note-unsaved ] && cat note-unsaved
+      echo '{"type":"context","used":7,"size":100}'; echo "$ok" ;;
     *'"type":"side_ask"'*)
       printf '%s\n' "$line" >> side_asks.log
       # One that says `hold` is answered only by its stop.
@@ -5326,6 +5330,23 @@ fn a_blocked_tool_is_refused_whatever_else_is_set_and_survives_a_restart_but_not
         act(&mut w, &bot, "n8", "connector works__a", Some("Deny")),
         "chose Deny"
     );
+    // So is what was allowed for one conversation gone.
+    act(
+        &mut w,
+        &bot,
+        "n8a",
+        "connector works__a",
+        Some("Conversation"),
+    );
+    for blocked in [true, false] {
+        let tool = json!({"bot": bot, "tool": "works__a", "blocked": blocked});
+        w.ok("block_tool", tool);
+    }
+    eventually("the engine told", || engine_is_told(&home, &bot, "[]"));
+    assert_eq!(
+        act(&mut w, &bot, "n8b", "connector works__a", Some("Deny")),
+        "chose Deny"
+    );
 
     // Removing the connector forgets a block; a new connector of that name starts clean.
     w.ok(
@@ -6481,10 +6502,8 @@ fn list_memory_returns_first_preview_and_scrubs_bot_secrets() {
     assert_eq!(dry["removedNotes"], json!(["heading.md"]));
     assert_eq!(names_of(&mut w, &bot), ["heading.md", "leaked.md"]);
 
-    let applied = w.ok(
-        "forget_memory",
-        json!({"bot": bot, "text": "Build notes", "dryRun": false}),
-    );
+    let args = forget::shown(&mut w, &bot, "Build notes");
+    let applied = w.ok("forget_memory", args);
     assert_eq!(applied["dryRun"], false);
     assert_eq!(applied["removedNotes"], json!(["heading.md"]));
     assert_eq!(names_of(&mut w, &bot), ["leaked.md"]);
@@ -6922,6 +6941,32 @@ fn bots_in_a_project_message_each_other_and_the_reply_comes_back() {
 }
 
 #[test]
+fn an_answer_to_what_was_asked_off_the_record_comes_back_there() {
+    let home = home("peers-off-record");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let (a, b) = (w.create_bot(), w.create_bot());
+    let project = json!({"name": "Team", "bots": [a, b], "lead": a});
+    w.ok("set_project", json!({"project": project}));
+    let made = w.ok("new_conversation", json!({"bot": a, "ephemeral": true}));
+    let conversation = made["conversation"].as_str().unwrap().to_owned();
+    // The other bot is busy until it is stopped, so its answer comes later.
+    w.ok("prompt", json!({"bot": b, "nonce": "n1", "text": "work"}));
+    w.ok(
+        "prompt",
+        json!({"bot": a, "conversation": conversation, "nonce": "n2",
+            "text": format!("tell {b} say hi")}),
+    );
+    w.wait_for(|f| f["bot"] == a.as_str() && f["entry"]["type"] == "turn_end");
+    w.ok("abort", json!({"bot": b}));
+    let answered = |said: &Value| said["history"].to_string().contains("[Answer from the bot");
+    eventually("the answer off the record", || {
+        answered(&w.ok("open_bot", json!({"bot": a, "conversation": conversation})))
+    });
+    assert!(!answered(&w.ok("open_bot", json!({"bot": a}))));
+}
+
+#[test]
 fn a_database_with_groups_loses_the_table_and_keeps_its_bots() {
     let home = home("groups-dropped");
     let mut service = Service::start(&home);
@@ -7074,6 +7119,13 @@ impl Remote {
                         (201, "", json!({"client_id": "client-1"}))
                     }
                     "/token" if refuse.load(Ordering::SeqCst) => {
+                        (400, "", json!({"error": "invalid_grant"}))
+                    }
+                    // A refresh token is good once.
+                    "/token"
+                        if body.contains("grant_type=refresh_token")
+                            && !body.contains(&format!("&refresh_token=refresh-{tokens}")) =>
+                    {
                         (400, "", json!({"error": "invalid_grant"}))
                     }
                     "/token" => {
@@ -7430,6 +7482,17 @@ fn a_connector_that_signs_in_is_reached_through_the_service_which_adds_the_token
     let path = path.split('"').next().unwrap().split_once('/').unwrap().1;
     assert_ne!(path, local_path);
     assert!(post(path, "{}").starts_with("HTTP/1.1 200"));
+    // Of requests at once with a token at its end, one renews it and the others use the new one.
+    remote.lifetime.store(3600, set);
+    std::thread::scope(|threads| {
+        let all: Vec<_> = (0..8).map(|_| threads.spawn(|| post(path, "{}"))).collect();
+        for one in all {
+            let answer = one.join().unwrap();
+            assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+        }
+    });
+    assert_eq!(signed_in(&mut w), true);
+    remote.lifetime.store(0, set);
     w.ok("sign_out_connector", json!({"bot": bot, "name": "notes"}));
     assert_eq!(signed_in(&mut w), false);
     eventually("the engine to be told", || {
@@ -9836,6 +9899,19 @@ impl Telegram {
         }
     }
 
+    /// What the buttons of the card sent last carry: `Allow once`, then `Deny`.
+    fn buttons(&self) -> [String; 2] {
+        let sent = self.sent_raw.lock().unwrap();
+        let row = &sent.last().unwrap()["reply_markup"]["inline_keyboard"][0];
+        [0, 1].map(|i| row[i]["callback_data"].as_str().unwrap().to_owned())
+    }
+
+    /// Whether the press `callback_id` was answered with words that hold `text`.
+    fn answered(&self, callback_id: &str, text: &str) -> bool {
+        let all = self.callbacks_answered.lock().unwrap();
+        (all.iter()).any(|(id, said)| id == callback_id && said.contains(text))
+    }
+
     fn callback(&self, chat: i64, callback_id: &str, data: &str) {
         let id = self.next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let update = json!({
@@ -11817,6 +11893,15 @@ fn a_release_that_fails_a_check_is_refused_with_its_reason() {
     let url = "http://127.0.0.1:9/release.tar.gz";
     let sign = |key: &str, version: &str| signed_feed(key, &archive, version, url);
 
+    // No feed is made with a key the app does not take updates from.
+    let out = stand_ins::appd(&scratch)
+        .args(["update", "sign", archive.to_str().unwrap(), "9.9.9", url])
+        .env("BATE_UPDATE_KEY", &other_key)
+        .env("BATE_UPDATE_PUBKEY", &pubkey)
+        .output()
+        .unwrap();
+    assert!(!out.status.success() && out.stdout.is_empty());
+
     let mut wrong_version = sign(&key, "9.9.9");
     wrong_version["version"] = json!("9.9.10");
     // (what is wrong, the feed, the archive served, what the reason says)
@@ -12507,6 +12592,7 @@ fn from_an_app_the_install_replaces_the_whole_app_and_the_programs_beside_it_sta
 #[test]
 fn a_bundle_update_that_spawns_relaunch_exits_cleanly_so_launchd_does_not_race_it() {
     if !cfg!(debug_assertions) {
+        eprintln!("skipped: only a debug build of appd takes the test's stand-ins");
         return;
     }
     let (key, pubkey) = new_key();
@@ -15594,7 +15680,7 @@ fn forget_memory_deletes_no_note_when_its_version_cannot_be_kept() {
     );
 
     refuse_kept_copies(&home);
-    let args = json!({"bot": bot, "text": "tea", "dryRun": false});
+    let args = forget::shown(&mut w, &bot, "tea");
     assert_eq!(refused(&mut w, "forget_memory", args.clone()), "internal");
     assert_eq!(names_of(&mut w, &bot), ["tea.md"]);
 
@@ -16348,6 +16434,40 @@ fn a_question_is_said_to_be_stored_and_one_that_cannot_be_is_said_not_to_be() {
         asked(&input_log(&home, &other)).len() == 1
     });
     assert!(asked(&input_log(&home, &other))[0].contains("\"error\":\""));
+}
+
+#[test]
+fn a_bot_that_may_not_write_changes_no_file_and_its_unsaved_note_is_no_news() {
+    let home = home("may-not-write");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let dir = home.join("bots").join(&bot).canonicalize().unwrap();
+    let file = dir.join("a.txt");
+    fs::write(&file, "old").unwrap();
+    fs::write(
+        dir.join("note-unsaved"),
+        "{\"type\":\"note_unsaved\",\"note\":\"compacted-notes.md\",\"error\":\"no room\"}\n",
+    )
+    .unwrap();
+    let told = |w: &mut Window| {
+        (history(w, &bot).iter())
+            .filter(|e| e["type"] == "notice" && e.to_string().contains("memory note"))
+            .count()
+    };
+    w.ok("compact", json!({"bot": bot}));
+    assert_eq!(told(&mut w), 1);
+
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "write", "level": "never"}),
+    );
+    w.ok("compact", json!({"bot": bot}));
+    assert_eq!(told(&mut w), 1, "what the person chose is no news");
+    let text = format!("change {} new", file.display());
+    w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": text}));
+    w.wait_for(|f| f["entry"]["type"] == "turn_end");
+    assert_eq!(text_of(&file), "old");
 }
 
 #[test]
@@ -17236,6 +17356,49 @@ fn the_window_is_told_that_a_turn_the_person_asked_for_is_over_and_of_no_other()
 }
 
 #[test]
+fn nothing_is_exported_while_a_stored_secret_cannot_be_read() {
+    let home = home("export-unread");
+    let value = format!("made-up-{}-value", std::process::id());
+    let bot = {
+        let _service = Service::start(&home);
+        let mut w = Window::connect(&home);
+        let bot = w.create_bot();
+        w.ok(
+            "set_bot",
+            json!({"bot": bot, "instructions": format!("Sign in with {value}.")}),
+        );
+        w.ok(
+            "put_secret",
+            json!({"bot": bot, "name": "site_key", "site": "site.example.com", "value": value}),
+        );
+        bot
+    };
+
+    let _service = start_asking(&home, |_| {});
+    let mut w = Window::connect(&home);
+    for (command, fields, code) in [
+        ("export_bot", json!({"bot": bot}), "export_failed"),
+        ("export_chat", json!({"bot": bot}), "export_failed"),
+        (
+            "copy_bot",
+            json!({"bot": bot, "name": "Copy"}),
+            "copy_failed",
+        ),
+    ] {
+        assert_eq!(refused(&mut w, command, fields), code, "{command}");
+    }
+    assert!(!home.join("exports").exists());
+
+    say_yes(&home, &format!("secret:{bot}:site_key"));
+    w.wait_for(|f| f["type"] == "keychain_changed");
+    w.ok("export_chat", json!({"bot": bot}));
+    let exported = w.ok("export_bot", json!({"bot": bot}));
+    let text = fs::read_to_string(exported["path"].as_str().unwrap()).unwrap();
+    assert!(text.contains("Sign in with [redacted secret]."), "{text}");
+    assert!(!text.contains(&value), "{text}");
+}
+
+#[test]
 fn export_bot_scrubs_cached_secrets_and_preview_flags_risky_bot_files() {
     let home = home("bot-file-security");
     let _service = Service::start(&home);
@@ -17301,6 +17464,7 @@ fn export_bot_scrubs_cached_secrets_and_preview_flags_risky_bot_files() {
     let file_text = fs::read_to_string(&path).unwrap();
     assert!(!file_text.contains(&cached_secret), "{file_text}");
     assert!(!file_text.contains(&raw_gh), "{file_text}");
+    assert!(!file_text.contains("vault_key"), "{file_text}");
 
     let check_cmd = exported["check"][0]["command"].as_str().unwrap();
     assert!(!check_cmd.contains(&cached_secret), "{check_cmd}");
@@ -22659,13 +22823,12 @@ fn pwa_manifest_qr_pairing_and_web_push_subscription_lifecycle() {
     let port = lan["port"].as_u64().unwrap();
     let pair = w.ok("pair_device", json!({}));
     let code = pair["code"].as_str().unwrap().to_owned();
-    if let Some(url) = pair["url"].as_str() {
-        assert!(url.ends_with(&format!("/?pair={code}")), "{pair}");
-        let qr = &pair["qr"];
-        let size = qr["size"].as_u64().unwrap() as usize;
-        let rows = qr["rows"].as_array().unwrap();
-        assert_eq!(rows.len(), size);
-    }
+    let url = pair["url"].as_str().expect("a Mac on a network");
+    assert!(url.ends_with(&format!("/?pair={code}")), "{pair}");
+    let qr = &pair["qr"];
+    let size = qr["size"].as_u64().unwrap() as usize;
+    let rows = qr["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), size);
 
     let mut device = Device::new(port);
     // Static PWA assets are served over HTTPS.
@@ -22747,12 +22910,15 @@ fn channel_upgrades_routine_delivery_inline_approvals_typing_and_attachments() {
     fs::write(&transcriber, "#!/bin/sh\necho \"remind me at noon\"\n").unwrap();
     fs::set_permissions(&transcriber, fs::Permissions::from_mode(0o700)).unwrap();
 
-    let _service = Service::start_with(&home, |c| {
-        c.env("APPD_ENGINE", home.join("fake-engine"))
-            .env("BATE_TELEGRAM_API", &telegram.base)
-            .env("BATE_TRANSCRIBE_CMD", &transcriber)
-            .env("APPD_LAN_PORT", "0");
-    });
+    let start = || {
+        Service::start_with(&home, |c| {
+            c.env("APPD_ENGINE", home.join("fake-engine"))
+                .env("BATE_TELEGRAM_API", &telegram.base)
+                .env("BATE_TRANSCRIBE_CMD", &transcriber)
+                .env("APPD_LAN_PORT", "0");
+        })
+    };
+    let service = start();
     let mut w = Window::connect(&home);
     let bot = w.create_bot();
 
@@ -22880,16 +23046,17 @@ fn channel_upgrades_routine_delivery_inline_approvals_typing_and_attachments() {
         .unwrap();
     assert_eq!(buttons.len(), 2, "{card_raw}");
     assert_eq!(buttons[0]["text"], "Allow once");
-    assert_eq!(buttons[0]["callback_data"], "approve:q-hid");
+    let [approve, deny] = telegram.buttons();
+    assert!(approve.starts_with("approve:") && deny.starts_with("deny:"));
+    assert!(!card_raw.to_string().contains("q-hid"), "{card_raw}");
     assert_eq!(buttons[1]["text"], "Deny");
-    assert_eq!(buttons[1]["callback_data"], "deny:q-hid");
     assert!(!card_raw.to_string().contains("Always"), "{card_raw}");
     eventually("typing indicator sent", || {
         telegram.typing.lock().unwrap().contains(&7)
     });
 
     // Tapping Allow once answers the question via callback query and completes the turn.
-    telegram.callback(7, "cb-1", "approve:q-hid");
+    telegram.callback(7, "cb-1", &approve);
     assert_eq!(telegram.heard(7, 4), "chose Approve");
     eventually("callback acknowledged", || {
         telegram
@@ -22903,7 +23070,8 @@ fn channel_upgrades_routine_delivery_inline_approvals_typing_and_attachments() {
     // Tapping Deny rejects the action cleanly.
     telegram.say(7, "ask");
     let _ = telegram.heard(7, 5);
-    telegram.callback(7, "cb-2", "deny:q1");
+    let [old_approve, deny] = telegram.buttons();
+    telegram.callback(7, "cb-2", &deny);
     assert_eq!(telegram.heard(7, 6), "chose Deny");
     eventually("deny callback acknowledged", || {
         telegram
@@ -22939,7 +23107,7 @@ fn channel_upgrades_routine_delivery_inline_approvals_typing_and_attachments() {
             .lock()
             .unwrap()
             .iter()
-            .any(|(id, text)| id == "cb-secret" && text.contains("Secrets can only"))
+            .any(|(id, text)| id == "cb-secret" && text.contains("no longer open"))
     });
     // Deny the open secret question in the window so the bot is free for attachments.
     w.ok(
@@ -23003,6 +23171,29 @@ fn channel_upgrades_routine_delivery_inline_approvals_typing_and_attachments() {
     );
     let skipped = telegram.heard(7, 11);
     assert!(skipped.contains("over 10 MB"), "{skipped}");
+
+    // The engine gives a later question the id of an earlier one: the earlier card's button does
+    // not answer it, and its own does.
+    telegram.say(7, "ask");
+    let _ = telegram.heard(7, 12);
+    telegram.callback(7, "cb-old", &old_approve);
+    eventually("the old button refused", || {
+        telegram.answered("cb-old", "no longer open")
+    });
+    let open = w.ok("open_bot", json!({"bot": bot}))["questions"].clone();
+    assert_eq!(open[0]["question"], "q1", "{open}");
+    telegram.callback(7, "cb-new", &telegram.buttons()[0]);
+    assert_eq!(telegram.heard(7, 13), "chose Approve");
+
+    // A message that waits for a busy bot does not outlive the service: the chat is told.
+    telegram.say(7, "ask");
+    let _ = telegram.heard(7, 14);
+    telegram.say(7, "are you there");
+    assert!(telegram.heard(7, 15).contains("queued"));
+    drop(service);
+    let _service = start();
+    let told = telegram.heard(7, 16);
+    assert!(told.contains("Send them again"), "{told}");
 }
 
 #[test]
@@ -23223,6 +23414,8 @@ def value(expr):
         return page['protocol'] in ('http:', 'https:')
     if expr.startswith('({host: location.hostname'):
         return {'host': page['host'], 'filled': page['filled']}
+    if 'window.__bateDescribe(e) : null' in expr:
+        return {'url': page['href'], 'element': None}
     if 'window.__bate = shown' in expr:
         return {'title': 'Fake', 'url': page['href'], 'text': 'fake page', 'cut': False, 'elements': ''}
     return None
@@ -23303,8 +23496,13 @@ while True:
     );
     w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
 
-    // Mouse and key input go to a web page only: a `chrome:` page gets none.
-    set_page("chrome:", "chrome://settings/", "settings", false);
+    // The bot reads a page: one that was not read is asked about before it gets any input.
+    set_page("https:", "https://127.0.0.2/", "127.0.0.2", false);
+    let read = browse(&mut w, &home, &bot, "i0", "look");
+    assert!(page(&read).starts_with("Title: Fake\n"), "{read}");
+    // Mouse and key input go to a web page only: one that is not gets none, also at the address
+    // that was read.
+    set_page("chrome:", "https://127.0.0.2/", "127.0.0.2", false);
     for (nonce, what) in [
         ("i1", "click_at 10 20"),
         ("i2", "press Enter"),
@@ -23398,6 +23596,8 @@ def value(expr):
         return 'complete'
     if expr.startswith('location.protocol ==='):
         return True
+    if 'window.__bateDescribe(e) : null' in expr:
+        return {'url': p['href'], 'element': None}
     if 'window.__bate = shown' in expr:
         return {'title': 'Fake', 'url': p['href'], 'text': 'fake page', 'cut': False, 'elements': ''}
     return None
@@ -26805,6 +27005,15 @@ fn ephemeral_conversations_search_promote_sweep_and_lan_policy() {
         prompt_frame.get("checkBack").is_none(),
         "check_back must be disabled for ephemeral conversations: {prompt_frame}"
     );
+
+    // A summary of it is told that it is off the record as well.
+    w.ok("compact", json!({"bot": bot, "conversation": eph_id}));
+    let compact_frame: Value = complete_lines(&input_log)
+        .into_iter()
+        .filter_map(|l| serde_json::from_str::<Value>(&l).ok())
+        .find(|v| v["type"] == "compact")
+        .expect("engine received compact");
+    assert_eq!(compact_frame["ephemeral"], true, "{compact_frame}");
 
     // Search excludes the off-the-record conversation (both >=3 and <3 chars).
     assert_eq!(
@@ -30689,6 +30898,15 @@ fn export_chat_supports_json_filters_0600_mode_and_scrubs_secrets_and_credential
         "{doc}"
     );
 
+    // The PDF is read as Bate reads one: it is made from the Markdown, so nothing comes back.
+    let pdf = w.ok(
+        "export_chat",
+        json!({"bot": bot, "format": "pdf", "includeThinking": true}),
+    );
+    let pdf_text = read_pdf(Path::new(pdf["path"].as_str().unwrap()));
+    assert_scrubbed(&pdf_text);
+    assert!(pdf_text.contains("Spoofed Heading"), "{pdf_text}");
+
     // 4. JSON with includeTools: true, includeThinking: false includes scrubbed tool blocks.
     let json_tools_path = w.ok(
         "export_chat",
@@ -30707,6 +30925,108 @@ fn export_chat_supports_json_filters_0600_mode_and_scrubs_secrets_and_credential
         !entries_tools.iter().any(|e| e.get("thinking").is_some()),
         "{doc_tools}"
     );
+}
+
+/// What Bate's own `read` finds in the PDF at `path`.
+fn read_pdf(path: &Path) -> String {
+    build_engine();
+    let out = Command::new(scans::agentcore())
+        .args(["__document", "pdf"])
+        .stdin(fs::File::open(path).unwrap())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    String::from_utf8(out.stdout).unwrap()
+}
+
+#[test]
+fn a_pdf_of_a_chat_is_whole_asks_for_nothing_and_gives_no_secret_its_marks_kept_apart() {
+    let home = home("export-pdf");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let conv = w.ok("open_bot", json!({"bot": bot}))["conversation"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // Nobody may knock here.
+    let door = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    door.set_nonblocking(true).unwrap();
+    let at = door.local_addr().unwrap();
+
+    let token = ["ghp", "_", &"C".repeat(24)].concat();
+    let marked = token.replace('_', "\\_");
+    let starred = format!("{}**{}**", &token[..8], &token[8..]);
+    let long: String = (0..60).map(|n| format!("argument_{n}=\"{n}\" ")).collect();
+    let rows: String = (0..90)
+        .map(|n| format!("| row-{n:03} | một giá trị khá dài để xuống dòng trong ô này | {n} |\n"))
+        .collect();
+    // Its numbers are no year and no port. So long that the letters lose their order when it is laid out whole.
+    let arabic: String = (100_000..102_600)
+        .map(|n| match n % 10 {
+            0 => format!("كتاب{n} "),
+            _ => "كتاب ".to_owned(),
+        })
+        .collect();
+    let said = format!(
+        "## Kết quả 🎉\n\nTiếng Việt: Thử nghiệm đường dẫn. Token {marked} and {starred} \
+         [there](http://{at}/?t={marked})\n\n\
+         ![a plum](http://{at}/plum.png) [site](http://{at}/page) [local](file:///etc/hosts) \
+         [https://bank.example](https://other.example/in) [nowhere](http://)\n\n\
+         ```sh\n{long}\n```\n\n| Name | Words | n |\n|---|---|--:|\n{rows}\n{arabic}\n\nThe end.\n"
+    );
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    db.execute(
+        "INSERT INTO transcript(conversation, at, entry) VALUES (?1, 1000, ?2)",
+        rusqlite::params![&conv, json!({"type": "text", "delta": said}).to_string()],
+    )
+    .unwrap();
+    drop(db);
+
+    let path = w.ok("export_chat", json!({"bot": bot, "format": "pdf"}))["path"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let bare = |s: &str| s.split_whitespace().collect::<String>();
+    let text = bare(&read_pdf(Path::new(&path)));
+    for whole in [
+        "Kết quả",
+        "Thử nghiệm đường dẫn",
+        &long,
+        "[Picture: a plum]",
+        // Words that lie about where they lead.
+        "https://bank.example (https://other.example/in)",
+        "The end.",
+    ] {
+        assert!(text.contains(&bare(whole)), "{whole} is not in: {text}");
+    }
+    for n in 0..90 {
+        assert!(text.contains(&format!("row-{n:03}")), "row {n} is cut off");
+    }
+    let numbers: Vec<usize> = (text.split(|c: char| !c.is_ascii_digit()))
+        .filter_map(|n| n.parse().ok())
+        .filter(|n| (100_000..102_600).contains(n) && n % 10 == 0)
+        .collect();
+    let in_order: Vec<usize> = (100_000..102_600).step_by(10).collect();
+    assert_eq!(numbers, in_order, "right-to-left words out of order");
+    assert!(
+        !text.contains(&token) && text.contains("[redacted]"),
+        "{text}"
+    );
+    let bytes = String::from_utf8_lossy(&fs::read(&path).unwrap()).into_owned();
+    assert!(
+        bytes.contains("/page") && !bytes.contains("file:") && !bytes.contains(&token),
+        "links"
+    );
+    assert_eq!(
+        door.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock,
+        "the export asked for something"
+    );
+    let left: Vec<_> = (fs::read_dir(home.join("exports")).unwrap())
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(left.len(), 1, "{left:?}");
 }
 
 #[test]
@@ -31938,6 +32258,7 @@ fn cookie_site() -> String {
 #[test]
 fn a_bot_keeps_cookies_across_restart_and_isolates_named_browser_profiles() {
     if !Path::new("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome").exists() {
+        eprintln!("skipped: Google Chrome is not on this Mac");
         return;
     }
     let home = home("browser-profiles-live");
@@ -32351,7 +32672,7 @@ done
     assert!(!handoff_raw.to_string().contains("Always"), "{handoff_raw}");
 
     // Approve once via callback -> final reply arrives in-thread and scrubbed of secrets.
-    telegram.callback(7, "cb-deploy", "approve:q-deploy");
+    telegram.callback(7, "cb-deploy", &telegram.buttons()[0]);
     let chat_done = telegram.heard(7, 5);
     assert!(chat_done.contains("[secret deploy-key]"), "{chat_done}");
     assert!(
@@ -32881,10 +33202,8 @@ fn offloaded_rpcs_preserve_responses_and_keep_core_responsive() {
     assert_eq!(dry["dryRun"], true);
     assert!(mem_dir.join("telemetry.md").exists());
 
-    let forgot = w.ok(
-        "forget_memory",
-        json!({"bot": bot, "text": "nonblocking", "dryRun": false}),
-    );
+    let args = forget::shown(&mut w, &bot, "nonblocking");
+    let forgot = w.ok("forget_memory", args);
     assert_eq!(forgot["removedNotes"], json!(["telemetry.md"]));
     assert!(!mem_dir.join("telemetry.md").exists());
 
@@ -34003,7 +34322,9 @@ fn extra_folders_configure_validate_and_enforce_sandbox_access() {
     let writes = [
         ".git/hooks",
         ".git/config",
+        ".git/commondir",
         ".git/modules/*/hooks",
+        ".git/modules/*/config",
         ".envrc",
         ".zshrc",
         ".zprofile",
@@ -35123,6 +35444,30 @@ fn two_approvals_of_one_brief_action_run_it_once() {
 }
 
 #[test]
+fn a_card_from_an_off_the_record_conversation_writes_a_note_only_once_it_is_saved() {
+    let home = home("brief-off-record");
+    let (_service, mut w, bot) = briefing(&home, &[json!([note_action("b")])]);
+    let made = w.ok("new_conversation", json!({"bot": bot, "ephemeral": true}));
+    let conversation = made["conversation"].as_str().unwrap().to_owned();
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "conversation": conversation, "nonce": "n1", "text": "go"}),
+    );
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+    let card = w.ok("list_briefs", json!({"bot": bot}))["briefs"][0].clone();
+    let approve = decide(&bot, &card, "b", "approve", 1);
+    assert_eq!(w.err("act_brief", approve.clone())["code"], "denied");
+    assert!(!note_exists(&home, &bot));
+
+    w.ok(
+        "promote_conversation",
+        json!({"bot": bot, "conversation": conversation}),
+    );
+    w.ok("act_brief", approve);
+    assert!(note_exists(&home, &bot));
+}
+
+#[test]
 fn what_is_taken_away_before_the_approval_stops_a_brief_action() {
     let home = home("brief-revoked");
     let (_service, mut w, bot) = briefing(&home, &[json!([send_action("p"), note_action("b")])]);
@@ -35694,6 +36039,135 @@ fn a_brief_card_of_delegated_work_is_held_to_who_asked_for_it_after_a_restart_to
     });
     let folder = PathBuf::from(project["folder"].as_str().unwrap());
     assert!(!folder.join("ran.txt").exists(), "Ann may run nothing");
+}
+
+#[test]
+fn a_bridge_browser_call_runs_in_the_profile_it_names_and_only_on_a_page_that_was_read() {
+    let home = home("bridge-profiles");
+    let chrome = headless_chrome(&home);
+    let (site, seen) = web_site();
+    let shop = format!("{site}/shop");
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("APPD_CHROME", &chrome)
+            .env("BATE_BROWSER_ALLOW_LOCAL", "1");
+    });
+    let mut w = Window::connect(&home);
+    let (bot, bridge) = bridged_bot(&mut w, &home);
+    for kind in ["browser_read", "browser_act"] {
+        w.ok(
+            "set_permission",
+            json!({"bot": bot, "kind": kind, "level": "always"}),
+        );
+    }
+    let bought = || {
+        let seen = seen.lock().unwrap();
+        seen.iter().filter(|p| *p == "/bought").count()
+    };
+    // Approves every card the call raises but `left`, and gives what came of it and the cards.
+    let browse = |w: &mut Window, args: Value, left: &str| {
+        let call = call_in_background(&bridge, "browser", args);
+        let mut cards: Vec<Value> = Vec::new();
+        eventually("the browser call ends", || {
+            for card in questions(w, &bot) {
+                let id = card["question"].clone();
+                if id != left && cards.iter().all(|c| c["question"] != id) {
+                    w.ok(
+                        "answer",
+                        json!({"bot": bot, "question": id, "choice": "Approve"}),
+                    );
+                    cards.push(card);
+                }
+            }
+            call.is_finished()
+        });
+        (call.join().unwrap(), cards)
+    };
+    let open = |url: &str, profile: &str| json!({"action": "open", "url": url, "profile": profile});
+
+    // The shop in `work`, another page in the bot's own profile: a click in `work` is the shop's.
+    browse(&mut w, open(&shop, "work"), "");
+    browse(&mut w, open(&format!("{site}/other"), "default"), "");
+    let click = json!({"action": "click", "element": 1, "profile": "work"});
+    let (clicked, _) = browse(&mut w, click, "");
+    assert_eq!(clicked["isError"], false, "{clicked}");
+    assert_eq!(bought(), 1, "{clicked}");
+
+    // And the other way: input that names a profile does not reach the shop in the own one.
+    browse(&mut w, open(&shop, "default"), "");
+    let press = json!({"action": "click_at", "x": 20, "y": 15, "profile": "second"});
+    let (pressed, cards) = browse(&mut w, press.clone(), "");
+    assert_eq!(pressed["isError"], true, "{pressed}");
+    assert!(!cards.is_empty(), "the page was not read: asked about");
+    assert_eq!(bought(), 1, "{pressed}");
+
+    // A number on a page that was not read is refused, and nobody is asked.
+    let third = json!({"action": "click", "element": 1, "profile": "third"});
+    let (refused, cards) = browse(&mut w, third, "");
+    assert_refused(&refused, "Read it first");
+    assert!(cards.is_empty(), "{cards:?}");
+
+    // A card made while the page was not read does not do for the page read since.
+    let late = json!({"action": "click_at", "x": 20, "y": 15, "profile": "fourth"});
+    let waiting = call_in_background(&bridge, "browser", late);
+    let first = card(&mut w, &bot);
+    browse(&mut w, open(&shop, "fourth"), &first);
+    w.ok(
+        "answer",
+        json!({"bot": bot, "question": first, "choice": "Approve"}),
+    );
+    assert_refused(&waiting.join().unwrap(), "read after the person was asked");
+    assert_eq!(bought(), 1);
+}
+
+#[test]
+fn a_brief_page_action_of_another_profile_runs_in_that_profile() {
+    build_engine();
+    let home = home("brief-profile");
+    let chrome = headless_chrome(&home);
+    let (site, seen) = web_site();
+    let open = |id: &str, url: String, profile: &str| {
+        let args = json!({"action": "open", "url": url, "profile": profile});
+        tool_call_chunk(id, "browser", args)
+    };
+    let click = proposed(
+        "click",
+        "browser",
+        json!({"action": "click", "element": 1, "profile": "work"}),
+    );
+    let card = tool_call_chunk(
+        "c3",
+        "emit_brief_card",
+        json!({"title": "Shop", "summary": "Ready", "actions": [click]}),
+    );
+    let done = json!({"choices": [{"index": 0, "delta": {"content": "Done."}}]});
+    let (url, requests) = scripted_model(vec![
+        open("c1", format!("{site}/shop"), "work"),
+        open("c2", format!("{site}/other"), "default"),
+        card,
+        done,
+    ]);
+    std::thread::spawn(move || requests.iter().count());
+    let _service = Service::start_with(&home, |c| {
+        c.env_remove("APPD_ENGINE")
+            .env_remove("BATE_MODEL_API_KEY")
+            .env("BATE_MODEL_BASE_URL", &url)
+            .env("APPD_CHROME", &chrome)
+            .env("BATE_BROWSER_ALLOW_LOCAL", "1");
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok("set_model", json!({"bot": bot, "model": "m1"}));
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "connector", "level": "always"}),
+    );
+
+    let card = next_brief(&mut w, &bot, "n1");
+    let preview = card["actions"][0]["preview"].as_str().unwrap();
+    assert!(preview.contains(&format!("Page: {site}/shop")), "{preview}");
+    w.ok("act_brief", decide(&bot, &card, "click", "approve", 1));
+    assert!(seen.lock().unwrap().iter().any(|p| p == "/bought"));
 }
 
 #[test]
@@ -37947,7 +38421,8 @@ fn a_recipe_that_replaces_a_connector_drops_its_grants_and_sign_in() {
     assert_eq!(connector_of(&mut w, &bot)["transport"]["type"], "stdio");
     assert_eq!(grants_of(&mut w, &bot), apple_reads());
     assert_eq!(signed_in_rows(&home, &bot), 0);
-    assert_eq!(notes_secrets(&home, &bot), [false, false, true]);
+    // A plugin's connector keeps no environment: its worker is told at each start.
+    assert_eq!(notes_secrets(&home, &bot), [false, false, false]);
 }
 
 #[test]
@@ -38652,6 +39127,14 @@ fn a_job_that_reads_apple_apps_does_not_run_alone_after_its_bot_moves_to_an_inst
          WHERE bot = ?1 AND json_extract(routine, '$.readsApps')";
     assert_eq!(db.execute(older, [&bot]).unwrap(), 1);
     assert_eq!(post(&url), 503);
+
+    // Nor does the copy of its bot made from a file, whose routine is from no recipe.
+    let path = w.ok("export_bot", json!({"bot": bot}))["path"].clone();
+    let shown = w.ok("preview_bot_file", json!({"path": path}))["sha256"].clone();
+    let made = w.ok("import_bot", json!({"path": path, "sha256": shown}));
+    let copy = made["bot"]["id"].as_str().unwrap();
+    let routine = w.ok("list_routines", json!({"bot": copy}))["routines"][0].clone();
+    assert_eq!(routine["readsApps"], true, "{routine}");
 }
 
 #[test]
@@ -40011,6 +40494,11 @@ fn a_crash_at_any_step_ends_honestly_after_a_restart() {
         n.act_later(&p, "approve");
         n.service.0.wait().unwrap();
         n.release(&format!("crash-{step}"));
+        if step == "staged" {
+            // It ended in the middle of writing the new text.
+            let staged = format!(".bate-{}.tmp", p["id"].as_str().unwrap());
+            fs::write(n.vault.join(staged), "bo").unwrap();
+        }
         n.restart();
         eventually("the recovery", || {
             n.proposal(&p["id"])["status"] != "applying"
@@ -40059,6 +40547,71 @@ fn a_crash_at_any_step_ends_honestly_after_a_restart() {
     assert_eq!(p["status"], "uncertain", "{p}");
     assert_eq!(n.read("plan.md").unwrap(), "mine\n");
     assert_eq!(n.act_refused(&p, "approve")["code"], "bad_request");
+}
+
+#[test]
+fn a_device_sees_no_value_of_a_connectors_headers_and_keeps_them_for_their_address_only() {
+    let home = home("device-connector-values");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let (bot, other) = (w.create_bot(), w.create_bot());
+    let http = json!({"name": "web", "enabled": true, "transport": {"type": "http",
+        "url": "https://web.example.com/mcp", "headers": {"X-Key": "made-up-header"}}});
+    let stdio = json!({"name": "files", "enabled": true, "transport": {"type": "stdio",
+        "command": "npx", "args": ["-y", "pkg"], "env": {"TOKEN": "made-up-env"}}});
+    for connector in [&http, &stdio] {
+        w.ok("set_connector", json!({"bot": bot, "connector": connector}));
+    }
+    let transport = |w: &mut Window, bot: &str, name: &str| -> Value {
+        let listed = w.ok("list_connectors", json!({"bot": bot}));
+        let all = listed["connectors"].as_array().unwrap();
+        let found = all.iter().find(|c| c["name"] == name);
+        found.map_or(Value::Null, |c| c["transport"].clone())
+    };
+
+    let mut device = Window::connect(&home);
+    device.ok("hello", json!({"protocol": 1, "device": true}));
+    let listed = device.ok("list_connectors", json!({"bot": bot}));
+    assert!(!listed.to_string().contains("made-up"), "{listed}");
+    let mut web = http.clone();
+    web["transport"]["headers"]["X-Key"] = Value::Null;
+    let mut files = stdio.clone();
+    files["transport"]["env"]["TOKEN"] = Value::Null;
+    assert_eq!(transport(&mut device, &bot, "web"), web["transport"]);
+    assert_eq!(transport(&mut device, &bot, "files"), files["transport"]);
+
+    // Sent back as they were shown, the values stay; another bot gets them when it is said whose
+    // they are.
+    for connector in [&mut web, &mut files] {
+        connector["enabled"] = json!(false);
+        let set = device.ok("set_connector", json!({"bot": bot, "connector": connector}));
+        assert_eq!(set["connector"]["transport"], connector["transport"]);
+        device.ok(
+            "set_connector",
+            json!({"bot": other, "connector": connector, "from": bot}),
+        );
+    }
+    for bot in [&bot, &other] {
+        assert_eq!(transport(&mut w, bot, "web"), http["transport"]);
+        assert_eq!(transport(&mut w, bot, "files"), stdio["transport"]);
+    }
+
+    web["transport"]["url"] = json!("https://elsewhere.example.com/mcp");
+    files["transport"]["args"] = json!(["-y", "another"]);
+    let unknown = json!({"name": "web", "enabled": true, "transport": {"type": "http",
+        "url": "https://web.example.com/mcp", "headers": {"X-Other": null}}});
+    for connector in [web, files, unknown] {
+        assert_eq!(
+            refused(
+                &mut device,
+                "set_connector",
+                json!({"bot": bot, "connector": connector})
+            ),
+            "invalid_connector"
+        );
+    }
+    assert_eq!(transport(&mut w, &bot, "web"), http["transport"]);
+    assert_eq!(transport(&mut w, &bot, "files"), stdio["transport"]);
 }
 
 #[test]
@@ -45129,6 +45682,32 @@ fn a_new_routine_says_what_happens_after_a_miss() {
 }
 
 #[test]
+fn a_routine_that_runs_once_is_not_set_for_a_time_that_is_past() {
+    let home = home("once-past");
+    set_clock(&home, BEFORE_DST);
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let once = |at: u64| json!({"frequency": "once", "runAtMs": at, "timezone": "UTC"});
+    let routine = |at: u64| json!({"name": "Launch", "prompt": "look", "enabled": true, "schedule": once(at)});
+    let past = json!({"bot": bot, "routine": routine(BEFORE_DST - HOUR)});
+    assert_eq!(w.err("set_routine", past)["code"], "invalid_routine");
+    assert!(listed_routines(&mut w, &bot).is_empty());
+
+    let id = new_routine(&mut w, &bot, "Launch", once(BEFORE_DST + HOUR), None);
+    set_clock(&home, BEFORE_DST + 10 * HOUR);
+    // Its time went by: its words can still be changed, and not to another time that is past.
+    let mut kept = routine(BEFORE_DST + HOUR);
+    kept["id"] = json!(id);
+    kept["prompt"] = json!("look again");
+    w.ok("set_routine", json!({"bot": bot, "routine": kept}));
+    assert_eq!(routine_row(&mut w, &bot, &id)["prompt"], "look again");
+    kept["schedule"] = once(BEFORE_DST + 2 * HOUR);
+    let moved = json!({"bot": bot, "routine": kept});
+    assert_eq!(w.err("set_routine", moved)["code"], "invalid_routine");
+}
+
+#[test]
 fn a_routine_set_to_run_when_back_runs_once_across_the_jump_of_the_clocks() {
     let home = home("miss-run");
     set_clock(&home, BEFORE_DST);
@@ -47754,10 +48333,8 @@ fn memory_provenance_tracks_user_bot_untrusted_turn_and_detects_disk_tampering()
     );
     let before_forget = note_entry(&mut w, json!({"bot": bot}), "ephemeral.md");
     assert_eq!(before_forget["origin"], "user");
-    let forgotten = w.ok(
-        "forget_memory",
-        json!({"bot": bot, "text": "forget-me-provenance-token", "dryRun": false}),
-    );
+    let args = forget::shown(&mut w, &bot, "forget-me-provenance-token");
+    let forgotten = w.ok("forget_memory", args);
     assert!(
         forgotten["removedNotes"]
             .as_array()

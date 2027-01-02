@@ -5,8 +5,8 @@
     <key>CFBundleIdentifier</key><string>com.oursnever.bate.voice</string>
     <key>CFBundleName</key><string>Bate Voice</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-    <key>CFBundleVersion</key><string>1</string>
-    <key>CFBundleShortVersionString</key><string>1</string>
+    <key>CFBundleVersion</key><string>__BUILD__</string>
+    <key>CFBundleShortVersionString</key><string>__VERSION__</string>
     <key>NSMicrophoneUsageDescription</key><string>Bate uses the microphone when you dictate, to a bot or into another app, or record a meeting.</string>
     <key>NSAudioCaptureUsageDescription</key><string>Bate records what this Mac plays when you record a meeting and choose the Mac's sound.</string>
     <key>NSSpeechRecognitionUsageDescription</key><string>Bate uses speech recognition when you dictate, to a bot or into another app.</string>

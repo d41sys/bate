@@ -226,6 +226,14 @@ pub fn sent(w: &World, found: impl FnMut(&Value) -> bool) -> Value {
     w.service.wait_request(found)
 }
 
+/// The connection goes and comes back while the service still holds an answer.
+pub fn reconnect(w: &mut World) {
+    w.service
+        .send(serde_json::json!({"type": "hello", "app": "appd", "protocols": [1], "pid": 2}));
+    settle(&mut w.rt, |a| a.connected() && a.state.idle());
+    rest(&mut w.rt);
+}
+
 /// What the select under `key` shows: the words of the option it has chosen.
 pub fn chosen(rt: &mut Runtime<App>, key: &str) -> String {
     let tree = rt.tree();

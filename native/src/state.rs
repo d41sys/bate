@@ -18,6 +18,9 @@ use serde_json::{Map, Value, json};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt;
 
+/// Why what waited for the connection that ended did not come to anything.
+const LOST_CONNECTION: &str = "the connection to the service was lost";
+
 /// The protocol the window speaks.
 const PROTOCOL: u64 = 1;
 /// How many of a conversation's newest entries `open_bot` is asked for.
@@ -728,6 +731,7 @@ pub enum ExportFormat {
     #[default]
     Markdown,
     Json,
+    Pdf,
 }
 
 impl ExportFormat {
@@ -735,6 +739,7 @@ impl ExportFormat {
         match self {
             ExportFormat::Markdown => "markdown",
             ExportFormat::Json => "json",
+            ExportFormat::Pdf => "pdf",
         }
     }
 }
@@ -2422,10 +2427,10 @@ impl State {
     }
 
     /// A request whose reply is kept under `key` but that is asked only when the screen says so
-    /// (a search, a file of a change): the newest wins.
+    /// (a search, a file of a change): the newest wins. Failed at once while there is no connection.
     pub fn read_now(&mut self, key: &str, command: &'static str, fields: Value) -> Vec<String> {
         if self.connection != Connection::Connected {
-            self.pages.refuse(key, Failure::no_connection());
+            self.pages.failed(key, Failure::unsent());
             return Vec::new();
         }
         self.pages.saves.clear(key);
@@ -2456,7 +2461,7 @@ impl State {
     ) -> Vec<String> {
         if self.connection != Connection::Connected {
             self.pages.saves.start(key);
-            self.pages.saves.failed(key, Failure::no_connection());
+            self.pages.saves.failed(key, Failure::unsent());
             return Vec::new();
         }
         self.pages.saves.start(key);
@@ -2485,18 +2490,12 @@ impl State {
     fn connection_ended(&mut self) {
         self.connection = Connection::Connecting;
         let from = self.lost.len();
-        for (id, asked) in std::mem::take(&mut self.asked) {
+        for (_, asked) in std::mem::take(&mut self.asked) {
             match asked {
                 Asked::Send(message) | Asked::Prompt(message) => self.lost.push(message),
                 Asked::Rewind { follow } => self.lost.push(follow.message),
                 Asked::SaveDraft(place) => {
                     self.unsaved.insert(place);
-                }
-                // What is watched is asked for again by itself.
-                Asked::Fetch { key }
-                    if self.pages.is_newest(&key, id) && !self.pages.is_watched(&key) =>
-                {
-                    self.pages.refuse(&key, Failure::lost());
                 }
                 _ => {}
             }
@@ -2507,7 +2506,7 @@ impl State {
         self.opening = false;
         self.paging = false;
         if std::mem::take(&mut self.context_report_loading) {
-            self.context_report_error = Some(Failure::lost().message);
+            self.context_report_error = Some(LOST_CONNECTION.to_owned());
         }
         self.live.clear();
         self.answering.clear();
@@ -2515,7 +2514,7 @@ impl State {
         self.transfers.clear();
         for file in &mut self.files {
             if file.path.is_none() && file.error.is_none() && !file.held {
-                file.error = Some(Failure::lost().message);
+                file.error = Some(LOST_CONNECTION.to_owned());
             }
         }
     }
@@ -4245,6 +4244,31 @@ mod tests {
         state.line(&ok(&open, history("c1", entries)));
         assert_eq!(texts(&state), ["user: hi", "reply: done", "ended"]);
         assert!(!state.running);
+    }
+
+    #[test]
+    fn what_was_asked_when_the_connection_went_has_failed_and_what_is_watched_is_asked_again() {
+        let mut state = opened();
+        state.run("change", "set_bot", json!({"bot": "b1"}), &[]);
+        state.read_now("look", "preview_agent", json!({}));
+        state.watch(Resource::new("list", "list_routines", json!({}), &[]));
+
+        let sent = state.line(r#"{"type":"hello","app":"appd","protocols":[1],"pid":8}"#);
+        assert!(!state.pages.saves.busy("change"));
+        assert!(state.pages.saves.error("change").is_some());
+        assert!(state.pages.error("look").is_some());
+        assert_eq!(state.pages.error("list"), None);
+
+        // What is asked before the service is there again is not sent, and has failed too.
+        assert!(
+            state
+                .read_now("early", "preview_agent", json!({}))
+                .is_empty()
+        );
+        assert!(state.pages.error("early").is_some());
+
+        let asked = state.line(&ok(&request(&sent[0]), json!({"protocol": 1})));
+        assert!(commands(&asked).contains(&"list_routines".to_owned()));
     }
 
     #[test]

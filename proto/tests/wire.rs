@@ -287,7 +287,7 @@ fn read_frame_clears_and_reuses_buffer_across_frames() {
     .unwrap();
     write_frame(&mut wire, &Op::Abort, MAX_OP_FRAME).unwrap();
     wire.extend_from_slice(b"not json at all\n");
-    write_frame(&mut wire, &Op::Compact, MAX_OP_FRAME).unwrap();
+    write_frame(&mut wire, &Op::Compact { ephemeral: true }, MAX_OP_FRAME).unwrap();
 
     let mut input = Cursor::new(wire.as_slice());
     let mut buf = b"stale-prefix-must-be-cleared".to_vec();
@@ -313,7 +313,7 @@ fn read_frame_clears_and_reuses_buffer_across_frames() {
 
     assert_eq!(
         read_frame::<Op>(&mut input, MAX_OP_FRAME, &mut buf).unwrap(),
-        Some(Op::Compact)
+        Some(Op::Compact { ephemeral: true })
     );
     assert!(buf.len() < 64);
 
@@ -333,6 +333,7 @@ fn browser_result_omits_empty_images_and_round_trips_inline_images() {
             output: Some("Title: Example".into()),
             error: None,
             images: Vec::new(),
+            active_profile: None,
         },
     };
     let plain_json = serde_json::to_value(&plain).unwrap();
@@ -355,6 +356,7 @@ fn browser_result_omits_empty_images_and_round_trips_inline_images() {
                 media_type: "image/png".into(),
                 data: "iVBORw==".into(),
             }],
+            active_profile: None,
         },
     };
     let img_json = serde_json::to_value(&with_img).unwrap();

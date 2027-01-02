@@ -416,7 +416,7 @@ impl Drop for CredProxy {
 }
 
 /// How long the accept loop waits after `failures` accept errors in a row.
-fn accept_backoff(failures: u32) -> Duration {
+pub(crate) fn accept_backoff(failures: u32) -> Duration {
     Duration::from_millis(10u64 << failures.saturating_sub(1).min(7)).min(Duration::from_secs(1))
 }
 
@@ -655,10 +655,8 @@ fn format_swapped_header(scheme_prefix: Option<&str>, resolved_secret: &str) -> 
     match scheme_prefix {
         Some(scheme) => {
             let prefix_with_space = format!("{scheme} ");
-            if resolved_secret.len() >= prefix_with_space.len()
-                && resolved_secret[..prefix_with_space.len()]
-                    .eq_ignore_ascii_case(&prefix_with_space)
-            {
+            let begin = resolved_secret.get(..prefix_with_space.len());
+            if begin.is_some_and(|begin| begin.eq_ignore_ascii_case(&prefix_with_space)) {
                 resolved_secret.to_owned()
             } else {
                 format!("{scheme} {resolved_secret}")
@@ -1432,6 +1430,8 @@ fn forward_upstream(
         let lower = name.to_ascii_lowercase();
         if is_hop_by_hop_header(&lower)
             || lower == primary_lower
+            // Only an encoding that is undone here can be scrubbed: the HTTP client names its own.
+            || lower == "accept-encoding"
             || extra_wire_headers
                 .iter()
                 .any(|(en, _)| en.eq_ignore_ascii_case(&lower))
@@ -1681,6 +1681,7 @@ mod tests {
              Host: 127.0.0.1:{}\r\n\
              Authorization: Bearer {}\r\n\
              Content-Type: application/json\r\n\
+             Accept-Encoding: br\r\n\
              Content-Length: {}\r\n\r\n{}",
             grant.grant_id,
             proxy.port(),
@@ -1696,6 +1697,11 @@ mod tests {
         assert_eq!(seen.len(), 1);
         assert_eq!(seen[0].method, "POST");
         assert_eq!(seen[0].target, "/v1/mcp?mode=1");
+        // An answer in an encoding that is not undone here could not be scrubbed.
+        assert!(
+            !(seen[0].headers.iter())
+                .any(|(k, v)| k.eq_ignore_ascii_case("accept-encoding") && v.contains("br"))
+        );
         assert_eq!(seen[0].body, payload);
         let upstream_auth = seen[0]
             .headers
@@ -2425,6 +2431,19 @@ mod tests {
         assert!(!proxy.revoke_grant(&b.grant_id));
         assert!(proxy.revoke_grant(&a.grant_id));
         assert!(proxy.revoke_grant(&other_bot.grant_id));
+    }
+
+    #[test]
+    fn a_credential_of_any_characters_is_put_after_its_scheme() {
+        let dots = "\u{2022}".repeat(8);
+        assert_eq!(
+            format_swapped_header(Some("Bearer"), &dots),
+            format!("Bearer {dots}")
+        );
+        assert_eq!(
+            format_swapped_header(Some("Bearer"), "bearer x"),
+            "bearer x"
+        );
     }
 
     #[test]

@@ -585,7 +585,10 @@ fn come_back(
                 std::thread::sleep(Duration::from_millis(100));
                 continue;
             }
-            Err(_) => continue,
+            Err(_) => {
+                std::thread::sleep(Duration::from_millis(100));
+                continue;
+            }
         };
         // On macOS a connection takes after its listener.
         let _ = stream.set_nonblocking(false);
@@ -720,7 +723,8 @@ mod tests {
         let started = Instant::now();
         let line = read_callback_head(&server, started + Duration::from_millis(150));
         assert!(line.is_none());
-        assert!(started.elapsed() < Duration::from_secs(2));
+        // All of it takes at least five seconds to come.
+        assert!(started.elapsed() < Duration::from_secs(4));
         drop(server);
         drip.join().unwrap();
     }

@@ -12,7 +12,8 @@ set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=
-trap 'rm -rf -- "${work:-}"' EXIT INT TERM
+trap 'rm -rf -- "${work:-}"' EXIT
+trap 'exit 1' HUP INT TERM
 
 fail() {
     echo "release: $*" >&2
@@ -65,8 +66,15 @@ build)
     esac
     out="$root/target/accept/$tag"
     [ ! -e "$out/$name" ] || fail "$out/$name is already there. A file that may have been accepted is not written over: move it away first"
-    [ -n "${BATE_UPDATE_PUBKEY:-}" ] || echo "release: BATE_UPDATE_PUBKEY is not set: this build will never update itself" >&2
+    if [ -z "${BATE_UPDATE_PUBKEY:-}" ]; then
+        echo "release: BATE_UPDATE_PUBKEY is not set: this build will never update itself" >&2
+    elif [ "$(printf '%s' "$BATE_UPDATE_PUBKEY" | base64 -d 2> /dev/null | wc -c | tr -d ' ')" != 32 ]; then
+        fail "BATE_UPDATE_PUBKEY is not the base64 of a public key of 32 bytes"
+    fi
+    changed=$(git -C "$root" status --porcelain) || fail "git does not say whether everything is committed"
+    [ -z "$changed" ] || fail "a release is built from what is committed. Changed or new: $changed"
     BATE_SIGNING=$2 "$root/window/bundle.sh" "$out"
+    "$root/window/smoke-bundle.sh" "$out/Bate.app"
     # No `._` files for extended attributes, which the signature does not cover.
     COPYFILE_DISABLE=1 tar -czf "$out/$name" -C "$out" Bate.app
     sum=$(sha_of "$out/$name")
@@ -104,11 +112,21 @@ publish)
     work=$(mktemp -d)
     gh release download "$tag" --pattern "$name" --dir "$work"
     verify "$work/$name"
-    if [ -n "${BATE_UPDATE_KEY:-}" ]; then
-        # The accepted app's own program signs the feed for the accepted file.
-        tar -xzf "$work/$name" -C "$work" Bate.app/Contents/MacOS/appd
-        # It needs the update key alone: not the token that may write releases.
-        env -u GH_TOKEN -u GITHUB_TOKEN "$work/Bate.app/Contents/MacOS/appd" update sign "$work/$name" "$version" > "$work/feed.json"
+    tar -xzf "$work/$name" -C "$work" Bate.app/Contents/Info.plist Bate.app/Contents/MacOS/appd
+    commit=$(plutil -extract BateCommit raw -o - "$work/Bate.app/Contents/Info.plist") ||
+        fail "the accepted app does not say which commit it is of"
+    # The record and the notes of the release come after the build; nothing else may.
+    git -C "$root" diff --quiet "$commit" HEAD -- . ':(exclude)docs' ||
+        fail "the tag is not the source of the accepted app, which is of commit $commit"
+    appd="$work/Bate.app/Contents/MacOS/appd"
+    if [ -z "${BATE_UPDATE_KEY:-}" ]; then
+        # Every copy of it, and of those before it, would look for a feed that is not there.
+        [ -z "$(env -u GH_TOKEN -u GITHUB_TOKEN "$appd" update key)" ] ||
+            fail "the accepted app updates itself: BATE_UPDATE_KEY is needed to sign its feed"
+    else
+        # The accepted app's own program signs the feed for the accepted file, and only with the
+        # key it takes updates from. It needs that key alone: not the token that may write releases.
+        env -u GH_TOKEN -u GITHUB_TOKEN "$appd" update sign "$work/$name" "$version" > "$work/feed.json"
         gh release upload "$tag" "$work/feed.json" --clobber
     fi
     gh release edit "$tag" --draft=false --verify-tag

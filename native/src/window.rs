@@ -404,6 +404,8 @@ struct Asked {
     shell: bool,
     /// Three bots were asked for pictures.
     pictures: bool,
+    /// Three bots answered with tables.
+    tables: bool,
     /// A dictation that has already heard some words, to look at.
     voice: bool,
     /// A made-up recorder, for a meeting.
@@ -429,6 +431,7 @@ fn ask(args: impl IntoIterator<Item = String>) -> Result<Asked, String> {
         calendar: None,
         secret: false,
         pictures: false,
+        tables: false,
         queue_paused: false,
         bot_settings: false,
         bot_pages: false,
@@ -460,6 +463,7 @@ fn ask(args: impl IntoIterator<Item = String>) -> Result<Asked, String> {
             }
             "--secret" => asked.secret = true,
             "--pictures" => asked.pictures = true,
+            "--tables" => asked.tables = true,
             "--queue-paused" => asked.queue_paused = true,
             "--bot-settings" => asked.bot_settings = true,
             "--bot-pages" => asked.bot_pages = true,
@@ -521,6 +525,7 @@ fn default_snapshots(script: &Path) -> PathBuf {
 /// - `--meeting`: a meeting can be recorded, by a recorder that hears nothing;
 /// - `--changes`: in the made-up world Maple wrote files that can be undone.
 /// - `--pictures`: Wren and Sedge made pictures, and Moss could not.
+/// - `--tables`: Wren, Sedge and Moss answered with tables: two, a wide one and a long one.
 /// - `--today`: the made-up service has a Brief, runs and spend for Today, and no bot is asked for,
 ///   so the window is on its first screen.
 /// - `--undelivered N`: `--today` with N things that did not reach a chat.
@@ -564,6 +569,9 @@ pub fn main(args: impl IntoIterator<Item = String>) -> Result<(), String> {
         }
         if asked.pictures {
             crate::made_pictures_made_up::install(&service);
+        }
+        if asked.tables {
+            crate::tables_made_up::install(&service);
         }
         if asked.bot_settings {
             crate::bot_settings_made_up::install(&service);

@@ -574,10 +574,14 @@ pub fn to_remember(c: &Choice) -> Option<String> {
 pub struct Preview {
     pub name: String,
     pub instructions_length: u64,
+    /// How its instructions start, with what hides in them marked.
+    pub instructions_preview: String,
     pub skills: Vec<PreviewSkill>,
     pub routines: Vec<PreviewRoutine>,
     pub notes: u64,
     pub connectors: Vec<PreviewConnector>,
+    /// What to look at before the bot is made.
+    pub warnings: Vec<String>,
     pub sha256: String,
 }
 

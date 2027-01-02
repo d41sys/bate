@@ -271,6 +271,19 @@ pub fn now_ms() -> u64 {
     now.saturating_add_signed(clock_offset_ms())
 }
 
+/// Exchanges two paths atomically (`renamex_np` with `RENAME_SWAP`).
+pub fn exchange(a: &Path, b: &Path) -> io::Result<()> {
+    let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_encoded_bytes());
+    let (a, b) = (c(a)?, c(b)?);
+    // SAFETY: two valid NUL-terminated paths.
+    let rc = unsafe { libc::renamex_np(a.as_ptr(), b.as_ptr(), libc::RENAME_SWAP) };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
 /// A test's clock: a debug build moves its time by the milliseconds in the file `APPD_CLOCK`
 /// names, which is what a wake from sleep looks like. A release build never looks.
 fn clock_offset_ms() -> i64 {

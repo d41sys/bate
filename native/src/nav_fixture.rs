@@ -10,11 +10,20 @@ use serde_json::{Value, json};
 /// The hash the made-up bot file has: the import must be of the file that was shown.
 pub const FILE_HASH: &str = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
 
-/// What the made-up bot file holds.
-fn preview() -> Value {
+/// What the made-up bot file at `path` holds; one whose name ends in `-check` has parts to look at.
+fn preview(path: &str) -> Value {
+    let warnings: &[&str] = if path.trim_end_matches(".bate-bot").ends_with("-check") {
+        &[
+            "Hidden or reordering Unicode characters in instructions",
+            "Connector `wiki` runs `sh`",
+        ]
+    } else {
+        &[]
+    };
     json!({
         "name": "Pip",
         "instructionsLength": 120,
+        "instructionsPreview": "You keep the notes of the orchard in order. Each morning you read what is new, and say what changed.",
         "skills": [
             {"name": "tidy-notes", "description": "Keeps notes in order.", "files": 1, "runsScripts": false},
             {"name": "fetch-page", "description": "Reads a web page.", "author": "Ada", "files": 2, "runsScripts": true}
@@ -25,6 +34,7 @@ fn preview() -> Value {
         ],
         "notes": 3,
         "connectors": [{"name": "wiki", "address": "https://wiki.example.net/mcp"}],
+        "warnings": warnings,
         "sha256": FILE_HASH
     })
 }
@@ -97,7 +107,7 @@ pub fn answer(
             frames.push(changed);
             json!({})
         }
-        "preview_bot_file" => preview(),
+        "preview_bot_file" => preview(request["path"].as_str().unwrap_or_default()),
         "copy_bot" => {
             let mut bot = made(data, request["name"].as_str().unwrap_or_default());
             let first = data.bots.iter().find(|b| b["id"] == request["bot"]);

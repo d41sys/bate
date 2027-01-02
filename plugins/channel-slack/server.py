@@ -48,7 +48,6 @@ MAX_TEXT_CHARS = 4000
 MAX_LIST_CHANNELS_LIMIT = 100
 MAX_RESOURCE_LIMIT = 500
 MAX_TRACKED_CHANNELS = 200
-MAX_OUTBOUND_QUEUE = 200
 MAX_META_FIELD_CHARS = 128
 
 CONTENT_LENGTH_RE = re.compile(r"^-?[0-9]+$")
@@ -418,7 +417,6 @@ class SlackChannelState:
         self.outbound_count = 0
 
         self.channels: dict[str, dict[str, Any]] = {}
-        self.outbound_queue: list[dict[str, Any]] = []
         self.subscribed: set[str] = set()
         self.streams: list[queue.Queue[bytes | None]] = []
 
@@ -431,7 +429,7 @@ class SlackChannelState:
             self.transport_mode = "live"
         else:
             self._transport = None
-            self.transport_mode = "queued"
+            self.transport_mode = "none"
 
         for entry in initial_channels or []:
             if isinstance(entry, dict) and isinstance(entry.get("id"), str):
@@ -686,28 +684,9 @@ class SlackChannelState:
             }
 
     def _dispatch_outbound(self, payload: dict[str, Any]) -> dict[str, Any]:
-        if self._transport is not None:
-            result = self._transport(dict(payload))
-        else:
-            queued_ts = f"{int(time.time())}.{self.outbound_count + 1:06d}"
-            entry = {
-                "channel": payload["channel"],
-                "text": payload["text"],
-                "ts": queued_ts,
-            }
-            if "thread_ts" in payload:
-                entry["thread_ts"] = payload["thread_ts"]
-            if len(self.outbound_queue) >= MAX_OUTBOUND_QUEUE:
-                self.outbound_queue.pop(0)
-            self.outbound_queue.append(entry)
-            result = {
-                "ok": True,
-                "mode": "queued",
-                "channel": payload["channel"],
-                "ts": queued_ts,
-            }
-            if "thread_ts" in payload:
-                result["thread_ts"] = payload["thread_ts"]
+        if self._transport is None:
+            raise RuntimeError("nothing was sent: this workplace has no connection to Slack")
+        result = self._transport(dict(payload))
         self.outbound_count += 1
         self._record_channel(
             payload["channel"],

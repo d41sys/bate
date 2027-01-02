@@ -193,6 +193,32 @@ fn today_shows_the_same_lines_and_stops_a_helper_or_the_whole_turn() {
     assert!(shows(&mut w.rt, "Needs you"), "still on Today");
 }
 
+#[test]
+fn a_turn_that_could_not_be_stopped_from_today_says_why_until_it_ends() {
+    let mut w = working((1180.0, 760.0), false);
+    press(&mut w, "today");
+    w.service
+        .refuse("abort", "engine_error", "the engine did not answer");
+    press(&mut w, "today-stop-c-b1");
+    settle(&mut w.rt, |a| a.state.idle());
+    rest(&mut w.rt);
+    assert!(shows(&mut w.rt, "Not stopped: the engine did not answer"));
+    // It ends, and the next turn of the same conversation was never asked to stop.
+    for busy in [false, true] {
+        w.service.change(|d| d.bots[0]["busy"] = json!(busy));
+        w.service.send(json!({"type": "bots_changed"}));
+        w.service
+            .send(json!({"type": "conversations_changed", "bot": "b1"}));
+        settle(&mut w.rt, move |a| {
+            let items = a.state.attention.iter().flatten();
+            a.state.idle() && items.filter(|i| i.bot == "b1" && i.busy).count() == usize::from(busy)
+        });
+    }
+    rest(&mut w.rt);
+    assert!(has_key(&mut w.rt, "today-stop-c-b1"));
+    assert!(!shows(&mut w.rt, "Not stopped"));
+}
+
 /// The room between `inner` and each edge of `outer`: top, right, bottom, left.
 fn room(outer: Bounds, inner: Bounds) -> [f32; 4] {
     [

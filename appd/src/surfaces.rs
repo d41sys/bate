@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -52,14 +53,14 @@ const CALL: Duration = Duration::from_secs(30);
 /// The service's MCP session with one program: made when first needed, and as long as it runs.
 pub struct Link {
     socket: PathBuf,
+    /// The stream of the program's notifications is being read.
+    listening: AtomicBool,
     state: Mutex<State>,
 }
 
 #[derive(Default)]
 struct State {
     session: Option<Session>,
-    /// The stream of the program's notifications is being read.
-    listening: bool,
     /// Resources the program was asked to tell about.
     subscribed: HashSet<String>,
 }
@@ -81,6 +82,7 @@ impl Link {
         Link {
             socket,
             state: Mutex::default(),
+            listening: AtomicBool::new(false),
         }
     }
 
@@ -357,7 +359,7 @@ impl Link {
     /// Starts reading the program's notifications, once: what changed goes to the core as
     /// `Msg::SurfaceNews` for project `id`'s program of `generation`.
     pub fn listen(self: &Arc<Self>, id: &str, generation: u64, tx: &Sender<Msg>) {
-        if std::mem::replace(&mut self.state().listening, true) {
+        if self.listening.swap(true, Ordering::Relaxed) {
             return;
         }
         let (link, id, tx) = (self.clone(), id.to_owned(), tx.clone());
@@ -734,6 +736,23 @@ mod tests {
             let mut body = vec![0u8; length];
             let _ = reader.read_exact(&mut body);
         }
+    }
+
+    #[test]
+    fn listening_starts_at_once_while_a_request_waits_for_the_program() {
+        let (sock, listener) = TempSocket::bind("hung");
+        let link = Arc::new(Link::new(sock.0.clone()));
+        let asking = link.clone();
+        thread::spawn(move || _ = asking.list());
+        // The program took the request and says nothing.
+        let (_held, _) = listener.accept().unwrap();
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let (done, returned) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            link.listen("p", 1, &tx);
+            let _ = done.send(());
+        });
+        returned.recv_timeout(Duration::from_secs(10)).unwrap();
     }
 
     #[test]

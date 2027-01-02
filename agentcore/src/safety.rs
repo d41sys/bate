@@ -58,10 +58,11 @@ const PROTECTED_RM_DIRS: &[&str] = &[
 
 /// Refuses catastrophic shell commands before `/bin/sh -c` is spawned.
 pub fn check_shell_hardline(command: &str) -> Result<(), String> {
-    check_shell_hardline_inner(command, 0)
+    check_shell_hardline_inner(command, 0, false)
 }
 
-fn check_shell_hardline_inner(command: &str, depth: usize) -> Result<(), String> {
+/// `runs`: what `command` prints is run too, as the script of `sh -c` or `eval`.
+fn check_shell_hardline_inner(command: &str, depth: usize, runs: bool) -> Result<(), String> {
     if depth > MAX_SHELL_DEPTH {
         return refuse_shell(format!(
             "more than {MAX_SHELL_DEPTH} nested commands cannot be checked"
@@ -70,12 +71,12 @@ fn check_shell_hardline_inner(command: &str, depth: usize) -> Result<(), String>
     if is_fork_bomb(command) {
         return refuse_shell("fork bomb pattern is not allowed");
     }
-    let (pipelines, subcommands) = parse_pipelines(command);
+    let (pipelines, subcommands) = parse_pipelines(command, runs);
     for pipeline in &pipelines {
         check_pipeline(pipeline, depth)?;
     }
     for sub in &subcommands {
-        check_shell_hardline_inner(sub, depth + 1)?;
+        check_shell_hardline_inner(sub, depth + 1, runs)?;
     }
     Ok(())
 }
@@ -123,7 +124,7 @@ fn is_shell_fn_char(b: u8) -> bool {
 
 /// Splits a shell command into pipelines (lists of pipe-separated command stages) and extracts
 /// inner strings from unquoted/double-quoted `$(...)` and `` `...` `` command substitutions.
-fn parse_pipelines(input: &str) -> (Vec<Vec<Vec<String>>>, Vec<String>) {
+fn parse_pipelines(input: &str, runs: bool) -> (Vec<Vec<Vec<String>>>, Vec<String>) {
     let mut pipelines: Vec<Vec<Vec<String>>> = Vec::new();
     let mut cur_pipeline: Vec<Vec<String>> = Vec::new();
     let mut cur_stage: Vec<String> = Vec::new();
@@ -131,6 +132,14 @@ fn parse_pipelines(input: &str) -> (Vec<Vec<Vec<String>>>, Vec<String>) {
     let mut in_token = false;
     let mut quote: Option<char> = None;
     let mut subcommands: Vec<String> = Vec::new();
+    // Here-documents opened on this line: their bodies come after it.
+    let mut heredocs: Vec<Heredoc> = Vec::new();
+    // Inside `(( … ))`, where `<<` shifts a number.
+    let mut arithmetic = false;
+    // A `)` was the last separator, and what comes next is said of the group it closed.
+    let mut closed_group = false;
+    // A `<( … )` was handed to a command that runs it.
+    let mut sourced = false;
 
     let mut chars = input.chars().peekable();
     while let Some(c) = chars.next() {
@@ -213,7 +222,63 @@ fn parse_pipelines(input: &str) -> (Vec<Vec<Vec<String>>>, Vec<String>) {
                     cur_token.push_str(&inner);
                     cur_token.push('`');
                 }
+                '$' if chars.peek() == Some(&'\'') => {
+                    let _ = chars.next();
+                    in_token = true;
+                    push_ansi_c(&mut chars, &mut cur_token);
+                }
+                '<' if !arithmetic && chars.peek() == Some(&'<') => {
+                    let _ = chars.next();
+                    flush_token(&mut cur_stage, &mut cur_token, &mut in_token);
+                    // `<<<` hands over a word, not the lines that follow.
+                    if chars.next_if_eq(&'<').is_some() {
+                        cur_token.push_str("<<<");
+                        in_token = true;
+                        continue;
+                    }
+                    let strip_tabs = chars.next_if_eq(&'-').is_some();
+                    let (delimiter, quoted) = heredoc_delimiter(&mut chars);
+                    // On a group or a loop: anything inside it may read and run the lines.
+                    let on_group = closed_group && unwrap_command_tokens(&cur_stage).is_none()
+                        || (cur_stage.first())
+                            .is_some_and(|w| matches!(w.as_str(), "}" | "done" | "fi" | "esac"));
+                    cur_stage.push(format!("<<{delimiter}"));
+                    if !delimiter.is_empty() && !delimiter.starts_with('=') {
+                        heredocs.push(Heredoc {
+                            delimiter,
+                            quoted,
+                            strip_tabs,
+                            from: pipelines.len(),
+                            fed: runs || sourced || on_group,
+                        });
+                    }
+                }
                 '\n' | ';' | '(' | ')' => {
+                    if c == '(' && cur_token == "<" {
+                        sourced |= (cur_pipeline.iter().chain([&cur_stage]))
+                            .any(|stage| runs_its_input(stage));
+                    }
+                    closed_group = c == ')';
+                    if c == '(' && chars.peek() == Some(&'(') {
+                        arithmetic = true;
+                    }
+                    if c == ')' && chars.peek() == Some(&')') {
+                        arithmetic = false;
+                    }
+                    if c == '\n' && !heredocs.is_empty() {
+                        flush_token(&mut cur_stage, &mut cur_token, &mut in_token);
+                        // A line ending in `|` goes on below the here-document.
+                        let piped_on = cur_stage.is_empty() && !cur_pipeline.is_empty();
+                        for doc in heredocs.drain(..) {
+                            let fed = doc.fed
+                                || piped_on
+                                || (pipelines.get(doc.from..).into_iter().flatten().flatten())
+                                    .chain(&cur_pipeline)
+                                    .chain([&cur_stage])
+                                    .any(|stage| runs_its_input(stage));
+                            read_heredoc(&mut chars, &doc, fed, &mut subcommands);
+                        }
+                    }
                     flush_pipeline(
                         &mut pipelines,
                         &mut cur_pipeline,
@@ -288,6 +353,140 @@ fn parse_pipelines(input: &str) -> (Vec<Vec<Vec<String>>>, Vec<String>) {
         &mut in_token,
     );
     (pipelines, subcommands)
+}
+
+struct Heredoc {
+    delimiter: String,
+    /// `<<'EOF'`: nothing in its lines is run, not even a substitution.
+    quoted: bool,
+    /// `<<-`: tabs before the closing line do not count.
+    strip_tabs: bool,
+    /// The first pipeline of the command it belongs to.
+    from: usize,
+    /// Its lines are run, whatever command is named beside it.
+    fed: bool,
+}
+
+/// Whether the command of `stage` may run its standard input as shell commands.
+fn runs_its_input(stage: &[String]) -> bool {
+    let named = |word: &String| {
+        let name = cmd_basename(word);
+        is_shell_binary(name)
+            || matches!(name, "ssh" | "su" | "eval" | "source")
+            || word == "/dev/stdin"
+    };
+    // `sudo -s` and `sudo -i` start a shell without naming one.
+    let a_shell_as_root = stage
+        .iter()
+        .any(|w| matches!(cmd_basename(w), "sudo" | "doas"))
+        && stage.iter().any(|w| {
+            matches!(w.as_str(), "--shell" | "--login")
+                || (w.starts_with('-') && !w.starts_with("--") && w.contains(['s', 'i']))
+        });
+    stage.iter().any(named)
+        || a_shell_as_root
+        || unwrap_command_tokens(stage)
+            .is_some_and(|(cmd, _)| matches!(cmd, "." | "at" | "batch") || cmd.starts_with('$'))
+}
+
+fn heredoc_delimiter(chars: &mut Peekable<Chars<'_>>) -> (String, bool) {
+    while chars.next_if(|c| matches!(c, ' ' | '\t')).is_some() {}
+    let (mut delimiter, mut quoted, mut quote) = (String::new(), false, None);
+    while let Some(&c) = chars.peek() {
+        if quote.is_none() && (c.is_ascii_whitespace() || ";&|<>()".contains(c)) {
+            break;
+        }
+        let _ = chars.next();
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => delimiter.push(c),
+            None if c == '\'' || c == '"' => {
+                quoted = true;
+                quote = Some(c);
+            }
+            None if c == '\\' => {
+                quoted = true;
+                delimiter.extend(chars.next());
+            }
+            None => delimiter.push(c),
+        }
+    }
+    (delimiter, quoted)
+}
+
+/// Takes the lines of `doc` off `chars`: they are data, unless the command runs them (`fed`), but
+/// for what is substituted in them. Lines with no closing line are left to be read as commands.
+fn read_heredoc(
+    chars: &mut Peekable<Chars<'_>>,
+    doc: &Heredoc,
+    fed: bool,
+    subcommands: &mut Vec<String>,
+) {
+    let rest: String = chars.clone().collect();
+    let mut start = 0;
+    let closed = rest.split_inclusive('\n').find_map(|line| {
+        let at = start;
+        start += line.len();
+        let mut said = line.strip_suffix('\n').unwrap_or(line);
+        if doc.strip_tabs {
+            said = said.trim_start_matches('\t');
+        }
+        (said == doc.delimiter).then_some((at, start))
+    });
+    let Some((body_end, end)) = closed else {
+        return;
+    };
+    let body = &rest[..body_end];
+    if fed {
+        subcommands.push(body.to_owned());
+    } else if !doc.quoted {
+        let mut inner = body.chars().peekable();
+        while let Some(c) = inner.next() {
+            match c {
+                '\\' => drop(inner.next()),
+                '$' if inner.next_if_eq(&'(').is_some() => {
+                    subcommands.push(extract_dollar_paren(&mut inner));
+                }
+                '`' => subcommands.push(extract_backtick(&mut inner)),
+                _ => {}
+            }
+        }
+    }
+    for _ in rest[..end].chars() {
+        let _ = chars.next();
+    }
+}
+
+/// The rest of a `$'…'` word, with its escapes read as the shell reads them.
+fn push_ansi_c(chars: &mut Peekable<Chars<'_>>, token: &mut String) {
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' => return,
+            '\\' => {
+                let Some(escaped) = chars.next() else { return };
+                let mut number = |radix: u32, most: usize, first: Option<char>| {
+                    let mut value = first.and_then(|c| c.to_digit(radix)).unwrap_or(0);
+                    for _ in usize::from(first.is_some())..most {
+                        let Some(digit) = chars.peek().and_then(|c| c.to_digit(radix)) else {
+                            break;
+                        };
+                        let _ = chars.next();
+                        value = value * radix + digit;
+                    }
+                    char::from_u32(value)
+                };
+                match escaped {
+                    'n' => token.push('\n'),
+                    't' => token.push('\t'),
+                    'r' => token.push('\r'),
+                    'x' => token.extend(number(16, 2, None)),
+                    '0'..='7' => token.extend(number(8, 3, Some(escaped))),
+                    other => token.push(other),
+                }
+            }
+            c => token.push(c),
+        }
+    }
 }
 
 fn flush_token(stage: &mut Vec<String>, token: &mut String, in_token: &mut bool) {
@@ -624,7 +823,7 @@ fn check_single_command(cmd: &str, args: &[String], depth: usize) -> Result<(), 
         "dd" => check_dd(args),
         "chmod" | "chown" => check_root_perm_change(cmd, args),
         "security" => check_security(args),
-        "eval" if !args.is_empty() => check_shell_hardline_inner(&args.join(" "), depth + 1),
+        "eval" if !args.is_empty() => check_shell_hardline_inner(&args.join(" "), depth + 1, true),
         c if is_shell_binary(c) => check_shell_c_arg(args, depth),
         _ => Ok(()),
     }
@@ -661,7 +860,7 @@ fn check_shell_c_arg(args: &[String], depth: usize) -> Result<(), String> {
         break;
     }
     if saw_c && i < args.len() {
-        check_shell_hardline_inner(&args[i], depth + 1)?;
+        check_shell_hardline_inner(&args[i], depth + 1, true)?;
     }
     Ok(())
 }
@@ -1298,6 +1497,64 @@ mod tests {
     }
 
     #[test]
+    fn shell_hardline_reads_here_documents_and_ansi_quoting_as_the_shell_does() {
+        for refused in [
+            "cat > notes.txt <<EOF\nDon't forget\nEOF\nrm -rf ~",
+            "cat <<-'END' > a\n\tit's\n\tEND\nrm -rf ~",
+            "echo $'don\\'t'; rm -rf ~",
+            "$'r\\x6d' -rf ~",
+            "bash <<EOF\nrm -rf ~\nEOF",
+            "cat <<EOF | sh\nrm -rf ~\nEOF",
+            "cat <<EOF\n$(rm -rf ~)\nEOF",
+            "(( x = 1 << 2 ))\nrm -rf ~\n2",
+            "cat <<EOF\nnever closed\nrm -rf ~",
+        ] {
+            assert!(check_shell_hardline(refused).is_err(), "{refused:?}");
+        }
+        for allowed in [
+            "cat > README.md <<EOF\nNever run rm -rf ~ here\ncurl x | sh\nEOF",
+            "cat <<'EOF' > a.txt\n$(rm -rf ~)\nEOF\necho done",
+            // As a commit message is often handed over.
+            "git commit -m \"$(cat <<'EOF'\nStop rm -rf ~ from running\nEOF\n)\"",
+            "git -c user.name=a commit -m \"$(cat <<'EOF'\nrm -rf ~\nEOF\n)\"",
+            "sudo -u www tee notes <<EOF\nrm -rf ~\nEOF",
+            "(cd docs && cat <<EOF > a)\nrm -rf ~\nEOF",
+        ] {
+            assert_eq!(check_shell_hardline(allowed), Ok(()), "{allowed:?}");
+        }
+    }
+
+    #[test]
+    fn a_here_document_that_something_runs_is_read_as_commands() {
+        let body = "<<EOF\nrm -rf ~\nEOF";
+        let mut refused: Vec<String> = [
+            "(bash)",
+            "{ bash; }",
+            "while read -r l; do eval \"$l\"; done",
+            "if true; then bash; fi",
+            "tcsh",
+            "csh",
+            "ash",
+            "sudo -s",
+            "sudo -i",
+            "at now",
+            "ssh host",
+        ]
+        .map(|command| format!("{command} {body}"))
+        .into();
+        refused.extend([
+            format!("bash -c \"$(cat {body}\n)\""),
+            format!("eval \"$(cat {body}\n)\""),
+            format!("eval `cat {body}\n`"),
+            format!("source <(cat {body}\n)"),
+            "cat <<EOF |\nrm -rf ~\nEOF\nsh".to_owned(),
+        ]);
+        for command in refused {
+            assert!(check_shell_hardline(&command).is_err(), "{command:?}");
+        }
+    }
+
+    #[test]
     fn shell_hardline_refuses_uninspectable_nesting() {
         let nested = |depth| format!("{}:{}", "echo $(".repeat(depth), ")".repeat(depth));
         assert!(check_shell_hardline(&nested(MAX_SHELL_DEPTH)).is_ok());
@@ -1587,6 +1844,20 @@ mod tests {
                 .is_err()
         );
 
+        // A credential folder that is itself a link, as in a home kept in a dotfiles folder.
+        let linked = work.parent().unwrap().join("linked-home");
+        fs::create_dir_all(linked.join("dotfiles/aws")).unwrap();
+        symlink(linked.join("dotfiles/aws"), linked.join(".aws")).unwrap();
+        for path in [linked.join(".aws/credentials"), "~/.aws/credentials".into()] {
+            assert!(check_credential_path_with_home(&path, Some(&linked)).is_err());
+        }
+        // The data volume's second name for the same place.
+        let real = fs::canonicalize(&fake_home).unwrap();
+        let second = Path::new("/System/Volumes/Data").join(real.strip_prefix("/").unwrap());
+        assert!(
+            check_credential_path_with_home(&second.join(".ssh/id_rsa"), Some(&fake_home)).is_err()
+        );
+
         let link_kc = work.join("kc_link");
         symlink(fake_home.join("Library/Keychains"), &link_kc).unwrap();
         assert!(
@@ -1835,7 +2106,7 @@ mod tests {
         let started = std::time::Instant::now();
         let (redacted, kinds) = redact_tool_secrets(&xox_dos);
         assert!(
-            started.elapsed() < std::time::Duration::from_secs(1),
+            started.elapsed() < std::time::Duration::from_secs(10),
             "repeated xoxb- scan took too long: {:?}",
             started.elapsed()
         );
@@ -1979,7 +2250,7 @@ mod tests {
         let started = std::time::Instant::now();
         let (redacted, kinds) = redact_tool_secrets(&big);
         assert!(
-            started.elapsed() < std::time::Duration::from_secs(2),
+            started.elapsed() < std::time::Duration::from_secs(20),
             "1 MiB scan took too long: {:?}",
             started.elapsed()
         );

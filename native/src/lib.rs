@@ -149,6 +149,12 @@ pub mod starters;
 #[cfg(feature = "gui")]
 pub mod steady;
 #[cfg(feature = "gui")]
+pub mod table_view;
+#[cfg(feature = "gui")]
+pub mod tables;
+#[cfg(feature = "gui")]
+pub mod tables_made_up;
+#[cfg(feature = "gui")]
 pub mod talk;
 pub mod talk_back;
 #[cfg(feature = "gui")]

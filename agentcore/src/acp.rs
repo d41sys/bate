@@ -9,6 +9,7 @@ mod asking;
 use crate::files::{self, Binding};
 use crate::processes::{self, Process};
 use crate::tools::{Control, OUTPUT_CAP, kill_group, lock};
+use crate::turn::{EPHEMERAL_MEMORY_ERR, EPHEMERAL_SYSTEM_NOTE, is_memory_write_target};
 use proto::connectors::{Connector, Transport};
 use proto::deadlines;
 use proto::permissions::{APPROVE, DENY, Kind};
@@ -288,6 +289,8 @@ struct Bridge {
     plan_stopped: Option<Option<u64>>,
     /// The turn only reads: of what the agent asks, only its reads are called that.
     reads_only: bool,
+    /// The running turn is off the record: it changes no memory note.
+    ephemeral: bool,
     /// The agent replays an old conversation: its updates are history, not a turn.
     loading: bool,
     /// A `session/new` or `session/load` is asked and not answered: the session is neither.
@@ -346,10 +349,11 @@ struct Bridge {
     started: Vec<String>,
     /// The agent's ids of its calls of Bate's own tools, which the service shows.
     bridged: Vec<Bridged>,
-    /// Claude's calls whose arguments may still be coming, by their id: shown when they are
-    /// asked about, have run, or the turn ends.
+    /// Calls of Claude and opencode whose arguments may still be coming, by their id: shown when
+    /// they are asked about, run, or the turn ends.
     preparing: HashMap<String, Value>,
-    /// What `omp` said of each call, which its request for permission does not repeat.
+    /// What the agent said of each call that is not over, which its request for permission may
+    /// not repeat. Claude's requests say it all again.
     announced: HashMap<String, Value>,
     /// The connectors the running agent was started knowing of, see `held_servers`.
     started_with: Vec<String>,
@@ -1108,9 +1112,10 @@ fn text_of(content: &Value) -> String {
     }
 }
 
-/// What Bate's permissions call the agent's kind of tool, and what exactly it acts on.
+/// What Bate's permissions call the agent's kind of tool, and what exactly it acts on. A call
+/// that names no command or path has no kind: its title is not what it does, so no permission
+/// is given for it and the person is asked each time.
 fn action(call: &Value) -> (Option<Kind>, Option<String>) {
-    let title = call["title"].as_str().unwrap_or("a tool").to_owned();
     let input = &call["rawInput"];
     let multi = call["locations"]
         .as_array()
@@ -1134,19 +1139,23 @@ fn action(call: &Value) -> (Option<Kind>, Option<String>) {
             .or(input["file_path"].as_str());
         found.or(input["filePath"].as_str()).map(str::to_owned)
     };
-    match call["kind"].as_str() {
+    let (kind, target) = match call["kind"].as_str() {
         // Multiple locations cannot be matched by a single-path grant: force an explicit prompt
         // showing every path.
-        Some("read" | "search" | "edit" | "delete" | "move") if multi.is_some() => (None, multi),
-        Some("read" | "search") => (Some(Kind::Read), Some(path().unwrap_or(title))),
-        Some("edit" | "delete" | "move") => (Some(Kind::Write), Some(path().unwrap_or(title))),
+        _ if multi.is_some() && call["kind"] != "execute" => return (None, multi),
+        Some("read" | "search") => (Kind::Read, path()),
+        Some("edit" | "delete" | "move") => (Kind::Write, path()),
+        // `omp`'s `eval` is handed code.
         Some("execute") => {
-            // `omp`'s `eval` is handed code.
-            let command = (input["command"].as_str().or(input["code"].as_str())).map(str::to_owned);
-            (Some(Kind::Run), Some(command.unwrap_or(title)))
+            let command = input["command"].as_str().or(input["code"].as_str());
+            (Kind::Run, command.map(str::to_owned))
         }
         // No kind Bate knows: the user is asked each time.
-        _ => (None, multi),
+        _ => return (None, None),
+    };
+    match target.filter(|target| !target.trim().is_empty()) {
+        Some(target) => (Some(kind), Some(target)),
+        None => (None, multi),
     }
 }
 
@@ -1351,6 +1360,7 @@ fn build_bate_context(
     skills_off: &[String],
     dir: &Path,
     work: &Path,
+    ephemeral: bool,
 ) -> Option<String> {
     let mut parts = Vec::new();
     let trimmed = instructions.trim();
@@ -1362,12 +1372,12 @@ fn build_bate_context(
     if !skills.trim().is_empty() {
         parts.push(skills.trim().to_owned());
     }
-    let memory = crate::memory::prompt(dir, named);
+    let memory = crate::memory::prompt_with(dir, named, ephemeral);
     if has_memory_entries(&memory) {
         parts.push(memory.trim().to_owned());
     }
     if work != dir {
-        let project_memory = crate::memory::project_prompt(work);
+        let project_memory = crate::memory::project_prompt_with(work, ephemeral);
         if has_memory_entries(&project_memory) {
             parts.push(project_memory.trim().to_owned());
         }
@@ -1843,7 +1853,11 @@ impl Bridge {
             }
             // An installed agent has its own tools: `check_back` is never offered to it.
             Op::Prompt {
-                nonce, text, mode, ..
+                nonce,
+                text,
+                mode,
+                ephemeral,
+                ..
             } => {
                 let ready = match (&self.session, self.turn) {
                     (_, true) => Err("the engine is busy with a turn".to_owned()),
@@ -1857,6 +1871,7 @@ impl Bridge {
                         self.turn = true;
                         (self.used, self.counted) = (0, false);
                         self.reads_only = mode == proto::TurnMode::ReadOnly;
+                        self.ephemeral = ephemeral;
                         out(&Event::TurnStart { nonce });
                         let mut blocks = Vec::new();
                         let briefs = !self.context_injected;
@@ -1867,9 +1882,16 @@ impl Bridge {
                                 &self.skills_off,
                                 &self.dir,
                                 &cwd,
+                                ephemeral,
                             )
                         {
                             blocks.push(json!({"type": "text", "text": ctx}));
+                        }
+                        if ephemeral {
+                            blocks.push(json!({
+                                "type": "text",
+                                "text": EPHEMERAL_SYSTEM_NOTE.trim_start()
+                            }));
                         }
                         if mode.is_plan() {
                             blocks.push(json!({
@@ -2011,7 +2033,7 @@ impl Bridge {
                 id,
                 Err("this agent cannot go back in a conversation".into()),
             ),
-            Op::Compact => respond(
+            Op::Compact { .. } => respond(
                 id,
                 Err("this agent summarises its context by itself".into()),
             ),
@@ -2168,6 +2190,7 @@ impl Bridge {
         self.confirm_by = None;
         self.cancel_deadline = None;
         self.in_progress_output.clear();
+        self.announced.clear();
         // Not asked about and not over: shown without arguments, of which only half may
         // have come.
         for (_, mut held) in std::mem::take(&mut self.preparing) {
@@ -2512,12 +2535,6 @@ impl Bridge {
             return;
         }
         let update = &params["update"];
-        if matches!(self.known, Some(Known::Omp))
-            && update["sessionUpdate"] == "tool_call"
-            && let Some(id) = update["toolCallId"].as_str()
-        {
-            self.announced.insert(id.to_owned(), update.clone());
-        }
         if update["sessionUpdate"] == "current_mode_update" {
             if let Some(mode) = update["currentModeId"].as_str() {
                 self.mode_is(mode);
@@ -2545,15 +2562,35 @@ impl Bridge {
         if self.loading || !self.turn || searched {
             return;
         }
+        if let Some(id) = update["toolCallId"].as_str()
+            && claude_tool(update).is_none()
+        {
+            let over = matches!(update["status"].as_str(), Some("completed" | "failed"));
+            // A new call may have the id of one before it.
+            if over || update["sessionUpdate"] == "tool_call" {
+                self.announced.remove(id);
+            }
+            if !over {
+                let held = self.announced.entry(id.to_owned());
+                merge_call(held.or_insert_with(|| json!({})), update);
+            }
+        }
         let delta = || text_of(&update["content"]);
         match update["sessionUpdate"].as_str() {
             Some("agent_message_chunk") => out(&Event::Text { delta: delta() }),
             Some("agent_thought_chunk") => out(&Event::Thinking { delta: delta() }),
             // Claude announces a call while the model still writes its arguments, and sends
-            // them as they come: what is there may be half of it.
+            // them as they come: what is there may be half of it. opencode announces it with
+            // none, and says them as the call starts.
             Some("tool_call")
-                if claude_tool(update).is_some_and(|tool| own_tool(tool).is_none())
-                    && update["status"] == "pending" =>
+                if update["status"] == "pending"
+                    && match claude_tool(update) {
+                        Some(tool) => own_tool(tool).is_none(),
+                        None => {
+                            matches!(self.known, Some(Known::Opencode))
+                                && update["rawInput"].as_object().is_none_or(Map::is_empty)
+                        }
+                    } =>
             {
                 if let Some(id) = update["toolCallId"].as_str()
                     && !self.started.iter().any(|started| started == id)
@@ -2580,8 +2617,10 @@ impl Bridge {
                 }
                 if let Some(held) = self.preparing.get_mut(id) {
                     merge_call(held, update);
-                    // It has run: it had all it was given.
-                    if !update["_meta"]["claudeCode"]["toolResponse"].is_null() {
+                    // It runs or has run: it had all it was given.
+                    if !update["_meta"]["claudeCode"]["toolResponse"].is_null()
+                        || (status == Some("in_progress") && claude_tool(held).is_none())
+                    {
                         self.start_tool(update);
                     }
                 }
@@ -2788,14 +2827,13 @@ impl Bridge {
             let result = json!({"outcome": {"outcome": "cancelled"}});
             return self.send(&json!({"jsonrpc": "2.0", "id": request, "result": result}));
         }
-        let mut call = params["toolCall"].clone();
-        if let Some(mut said) =
-            (call["toolCallId"].as_str()).and_then(|id| self.announced.remove(id))
-        {
-            merge_call(&mut said, &call);
-            call = said;
-        }
-        let call = &call;
+        let asked = &params["toolCall"];
+        let said = (asked["toolCallId"].as_str()).and_then(|id| self.announced.get(id));
+        let merged = said.cloned().map(|mut said| {
+            merge_call(&mut said, asked);
+            said
+        });
+        let call = merged.as_ref().unwrap_or(asked);
         // A helper on a machine that is not this Mac: nothing Bate allows or sees.
         if claude_tool(call) == Some("Agent") && call["rawInput"]["isolation"] == "remote" {
             let outcome = match pick_option(params, &["reject_once"]) {
@@ -2864,7 +2902,8 @@ impl Bridge {
         }
         // With no kind Bate knows, the card is all the person has to go by.
         if kind.is_none() && !self.reads_only {
-            target = all_given(target, &call["rawInput"]);
+            target = all_given(target, &call["rawInput"])
+                .or_else(|| Some("The agent did not say what this call was given.".to_owned()));
         }
         // What cannot be shown whole cannot be allowed.
         let mut title = call["title"].as_str().unwrap_or("Use a tool").to_owned();
@@ -2970,6 +3009,9 @@ impl Bridge {
                     return self.send_error(&id, -32602, "`content` must be a string");
                 };
                 let work = crate::work_dir();
+                if self.ephemeral && is_memory_write_target(&work, &self.dir, path) {
+                    return self.send_error(&id, -32000, EPHEMERAL_MEMORY_ERR);
+                }
                 let binding = match bind_write(&work, path) {
                     Ok(binding) => binding,
                     Err(e) => return self.send_error(&id, -32000, &e),
@@ -3633,6 +3675,7 @@ fn start(program: &str, args: &[String]) -> io::Result<(Child, Bridge, mpsc::Rec
         session: None,
         turn: false,
         reads_only: false,
+        ephemeral: false,
         loading: false,
         opening: false,
         can_load: false,
@@ -3837,6 +3880,8 @@ pub fn run(args: &[String]) -> i32 {
                 respond(id, Ok(()));
                 break;
             }
+            // Another renewal too: what this one answers would be forgotten with its agent.
+            Input::Op(request) if bridge.renewing => waiting.push_back(request),
             Input::Op(Request {
                 id,
                 op: Op::Renew { connectors, load },
@@ -3868,7 +3913,6 @@ pub fn run(args: &[String]) -> i32 {
                 }
             }
             Input::FileRead { read, result } => bridge.file_read(read, result),
-            Input::Op(request) if bridge.renewing => waiting.push_back(request),
             Input::Op(Request { id, op }) => bridge.op(id, op),
             Input::Closed => break,
             // What an agent that was ended had still to say.
@@ -3955,6 +3999,16 @@ mod tests {
             "locations": [{"path": "a.rs"}]
         });
         assert_eq!(action(&single), (Some(Kind::Write), Some("a.rs".into())));
+    }
+
+    #[test]
+    fn a_call_that_names_no_command_or_path_has_no_kind_a_permission_could_cover() {
+        for kind in ["read", "search", "edit", "delete", "move", "execute"] {
+            let call = json!({"title": "a tool", "kind": kind, "rawInput": {"command": " "}});
+            assert_eq!(action(&call), (None, None), "{kind}");
+        }
+        let named = json!({"title": "Run", "kind": "execute", "rawInput": {"command": "ls"}});
+        assert_eq!(action(&named), (Some(Kind::Run), Some("ls".into())));
     }
 
     #[test]

@@ -4,6 +4,7 @@
 //! - the browser coming back from a sign-in: `GET /oauth/callback` (see `proxy`).
 
 use crate::core::Msg;
+use crate::cred_proxy::accept_backoff;
 use crate::proxy;
 use crate::sys::log;
 use std::collections::{HashMap, VecDeque};
@@ -154,6 +155,8 @@ struct RateState {
 /// A single `Mutex` guards both queues so check-and-record is atomic with no TOCTOU race.
 pub struct WebhookRateLimiter {
     global_limit: u32,
+    /// Time is counted from here: a clock that is set back keeps no hit past its minute.
+    started: Instant,
     state: Mutex<RateState>,
 }
 
@@ -161,11 +164,16 @@ impl WebhookRateLimiter {
     pub fn new(global_limit: u32) -> Self {
         Self {
             global_limit,
+            started: Instant::now(),
             state: Mutex::new(RateState {
                 global: VecDeque::new(),
                 per_routine: HashMap::new(),
             }),
         }
+    }
+
+    fn now_ms(&self) -> u64 {
+        self.started.elapsed().as_millis() as u64 + RATE_WINDOW_MS
     }
 
     /// Checks the global cap and optional per-routine cap at `now_ms`, recording the hit only when
@@ -305,7 +313,14 @@ pub fn start(tx: Sender<Msg>) -> io::Result<u16> {
     let limiter = Arc::new(WebhookRateLimiter::new(DEFAULT_GLOBAL_RATE_LIMIT));
     static OPEN: AtomicUsize = AtomicUsize::new(0);
     thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
+        let mut failures = 0;
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else {
+                failures += 1;
+                thread::sleep(accept_backoff(failures));
+                continue;
+            };
+            failures = 0;
             let Some(guard) = OpenGuard::acquire(&OPEN, MAX_OPEN) else {
                 continue;
             };
@@ -428,11 +443,7 @@ fn serve_webhook(
         }
     }
     let routine_key = format!("{}:{}", target.bot, target.routine_id);
-    if !limiter.check_and_record(
-        &routine_key,
-        target.webhook_rate_limit,
-        crate::sys::now_ms(),
-    ) {
+    if !limiter.check_and_record(&routine_key, target.webhook_rate_limit, limiter.now_ms()) {
         let body = serde_json::json!({"error": "rate limit exceeded"}).to_string();
         let _ = respond_with(
             stream,

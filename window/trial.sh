@@ -141,11 +141,14 @@ if ! runs service && ! runs servers && ! window; then
 fi
 
 answers() { [ -s "$dir/port" ] && curl -fsS -o /dev/null "http://127.0.0.1:$(cat "$dir/port")/v1/models" 2> /dev/null; }
+had=$(cat "$dir/port" 2> /dev/null || true)
 if ! runs servers; then
     python3=$(command -v python3) || die "python3 is needed for the stand-ins"
     job servers -- "$python3" "$dir/stand-ins/server.py" "$dir"
 fi
 await 15 answers || die "the stand-ins do not answer: see $dir/servers.log"
+# The service was told the address when it started.
+[ "$(cat "$dir/port")" = "$had" ] || end service
 servers="http://127.0.0.1:$(cat "$dir/port")"
 
 serves() { APPD_HOME="$dir/home" "$app/Contents/MacOS/appd" status --json 2> /dev/null | grep -q '"running": *true'; }

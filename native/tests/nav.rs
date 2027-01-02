@@ -232,6 +232,37 @@ fn a_card_fills_the_form_and_the_form_makes_the_bot() {
 }
 
 #[test]
+fn a_bot_that_is_being_made_gets_its_purpose_when_the_page_is_left() {
+    let mut w = on_new_bot();
+    press(&mut w, "newbot-card-researcher");
+    w.service.hold("create_bot");
+    press(&mut w, "newbot-create");
+    sent(&w, |r| r["type"] == "create_bot");
+    press(&mut w, "today");
+    w.service.release("create_bot");
+    quiet(&mut w);
+    let set = requests_of(&w.service, "set_bot");
+    assert_eq!(set.len(), 1);
+    assert_eq!(set[0]["avatar"], "search");
+    assert_eq!(
+        set[0]["instructions"],
+        "Finds things out and reports what it found, with where each fact came from."
+    );
+    assert_eq!(
+        screen(&w),
+        Screen::Today,
+        "the person is not taken to the bot"
+    );
+    // The page is ready for another.
+    chord(&mut w, KeyEvent::new("n").cmd());
+    type_into(&mut w, newbot::NAME, "Pip");
+    press(&mut w, "newbot-create");
+    quiet(&mut w);
+    assert_eq!(requests_of(&w.service, "create_bot").len(), 2);
+    assert_eq!(screen(&w), Screen::Chat);
+}
+
+#[test]
 fn a_name_alone_makes_a_bot_without_a_second_request() {
     let mut w = on_new_bot();
     type_into(&mut w, newbot::NAME, "  Pip  ");
@@ -319,6 +350,21 @@ fn a_bot_file_is_read_and_shown_before_it_is_imported() {
     );
     assert!(w.rt.state().state.bots.iter().any(|b| b.name == "Pip"));
     assert!(open_bot(&w).is_some());
+}
+
+#[test]
+fn what_to_look_at_in_a_bot_file_is_shown_before_it_is_imported() {
+    let mut w = on_new_bot();
+    press(&mut w, "newbot-choose");
+    assert!(w.rt.answer_panel(vec!["/tmp/pip-check.bate-bot".into()]));
+    quiet(&mut w);
+    assert!(has_key(&mut w.rt, "newbot-import-warnings"));
+    assert!(shows(&mut w.rt, "Connector `wiki` runs `sh`"));
+    assert!(shows(
+        &mut w.rt,
+        "You keep the notes of the orchard in order."
+    ));
+    assert!(requests_of(&w.service, "import_bot").is_empty());
 }
 
 #[test]

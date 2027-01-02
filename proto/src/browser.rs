@@ -290,6 +290,49 @@ pub fn normalize_profile(raw: &str) -> Result<String, String> {
     Ok(slug)
 }
 
+/// What a bot is told when it acts on a page that nobody read.
+pub const UNREAD_PAGE_ERROR: &str = "Bate has not read this page, or no longer knows it (the browser was started again or handed back), so nothing was done. Read it first (`look`).";
+
+/// The profile the browser action `args` names, if it names a valid one.
+pub fn named_profile(args: &serde_json::Map<String, serde_json::Value>) -> Option<String> {
+    let raw = args.get("profile").and_then(serde_json::Value::as_str)?;
+    normalize_profile(raw).ok()
+}
+
+/// The profile the browser action `args` is done in, `active` being the bot's own: none when it
+/// names one that cannot be.
+pub fn profile_of(
+    args: &serde_json::Map<String, serde_json::Value>,
+    active: &str,
+) -> Option<String> {
+    let named = args.get("profile").and_then(serde_json::Value::as_str);
+    match named.filter(|name| !name.is_empty()) {
+        None => Some(active.to_owned()),
+        Some(name) => normalize_profile(name).ok(),
+    }
+}
+
+/// Whether the browser action `action` acts on what the page shows.
+pub fn acts_on_page(action: &str) -> bool {
+    matches!(
+        action,
+        "click"
+            | "click_at"
+            | "hover"
+            | "type"
+            | "vault_fill"
+            | "press"
+            | "select"
+            | "call_page_tool"
+    )
+}
+
+/// Whether the browser action `action` may leave another page in front than the one last read,
+/// and does not read it.
+pub fn leaves_page_unread(action: &str) -> bool {
+    matches!(action, "page_watch_hash" | "close_tab")
+}
+
 /// Whether `slug` is one of the canonical built-in presets.
 pub fn is_preset(slug: &str) -> bool {
     PRESET_PROFILES.contains(&slug)

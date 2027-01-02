@@ -20,6 +20,13 @@ fn shell_scripts_pass_sh_syntax_check() {
         "smoke-bundle.sh",
         "release.sh",
         "trial.sh",
+        "speech-models.sh",
+        "icons/make.sh",
+        "voice-helper/build.sh",
+        "../helper/bundle.sh",
+        "trial/imessage-send",
+        "trial/osascript",
+        "trial/shortcuts",
     ] {
         let path = window_dir().join(rel);
         let out = Command::new("sh")
@@ -238,7 +245,7 @@ fn bundle_script_validates_plist_cleans_temps_and_verifies_nested_code() {
         r#"cp "$target/release/native" "$app/Contents/MacOS/bate""#,
         r"^[0-9]+\.[0-9]+\.[0-9]+([-.][A-Za-z0-9.]+)?$",
         r"^[0-9]+(\.[0-9]+){0,2}$",
-        r#"trap 'rm -rf -- "${tmp_icon:-}" "${tmp_zip:-}"' EXIT INT TERM"#,
+        r#"trap 'rm -rf -- "${tmp_icon:-}" "${tmp_zip:-}"' EXIT"#,
         r#"plutil -lint "$app/Contents/Info.plist""#,
         r#""$app/Contents/MacOS/appd""#,
         r#""$app/Contents/MacOS/agentcore""#,
@@ -282,6 +289,30 @@ fn temp(name: &str) -> PathBuf {
     dir
 }
 
+fn git(root: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com"])
+        .args(["-c", "commit.gpgsign=false"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
+/// Commits everything; gives the commit.
+fn commit_all(root: &Path) -> String {
+    git(root, &["add", "--all"]);
+    git(root, &["commit", "-q", "-m", "made up"]);
+    git(root, &["rev-parse", "HEAD"])
+}
+
 impl Drop for Release {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.root);
@@ -309,6 +340,17 @@ impl Release {
              mkdir -p \"$1/Bate.app/Contents/MacOS\"\n\
              echo made > \"$1/Bate.app/Contents/MacOS/bate\"\n",
         );
+        script(
+            &root.join("window/smoke-bundle.sh"),
+            "echo \"looked at ${1##*/}\" >> \"$(dirname \"$0\")/../calls\"\n",
+        );
+        fs::write(
+            root.join(".gitignore"),
+            "/calls\n/bin\n/draft\n/served\n/app\n/target\n/uploaded\n/key\n",
+        )
+        .unwrap();
+        git(&root, &["init", "-q"]);
+        let commit = commit_all(&root);
         // `gh`: a draft holding what is in `served/`, its state in `draft`.
         script(
             &root.join("bin/gh"),
@@ -327,11 +369,21 @@ impl Release {
             );
         }
         fs::write(root.join("draft"), "true\n").unwrap();
-        // The accepted archive: an app whose `appd` signs a feed.
+        // The accepted archive: an app that says its commit, and whose `appd` signs a feed. The key
+        // it takes updates from is in `key`.
         script(
             &root.join("app/Bate.app/Contents/MacOS/appd"),
-            "echo \"feed for $3 $4 with $BATE_UPDATE_KEY, ${GH_TOKEN-no} ${GITHUB_TOKEN-no} token\"\n",
+            "[ \"$2\" = key ] && { cat \"$(dirname \"$(command -v gh)\")/../key\" 2> /dev/null; exit 0; }\n\
+             echo \"feed for $3 $4 with $BATE_UPDATE_KEY, ${GH_TOKEN-no} ${GITHUB_TOKEN-no} token\"\n",
         );
+        fs::write(
+            root.join("app/Bate.app/Contents/Info.plist"),
+            format!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\
+                 <key>BateCommit</key><string>{commit}</string></dict></plist>\n"
+            ),
+        )
+        .unwrap();
         fs::create_dir_all(root.join("served")).unwrap();
         let packed = Command::new("tar")
             .arg("-czf")
@@ -357,6 +409,7 @@ impl Release {
             .env("GH_TOKEN", "write-token")
             .env("GITHUB_TOKEN", "write-token")
             .env_remove("BATE_SIGNING")
+            .env_remove("BATE_UPDATE_PUBKEY")
             .output()
             .unwrap();
         let said = [out.stdout, out.stderr].concat();
@@ -420,6 +473,18 @@ fn publishing_takes_the_recorded_file_and_no_other() {
     r.refuses("v1.2.3", "feed.json");
     fs::remove_file(r.root.join("served/feed.json")).unwrap();
 
+    // The record is committed after the build; a tag on another source is not published.
+    commit_all(&r.root);
+    fs::write(r.root.join("window/later"), "changed").unwrap();
+    commit_all(&r.root);
+    r.refuses("v1.2.3", "not the source of the accepted app");
+    fs::remove_file(r.root.join("window/later")).unwrap();
+    commit_all(&r.root);
+    // An app that looks for updates is not published without its feed.
+    fs::write(r.root.join("key"), "a-key\n").unwrap();
+    r.refuses("v1.2.3", "BATE_UPDATE_KEY is needed");
+    fs::remove_file(r.root.join("key")).unwrap();
+
     let (ok, said) = r.run(&["publish", "v1.2.3"], "");
     assert!(ok, "{said}");
     assert!(
@@ -467,10 +532,14 @@ fn a_release_is_built_only_with_a_tier_named_and_never_over_an_archive_that_is_t
             "{args:?}: {said}"
         );
     }
+    fs::write(r.root.join("window/new.sh"), "not committed").unwrap();
+    let (ok, said) = r.run(&["build", "dev"], "");
+    assert!(!ok && said.contains("window/new.sh"), "{said}");
+    fs::remove_file(r.root.join("window/new.sh")).unwrap();
     assert_eq!(r.calls(), "");
     let (ok, said) = r.run(&["build", "dev"], "");
     assert!(ok, "{said}");
-    assert_eq!(r.calls(), "built dev\n");
+    assert_eq!(r.calls(), "built dev\nlooked at Bate.app\n");
     let archive = r.root.join("target/accept/v1.2.3").join(ARCHIVE);
     let first = fs::read(&archive).unwrap();
     let (ok, said) = r.run(&["build", "adhoc"], "");

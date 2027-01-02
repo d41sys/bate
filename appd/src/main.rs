@@ -37,6 +37,7 @@ mod listen;
 mod log;
 mod login_item;
 mod login_path;
+mod markdown;
 mod mcp_bridge;
 mod mcp_server;
 mod memory;
@@ -45,6 +46,7 @@ mod notify;
 mod oauth;
 mod outgoing;
 mod paths;
+mod pdf;
 mod plugins;
 mod power;
 mod precheck;
@@ -104,6 +106,7 @@ const USAGE: &str = "usage:
                     read one secret with macOS's questions on; the service starts this itself
   appd update keygen
                     print a new key for signing releases (a private and a public half)
+  appd update key   print the public key this app takes updates from, or nothing when it takes none
   appd update sign <archive> <version> [url]
                     print the signed feed.json for a release archive; the private key is in $BATE_UPDATE_KEY";
 
@@ -155,6 +158,10 @@ fn main() -> ExitCode {
             }
         },
         (Some("update"), Some("keygen")) => update::keygen(),
+        (Some("update"), Some("key")) => {
+            update::print_key();
+            Ok(())
+        }
         (Some("update"), Some("sign")) => update::sign(
             args.get(2).cloned(),
             args.get(3).cloned(),
@@ -199,6 +206,7 @@ fn serve() -> io::Result<()> {
     login_path::keep_in(home.join("login-path"));
     backup::drop_parts(&home);
     skills::sweep();
+    plugins::sweep();
     let (tx, rx) = mpsc::channel();
     // Before anything reads a secret: the service never waits for a question of macOS.
     let ended = tx.clone();

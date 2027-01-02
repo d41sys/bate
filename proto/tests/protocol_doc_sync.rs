@@ -144,7 +144,7 @@ impl OpKind {
                 fork: false,
                 keep_lesson: false,
             },
-            Self::Compact => Op::Compact,
+            Self::Compact => Op::Compact { ephemeral: false },
             Self::ContextReport => Op::ContextReport,
             Self::SideAsk => Op::SideAsk {
                 text: String::new(),
@@ -190,6 +190,7 @@ impl OpKind {
                 output: None,
                 error: None,
                 images: Vec::new(),
+                active_profile: None,
             },
             Self::DesktopResult => Op::DesktopResult {
                 request: String::new(),
@@ -264,7 +265,7 @@ impl OpKind {
             Op::FallbackModel { .. } => Self::FallbackModel,
             Op::FastModel { .. } => Self::FastModel,
             Op::Rewind { .. } => Self::Rewind,
-            Op::Compact => Self::Compact,
+            Op::Compact { .. } => Self::Compact,
             Op::ContextReport => Self::ContextReport,
             Op::SideAsk { .. } => Self::SideAsk,
             Op::StopSideAsk { .. } => Self::StopSideAsk,
@@ -341,6 +342,7 @@ enum EventKind {
     RewindLesson,
     Silent,
     RunNote,
+    NoteUnsaved,
     StructuredOutput,
     Sources,
     TurnEnd,
@@ -393,6 +395,7 @@ impl EventKind {
         Self::RewindLesson,
         Self::Silent,
         Self::RunNote,
+        Self::NoteUnsaved,
         Self::ModelLimit,
         Self::ModelGone,
         Self::StructuredOutput,
@@ -621,6 +624,10 @@ impl EventKind {
             Self::Silent => Event::Silent {
                 reason: String::new(),
             },
+            Self::NoteUnsaved => Event::NoteUnsaved {
+                note: String::new(),
+                error: String::new(),
+            },
             Self::RunNote => Event::RunNote {
                 note: String::new(),
             },
@@ -684,6 +691,7 @@ impl EventKind {
             Event::ModelLimit { .. } => Self::ModelLimit,
             Event::Silent { .. } => Self::Silent,
             Event::RunNote { .. } => Self::RunNote,
+            Event::NoteUnsaved { .. } => Self::NoteUnsaved,
             Event::StructuredOutput { .. } => Self::StructuredOutput,
             Event::Sources { .. } => Self::Sources,
             Event::TurnEnd { .. } => Self::TurnEnd,

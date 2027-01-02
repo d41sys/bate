@@ -8,6 +8,7 @@ mod pi;
 
 use crate::processes;
 use crate::tools::{OUTPUT_CAP, kill_group, lock};
+use crate::turn::EPHEMERAL_SYSTEM_NOTE;
 use proto::agents::{Agent, Cli as Kind, Plan, Resume, cli_rest};
 use proto::connectors::{Connector, Transport};
 use proto::safety::{redact_tool_json, redact_tool_secrets};
@@ -504,11 +505,14 @@ fn handle_claude(v: &Value, st: &mut ParseState) {
                 });
             }
             if v["is_error"].as_bool().unwrap_or(false) {
-                let msg = v["result"]
-                    .as_str()
-                    .or_else(|| v["error"].as_str())
-                    .unwrap_or("claude CLI turn failed");
-                st.error = Some(msg.to_owned());
+                let msg = v["result"].as_str().or_else(|| v["error"].as_str());
+                let listed = v["errors"].as_array().into_iter().flatten();
+                let listed: Vec<&str> = listed.filter_map(Value::as_str).collect();
+                st.error = Some(match msg {
+                    Some(msg) => msg.to_owned(),
+                    None if listed.is_empty() => "claude CLI turn failed".to_owned(),
+                    None => listed.join("\n"),
+                });
             }
         }
         _ => {}
@@ -577,19 +581,22 @@ fn handle_pi(v: &Value, st: &mut ParseState) {
             if msg["role"] == "assistant" {
                 let u = &msg["usage"];
                 if u.is_object() {
+                    let count = |key: &str| u[key].as_u64().unwrap_or(0);
                     let prev = st.usage.unwrap_or_default();
+                    let (cached, cache_write) = (count("cacheRead"), count("cacheWrite"));
                     st.usage = Some(Tokens {
-                        input: prev.input + u["input"].as_u64().unwrap_or(0),
-                        cached: prev.cached + u["cacheRead"].as_u64().unwrap_or(0),
-                        cache_write: prev.cache_write + u["cacheWrite"].as_u64().unwrap_or(0),
-                        output: prev.output + u["output"].as_u64().unwrap_or(0),
+                        // `input` is only what came from no cache.
+                        input: prev.input + count("input") + cached + cache_write,
+                        cached: prev.cached + cached,
+                        cache_write: prev.cache_write + cache_write,
+                        output: prev.output + count("output"),
                     });
                 }
-                if msg["stopReason"] == "error"
-                    && let Some(e) = msg["errorMessage"].as_str()
-                {
-                    st.error = Some(e.to_owned());
-                }
+                // It asks the model again after an error: the last answer says how it went.
+                st.error = (msg["stopReason"] == "error").then(|| {
+                    let why = msg["errorMessage"].as_str();
+                    why.unwrap_or("the model call failed").to_owned()
+                });
             }
         }
         _ => {}
@@ -630,12 +637,16 @@ fn handle_opencode(v: &Value, st: &mut ParseState) {
         "step_finish" => {
             let u = &v["part"]["tokens"];
             if u.is_object() {
+                let count = |tokens: &Value| tokens.as_u64().unwrap_or(0);
                 let prev = st.usage.unwrap_or_default();
+                let cached = count(&u["cache"]["read"]);
+                let cache_write = count(&u["cache"]["write"]);
                 st.usage = Some(Tokens {
-                    input: prev.input + u["input"].as_u64().unwrap_or(0),
-                    cached: prev.cached + u["cache"]["read"].as_u64().unwrap_or(0),
-                    cache_write: prev.cache_write + u["cache"]["write"].as_u64().unwrap_or(0),
-                    output: prev.output + u["output"].as_u64().unwrap_or(0),
+                    // `input` is only what came from no cache, `output` what is not reasoning.
+                    input: prev.input + count(&u["input"]) + cached + cache_write,
+                    cached: prev.cached + cached,
+                    cache_write: prev.cache_write + cache_write,
+                    output: prev.output + count(&u["output"]) + count(&u["reasoning"]),
                 });
             }
         }
@@ -958,13 +969,14 @@ fn run_turn_thread(p: TurnParams, tx: Sender<Input>) {
         ended
     });
     if talked.is_none() {
-        let mut line = String::new();
+        // Bytes, as a CLI may print what is not UTF-8.
+        let mut line = Vec::new();
         // The id is the service's to keep as soon as the CLI names it: a turn that is cut short
         // still began that session.
         let vendor = Agent::Cli(p.kind).capabilities().resume == Resume::VendorId;
         let mut kept = p.session_id.clone();
-        while reader.read_line(&mut line).unwrap_or(0) > 0 {
-            handle_line(p.kind, &line, &mut st);
+        while reader.read_until(b'\n', &mut line).unwrap_or(0) > 0 {
+            handle_line(p.kind, &String::from_utf8_lossy(&line), &mut st);
             line.clear();
             if vendor
                 && st.session_id != kept
@@ -1172,7 +1184,11 @@ pub fn run(args: &[String]) -> i32 {
                     ok(id);
                 }
                 Op::Prompt {
-                    text, nonce, mode, ..
+                    text,
+                    nonce,
+                    mode,
+                    ephemeral,
+                    ..
                 } => {
                     if running_abort.is_some() {
                         err(id, "a turn is already running");
@@ -1182,12 +1198,17 @@ pub fn run(args: &[String]) -> i32 {
                     out(&Event::TurnStart { nonce });
                     let aborted = Arc::new(AtomicBool::new(false));
                     running_abort = Some(aborted.clone());
+                    // The CLI writes files itself, so it is told.
+                    let prompt = match ephemeral {
+                        true => format!("{}\n\n{text}", EPHEMERAL_SYSTEM_NOTE.trim_start()),
+                        false => text,
+                    };
                     let params = TurnParams {
                         kind: spec.kind,
                         program: spec.program.clone(),
                         extra_args: spec.extra_args.clone(),
                         work: work.clone(),
-                        prompt: text,
+                        prompt,
                         mode,
                         instructions: instructions.clone(),
                         model: model.clone(),

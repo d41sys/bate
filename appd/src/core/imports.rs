@@ -267,9 +267,9 @@ impl Core {
             self.vault_refuses_new_bot()?;
         }
         let secrets = match &into {
-            Into::Bot(bot) => (self.secret_cache.get(bot).into_iter().flatten())
-                .map(|(name, value)| (name.clone(), value.clone()))
-                .collect(),
+            Into::Bot(bot) => {
+                self.secrets_to_take_out(&[bot.as_str()], "import_failed", "import the file again")?
+            }
             Into::New(_) => Vec::new(),
         };
         let stop = Arc::new(AtomicBool::new(false));
@@ -378,8 +378,7 @@ impl Core {
         let bot = (self.store)
             .create_bot(&sys::random_hex(4), &name, now_ms())
             .map_err(internal)?;
-        sys::create_private_dir(&paths::bot_dir(&bot.id))
-            .map_err(|e| ("internal", e.to_string()))?;
+        self.make_folder(&bot.id)?;
         self.broadcast(&json!({"type": "bots_changed"}));
         Ok(bot.id)
     }

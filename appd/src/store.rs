@@ -2,7 +2,9 @@
 //! only by the service. Each change is its own committed transaction, so a
 //! row is on disk before the service acts on it.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use crate::channels::{FailClass, OUTBOX_MAX_ATTEMPTS, outbox_wait_ms};
@@ -806,6 +808,7 @@ CREATE TABLE IF NOT EXISTS quick_ask(id INTEGER PRIMARY KEY CHECK (id = 1), shor
 CREATE TABLE IF NOT EXISTS chatgpt(id INTEGER PRIMARY KEY CHECK (id = 1), host_id TEXT NOT NULL, client_id TEXT NOT NULL, access_token TEXT NOT NULL, refresh_token TEXT NOT NULL, expires_ms INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS chatgpt_suspect(id INTEGER PRIMARY KEY CHECK (id = 1), client_id TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS channels(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, kind TEXT NOT NULL, token TEXT NOT NULL, allow_groups INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(bot, kind));
+CREATE TABLE IF NOT EXISTS queued_chats(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, kind TEXT NOT NULL, chat TEXT NOT NULL, PRIMARY KEY(bot, kind, chat));
 CREATE TABLE IF NOT EXISTS chats(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, kind TEXT NOT NULL, chat TEXT NOT NULL, name TEXT NOT NULL, sender TEXT NOT NULL DEFAULT '', PRIMARY KEY(bot, kind, chat));
 CREATE TABLE IF NOT EXISTS mail(seq INTEGER PRIMARY KEY AUTOINCREMENT, from_bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, to_bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, text TEXT NOT NULL, state TEXT NOT NULL, answer TEXT, error TEXT, at INTEGER NOT NULL, parent INTEGER, check_cmd TEXT, check_state TEXT, check_note TEXT NOT NULL DEFAULT '', check_out TEXT NOT NULL DEFAULT '', call TEXT, from_conversation TEXT, to_conversation TEXT, tokens INTEGER NOT NULL DEFAULT 0, unreported INTEGER NOT NULL DEFAULT 0, cap INTEGER, round INTEGER NOT NULL DEFAULT 0, cancelled INTEGER NOT NULL DEFAULT 0, untold INTEGER NOT NULL DEFAULT 0, request INTEGER NOT NULL DEFAULT 0, in_room INTEGER NOT NULL DEFAULT 0, why TEXT, for_run TEXT);
 CREATE TABLE IF NOT EXISTS rooms(id TEXT PRIMARY KEY, name TEXT NOT NULL, bots TEXT NOT NULL, lead TEXT);
@@ -895,6 +898,7 @@ fn index_triggers(conn: &Connection) -> Result<()> {
 /// `conversations`. A test compares it with the schema: a new table with a `bot` column that is
 /// not here fails it.
 const BOT_TABLES: &[&str] = &[
+    "queued_chats",
     "deleting",
     "ledger",
     "access",
@@ -1114,6 +1118,181 @@ fn write_proposal(conn: &Connection, p: &Proposal) -> Result<()> {
         [KEPT_PROPOSALS],
     )?;
     Ok(())
+}
+
+/// What stands in a transcript in place of words the person had forgotten.
+const FORGOTTEN: &str = "[forgotten by user]";
+
+/// What the conversations of a bot have of some words, before any of it is changed.
+#[derive(Default)]
+pub struct Said {
+    /// The entry and how many times it has them. A reply stored in pieces is one entry, its first.
+    pub entries: Vec<(i64, usize)>,
+    /// The conversations those are in.
+    pub conversations: Vec<String>,
+    /// The cards that have them and that no entry shows, so no entry counts them.
+    pub cards: Vec<String>,
+    /// The entries as they are without the words.
+    changes: Vec<(i64, String)>,
+}
+
+impl Said {
+    fn add(&mut self, conversation: &str, seq: i64, found: usize) {
+        self.entries.push((seq, found));
+        if self.conversations.last().is_none_or(|c| c != conversation) {
+            self.conversations.push(conversation.to_owned());
+        }
+    }
+}
+
+/// Entries in a row whose pieces the person reads as one text: a reply, or the thinking before it.
+#[derive(Default)]
+struct Run {
+    conversation: String,
+    kind: String,
+    pieces: Vec<(i64, Value)>,
+}
+
+impl Run {
+    fn end(&mut self, query: &str, said: &mut Said) {
+        let pieces = std::mem::take(&mut self.pieces);
+        let texts: Vec<&str> = (pieces.iter())
+            .map(|(_, entry)| entry["delta"].as_str().unwrap_or_default())
+            .collect();
+        let places = words_in(&texts.concat(), query);
+        let (Some((first, _)), false) = (pieces.first(), places.is_empty()) else {
+            return;
+        };
+        said.add(&self.conversation, *first, places.len());
+        for ((seq, entry), left) in pieces.iter().zip(without(&texts, &places)) {
+            if entry["delta"] != left.as_str() {
+                let mut entry = entry.clone();
+                entry["delta"] = json!(left);
+                said.changes.push((*seq, entry.to_string()));
+            }
+        }
+    }
+}
+
+/// Where `query` is in `text`, but for what stands there for words forgotten before.
+fn words_in(text: &str, query: &str) -> Vec<Range<usize>> {
+    let mut places = proto::fold::places(text, query);
+    if !places.is_empty() {
+        let before: Vec<usize> = text.match_indices(FORGOTTEN).map(|(at, _)| at).collect();
+        let stands = |p: &Range<usize>, at: usize| at <= p.start && p.end <= at + FORGOTTEN.len();
+        places.retain(|p| !before.iter().any(|at| stands(p, *at)));
+    }
+    places
+}
+
+/// `pieces` without the `places` of the text they make together: what stands for one is in the
+/// piece it begins in.
+fn without(pieces: &[&str], places: &[Range<usize>]) -> Vec<String> {
+    let mut end = 0;
+    let left = pieces.iter().map(|piece| {
+        let start = end;
+        end += piece.len();
+        let (mut left, mut kept) = (String::new(), start);
+        for place in places.iter().filter(|p| p.start < end && p.end > start) {
+            if place.start >= start {
+                left.push_str(&piece[kept - start..place.start - start]);
+                left.push_str(FORGOTTEN);
+            }
+            kept = place.end.min(end);
+        }
+        left.push_str(&piece[kept - start..]);
+        left
+    });
+    left.collect()
+}
+
+/// Where a transcript entry of type `kind` has words that the person reads; `*` is each of a
+/// list. The rest of an entry is names, numbers and states that Bate goes by.
+fn readable(kind: &str, entry: &Value) -> &'static [&'static [&'static str]] {
+    match kind {
+        "prompt" | "steered" | "notice" => &[&["text"]],
+        "text" | "thinking" => &[&["delta"]],
+        "tool_start" => &[&["args"]],
+        "tool_end" => &[&["output"]],
+        "agent_start" => &[&["task"]],
+        "agent_end" | "retry" | "fallback" | "turn_end" => &[&["error"]],
+        // The answers to a question whether something may run are Bate's own.
+        "question" if entry["kind"].is_null() && entry["secret"].is_null() => {
+            &[&["title"], &["options"]]
+        }
+        "question" => &[
+            &["title"],
+            &["target"],
+            &["detail"],
+            &["risk", "action"],
+            &["risk", "target"],
+            &["risk", "impact"],
+        ],
+        "checked" => &[&["note"]],
+        "brief_card" => &[
+            &["title"],
+            &["summary"],
+            &["actions", "*", "label"],
+            &["actions", "*", "preview"],
+            &["actions", "*", "arguments"],
+        ],
+        "routine_card" => &[
+            &["proposal", "name"],
+            &["proposal", "prompt"],
+            &["proposal", "precheck"],
+            &["proposal", "rationale"],
+        ],
+        "rewind_lesson" => &[&["lesson"]],
+        "silent" => &[&["reason"]],
+        "structured_output" => &[&["value"]],
+        "sources" => &[&["sources", "*", "title"], &["sources", "*", "url"]],
+        _ => &[],
+    }
+}
+
+/// Takes `query` out of every text of `entry` that the person reads; how many times it was there.
+fn take_out(kind: &str, entry: &mut Value, query: &str) -> usize {
+    let mut found = 0;
+    for path in readable(kind, entry) {
+        each_text(entry, path, &mut |text| {
+            let left = {
+                let now = match &*text {
+                    Value::String(now) => Cow::Borrowed(now.as_str()),
+                    number => Cow::Owned(number.to_string()),
+                };
+                let places = words_in(&now, query);
+                if places.is_empty() {
+                    return;
+                }
+                found += places.len();
+                without(&[&now], &places).concat()
+            };
+            *text = json!(left);
+        });
+    }
+    found
+}
+
+/// Every text and number at `path` in `value`, and in what it holds.
+fn each_text(value: &mut Value, path: &[&str], each: &mut dyn FnMut(&mut Value)) {
+    match path {
+        ["*", rest @ ..] => {
+            for one in value.as_array_mut().into_iter().flatten() {
+                each_text(one, rest, each);
+            }
+        }
+        [key, rest @ ..] => {
+            if let Some(one) = value.get_mut(*key) {
+                each_text(one, rest, each);
+            }
+        }
+        [] => match value {
+            Value::String(_) | Value::Number(_) => each(value),
+            Value::Array(all) => all.iter_mut().for_each(|one| each_text(one, &[], each)),
+            Value::Object(all) => all.values_mut().for_each(|one| each_text(one, &[], each)),
+            Value::Null | Value::Bool(_) => {}
+        },
+    }
 }
 
 fn brief_rows(conn: &Connection, filter: &str) -> Result<Vec<(String, String, String, String)>> {
@@ -3006,6 +3185,9 @@ struct StoredRoutine {
     routine: Routine,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     hook_token_hash: Option<String>,
+    /// How a start that waits for its precheck is recorded if the service stops before it ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    starting: Option<RoutineRun>,
 }
 
 fn parse_stored_routine(
@@ -3196,6 +3378,7 @@ fn secrets_in(db: &Connection) -> Result<Vec<Found>> {
         let replacement = json(&StoredRoutine {
             routine: stored.routine,
             hook_token_hash: Some(hash),
+            starting: stored.starting,
         });
         let blank = "UPDATE routines SET routine = ?1 WHERE bot = ?2 AND id = ?3";
         found.push((
@@ -3949,37 +4132,53 @@ impl Store {
     /// Makes `vault` the notes vault, or none. The same folder at the same place keeps its id,
     /// so that what was proposed for it may be decided again; the id is given back.
     pub fn set_vault(&self, vault: Option<&Vault>) -> Result<Option<String>> {
-        let tx = self.0.unchecked_transaction()?;
-        tx.execute("UPDATE vaults SET active = 0", [])?;
-        let id = match vault {
+        self.at_once(|| self.make_active(vault))
+    }
+
+    fn make_active(&self, vault: Option<&Vault>) -> Result<Option<String>> {
+        self.0.execute("UPDATE vaults SET active = 0", [])?;
+        match vault {
             Some(vault) => {
                 let path = vault.path.to_string_lossy();
-                tx.execute(
+                self.0.execute(
                     "INSERT INTO vaults(id, path, ino) VALUES (?1, ?2, ?3) \
                      ON CONFLICT(path, ino) DO NOTHING",
                     params![random_hex(8), path, vault.ino as i64],
                 )?;
-                tx.execute(
+                self.0.execute(
                     "UPDATE vaults SET active = 1 WHERE path = ?1 AND ino = ?2",
                     params![path, vault.ino as i64],
                 )?;
-                Some(tx.query_row("SELECT id FROM vaults WHERE active", [], |r| r.get(0))?)
+                let active = "SELECT id FROM vaults WHERE active";
+                self.0.query_row(active, [], |r| r.get(0)).map(Some)
             }
-            None => None,
-        };
+            None => Ok(None),
+        }
+    }
+
+    /// The writes of `all` are kept together or not at all, as part of the transaction that is
+    /// open, if one is.
+    fn at_once<T>(&self, all: impl FnOnce() -> Result<T>) -> Result<T> {
+        if !self.0.is_autocommit() {
+            return all();
+        }
+        let tx = self.0.unchecked_transaction()?;
+        let done = all()?;
         tx.commit()?;
-        Ok(id)
+        Ok(done)
     }
 
     /// Stores the folder of the active vault under `vault.path`, the system's spelling of it,
     /// and moves what was proposed for it there; the id it has then.
     pub fn respell_vault(&self, vault: &Vault) -> Result<String> {
-        let id = self.set_vault(Some(vault))?.unwrap_or_default();
-        self.0.execute(
-            "UPDATE note_proposals SET vault = ?1 WHERE vault = ?2",
-            params![id, vault.id],
-        )?;
-        Ok(id)
+        self.at_once(|| {
+            let id = self.make_active(Some(vault))?.unwrap_or_default();
+            self.0.execute(
+                "UPDATE note_proposals SET vault = ?1 WHERE vault = ?2",
+                params![id, vault.id],
+            )?;
+            Ok(id)
+        })
     }
 
     /// The bots that may read the vault and propose changes to it.
@@ -4498,42 +4697,133 @@ impl Store {
             .map(drop)
     }
 
-    /// Redacts transcript entries of `bot` containing `query` (case-insensitive) for
-    /// "Forget about..." privacy controls; returns the number of entries redacted.
-    pub fn forget_transcript(&self, bot: &str, query: &str, dry_run: bool) -> Result<usize> {
-        let q = query.trim().to_ascii_lowercase();
-        if q.is_empty() {
-            return Ok(0);
+    /// What the conversations of `bot` have of `query`. Nothing is changed.
+    pub fn find_said(&self, bot: &str, query: &str) -> Result<Said> {
+        let query = query.trim();
+        let mut said = Said::default();
+        if query.is_empty() {
+            return Ok(said);
         }
         let mut stmt = self.0.prepare(
-            "SELECT t.seq, t.entry FROM transcript t \
+            "SELECT t.conversation, t.seq, t.entry FROM transcript t \
              JOIN conversations c ON c.id = t.conversation \
-             WHERE c.bot = ?1",
+             WHERE c.bot = ?1 ORDER BY t.conversation, t.seq",
         )?;
-        let rows: Vec<(i64, String)> = stmt
-            .query_map([bot], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect::<Result<_>>()?;
-        let mut matched = Vec::new();
-        for (seq, entry) in rows {
-            if entry.to_ascii_lowercase().contains(&q) {
-                matched.push(seq);
+        let mut rows = stmt.query([bot])?;
+        let mut run = Run::default();
+        let mut shown = HashSet::new();
+        while let Some(row) = rows.next()? {
+            let (conversation, seq): (String, i64) = (row.get(0)?, row.get(1)?);
+            let mut entry: Value = parse(row.get(2)?)?;
+            if conversation != run.conversation {
+                run.end(query, &mut said);
+                run.conversation = conversation;
+            }
+            let kind = entry["type"].as_str().unwrap_or_default().to_owned();
+            if matches!(kind.as_str(), "brief_card" | "routine_card")
+                && let Some(card) = entry["id"].as_str()
+            {
+                shown.insert((kind.clone(), card.to_owned()));
+            }
+            if matches!(kind.as_str(), "text" | "thinking") {
+                if kind != run.kind {
+                    run.end(query, &mut said);
+                    run.kind = kind;
+                }
+                run.pieces.push((seq, entry));
+                continue;
+            }
+            // As in `index_conversation_search`.
+            if matches!(kind.as_str(), "prompt" | "tool_start")
+                || (kind == "turn_end" && entry["reason"] != "done")
+            {
+                run.end(query, &mut said);
+            }
+            let found = take_out(&kind, &mut entry, query);
+            if found > 0 {
+                said.add(&run.conversation, seq, found);
+                said.changes.push((seq, entry.to_string()));
             }
         }
-        if !dry_run && !matched.is_empty() {
-            let tx = self.0.unchecked_transaction()?;
-            let redacted =
-                serde_json::json!({"type": "text", "delta": "[forgotten by user]"}).to_string();
-            for seq in &matched {
+        run.end(query, &mut said);
+        for (table, kind) in [
+            ("brief_cards", "brief_card"),
+            ("routine_cards", "routine_card"),
+        ] {
+            let mut stmt =
+                (self.0).prepare(&format!("SELECT id, card FROM {table} WHERE bot = ?1"))?;
+            let mut rows = stmt.query([bot])?;
+            while let Some(row) = rows.next()? {
+                let id: String = row.get(0)?;
+                let mut card: Value = parse(row.get(1)?)?;
+                if take_out(kind, &mut card, query) > 0
+                    && !shown.contains(&(kind.to_owned(), id.clone()))
+                {
+                    said.cards.push(id);
+                }
+            }
+        }
+        Ok(said)
+    }
+
+    /// Takes `query` out of what [`Store::find_said`] found, the search index and the cards those
+    /// entries show, all or nothing. Every entry keeps its type and its place. Gives the Brief
+    /// cards that changed: an action of one has a new revision, so what was shown of it before
+    /// cannot be approved.
+    pub fn forget_said(&self, bot: &str, query: &str, said: &Said) -> Result<Vec<BriefCard>> {
+        let query = query.trim();
+        let tx = self.0.unchecked_transaction()?;
+        for (seq, entry) in &said.changes {
+            tx.execute(
+                "UPDATE transcript SET entry = ?1 WHERE seq = ?2",
+                params![entry, seq],
+            )?;
+            // A kept reply that lost words is not kept any more. The search index is made anew below.
+            tx.execute("DELETE FROM kept_replies WHERE seq = ?1", [seq])?;
+        }
+        let mut briefs = Vec::new();
+        for (table, kind) in [
+            ("brief_cards", "brief_card"),
+            ("routine_cards", "routine_card"),
+        ] {
+            let cards: Vec<(String, Value)> = {
+                let mut stmt =
+                    tx.prepare(&format!("SELECT id, card FROM {table} WHERE bot = ?1"))?;
+                stmt.query_map([bot], |r| Ok((r.get(0)?, parse(r.get(1)?)?)))?
+                    .collect::<Result<_>>()?
+            };
+            for (id, mut card) in cards {
+                let before = card["actions"].as_array().cloned().unwrap_or_default();
+                if take_out(kind, &mut card, query) == 0 {
+                    continue;
+                }
+                let actions = card.get_mut("actions").and_then(Value::as_array_mut);
+                for (action, was) in actions.into_iter().flatten().zip(&before) {
+                    if action != was {
+                        action["revision"] = json!(was["revision"].as_u64().unwrap_or(1) + 1);
+                    }
+                }
+                let text = card.to_string();
                 tx.execute(
-                    "UPDATE transcript SET entry = ?1 WHERE seq = ?2",
-                    params![redacted, seq],
+                    &format!("UPDATE {table} SET card = ?1 WHERE id = ?2"),
+                    params![text, id],
                 )?;
-                tx.execute("DELETE FROM search_items WHERE seq = ?1", [seq])?;
-                tx.execute("DELETE FROM kept_replies WHERE seq = ?1", [seq])?;
+                if kind == "brief_card" {
+                    let card: BriefCard = parse(text)?;
+                    update_brief_entries(&tx, &card, |entry| {
+                        entry["actions"] = json!(card.actions);
+                    })?;
+                    briefs.push(card);
+                }
             }
-            tx.commit()?;
         }
-        Ok(matched.len())
+        for conversation in &said.conversations {
+            if !self.ephemeral(conversation)? {
+                index_conversation_search(&tx, conversation)?;
+            }
+        }
+        tx.commit()?;
+        Ok(briefs)
     }
 
     /// The tool rounds a turn of `bot` may take; `None`: the default.
@@ -5300,6 +5590,28 @@ impl Store {
             .collect()
     }
 
+    /// Notes whether messages of `chat` wait for the bot to be free. The messages are only in
+    /// memory: this is what lets a restarted service say that they are gone.
+    pub fn set_chat_waiting(&self, bot: &str, kind: &str, chat: &str, waiting: bool) -> Result<()> {
+        let sql = if waiting {
+            "INSERT OR IGNORE INTO queued_chats(bot, kind, chat) VALUES (?1, ?2, ?3)"
+        } else {
+            "DELETE FROM queued_chats WHERE bot = ?1 AND kind = ?2 AND chat = ?3"
+        };
+        self.0.execute(sql, [bot, kind, chat])?;
+        Ok(())
+    }
+
+    /// The chats, as `(bot, kind, chat)`, whose messages still waited when the service stopped.
+    /// Each is given once.
+    pub fn take_waiting_chats(&self) -> Result<Vec<(String, String, String)>> {
+        let mut stmt = self
+            .0
+            .prepare("DELETE FROM queued_chats RETURNING bot, kind, chat")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        rows.collect()
+    }
+
     pub fn channel(&self, bot: &str, kind: &str) -> Result<Option<String>> {
         let legacy: Option<String> = self
             .0
@@ -5363,13 +5675,15 @@ impl Store {
     /// Forgets the channel and the chats that were let in on it.
     pub fn delete_channel(&self, bot: &str, kind: &str) -> Result<()> {
         kc(keychain::delete(&channel_account(bot, kind)))?;
-        for table in ["channels", "chats"] {
-            self.0.execute(
-                &format!("DELETE FROM {table} WHERE bot = ?1 AND kind = ?2"),
-                [bot, kind],
-            )?;
-        }
-        Ok(())
+        self.at_once(|| {
+            for table in ["channels", "chats"] {
+                self.0.execute(
+                    &format!("DELETE FROM {table} WHERE bot = ?1 AND kind = ?2"),
+                    [bot, kind],
+                )?;
+            }
+            Ok(())
+        })
     }
 
     /// The chats let in on a channel, as `(chat, name)`.
@@ -5862,6 +6176,10 @@ impl Store {
             params![id, from],
         )?;
         give_title(&tx, &id)?;
+        // What was copied is found in the fork too, also once `from` is deleted.
+        if !self.ephemeral(&id)? {
+            index_conversation_search(&tx, &id)?;
+        }
         tx.commit()?;
         Ok(self.conversation(&id)?.expect("just inserted"))
     }
@@ -6074,6 +6392,10 @@ impl Store {
             "a kind of transcript entry that proto::TRANSCRIPT_KINDS does not list: {}",
             entry["type"]
         );
+        self.at_once(|| self.append_indexed(conversation, at, entry))
+    }
+
+    fn append_indexed(&self, conversation: &str, at: u64, entry: &Value) -> Result<i64> {
         self.0.execute(
             "INSERT INTO transcript(conversation, at, entry) VALUES (?1, ?2, ?3)",
             params![conversation, at, json(entry)],
@@ -6343,40 +6665,54 @@ impl Store {
             .collect()
     }
 
-    /// The conversation of `bot` whose last message with the attached file `name` is the newest. The
-    /// file was put there at `since_ms`: only what was said after that is read through.
-    pub fn conversation_with(
+    /// For each of `files` (the name of an attached file, and when it was put there), the
+    /// conversation of `bot` whose last message with it is the newest. Only what was said after a
+    /// file was put there is read through, once for all of them.
+    pub fn conversations_with(
         &self,
         bot: &str,
-        name: &str,
-        since_ms: u64,
-    ) -> Result<Option<String>> {
-        let path = format!("attachments/{name}");
-        let indexed: Option<String> = self
-            .0
-            .prepare_cached(
-                "SELECT s.conversation FROM search_fts f \
-                 JOIN search_items s ON s.seq = f.rowid \
-                 JOIN conversations c ON c.id = s.conversation \
-                 WHERE search_fts MATCH ?1 AND s.kind = 'user' AND c.bot = ?2 AND c.ephemeral = 0 \
-                 ORDER BY s.seq DESC LIMIT 1",
-            )?
-            .query_row(params![format!("\"{path}\""), bot], |r| r.get(0))
-            .optional()?;
-        if indexed.is_some() {
-            return Ok(indexed);
+        files: &[(&str, u64)],
+    ) -> Result<Vec<Option<String>>> {
+        let mut indexed = self.0.prepare_cached(
+            "SELECT s.conversation FROM search_fts f \
+             JOIN search_items s ON s.seq = f.rowid \
+             JOIN conversations c ON c.id = s.conversation \
+             WHERE search_fts MATCH ?1 AND s.kind = 'user' AND c.bot = ?2 AND c.ephemeral = 0 \
+             ORDER BY s.seq DESC LIMIT 1",
+        )?;
+        let mut found: Vec<Option<String>> = Vec::with_capacity(files.len());
+        for (name, _) in files {
+            let phrase = format!("\"attachments/{name}\"");
+            let row = indexed.query_row(params![phrase, bot], |r| r.get(0));
+            found.push(row.optional()?);
         }
         // Not in the index: a message put into a turn that ran, and a temporary conversation.
-        self.0
-            .prepare_cached(
-                "SELECT t.conversation FROM conversations c JOIN transcript t ON t.conversation = c.id \
-                 WHERE c.bot = ?1 AND t.at >= ?2 AND instr(t.entry, ?3) > 0 \
-                   AND (SELECT at FROM transcript WHERE conversation = c.id ORDER BY seq DESC LIMIT 1) >= ?2 \
-                   AND json_extract(t.entry, '$.type') IN ('prompt', 'steered') \
-                 ORDER BY t.seq DESC LIMIT 1",
-            )?
-            .query_row(params![bot, since_ms as i64, path], |r| r.get(0))
-            .optional()
+        let mut missing: Vec<usize> = (0..files.len()).filter(|i| found[*i].is_none()).collect();
+        let Some(since_ms) = missing.iter().map(|i| files[*i].1).min() else {
+            return Ok(found);
+        };
+        let mut read = self.0.prepare_cached(
+            "SELECT t.conversation, t.at, t.entry FROM conversations c \
+             JOIN transcript t ON t.conversation = c.id \
+             WHERE c.bot = ?1 AND t.at >= ?2 AND instr(t.entry, 'attachments/') > 0 \
+               AND (SELECT at FROM transcript WHERE conversation = c.id ORDER BY seq DESC LIMIT 1) >= ?2 \
+               AND json_extract(t.entry, '$.type') IN ('prompt', 'steered') \
+             ORDER BY t.seq DESC",
+        )?;
+        let mut rows = read.query(params![bot, since_ms as i64])?;
+        while !missing.is_empty()
+            && let Some(row) = rows.next()?
+        {
+            let (at, entry): (u64, String) = (row.get(1)?, row.get(2)?);
+            let here = |i: &usize| {
+                let (name, since_ms) = files[*i];
+                at >= since_ms && entry.contains(&format!("attachments/{name}"))
+            };
+            for i in missing.extract_if(.., |i| here(i)) {
+                found[i] = Some(row.get(0)?);
+            }
+        }
+        Ok(found)
     }
 
     /// Searches indexed memory notes across bots and projects using hybrid local retrieval:
@@ -6847,6 +7183,10 @@ impl Store {
     /// Removes the prompt entry with `nonce` and everything after it. Does nothing if there is none.
     /// The ledger keeps the removed prompts: a late retry of one must not undo the rewind.
     pub fn rewind_transcript(&self, conversation: &str, nonce: &str) -> Result<()> {
+        self.at_once(|| self.cut_from(conversation, nonce))
+    }
+
+    fn cut_from(&self, conversation: &str, nonce: &str) -> Result<()> {
         let cut: Option<i64> = self
             .0
             .query_row(
@@ -7663,6 +8003,7 @@ impl Store {
         let replacement = StoredRoutine {
             routine: scrubbed,
             hook_token_hash: Some(hash.clone()),
+            starting: stored.starting.clone(),
         };
         if self
             .0
@@ -7903,6 +8244,7 @@ impl Store {
         let stored = StoredRoutine {
             routine: stored_routine,
             hook_token_hash,
+            starting: old.and_then(|o| o.starting),
         };
         self.0
             .execute(
@@ -8089,6 +8431,30 @@ impl Store {
         }
         self.put_routine(bot, routine)?;
         tx.commit()
+    }
+
+    /// Keeps `run` beside the routine while its precheck runs, for `lost_starts` to find if the
+    /// service stops meanwhile; `None` once that start is settled.
+    pub fn set_starting(&self, bot: &str, routine: &str, run: Option<&RoutineRun>) -> Result<()> {
+        self.0
+            .execute(
+                "UPDATE routines SET routine = CASE WHEN ?3 IS NULL \
+                 THEN json_remove(routine, '$.starting') \
+                 ELSE json_set(routine, '$.starting', json(?3)) END \
+                 WHERE bot = ?1 AND id = ?2",
+                params![bot, routine, run.map(json)],
+            )
+            .map(drop)
+    }
+
+    /// The starts that waited for their precheck when the service stopped, by bot and routine.
+    pub fn lost_starts(&self) -> Result<Vec<(String, String, RoutineRun)>> {
+        let mut stmt = self.0.prepare(
+            "SELECT bot, id, json_extract(routine, '$.starting') FROM routines \
+             WHERE json_extract(routine, '$.starting') IS NOT NULL",
+        )?;
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, parse(r.get(2)?)?)))?
+            .collect()
     }
 
     /// The run of a routine that has `run_id`.
@@ -8773,15 +9139,22 @@ impl Store {
         stmt.query_map([bot], |r| r.get(0))?.collect()
     }
 
-    /// Blocks or unblocks a tool. Blocked wins over an "Always" grant, which is dropped here so
-    /// that unblocking asks again.
+    /// Blocks or unblocks a tool. Blocked wins over every grant of it, for always or for one
+    /// conversation; they are dropped here so that unblocking asks again.
     pub fn set_blocked(&self, bot: &str, tool: &str, blocked: bool) -> Result<()> {
         if blocked {
-            self.0.execute(
-                "INSERT OR IGNORE INTO blocked_tools(bot, tool) VALUES (?1, ?2)",
-                params![bot, tool],
-            )?;
-            self.delete_grant(bot, Kind::Connector, tool, None)?;
+            self.at_once(|| {
+                self.0.execute(
+                    "INSERT OR IGNORE INTO blocked_tools(bot, tool) VALUES (?1, ?2)",
+                    params![bot, tool],
+                )?;
+                self.delete_grant(bot, Kind::Connector, tool, None)?;
+                self.0.execute(
+                    "DELETE FROM conversation_grants WHERE kind = ?2 AND target = ?3 \
+                     AND conversation IN (SELECT id FROM conversations WHERE bot = ?1)",
+                    params![bot, json(&Kind::Connector), tool],
+                )
+            })?;
         } else {
             self.0.execute(
                 "DELETE FROM blocked_tools WHERE bot = ?1 AND tool = ?2",
@@ -10612,6 +10985,7 @@ mod tests {
         let stored_r = json(&StoredRoutine {
             routine,
             hook_token_hash: Some(hash_a.clone()),
+            starting: None,
         });
         assert!(!stored_r.contains(&tok_a));
         assert!(!stored_r.contains("hookToken\""));
@@ -11254,6 +11628,17 @@ mod tests {
         assert_eq!((copy.len(), more), (2, false));
         assert_eq!(store.history(&old, i64::MAX, i64::MAX).unwrap().0.len(), 4);
         assert_eq!(store.current_conversation("a").unwrap(), forked.id);
+        // What was copied is found in the fork, and still is when the first one is gone.
+        let found = |store: &Store| -> Vec<String> {
+            (store
+                .search(Some("a"), None, "first", 9)
+                .unwrap()
+                .into_iter())
+            .map(|hit| hit.conversation)
+            .collect()
+        };
+        assert_eq!(found(&store).len(), 2);
+        assert!(found(&store).contains(&forked.id));
 
         // An archived conversation is not current while another is not; a prompt brings it back.
         store
@@ -12329,6 +12714,211 @@ mod tests {
             let left = std::fs::read(&file).unwrap();
             let held = (left.windows(6)).any(|w| w == "ξψω".as_bytes());
             assert!(!held, "round {round}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A store with one bot, `a`, and its conversation.
+    fn store_to_forget_in(name: &str) -> (PathBuf, Store, String) {
+        let dir = std::env::temp_dir().join(format!("appd-store-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("app.db")).unwrap();
+        store.create_bot("a", "A", 1).unwrap();
+        let conversation = store.current_conversation("a").unwrap();
+        (dir, store, conversation)
+    }
+
+    /// Forgets `words` of bot `a`; how many entries had them.
+    fn forget_words(store: &Store, words: &str) -> usize {
+        let said = store.find_said("a", words).unwrap();
+        store.forget_said("a", words, &said).unwrap();
+        let left = store.find_said("a", words).unwrap();
+        assert!(left.entries.is_empty(), "{words} is still there");
+        said.entries.len()
+    }
+
+    fn entries_of(store: &Store, conversation: &str) -> Vec<Value> {
+        let (rows, _) = store.history(conversation, i64::MAX, 100).unwrap();
+        rows.into_iter().map(|row| row["entry"].clone()).collect()
+    }
+
+    fn finds(store: &Store, words: &str) -> usize {
+        store.search(Some("a"), None, words, 50).unwrap().len()
+    }
+
+    #[test]
+    fn a_card_no_entry_shows_is_counted_among_what_would_be_forgotten() {
+        let (dir, store, c) = store_to_forget_in("forget-card-unshown");
+        store
+            .put_brief(&BriefCard {
+                id: "brief-1".into(),
+                bot: "a".into(),
+                conversation: c,
+                title: "Zorblax".into(),
+                summary: "S".into(),
+                actions: vec![],
+                at_ms: 1,
+                askers: Default::default(),
+                mail: Default::default(),
+                in_room: Default::default(),
+                request: Default::default(),
+            })
+            .unwrap();
+        let said = store.find_said("a", "Zorblax").unwrap();
+        assert_eq!(said.cards, ["brief-1"]);
+        store.forget_said("a", "Zorblax", &said).unwrap();
+        assert!(store.find_said("a", "Zorblax").unwrap().cards.is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn words_over_the_pieces_of_a_reply_are_forgotten_and_the_rest_is_kept() {
+        let (dir, store, c) = store_to_forget_in("forget-pieces");
+        let say = |entry: Value| store.append(&c, 1, &entry).unwrap();
+        say(json!({"type": "prompt", "nonce": "n", "text": "Hi"}));
+        for delta in ["I live in Da", " Nang", " with Zorblax"] {
+            say(json!({"type": "text", "delta": delta}));
+            // What comes between two pieces does not part them.
+            say(json!({"type": "context", "used": 1, "size": 2}));
+        }
+        say(json!({"type": "turn_end", "reason": "done"}));
+        assert_eq!((finds(&store, "Da Nang"), finds(&store, "Zorblax")), (1, 1));
+
+        assert_eq!(forget_words(&store, "da nang"), 1);
+        let reply = |store: &Store| -> Vec<String> {
+            let all = entries_of(store, &c).into_iter();
+            all.filter(|e| e["type"] == "text")
+                .map(|e| e["delta"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        assert_eq!(
+            reply(&store),
+            ["I live in [forgotten by user]", "", " with Zorblax"]
+        );
+        assert_eq!((finds(&store, "Nang"), finds(&store, "Zorblax")), (0, 1));
+        assert_eq!(forget_words(&store, "ZORBLAX"), 1);
+        assert_eq!(reply(&store)[2], " with [forgotten by user]");
+        assert_eq!((finds(&store, "Zorblax"), finds(&store, "I live")), (0, 1));
+        // What stands for them is not words of the conversation.
+        assert_eq!(forget_words(&store, "forgotten"), 0);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn only_what_the_person_reads_is_forgotten_and_an_entry_keeps_its_type() {
+        let (dir, store, c) = store_to_forget_in("forget-types");
+        let all = [
+            json!({"type": "prompt", "nonce": "secret-n", "text": "Đà Lạt\nis \"far\""}),
+            json!({"type": "turn_start", "nonce": "secret-n"}),
+            json!({"type": "tool_start", "call": "c1", "tool": "read", "args": {"path": "a.md", "n": 4821}}),
+            json!({"type": "tool_end", "call": "c1", "output": "fine", "isError": false}),
+            json!({"type": "text", "delta": "Yes."}),
+            json!({"type": "turn_end", "reason": "done"}),
+        ];
+        for entry in &all {
+            store.append(&c, 1, entry).unwrap();
+        }
+        for name in [
+            "type", "text", "prompt", "done", "nonce", "secret-n", "delta", "read", "c1", "da lat",
+        ] {
+            assert_eq!(forget_words(&store, name), 0, "{name}");
+        }
+        assert_eq!(entries_of(&store, &c), all);
+
+        // Decomposed, in another case, over a line break and a quote.
+        assert_eq!(forget_words(&store, "đa\u{300} la\u{323}t\nIS \"FAR\""), 1);
+        assert_eq!(forget_words(&store, "4821"), 1);
+        let now = entries_of(&store, &c);
+        assert_eq!(
+            now[0],
+            json!({"type": "prompt", "nonce": "secret-n", "text": "[forgotten by user]"})
+        );
+        assert_eq!(now[2]["args"]["n"], "[forgotten by user]");
+        assert_eq!(now[5], all[5]);
+        assert_eq!(finds(&store, "Lạt"), 0);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn every_kind_of_entry_has_words_or_is_known_to_have_none() {
+        let none = [
+            "session",
+            "turn_start",
+            "tool_pictures",
+            "picture",
+            "undone",
+            "context",
+            "fork",
+        ];
+        for kind in proto::TRANSCRIPT_KINDS {
+            let silent = readable(kind, &Value::Null).is_empty();
+            assert_eq!(silent, none.contains(kind), "{kind}");
+        }
+    }
+
+    #[test]
+    fn a_reply_to_a_prompt_forgotten_while_it_runs_is_not_filed_under_the_one_before() {
+        let (dir, store, c) = store_to_forget_in("forget-running");
+        let say = |entry: Value| store.append(&c, 1, &entry).unwrap();
+        say(json!({"type": "prompt", "nonce": "n1", "text": "Hi"}));
+        say(json!({"type": "text", "delta": "Earlier."}));
+        say(json!({"type": "turn_end", "reason": "done"}));
+        say(json!({"type": "prompt", "nonce": "n2", "text": "About Zorblax"}));
+        assert_eq!(forget_words(&store, "zorblax"), 1);
+        let reply = say(json!({"type": "text", "delta": "Later."}));
+        let hits = store.search(Some("a"), None, "Later", 50).unwrap();
+        assert_eq!(hits.iter().map(|h| h.seq).collect::<Vec<_>>(), [reply]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_card_forgets_with_the_entry_that_shows_it_and_has_to_be_looked_at_again() {
+        let (dir, store, c) = store_to_forget_in("forget-card");
+        let card: BriefCard = serde_json::from_value(json!({
+            "id": "one", "bot": "a", "conversation": c, "title": "T", "summary": "S",
+            "atMs": 1, "actions": [
+                {"id": "x", "label": "Send it", "preview": "To Zorblax", "tool": "mail__send",
+                    "arguments": {"to": "zorblax@x.y"}},
+                {"id": "y", "label": "Wait", "preview": "p", "tool": "mail__send"},
+            ],
+        }))
+        .unwrap();
+        store
+            .append(
+                &c,
+                1,
+                &json!({"type": "brief_card", "id": "one", "title": "T", "summary": "S",
+                    "actions": card.actions}),
+            )
+            .unwrap();
+        store.put_brief(&card).unwrap();
+        assert_eq!(forget_words(&store, "Zorblax"), 1);
+        let kept = store.brief("a", "one").unwrap().unwrap();
+        assert_eq!(kept.actions[0].arguments["to"], "[forgotten by user]@x.y");
+        let revisions: Vec<u32> = kept.actions.iter().map(|a| a.revision).collect();
+        assert_eq!(
+            revisions,
+            [card.actions[0].revision + 1, card.actions[1].revision]
+        );
+        assert_eq!(entries_of(&store, &c)[0]["actions"], json!(kept.actions));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn forgotten_words_are_in_no_file_of_the_store() {
+        let (dir, store, c) = store_to_forget_in("forget-disk");
+        for delta in ["about ξψ", "ωξ now"] {
+            let entry = json!({"type": "text", "delta": delta});
+            store.append(&c, 1, &entry).unwrap();
+        }
+        assert_eq!(forget_words(&store, "ξψωξ"), 1);
+        store.clear_deleted_words().unwrap();
+        for file in std::fs::read_dir(&dir).unwrap() {
+            let held = std::fs::read(file.unwrap().path()).unwrap();
+            for word in ["ξψ", "ωξ"] {
+                assert!(!held.windows(word.len()).any(|w| w == word.as_bytes()));
+            }
         }
         std::fs::remove_dir_all(dir).unwrap();
     }

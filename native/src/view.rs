@@ -110,6 +110,8 @@ pub fn view(app: &App, cx: &Cx) -> V {
         .children(crate::meeting::dialog(app, cx, &k))
         .children(lists::open_list(app, cx, &k))
         .children(crate::call_pictures::large(app, cx, &k))
+        .children(crate::table_view::menu(app, cx))
+        .children(crate::table_view::large(app, cx, &k))
         .children(crate::palette::view(app, cx, &k))
 }
 
@@ -1597,6 +1599,9 @@ fn message(app: &App, cx: &Cx, i: usize) -> V {
                 ),
                 read_button(app, *id, text, &k),
             ];
+            if !live {
+                buttons.extend(crate::table_view::button(app, *id, text, &k));
+            }
             buttons.extend(crate::kept::button(app, *id, &k));
             let actions = tray(buttons);
             let mut said = reply(app, cx, *id, text);
@@ -1611,13 +1616,15 @@ fn message(app: &App, cx: &Cx, i: usize) -> V {
             inner = inner.child(if newest && !live {
                 actions.align_self(Align::Start).margin_start(-TRAY_IN)
             } else {
-                actions
-                    .absolute()
-                    .bottom(0.0)
-                    .right(0.0)
+                let over = (actions.absolute().bottom(0.0).right(0.0))
                     .fill(k.bg_soft)
-                    .show_on_hover()
-                    .animate(Motion::ease(FAST))
+                    .animate(Motion::ease(FAST));
+                // The menu of its tables hangs from it.
+                if app.tables.menu_is_open(*id) {
+                    over
+                } else {
+                    over.show_on_hover()
+                }
             });
         }
         Shown::Run { id, parts } => {

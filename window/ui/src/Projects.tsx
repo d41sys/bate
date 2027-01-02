@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { request } from "./service.ts";
+import { inShell, request } from "./service.ts";
 import type { Bot, Project } from "./types.ts";
 import { Group, Setting } from "./Form.tsx";
 import { Avatar } from "./Avatar.tsx";
@@ -18,7 +18,7 @@ export function Projects({ bots, projects, open, adding: asked }: { bots: Bot[];
   const name = (id: string) => label(bots.find((o) => o.id === id));
   return (
     <section>
-      <button onClick={() => setAdding(true)}>New project…</button>
+      {inShell ? <button onClick={() => setAdding(true)}>New project…</button> : <p className="note">A project is made in Bate's own window on the Mac.</p>}
       {projects.length === 0 && <p className="note">No projects yet.</p>}
       <ul className="rows">
         {projects.map((p) => (
@@ -71,6 +71,8 @@ export function ProjectForm({ project, bots }: { project: Project; bots: Bot[] }
   return (
     <form onSubmit={(e) => { e.preventDefault(); save(); }}>
       {project.connectorError && <p className="error" role="alert">{project.connectorError}</p>}
+      {!inShell && <p className="note">A project is changed in Bate's own window on the Mac; here you can look.</p>}
+      <fieldset disabled={!inShell}>
       <Group title="Project">
         <Setting id="project-name" title="Name">
           <input required maxLength={80} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
@@ -134,6 +136,7 @@ export function ProjectForm({ project, bots }: { project: Project; bots: Bot[] }
       <div className="actions">
         <button disabled={switchingOn && !confirmed}>Save</button>
       </div>
+      </fieldset>
       {(error || loadError) && <p className="error" role="alert">{error || loadError}</p>}
     </form>
   );
@@ -157,7 +160,7 @@ export function ProjectBots({ project, bots }: { project: Project; bots: Bot[] }
           return <li key={id}>{b && <Avatar bot={b} />}{b?.name ?? "(deleted bot)"}</li>;
         })}
       </ul>
-      <button onClick={() => setEditing(true)}>Add or remove bots…</button>
+      {inShell ? <button onClick={() => setEditing(true)}>Add or remove bots…</button> : <p className="note">Bots are added and removed in Bate's own window on the Mac.</p>}
       {editing && <ProjectDialog project={project} bots={bots} done={() => setEditing(false)} close={() => setEditing(false)} />}
     </section>
   );
@@ -218,8 +221,8 @@ export function DeleteProject({ project, bots, gone }: { project: Project; bots:
           </div>
         </>
       ) : (
-        <Setting title="Delete this project" hint="Its folder stays.">
-          <button className="danger" onClick={open}>Delete this project…</button>
+        <Setting title="Delete this project" hint={inShell ? "Its folder stays." : "Only Bate's own window does this."}>
+          <button className="danger" disabled={!inShell} onClick={open}>Delete this project…</button>
         </Setting>
       )}
       {error && <p className="error" role="alert">{error}</p>}

@@ -8,7 +8,7 @@ use crate::chat::{Call, Part, Shown};
 use crate::controls::{self, kit_cx_window, words};
 use crate::icons::Glyph;
 use crate::made_pictures;
-use crate::resource::Failure;
+use crate::resource::LOST;
 use crate::tokens::*;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -36,10 +36,10 @@ pub struct Pictures {
     seen: u64,
     /// The rows of the conversation that are built.
     rows: Range<usize>,
+    /// The connection took a frame with it that is not asked for again yet.
+    lost: bool,
     /// The frame that is shown large.
     large: Option<String>,
-    /// Some were wanted and got no answer for want of a connection: the next one is asked.
-    lost: bool,
 }
 
 impl Pictures {
@@ -133,27 +133,28 @@ pub fn after_lines(app: &mut App) {
         app.call_pictures.seen = app.state.revision;
         ask_shown(app);
     }
-    let Pictures {
-        asked, came, lost, ..
-    } = &mut app.call_pictures;
-    for frame in asked.iter() {
-        if came.contains_key(frame) {
-            continue;
-        }
+    let Pictures { asked, came, .. } = &mut app.call_pictures;
+    let mut lost = false;
+    asked.retain(|frame| {
         let key = format!("{KEY}{frame}");
-        if let Some(reply) = app.state.pages.get(&key) {
-            came.insert(frame.clone(), picture(reply));
-        } else if let Some(why) = (app.state.pages.fetched(&key)).and_then(|f| f.error.as_ref()) {
-            match *why == Failure::lost() {
-                true => *lost = true,
-                false => drop(came.insert(frame.clone(), None)),
-            }
+        if came.contains_key(frame) || app.state.pages.awaits(&key) {
+            return true;
         }
-    }
-    if *lost {
-        asked.retain(|frame| came.contains_key(frame));
-        app.state.unwatch(KEY);
-    }
+        let Some(fetched) = app.state.pages.fetched(&key) else {
+            return true;
+        };
+        if let Some(reply) = &fetched.value {
+            came.insert(frame.clone(), picture(reply));
+        } else if fetched.error.as_ref().is_some_and(|e| e.code == LOST) {
+            // It is there still: it is asked for again.
+            lost = true;
+            return false;
+        } else if fetched.error.is_some() {
+            came.insert(frame.clone(), None);
+        }
+        true
+    });
+    app.call_pictures.lost |= lost;
     if app.call_pictures.lost && app.connected() {
         app.call_pictures.lost = false;
         ask_shown(app);

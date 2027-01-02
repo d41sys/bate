@@ -1227,14 +1227,15 @@ fn sheet_checkbox(k: &Tokens, key: &str, label: &str, on: bool) -> V {
     })
 }
 
-/// The row of a connector, one for each name and address the bots have alike.
+/// The row of a connector. Of several with one name, which may have one address too, each is the
+/// row of its first bot: a bot has a name once.
 fn row_id(rows: &[addons::Placed<Connector>], at: usize) -> String {
     let row = &rows[at];
     let same = rows.iter().filter(|r| r.name == row.name).count();
     if same == 1 {
         row.name.clone()
     } else {
-        format!("{}@{}", row.name, row.users[0].1.address())
+        format!("{}@{}", row.name, row.users[0].0)
     }
 }
 

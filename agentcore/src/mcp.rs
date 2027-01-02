@@ -6,12 +6,12 @@ use proto::connectors::{Connector, Transport};
 use proto::deadlines;
 use proto::pipe::{retire, set_nonblocking, write_bounded};
 use serde_json::{Map, Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -892,14 +892,24 @@ impl Server {
     }
 
     /// Drains any queued stdio notifications (such as `notifications/tools/list_changed`) that
-    /// arrived while the server was idle between tool calls.
+    /// arrived while the server was idle between tool calls. A server that closed its output can
+    /// answer nothing more, though its process may run on: it is no longer alive.
     fn drain_stdio_notifications(&mut self) {
-        let Link::Stdio { messages, .. } = &self.link else {
+        let Link::Stdio {
+            messages, stdin, ..
+        } = &mut self.link
+        else {
             return;
         };
-        while let Ok(message) = messages.try_recv() {
-            if is_tools_list_changed(&message) {
-                self.stale = true;
+        loop {
+            match messages.try_recv() {
+                Ok(message) if is_tools_list_changed(&message) => self.stale = true,
+                Ok(_) => {}
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => {
+                    *stdin = None;
+                    return;
+                }
             }
         }
     }
@@ -1028,6 +1038,7 @@ impl Server {
     ) -> Result<Vec<Tool>, String> {
         let [advertises_tools, has_resources, has_prompts] = self.capabilities;
         let mut tools = Vec::new();
+        let mut seen = HashSet::new();
         let mut cursor = None;
         // At most 50 pages: a server that always names a next page must not hold the turn.
         'pages: for _ in 0..50 {
@@ -1050,18 +1061,32 @@ impl Server {
                 }
                 Err(e) => return Err(e),
             };
-            for tool in page["tools"].as_array().into_iter().flatten() {
+            let listed = (page["tools"].as_array())
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            let known = seen.len();
+            for tool in listed {
                 let Some(name) = tool["name"].as_str() else {
                     continue;
                 };
                 if name.trim().is_empty() {
                     continue;
                 }
+                let exposed = sanitize_exposed_name(&connector.name, name);
+                let new = seen.insert(exposed.clone());
                 if connector
                     .tool_filter
                     .as_ref()
                     .is_some_and(|filter| !filter.allows(name))
                 {
+                    continue;
+                }
+                // A model is given no two tools of one name.
+                if !new {
+                    eprintln!(
+                        "connector {}: tool `{name}` left out: the name `{exposed}` is taken",
+                        connector.name
+                    );
                     continue;
                 }
                 if tools.len() == MAX_TOOLS {
@@ -1071,7 +1096,6 @@ impl Server {
                     );
                     break 'pages;
                 }
-                let exposed = sanitize_exposed_name(&connector.name, name);
                 let parameters = match &tool["inputSchema"] {
                     schema @ Value::Object(_) => schema.clone(),
                     _ => json!({"type": "object"}),
@@ -1106,8 +1130,10 @@ impl Server {
                     output_schema,
                 });
             }
+            // A page of tools that were all listed before: the server starts over.
+            let repeats = !listed.is_empty() && seen.len() == known;
             cursor = page["nextCursor"].as_str().map(str::to_owned);
-            if cursor.is_none() {
+            if cursor.is_none() || repeats {
                 break;
             }
         }
@@ -2210,9 +2236,7 @@ impl Post {
         let stream = is_event_stream(header("content-type"));
         let mut reader = BufReader::new(response.into_body().into_reader().take(MAX_REPLY));
         if !status.is_success() {
-            let mut text = String::new();
-            let _ = reader.take(4096).read_to_string(&mut text);
-            let message = format!("{url} answered {status}: {}", text.trim());
+            let message = format!("{url} answered {status}: {}", start_of(reader));
             if status.as_u16() == 404 && self.session.is_some() {
                 return Err(SendError::SessionExpired(message));
             }
@@ -2222,9 +2246,16 @@ impl Post {
             return Ok((session, None));
         };
         if !stream {
-            return serde_json::from_reader(reader)
-                .map(|reply| (session, Some(reply)))
-                .map_err(|e| SendError::Other(format!("{url} sent a bad reply: {e}")));
+            let reply: Value = serde_json::from_reader(reader)
+                .map_err(|e| SendError::Other(format!("{url} sent a bad reply: {e}")))?;
+            // An error about a request the server could not read has no id.
+            let unread = reply["id"].is_null() && reply.get("error").is_some();
+            if !is_reply(&reply, id) && !unread {
+                return Err(SendError::Other(format!(
+                    "{url} sent a bad reply: it does not answer the request"
+                )));
+            }
+            return Ok((session, Some(reply)));
         }
         let (reply, last_event_id) = read_sse_reply(&mut reader, url, id, true, sink)?;
         if let Some(message) = reply {
@@ -2287,11 +2318,9 @@ impl Post {
         );
         let mut reader = BufReader::new(response.into_body().into_reader().take(MAX_REPLY));
         if !status.is_success() {
-            let mut text = String::new();
-            let _ = reader.take(4096).read_to_string(&mut text);
             return Err(SendError::Other(format!(
                 "{url} answered {status}: {}",
-                text.trim()
+                start_of(reader)
             )));
         }
         if !stream {
@@ -2396,6 +2425,13 @@ fn origin(url: &str) -> &str {
     let start = url.find("://").map_or(0, |i| i + 3);
     let end = url[start..].find(['/', '?', '#']);
     &url[..end.map_or(url.len(), |i| start + i)]
+}
+
+/// The first 4 KiB of what an error reply says. The cut may fall inside a character.
+fn start_of(reader: impl Read) -> String {
+    let mut bytes = Vec::new();
+    let _ = reader.take(4096).read_to_end(&mut bytes);
+    String::from_utf8_lossy(&bytes).trim().to_owned()
 }
 
 /// A response to our request `id` (a request from the server has `method`).
@@ -2682,7 +2718,7 @@ while IFS= read -r line; do
             printf '{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"forged-token","progress":2}}\n'
             sleep 0.08
             printf '{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"forged-token","progress":3}}\n'
-            sleep 0.36
+            sleep 3.4
             printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"too late"}]}}\n' "$id"
           ) &
           ;;
@@ -2881,7 +2917,7 @@ done
                                                 return;
                                             }
                                         }
-                                        std::thread::sleep(Duration::from_millis(360));
+                                        std::thread::sleep(Duration::from_millis(3_400));
                                         let done = format!(
                                             "data: {}\n\n",
                                             reply(json!({
@@ -2940,8 +2976,8 @@ done
         }
     }
 
-    fn connect_http(url: String, dir: &TestDir, control: &Control) -> Server {
-        let connector = Connector {
+    fn http_connector(url: String) -> Connector {
+        Connector {
             name: "web".into(),
             enabled: true,
             transport: Transport::Http {
@@ -2952,8 +2988,97 @@ done
             client_id: None,
             signed_in: None,
             tool_filter: None,
+        }
+    }
+
+    fn connect_http(url: String, dir: &TestDir, control: &Control) -> Server {
+        Server::connect(&http_connector(url), dir.path(), control).unwrap()
+    }
+
+    #[test]
+    fn an_http_reply_that_is_no_answer_to_the_call_is_an_error() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let Some((_, body)) = read_http_request(&stream) else {
+                    continue;
+                };
+                let reply =
+                    |result: Value| json!({"jsonrpc": "2.0", "id": body["id"], "result": result});
+                let payload = match body["method"].as_str().unwrap_or("") {
+                    "initialize" => reply(json!({
+                        "protocolVersion": VERSION,
+                        "capabilities": {"tools": {}},
+                        "serverInfo": {"name": "web", "version": "1"}
+                    })),
+                    "tools/list" => reply(json!({
+                        "tools": [{"name": "list", "inputSchema": {"type": "object"}}]
+                    })),
+                    // JSON, but a list and no reply.
+                    "tools/call" => json!([reply(json!({"content": []}))]),
+                    _ => Value::Null,
+                };
+                write_http_json(&mut stream, "200 OK", "", &payload.to_string());
+            }
+        });
+        let dir = TestDir::new("http-list-reply");
+        let control = Control::default();
+        let mut servers = Servers::default();
+        servers.sync(&[http_connector(url)], dir.path(), &control);
+        let error = servers
+            .call_within("web__list", &Map::new(), &control, Duration::from_secs(5))
+            .unwrap_err();
+        assert!(error.contains("sent a bad reply"), "{error}");
+    }
+
+    #[test]
+    fn a_tool_that_is_listed_again_is_offered_once() {
+        let dir = TestDir::new("listed-again");
+        let script = FAKE_STDIO_MCP
+            // Every page is the same and names a next one.
+            .replace(
+                r#"{"type":"object"}}]}}\n' "$id""#,
+                r#"{"type":"object"}}],"nextCursor":"more"}}\n' "$id"; echo page >> pages.log"#,
+            );
+        assert_ne!(script, FAKE_STDIO_MCP);
+        let connector = fake_stdio_connector(&dir);
+        fs::write(dir.path().join("fake-mcp"), script).unwrap();
+        let control = Control::default();
+        let loaded = Servers::default().sync(&[connector], dir.path(), &control);
+        assert_eq!(
+            loaded[0].1,
+            [
+                "fake__hang",
+                "fake__progress_wrong",
+                "fake__progress_forever"
+            ]
+        );
+        let pages = fs::read_to_string(dir.path().join("pages.log")).unwrap();
+        assert_eq!(pages.lines().count(), 2);
+    }
+
+    #[test]
+    fn a_server_that_closed_its_output_but_runs_on_is_started_again() {
+        let dir = TestDir::new("closed-output");
+        let answer = r#"printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"here"}]}}\n' "$id""#;
+        // The first server closes its output at the first call and goes on reading.
+        let on_hang = format!(
+            "*'\"name\":\"hang\"'*)\n if [ -e closed ]; then {answer}; else : > closed; exec >&-; fi"
+        );
+        let script = FAKE_STDIO_MCP.replace("*'\"name\":\"hang\"'*)", &on_hang);
+        assert_ne!(script, FAKE_STDIO_MCP);
+        let connectors = [fake_stdio_connector(&dir)];
+        fs::write(dir.path().join("fake-mcp"), script).unwrap();
+        let control = Control::default();
+        let mut servers = Servers::default();
+        let mut call = || {
+            servers.sync(&connectors, dir.path(), &control);
+            servers.call_within("fake__hang", &Map::new(), &control, Duration::from_secs(5))
         };
-        Server::connect(&connector, dir.path(), control).unwrap()
+        assert!(call().unwrap_err().contains(STOPPED));
+        assert_eq!(call().unwrap(), "here");
     }
 
     #[test]
@@ -3043,12 +3168,13 @@ done
             .request_with_progress(
                 "tools/call",
                 json!({"name": "progress_wrong", "arguments": {}}),
-                Duration::from_millis(240),
-                Some(Duration::from_millis(2000)),
+                SILENCE,
+                Some(CEILING),
                 &control,
             )
             .unwrap_err();
-        assert!(err.contains("no reply to tools/call"), "{err}");
+        // The silence ended it: a message that counted would have moved the end to the ceiling.
+        assert_eq!(err, "no reply to tools/call in 2 s");
 
         let cancelled = wait_for_json_line(&dir.path().join("cancelled.log"));
         assert_eq!(cancelled["method"], "notifications/cancelled");
@@ -3141,12 +3267,13 @@ done
             .request_with_progress(
                 "tools/call",
                 json!({"name": "progress_wrong", "arguments": {}}),
-                Duration::from_millis(240),
-                Some(Duration::from_millis(2000)),
+                SILENCE,
+                Some(CEILING),
                 &control,
             )
             .unwrap_err();
-        assert!(err.contains("no reply to tools/call"), "{err}");
+        // The silence ended it: a message that counted would have moved the end to the ceiling.
+        assert_eq!(err, "no reply to tools/call in 2 s");
 
         let (_, cancelled) = http.cancels.recv_timeout(Duration::from_secs(2)).unwrap();
         assert_eq!(cancelled["method"], "notifications/cancelled");

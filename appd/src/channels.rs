@@ -2215,9 +2215,9 @@ pub fn thread_message_payload(
     thread_id: Option<&str>,
 ) -> Value {
     let thread = thread_id.map(str::trim).filter(|t| !t.is_empty());
+    // No preview of an address, in any of them: fetching one would send what the address carries.
     match kind {
         "slack" => {
-            // No preview: fetching one would send what an address carries.
             let mut body = json!({"channel": chat, "text": slack_escape(text),
                 "unfurl_links": false, "unfurl_media": false});
             if let Some(ts) = thread.filter(|t| valid_slack_thread_ts(t)) {
@@ -2227,7 +2227,8 @@ pub fn thread_message_payload(
         }
         "telegram" => {
             let chat_id = chat.parse::<i64>().map_or(json!(chat), Value::from);
-            let mut body = json!({"chat_id": chat_id, "text": text});
+            let mut body = json!({"chat_id": chat_id, "text": text,
+                "link_preview_options": {"is_disabled": true}});
             if let Some(msg_id) = thread
                 .and_then(|t| t.parse::<i64>().ok())
                 .filter(|&id| id > 0)
@@ -2238,7 +2239,8 @@ pub fn thread_message_payload(
             body
         }
         _ => {
-            let mut body = json!({"content": text});
+            // 4: SUPPRESS_EMBEDS.
+            let mut body = json!({"content": text, "flags": 4});
             if let Some(msg_id) = thread.filter(|t| valid_discord_message_id(t)) {
                 body["message_reference"] =
                     json!({"message_id": msg_id, "fail_if_not_exists": false});
@@ -2253,13 +2255,13 @@ pub fn thread_message_payload(
 pub fn thread_question_payload(
     kind: &str,
     chat: &str,
-    question_id: &str,
+    code: &str,
     text: &str,
     thread_id: Option<&str>,
 ) -> Value {
     let piece = truncate_chars(text, MAX_PIECE_CHARS);
-    let approve_id = format!("approve:{question_id}");
-    let deny_id = format!("deny:{question_id}");
+    let approve_id = format!("approve:{code}");
+    let deny_id = format!("deny:{code}");
     let mut body = thread_message_payload(kind, chat, &piece, thread_id);
     match kind {
         "slack" => {
@@ -2357,13 +2359,13 @@ pub fn send_question_in_thread(
     kind: &'static str,
     token: &str,
     chat: &str,
-    question_id: &str,
+    code: &str,
     text: &str,
     reply_to: Option<&str>,
 ) {
-    let (token, chat, question_id) = (token.to_owned(), chat.to_owned(), question_id.to_owned());
+    let (token, chat) = (token.to_owned(), chat.to_owned());
     let piece = truncate_chars(text, MAX_PIECE_CHARS);
-    let payload = thread_question_payload(kind, &chat, &question_id, text, reply_to);
+    let payload = thread_question_payload(kind, &chat, code, text, reply_to);
     SENDING.fetch_add(1, Ordering::SeqCst);
     thread::spawn(move || {
         if kind == "imessage" {
@@ -4107,31 +4109,27 @@ mod tests {
                 "_",
                 pid_arg,
             ],
-            Duration::from_millis(200),
+            // Long enough for the shell to have written the file on a busy machine.
+            Duration::from_secs(3),
         );
         assert_eq!(result, None, "timed-out transcriber must return None");
         assert!(
-            started.elapsed() < Duration::from_secs(5),
+            started.elapsed() < Duration::from_secs(20),
             "transcriber hung waiting on grandchild stdout: {:?}",
             started.elapsed()
         );
 
-        if let Ok(raw) = fs::read_to_string(&pid_file)
-            && let Ok(gpid) = raw.trim().parse::<i32>()
-        {
-            let deadline = Instant::now() + Duration::from_secs(2);
-            loop {
-                // SAFETY: signal 0 queries whether the grandchild process still exists.
-                let alive = unsafe { libc::kill(gpid, 0) } == 0;
-                if !alive {
-                    break;
-                }
-                assert!(
-                    Instant::now() < deadline,
-                    "grandchild {gpid} survived transcriber timeout"
-                );
-                thread::sleep(Duration::from_millis(10));
-            }
+        let gpid: i32 = (fs::read_to_string(&pid_file).unwrap().trim())
+            .parse()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        // SAFETY: signal 0 queries whether the grandchild process still exists.
+        while unsafe { libc::kill(gpid, 0) } == 0 {
+            assert!(
+                Instant::now() < deadline,
+                "grandchild {gpid} survived transcriber timeout"
+            );
+            thread::sleep(Duration::from_millis(10));
         }
 
         // Positive check: fast output succeeds.
@@ -4553,6 +4551,12 @@ mod tests {
             ("discord", "123456", "789012"),
         ] {
             let p = thread_question_payload(kind, chat, "q-7", "Needs you: Run test", Some(thread));
+            let no_preview = match kind {
+                "slack" => p["unfurl_links"] == false,
+                "telegram" => p["link_preview_options"]["is_disabled"] == true,
+                _ => p["flags"] == 4,
+            };
+            assert!(no_preview, "{kind}: {p}");
             let s = p.to_string();
             assert!(s.contains("Allow once"), "{kind}: {s}");
             assert!(s.contains("Deny"), "{kind}: {s}");

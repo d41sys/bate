@@ -1,0 +1,155 @@
+# A reply's tables taken out of it: the button and its menu, one of several tables shown large, one
+# wider than the window, and one of a thousand rows, then sorted. Light, then dark, then narrow.
+# Run it with `--scale 1 --tables`.
+size 1180 800
+press bot-b5
+wait
+settle
+move 450 180
+settle
+snapshot native-tables-reply-light
+press table-3
+settle
+press table-3:menu:0
+move 20 790
+settle
+snapshot native-tables-menu-light
+press table-3:menu:0:sub:2
+settle
+snapshot native-tables-small-light
+key Escape
+settle
+press bot-b6
+wait
+settle
+press table-3
+settle
+press table-3:menu:2
+settle
+snapshot native-tables-wide-light
+key Escape
+settle
+press bot-b4
+wait
+settle
+press table-3
+settle
+snapshot native-tables-menu-one-light
+press table-3:menu:2
+settle
+move 530 107
+settle
+snapshot native-tables-long-light
+press table-large:grid:h:c3
+settle
+snapshot native-tables-sorted-light
+key Escape
+settle
+dark on
+press bot-b5
+wait
+settle
+move 450 180
+settle
+snapshot native-tables-reply-dark
+press table-3
+settle
+press table-3:menu:0
+move 20 790
+settle
+snapshot native-tables-menu-dark
+press table-3:menu:0:sub:2
+settle
+snapshot native-tables-small-dark
+key Escape
+settle
+press bot-b6
+wait
+settle
+press table-3
+settle
+press table-3:menu:2
+settle
+snapshot native-tables-wide-dark
+key Escape
+settle
+press bot-b4
+wait
+settle
+press table-3
+settle
+snapshot native-tables-menu-one-dark
+press table-3:menu:2
+settle
+move 530 107
+settle
+snapshot native-tables-long-dark
+press table-large:grid:h:c3
+settle
+snapshot native-tables-sorted-dark
+key Escape
+settle
+size 1180 800
+press bot-b5
+wait
+settle
+size 560 800
+settle
+press table-3
+settle
+press table-3:menu:0
+settle
+snapshot native-tables-menu-narrow-dark
+key Escape
+key Escape
+settle
+size 1180 800
+settle
+press bot-b6
+wait
+settle
+size 560 800
+settle
+press table-3
+settle
+press table-3:menu:2
+settle
+snapshot native-tables-wide-narrow-dark
+press table-large:grid:h:c1
+settle
+snapshot native-tables-sorted-narrow-dark
+key Escape
+settle
+dark off
+settle
+size 1180 800
+press bot-b5
+wait
+settle
+size 560 800
+settle
+press table-3
+settle
+press table-3:menu:0
+settle
+snapshot native-tables-menu-narrow-light
+key Escape
+key Escape
+settle
+size 1180 800
+settle
+press bot-b6
+wait
+settle
+size 560 800
+settle
+press table-3
+settle
+press table-3:menu:2
+settle
+snapshot native-tables-wide-narrow-light
+press table-large:grid:h:c1
+settle
+snapshot native-tables-sorted-narrow-light
+key Escape
+settle

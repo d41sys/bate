@@ -3,6 +3,7 @@
 //! anywhere, so every part is checked by the rules that apply when the person enters it by
 //! hand, before anything is made. The format is in `PROTOCOL.md`.
 
+use crate::attach::{Forms, export_forms};
 use crate::core::{
     check_avatar, check_bot_name, check_color, check_connector, check_connector_name,
     check_instructions, clean_routine,
@@ -333,6 +334,7 @@ fn file_of(
             // A routine that only a watch starts reads a connector of this Mac: it does not travel.
             .filter(|r| parts.routines && (r.schedule.is_some() || r.webhook || r.chat))
             .map(|r| FileRoutine {
+                reads_apps: crate::recipes::routine_reads_apps(&r), // first: it reads all of `r`
                 after_miss: r.after_miss.filter(|&a| Some(a) != r.default_after_miss()),
                 name: r.name,
                 prompt: r.prompt,
@@ -344,7 +346,6 @@ fn file_of(
                 dedupe_history: r.dedupe_history,
                 read_only: r.read_only,
                 reads: r.reads,
-                reads_apps: r.reads_apps,
             })
             .collect(),
         notes: match parts.notes {
@@ -546,13 +547,6 @@ impl WarningCollector {
     }
 }
 
-#[derive(Default)]
-struct ApiKeyWatermarks {
-    sk_ant_bad_until: usize,
-    sk_proj_bad_until: usize,
-    xox_bad_until: usize,
-}
-
 fn is_word_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
@@ -709,108 +703,6 @@ fn match_aws_access_key(bytes: &[u8], i: usize) -> Option<usize> {
     Some(i + 20)
 }
 
-fn match_github_token(bytes: &[u8], i: usize) -> Option<usize> {
-    if !has_leading_word_boundary(bytes, i) {
-        return None;
-    }
-    let (prefix_len, min_body) = if bytes[i..].starts_with(b"github_pat_") {
-        (11, 22)
-    } else if i + 4 <= bytes.len()
-        && matches!(
-            &bytes[i..i + 4],
-            b"ghp_" | b"gho_" | b"ghu_" | b"ghs_" | b"ghr_"
-        )
-    {
-        (4, 30)
-    } else {
-        return None;
-    };
-    let mut end = i + prefix_len;
-    while end < bytes.len() && is_word_byte(bytes[end]) {
-        end += 1;
-    }
-    (end - (i + prefix_len) >= min_body).then_some(end)
-}
-
-fn match_api_key(bytes: &[u8], i: usize, watermarks: &mut ApiKeyWatermarks) -> Option<usize> {
-    if !has_leading_word_boundary(bytes, i) {
-        return None;
-    }
-    match bytes[i] {
-        b's' => {
-            if i >= watermarks.sk_ant_bad_until && bytes[i..].starts_with(b"sk-ant-api") {
-                let mut end = i + 10;
-                while end < bytes.len() && is_dash_token_byte(bytes[end]) {
-                    end += 1;
-                }
-                if end - (i + 10) >= 20 {
-                    return Some(end);
-                }
-                watermarks.sk_ant_bad_until = end;
-            }
-            if i >= watermarks.sk_proj_bad_until && bytes[i..].starts_with(b"sk-proj-") {
-                let mut end = i + 8;
-                while end < bytes.len() && is_dash_token_byte(bytes[end]) {
-                    end += 1;
-                }
-                if end - (i + 8) >= 20 {
-                    return Some(end);
-                }
-                watermarks.sk_proj_bad_until = end;
-            }
-            if bytes[i..].starts_with(b"sk_live_") {
-                let mut end = i + 8;
-                while end < bytes.len() && bytes[end].is_ascii_alphanumeric() {
-                    end += 1;
-                }
-                if end - (i + 8) >= 16 && has_trailing_word_boundary(bytes, end) {
-                    return Some(end);
-                }
-            }
-            None
-        }
-        b'r' => {
-            if bytes[i..].starts_with(b"rk_live_") {
-                let mut end = i + 8;
-                while end < bytes.len() && bytes[end].is_ascii_alphanumeric() {
-                    end += 1;
-                }
-                if end - (i + 8) >= 16 && has_trailing_word_boundary(bytes, end) {
-                    return Some(end);
-                }
-            }
-            None
-        }
-        b'x' => {
-            if i >= watermarks.xox_bad_until
-                && i + 5 <= bytes.len()
-                && matches!(&bytes[i..i + 5], b"xoxb-" | b"xoxp-" | b"xoxa-" | b"xoxr-")
-            {
-                let mut end = i + 5;
-                while end < bytes.len() && is_dash_token_byte(bytes[end]) {
-                    end += 1;
-                }
-                if end - (i + 5) >= 20 {
-                    return Some(end);
-                }
-                watermarks.xox_bad_until = end;
-            }
-            None
-        }
-        b'A' => {
-            if i + 39 <= bytes.len()
-                && &bytes[i..i + 4] == b"AIza"
-                && bytes[i + 4..i + 39].iter().all(|&b| is_dash_token_byte(b))
-                && (i + 39 == bytes.len() || !is_dash_token_byte(bytes[i + 39]))
-            {
-                return Some(i + 39);
-            }
-            None
-        }
-        _ => None,
-    }
-}
-
 fn match_bearer_token(bytes: &[u8], i: usize) -> Option<(usize, usize)> {
     if !has_leading_word_boundary(bytes, i) || i + 7 > bytes.len() {
         return None;
@@ -879,36 +771,26 @@ fn match_url_credential(text: &str, i: usize) -> Option<(usize, usize)> {
 fn scan_credentials(text: &str, build_redacted: bool) -> (Option<String>, Vec<&'static str>) {
     let bytes = text.as_bytes();
     let mut pem_missing = [false; 8];
-    let mut api_watermarks = ApiKeyWatermarks::default();
     let mut kinds: Vec<&'static str> = Vec::new();
     let mut out: Option<String> = None;
     let mut last_copied = 0usize;
     let mut i = 0usize;
 
     while i < bytes.len() {
-        let matched: Option<(usize, usize, &'static str)> = match bytes[i] {
+        let known = proto::secrets::key_at(bytes, i).map(|(end, kind)| (i, end, kind));
+        let matched: Option<(usize, usize, &'static str)> = known.or_else(|| match bytes[i] {
             b'-' => {
                 match_pem_private_key(text, i, &mut pem_missing).map(|end| (i, end, "private key"))
             }
             b'A' => match_aws_access_key(bytes, i)
                 .map(|end| (i, end, "aws access key"))
-                .or_else(|| {
-                    match_api_key(bytes, i, &mut api_watermarks).map(|end| (i, end, "api key"))
-                })
-                .or_else(|| match_url_credential(text, i).map(|(s, e)| (s, e, "url credential"))),
-            b'g' => match_github_token(bytes, i).map(|end| (i, end, "github token")),
-            b's' | b'x' => {
-                match_api_key(bytes, i, &mut api_watermarks).map(|end| (i, end, "api key"))
-            }
-            b'r' => match_api_key(bytes, i, &mut api_watermarks)
-                .map(|end| (i, end, "api key"))
                 .or_else(|| match_url_credential(text, i).map(|(s, e)| (s, e, "url credential"))),
             b'B' | b'b' => match_bearer_token(bytes, i).map(|(s, e)| (s, e, "bearer token")),
-            b'h' | b'H' | b'p' | b'P' | b'm' | b'M' | b'R' | b'a' => {
+            b'h' | b'H' | b'p' | b'P' | b'm' | b'M' | b'r' | b'R' | b'a' => {
                 match_url_credential(text, i).map(|(s, e)| (s, e, "url credential"))
             }
             _ => None,
-        };
+        });
 
         if let Some((replace_start, replace_end, kind)) = matched {
             if !kinds.contains(&kind) {
@@ -946,14 +828,10 @@ fn detect_credentials(text: &str) -> Vec<&'static str> {
     scan_credentials(text, false).1
 }
 
-fn scrub_field(
-    text: &mut String,
-    section: &str,
-    secrets: &[(&str, &str)],
-    warnings: &mut WarningCollector,
-) {
+fn scrub_field(text: &mut String, section: &str, secrets: &Forms, warnings: &mut WarningCollector) {
     if !secrets.is_empty() {
-        let scrubbed = proto::secrets::scrub(text, secrets);
+        let scrubbed =
+            proto::secrets::replace_forms(text, secrets, |_| "[redacted secret]".to_owned());
         if scrubbed != *text {
             *text = scrubbed;
             warnings.push(format!("Redacted registered secret in {section}"));
@@ -969,6 +847,7 @@ fn scrub_field(
 }
 
 fn scrub_bot_file(file: &mut BotFile, secrets: &[(&str, &str)]) -> Vec<String> {
+    let secrets = &export_forms(secrets);
     let mut warnings = WarningCollector::new();
     scrub_field(
         &mut file.instructions,
@@ -2749,6 +2628,29 @@ mod tests {
     }
 
     #[test]
+    fn a_bot_file_and_a_chat_lose_the_same_keys() {
+        for start in [
+            "sk-",
+            "sk-svcacct-",
+            "sk-ant-oat01-",
+            "sk_live_",
+            "ghp_",
+            "xoxs-",
+            "xapp-",
+            "AIza",
+            "glpat-",
+            "npm_",
+            "pypi-",
+            "hf_",
+        ] {
+            let key = format!("{start}{}", "a1B2".repeat(9));
+            let text = format!("Use {key} here.");
+            assert!(!redact_credentials(&text).0.contains(&key), "{start}");
+            assert!(!crate::attach::redact_credentials(&text).contains(&key));
+        }
+    }
+
+    #[test]
     fn credential_detector_is_linear_time_on_adversarial_inputs() {
         // Adversarial repeated short xox* prefixes, unclosed PEM headers, and repeated URL schemes.
         let xox_noise = ["xox", "b-123 "].concat().repeat(20_000);
@@ -2775,6 +2677,8 @@ mod tests {
 
         bot.instructions = format!("Use {reg_secret} and {gh_tok}.");
         bot.notes[0].text = format!("Remember {reg_secret} and {url_cred}.");
+        // As a text is kept that had the secret in it.
+        bot.notes[1].text = "Sign in with [secret vault].".into();
         bot.skills[0].files[1].text = format!("#!/bin/sh\necho {reg_secret} {api_tok}\n");
         bot.routines[0].prompt = format!("Check {reg_secret} with {aws_tok}.");
         bot.connectors[1].address = Address::Stdio {
@@ -2798,7 +2702,9 @@ mod tests {
                 assert!(!w.contains(secret), "{secret} leaked in warning: {w}");
             }
         }
-        assert!(bot.instructions.contains("[secret vault]"));
+        assert!(bot.instructions.contains("Use [redacted secret] and "));
+        assert_eq!(bot.notes[1].text, "Sign in with [redacted secret].");
+        assert!(!serialized.contains("[secret"), "{serialized}");
         assert!(bot.instructions.contains("[redacted github token]"));
         assert!(
             bot.notes[0]

@@ -2,6 +2,11 @@
 
 use super::*;
 
+/// The engine built beside the service under test.
+pub fn agentcore() -> std::path::PathBuf {
+    Path::new(env!("CARGO_BIN_EXE_appd")).with_file_name("agentcore")
+}
+
 /// A PDF of three pages: one of text, one that is a picture of the words `TILE HILL` and claims to
 /// be 2,000,000 points wide, and one that is empty.
 fn scan() -> Vec<u8> {
@@ -119,7 +124,7 @@ fn a_recognition_that_is_not_ready_is_told_once_and_a_slow_look_or_a_stopped_one
     ]);
     let (ready, done) = (home.join("ready"), home.join("done"));
     let program = home.join("slow-engine");
-    let real = Path::new(env!("CARGO_BIN_EXE_appd")).with_file_name("agentcore");
+    let real = agentcore();
     let script = format!(
         "#!/bin/sh\n[ \"$1\" = __scan ] || exec '{}' \"$@\"\ncat > /dev/null\n\
          until [ -e '{}' ]; do sleep 0.05; done\necho\n\

@@ -26,7 +26,7 @@ use crate::chat::{CheckResult, Item};
 use crate::controls::{self, Tip, words};
 use crate::forms::{self, Kind};
 use crate::icons::Glyph;
-use crate::resource::{Failure, Resource};
+use crate::resource::{Failure, LOST, Resource};
 use crate::reveal;
 use crate::settings::{Section, run_key};
 use crate::settings_quick::display;
@@ -814,6 +814,7 @@ pub struct Panel {
     about: Option<(String, Option<u64>)>,
     /// A screenshot goes with the question: of the screen (empty) or of a window (its id).
     shot: Option<String>,
+    context_asked: bool,
     context_applied: bool,
     stage: Stage,
     /// The conversation the question started: the frames of no other one are the panel's.
@@ -846,6 +847,7 @@ impl Panel {
             files_of: None,
             about: None,
             shot: None,
+            context_asked: false,
             context_applied: false,
             stage: Stage::Writing,
             asked: None,
@@ -1433,12 +1435,19 @@ pub(crate) fn go_on(app: &mut App) {
 }
 
 fn step(app: &mut App) {
-    if app.connected() && !panel_of(app).context_applied {
-        // Asked again if the connection ended before the answer came.
-        if !app.state.pages.awaits(CONTEXT) {
-            app.state.unwatch(CONTEXT);
-            app.read_now(CONTEXT, "quick_context", json!({}));
-        }
+    // The panel opened while the connection went: its text and field are asked for again.
+    if (app.state.pages.fetched(CONTEXT))
+        .and_then(|f| f.error.as_ref())
+        .is_some_and(|e| e.code == LOST)
+    {
+        app.state.unwatch(CONTEXT);
+        panel_mut(app).context_asked = false;
+    }
+    if app.connected() && !panel_of(app).context_asked {
+        panel_mut(app).context_asked = true;
+        app.read_now(CONTEXT, "quick_context", json!({}));
+    }
+    if !panel_of(app).context_applied {
         if let Some(found) = context(app) {
             let panel = panel_mut(app);
             panel.context_applied = true;
@@ -1992,8 +2001,8 @@ fn answering(app: &App, cx: &Cx, k: &Tokens, panel: &Panel, root: V) -> V {
     // Half an answer takes no text's place.
     let whole = over && reply.ended.is_none() && panel.about.is_some();
     // It may be there already: once more would put it in twice.
-    let unsure =
-        (app.state.pages.saves.failure(REPLACE)).is_some_and(|f| f.code == "helper_unsure");
+    let unsure = (app.state.pages.saves.failure(REPLACE))
+        .is_some_and(|f| matches!(f.code.as_str(), "helper_unsure" | LOST));
     let (bot_id, conversation) = panel.asked.clone().unwrap_or_default();
     let holder = app.state.bots.iter().find(|b| b.id == bot_id);
     let mut head = row().gap(SPACE_2).align(Align::Center).shrink(0.0);

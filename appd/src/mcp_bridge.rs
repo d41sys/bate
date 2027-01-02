@@ -7,6 +7,7 @@
 //! Runs completely off `Core::run` and shuts down cleanly when dropped.
 
 use crate::core::Msg;
+use crate::cred_proxy::accept_backoff;
 use crate::sys;
 use proto::connectors::{Connector, Transport};
 use proto::tooldefs;
@@ -298,13 +299,17 @@ impl BridgeHandle {
             acp,
         };
         thread::spawn(move || {
+            let mut failures = 0;
             for stream in listener.incoming() {
                 if ctx.stop.load(Ordering::SeqCst) {
                     break;
                 }
                 let Ok(stream) = stream else {
+                    failures += 1;
+                    thread::sleep(accept_backoff(failures));
                     continue;
                 };
+                failures = 0;
                 if open.fetch_add(1, Ordering::SeqCst) >= MAX_OPEN {
                     open.fetch_sub(1, Ordering::SeqCst);
                     continue;
@@ -1696,7 +1701,7 @@ mod tests {
         let started = Instant::now();
         let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
         stream
-            .set_read_timeout(Some(Duration::from_secs(2)))
+            .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();
         // Advertise a 1 MiB body but send zero body bytes and keep the socket open.
         let req = format!(
@@ -1706,7 +1711,8 @@ mod tests {
         let mut resp = String::new();
         stream.read_to_string(&mut resp).unwrap();
         assert!(
-            started.elapsed() < Duration::from_secs(2),
+            // Well under `READ_TIMEOUT`, which a server that waited for the body would sit out.
+            started.elapsed() < Duration::from_secs(5),
             "server waited for body before checking auth"
         );
         assert!(resp.starts_with("HTTP/1.1 401"), "{resp}");

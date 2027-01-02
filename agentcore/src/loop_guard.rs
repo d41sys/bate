@@ -5,11 +5,16 @@
 //! 2. 2-call oscillating cycles (`A, B, A, B, ...`): nudge at 3 transitions, break at 5.
 //! 3. 3-call rotating cycles (`A, B, C, A, B, C, ...`): nudge at 2 full cycles, break at 4.
 //! 4. Varying-argument consecutive error streaks on one tool: nudge at 4, break at 7.
+//!
+//! Repeats and error streaks count replies, not calls: a model that asks for seven files at once
+//! has not yet seen that the first one failed.
 
 use serde_json::Value;
 use std::collections::VecDeque;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
+/// How many replies back are looked at: replies, so that one asking for many calls at once
+/// does not push out the ones before it.
 const WINDOW: usize = 32;
 
 const REPEAT_NUDGE: usize = 3;
@@ -32,6 +37,8 @@ pub enum LoopAction {
 }
 
 struct Entry {
+    /// Which reply of the model made the call.
+    reply: usize,
     exact_hash: u64,
     tool: String,
     is_error: bool,
@@ -40,26 +47,43 @@ struct Entry {
 #[derive(Default)]
 pub struct LoopGuard {
     window: VecDeque<Entry>,
+    reply: usize,
+}
+
+/// How many replies made the calls in `run`, which are in order.
+fn replies<'a>(run: impl Iterator<Item = &'a Entry>) -> usize {
+    let mut last = None;
+    run.filter(|e| last.replace(e.reply) != Some(e.reply))
+        .count()
 }
 
 impl LoopGuard {
+    /// The calls recorded from here on are of the model's next reply.
+    pub fn new_reply(&mut self) {
+        self.reply += 1;
+    }
+
     /// Records one completed tool call and returns whether the turn should continue, nudge the
-    /// model, or break out of the tool loop into a tool-less wrap-up.
+    /// model, or break out of the tool loop into a tool-less wrap-up. `images`: the pictures in
+    /// its result, which for a screenshot are all that changes.
     pub fn record(
         &mut self,
         tool: &str,
         arguments: &str,
         content: Option<&str>,
+        images: &Value,
         is_error: bool,
     ) -> LoopAction {
         let mut hasher = DefaultHasher::new();
-        (tool, arguments, content).hash(&mut hasher);
+        (tool, arguments, content, images).hash(&mut hasher);
         let exact_hash = hasher.finish();
 
-        if self.window.len() == WINDOW {
+        let reply = self.reply;
+        while (self.window.front()).is_some_and(|e| reply - e.reply >= WINDOW) {
             self.window.pop_front();
         }
         self.window.push_back(Entry {
+            reply: self.reply,
             exact_hash,
             tool: tool.to_owned(),
             is_error,
@@ -123,11 +147,12 @@ impl LoopGuard {
         let Some(last) = self.window.back() else {
             return 0;
         };
-        self.window
-            .iter()
-            .rev()
-            .take_while(|e| e.exact_hash == last.exact_hash)
-            .count()
+        replies(
+            self.window
+                .iter()
+                .rev()
+                .take_while(|e| e.exact_hash == last.exact_hash),
+        )
     }
 
     /// Counts trailing alternating transitions (`A, B, A` = 1, `A, B, A, B` = 2, `A, B, A, B, A` = 3, …).
@@ -182,11 +207,12 @@ impl LoopGuard {
         let Some(last) = self.window.back().filter(|e| e.is_error) else {
             return 0;
         };
-        self.window
-            .iter()
-            .rev()
-            .take_while(|e| e.is_error && e.tool == last.tool)
-            .count()
+        replies(
+            self.window
+                .iter()
+                .rev()
+                .take_while(|e| e.is_error && e.tool == last.tool),
+        )
     }
 }
 
@@ -201,7 +227,61 @@ pub fn apply_nudge(mut result: Value, msg: &str) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::{LoopAction, LoopGuard, WINDOW};
+    use super::{LoopAction, WINDOW};
+    use serde_json::{Value, json};
+
+    /// A guard of a model that makes one call in each reply.
+    #[derive(Default)]
+    struct LoopGuard(super::LoopGuard);
+
+    impl LoopGuard {
+        fn record(
+            &mut self,
+            tool: &str,
+            arguments: &str,
+            content: Option<&str>,
+            is_error: bool,
+        ) -> LoopAction {
+            self.0.new_reply();
+            self.0
+                .record(tool, arguments, content, &Value::Null, is_error)
+        }
+    }
+
+    #[test]
+    fn calls_of_one_reply_count_once() {
+        let mut g = super::LoopGuard::default();
+        g.new_reply();
+        for i in 0..8 {
+            let args = format!(r#"{{"path":"{i}.txt"}}"#);
+            let action = g.record("read", &args, Some("not found"), &Value::Null, true);
+            assert_eq!(action, LoopAction::Continue, "call {i}");
+        }
+        // Three more replies with a failing call each: four in a row.
+        for i in 0..3 {
+            g.new_reply();
+            let args = format!(r#"{{"path":"more-{i}.txt"}}"#);
+            let action = g.record("read", &args, Some("not found"), &Value::Null, true);
+            match i {
+                2 => assert!(matches!(
+                    action,
+                    LoopAction::Nudge(msg) if msg.contains("failed 4 times in a row")
+                )),
+                _ => assert_eq!(action, LoopAction::Continue),
+            }
+        }
+    }
+
+    #[test]
+    fn screenshots_that_differ_are_not_the_same_result() {
+        let mut g = super::LoopGuard::default();
+        for i in 0..8 {
+            g.new_reply();
+            let images = json!([format!("picture {i}")]);
+            let action = g.record("browser", "{}", Some("Screenshot"), &images, false);
+            assert_eq!(action, LoopAction::Continue, "screenshot {i}");
+        }
+    }
 
     #[test]
     fn consecutive_repeats_nudge_at_3_and_break_at_6() {
@@ -367,7 +447,7 @@ mod tests {
                 "healthy step {i} should not trigger"
             );
         }
-        assert_eq!(g.window.len(), WINDOW);
+        assert_eq!(g.0.window.len(), WINDOW);
 
         // Same tool & args with *changing* result (e.g. polling a file that is updating) is healthy.
         for i in 0..8 {
@@ -393,5 +473,18 @@ mod tests {
                 assert!(matches!(action, LoopAction::Break(_)));
             }
         }
+    }
+
+    #[test]
+    fn many_calls_in_each_reply_do_not_hide_that_the_replies_repeat() {
+        let mut guard = super::LoopGuard::default();
+        let mut last = LoopAction::Continue;
+        for _ in 0..super::REPEAT_BREAK {
+            guard.new_reply();
+            for _ in 0..8 {
+                last = guard.record("read", "{}", Some("same"), &Value::Null, false);
+            }
+        }
+        assert!(matches!(last, LoopAction::Break(_)), "{last:?}");
     }
 }

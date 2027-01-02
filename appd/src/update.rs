@@ -149,19 +149,13 @@ pub fn fetch(key: &[u8], staged: Option<&str>) -> Result<Option<Staged>, String>
     let text = download::to_vec(&agent, &url, MAX_FEED)
         .map_err(|e| format!("cannot read the feed {url}: {e}"))?;
     let feed: Feed = serde_json::from_slice(&text).map_err(|e| format!("bad feed: {e}"))?;
-    if !judge(&feed, key, current())? || staged == Some(feed.version.as_str()) {
+    let offers = judge(&feed, key, current())?;
+    let updates = paths::home().join("updates");
+    keep_only(&updates, staged);
+    if !offers || staged == Some(feed.version.as_str()) {
         return Ok(None);
     }
-    let updates = paths::home().join("updates");
     let dir = updates.join(&feed.version);
-    // Only the release that waits to be installed is kept.
-    if let Ok(old) = fs::read_dir(&updates) {
-        for entry in old.flatten() {
-            if staged.is_none_or(|s| entry.file_name() != s) {
-                let _ = fs::remove_dir_all(entry.path()).or_else(|_| fs::remove_file(entry.path()));
-            }
-        }
-    }
     let _ = fs::remove_dir_all(&dir);
     crate::sys::create_private_dir(&dir).map_err(|e| e.to_string())?;
     stage(&agent, &feed, &dir).inspect_err(|_| {
@@ -171,6 +165,18 @@ pub fn fetch(key: &[u8], staged: Option<&str>) -> Result<Option<Staged>, String>
         version: feed.version,
         dir,
     }))
+}
+
+/// Only the release that waits to be installed is kept: one that was installed is the app now.
+fn keep_only(updates: &Path, staged: Option<&str>) {
+    let Ok(old) = fs::read_dir(updates) else {
+        return;
+    };
+    for entry in old.flatten() {
+        if staged.is_none_or(|s| entry.file_name() != s) {
+            let _ = fs::remove_dir_all(entry.path()).or_else(|_| fs::remove_file(entry.path()));
+        }
+    }
 }
 
 /// Downloads the archive to `dir`, checks its hash, and unpacks the programs there.
@@ -242,8 +248,9 @@ pub fn install(staged: &Staged) -> io::Result<i32> {
             .open(paths::logs().join("appd.log"));
         let mut relaunch = Command::new(app.join(MACOS).join("appd"));
         relaunch.arg("launch").process_group(0).stdin(Stdio::null());
-        if let Ok(log) = log {
-            relaunch.stdout(log.try_clone()?).stderr(log);
+        // The app is in its place by now: what fails from here on is no failed install.
+        if let Ok((out, err)) = log.and_then(|log| Ok((log.try_clone()?, log))) {
+            relaunch.stdout(out).stderr(err);
         }
         let spawned = {
             let _spawning = crate::sys::SPAWN.lock().unwrap_or_else(|e| e.into_inner());
@@ -295,23 +302,10 @@ fn replace_app(new: &Path, app: &Path) -> io::Result<()> {
             copy.display()
         )));
     }
-    let swapped = exchange(&copy, app);
+    let swapped = crate::sys::exchange(&copy, app);
     // What is left at `copy` is the old app after a swap, the unused copy after a failure.
     let _ = fs::remove_dir_all(&copy);
     swapped
-}
-
-/// Exchanges two paths atomically (`renamex_np` with `RENAME_SWAP`).
-fn exchange(a: &Path, b: &Path) -> io::Result<()> {
-    let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_encoded_bytes());
-    let (a, b) = (c(a)?, c(b)?);
-    // SAFETY: two valid NUL-terminated paths.
-    let rc = unsafe { libc::renamex_np(a.as_ptr(), b.as_ptr(), libc::RENAME_SWAP) };
-    if rc == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
 }
 
 /// `appd update keygen`: a new signing key for releases.
@@ -323,6 +317,14 @@ pub fn keygen() -> io::Result<()> {
     println!("BATE_UPDATE_KEY={}", base64(pkcs8.as_ref()));
     println!("BATE_UPDATE_PUBKEY={}", base64(pair.public_key().as_ref()));
     Ok(())
+}
+
+/// `appd update key`: prints the public key this app takes updates from, or nothing when it
+/// never updates itself.
+pub fn print_key() {
+    if let Some(key) = public_key() {
+        println!("{}", base64(&key));
+    }
 }
 
 /// `appd update sign <archive> <version> [url]`: prints the feed for `archive`, signed with
@@ -347,6 +349,11 @@ pub fn sign(
         .ok_or_else(|| io::Error::other("BATE_UPDATE_KEY must hold the base64 private key"))?;
     let pair = Ed25519KeyPair::from_pkcs8(&key)
         .map_err(|e| io::Error::other(format!("BATE_UPDATE_KEY is not a private key: {e}")))?;
+    if public_key().is_some_and(|expected| expected != pair.public_key().as_ref()) {
+        return Err(io::Error::other(
+            "BATE_UPDATE_KEY is not the key this app takes updates from",
+        ));
+    }
     let sha256 = hex(ring::digest::digest(&SHA256, &fs::read(&archive)?).as_ref());
     let url = url.unwrap_or_else(|| {
         let name = Path::new(&archive).file_name().unwrap_or_default();
@@ -366,6 +373,27 @@ pub fn sign(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_release_that_was_installed_is_not_kept() {
+        let updates = std::env::temp_dir().join(format!("appd-updates-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&updates);
+        for version in ["1.0.0", "1.1.0"] {
+            fs::create_dir_all(updates.join(version).join(APP)).unwrap();
+        }
+        let left = || {
+            let mut names: Vec<_> = (fs::read_dir(&updates).unwrap())
+                .map(|e| e.unwrap().file_name())
+                .collect();
+            names.sort();
+            names
+        };
+        keep_only(&updates, Some("1.1.0"));
+        assert_eq!(left(), ["1.1.0"]);
+        keep_only(&updates, None);
+        assert!(left().is_empty());
+        fs::remove_dir_all(&updates).unwrap();
+    }
 
     #[test]
     fn versions_are_three_numbers_and_compare_by_number() {

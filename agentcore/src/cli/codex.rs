@@ -153,6 +153,10 @@ struct Turn<'a> {
     /// The messages whose text was sent on as it came.
     streamed: HashSet<String>,
     thread_id: String,
+    /// The turn on that thread, once it has started.
+    turn_id: Option<String>,
+    /// All the thread has used, as last told.
+    used: Value,
 }
 
 /// Runs one turn over the child's pipes. `Err` says why it failed.
@@ -188,6 +192,8 @@ fn converse(p: &TurnParams, stdout: impl BufRead, st: &mut ParseState) -> Result
         refused: HashMap::new(),
         streamed: HashSet::new(),
         thread_id: String::new(),
+        turn_id: None,
+        used: Value::Null,
     };
     let client = json!({"name": "bate", "title": "Bate", "version": env!("CARGO_PKG_VERSION")});
     request(INITIALIZE, "initialize", json!({"clientInfo": client}));
@@ -237,6 +243,7 @@ fn converse(p: &TurnParams, stdout: impl BufRead, st: &mut ParseState) -> Result
                         }
                         if let Some(id) = message["result"]["turn"]["id"].as_str() {
                             lock(&LIVE).turn = Some((turn.thread_id.clone(), id.to_owned()));
+                            turn.turn_id = Some(id.to_owned());
                         }
                     }
                     _ => {}
@@ -312,10 +319,18 @@ impl Turn<'_> {
         params: &Value,
         st: &mut ParseState,
     ) -> Result<bool, String> {
+        // A helper of this turn has a thread of its own. Of it only the calls are shown, which
+        // the person may be asked about.
+        let own = params["threadId"] == self.thread_id.as_str();
+        let item = &params["item"];
         match method {
-            "item/started" => self.item_started(&params["item"], st),
-            "item/completed" => self.item_completed(&params["item"], st),
-            "item/agentMessage/delta" if params["threadId"] == self.thread_id.as_str() => {
+            "item/started" => self.item_started(item, st),
+            "item/completed"
+                if own || !matches!(item["type"].as_str(), Some("agentMessage" | "reasoning")) =>
+            {
+                self.item_completed(item, st);
+            }
+            "item/agentMessage/delta" if own => {
                 if let (Some(item), Some(delta)) =
                     (params["itemId"].as_str(), params["delta"].as_str())
                     && !delta.is_empty()
@@ -326,19 +341,24 @@ impl Turn<'_> {
                     });
                 }
             }
-            "thread/tokenUsage/updated" if params["threadId"] == self.thread_id.as_str() => {
-                let last = &params["tokenUsage"]["last"];
-                let count = |key: &str| last[key].as_u64().unwrap_or(0);
-                let usage = st.usage.get_or_insert(Tokens::default());
-                usage.input += count("inputTokens");
-                usage.cached += count("cachedInputTokens");
-                usage.output += count("outputTokens");
+            "thread/tokenUsage/updated" if own => {
+                let usage = &params["tokenUsage"];
+                // The same state may be told again, and a thread that is resumed tells that of
+                // the turn before.
+                let counted = usage["total"] == self.used;
+                self.used = usage["total"].clone();
+                if !counted && params["turnId"].as_str() == self.turn_id.as_deref() {
+                    let count = |key: &str| usage["last"][key].as_u64().unwrap_or(0);
+                    let tokens = st.usage.get_or_insert(Tokens::default());
+                    tokens.input += count("inputTokens");
+                    tokens.cached += count("cachedInputTokens");
+                    tokens.output += count("outputTokens");
+                }
             }
-            "error" if params["willRetry"] != true => {
+            "error" if own && params["willRetry"] != true => {
                 st.error = params["error"]["message"].as_str().map(str::to_owned);
             }
-            // A helper of this turn has turns of its own.
-            "turn/completed" if params["threadId"] == self.thread_id.as_str() => {
+            "turn/completed" if own => {
                 let ended = &params["turn"];
                 if ended["status"] == "failed" {
                     let why = ended["error"]["message"].as_str();

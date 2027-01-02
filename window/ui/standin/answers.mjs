@@ -278,8 +278,12 @@ export const answers = (now) => {
     open_bot: ({ bot: id, conversation = current[id], before }) => ({
       bot: bots.find((b) => b.id === id), conversation, history: before ? [] : history[conversation] ?? [], more: false, questions: conversation === current[id] ? questions[id] : [],
       queue: conversation === "c2" ? [{ nonce: "w1", text: "Then compare it with the first image." }] : [],
+      queuePaused: false,
     }),
-    list_queue: { queue: [] },
+    get_draft: { draft: "" },
+    set_draft: {},
+    list_queue: { queue: [], queuePaused: false },
+    resume_queue: { queuePaused: false },
     list_later: ({ conversation }) => ({ later: conversation === "c2" ? [{ id: 1, conversation: "c2", dueMs: ago(-90), note: "Look at the build server again" }] : [] }),
     cancel_later: {},
     remove_queued: {},
@@ -344,7 +348,7 @@ export const answers = (now) => {
       const redactedTranscripts = q
         ? analyst.filter((r) => JSON.stringify(r.entry).toLowerCase().includes(q)).length
         : 0;
-      return { removedNotes, redactedTranscripts, dryRun: !!dryRun };
+      return { removedNotes, redactedTranscripts, dryRun: !!dryRun, revision: `${removedNotes.join()}-${redactedTranscripts}` };
     },
     // Channels
     get_channels: {

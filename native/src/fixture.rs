@@ -1594,10 +1594,10 @@ fn answer(shared: &Shared, request: &Value) -> (String, Vec<Value>) {
         "export_chat" => {
             let here = conversation_of(bot_id);
             let id = request["conversation"].as_str().unwrap_or(&here);
-            let ext = if request["format"].as_str() == Some("json") {
-                "json"
-            } else {
-                "md"
+            let ext = match request["format"].as_str() {
+                Some("json") => "json",
+                Some("pdf") => "pdf",
+                _ => "md",
             };
             json!({"path": format!("/exports/{id}.{ext}")})
         }

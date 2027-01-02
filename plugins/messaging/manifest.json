@@ -1,7 +1,7 @@
 {
   "id": "messaging",
   "name": "Messaging Channel",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Telegram and macOS iMessage channel adapter with owner-only allowlist, read-only history lookup, and Tier-3 hard-stopped external send.",
   "author": "Bate",
   "scope": "bot",
