@@ -766,6 +766,53 @@ pub fn unpack(kind: &str, archive: &Path, dest: &Path) -> Result<(), String> {
     )
 }
 
+/// The most of an archive's listing that is read: a small archive can name entries without end, and
+/// the count of them is checked only once their names are in memory.
+const MAX_LISTING: u64 = 64 << 20;
+
+/// What `tool` prints, at most `most` bytes of it; one that prints more is stopped.
+fn listing(tool: &mut Command, most: u64) -> Result<String, String> {
+    let program = tool.get_program().to_string_lossy().into_owned();
+    let failed = |e: io::Error| format!("cannot run {program}: {e}");
+    let mut child = (tool
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped()))
+    .spawn()
+    .map_err(failed)?;
+    let mut errors = child.stderr.take().expect("piped");
+    // Read beside the listing, so that a tool with much to complain of is not left waiting.
+    let errors = std::thread::spawn(move || {
+        let mut said = Vec::new();
+        let _ = (&mut errors).take(64 * 1024).read_to_end(&mut said);
+        let _ = io::copy(&mut errors, &mut io::sink());
+        said
+    });
+    let mut out = Vec::new();
+    let read = (child.stdout.take().expect("piped"))
+        .take(most + 1)
+        .read_to_end(&mut out);
+    let long = out.len() as u64 > most;
+    if long || read.is_err() {
+        let _ = child.kill();
+    }
+    let status = child.wait().map_err(failed)?;
+    let said = errors.join().unwrap_or_default();
+    read.map_err(failed)?;
+    if long {
+        return Err(format!(
+            "the archive's list of names is longer than {most} bytes"
+        ));
+    }
+    if !status.success() {
+        return Err(format!(
+            "cannot unpack the archive: {}",
+            String::from_utf8_lossy(&said).trim()
+        ));
+    }
+    String::from_utf8(out).map_err(|_| "the archive has names that are not text".to_owned())
+}
+
 fn unpack_with_limits(
     kind: &str,
     archive: &Path,
@@ -790,18 +837,7 @@ fn unpack_with_limits(
             vec![o("-xzf"), a, o("-C"), d],
         )
     };
-    let run = |args: &[&OsStr]| {
-        let out = (Command::new(tool).args(args).stdin(Stdio::null()).output())
-            .map_err(|e| format!("cannot run {tool}: {e}"))?;
-        if !out.status.success() {
-            return Err(format!(
-                "cannot unpack the archive: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            ));
-        }
-        String::from_utf8(out.stdout)
-            .map_err(|_| "the archive has names that are not text".to_owned())
-    };
+    let run = |args: &[&OsStr]| listing(Command::new(tool).args(args), MAX_LISTING);
     let (names, long) = (run(&names)?, run(&long)?);
     check_archive_listing(kind, &names, &long, max_entries, max_bytes)?;
     run(&extract).map(drop)
@@ -861,6 +897,14 @@ pub fn remove(name: &str) -> io::Result<()> {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn a_listing_past_its_bound_stops_the_tool_and_is_refused() {
+        let endless = listing(&mut Command::new("/usr/bin/yes"), 1 << 16).unwrap_err();
+        assert!(endless.contains("longer than"), "{endless}");
+        let short = listing(Command::new("/bin/echo").arg("a"), 1 << 16);
+        assert_eq!(short.as_deref(), Ok("a\n"));
+    }
 
     #[test]
     fn a_manifest_is_checked() {
