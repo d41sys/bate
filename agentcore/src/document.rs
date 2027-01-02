@@ -1168,11 +1168,11 @@ fn date_styles(parts: &mut Parts) -> Result<Vec<Format>, Stop> {
                 let id = attribute(e, "numFmtId")
                     .and_then(|i| i.parse::<u32>().ok())
                     .unwrap_or(0);
-                // The built-in formats: 14 to 22, 45 and 47 are dates and times of day, 46 is
-                // `[h]:mm:ss`.
+                // The built-in formats: 14 to 22 are dates and times of day, 45 and 47 are
+                // `mm:ss`, 46 is `[h]:mm:ss`.
                 let format = own.get(&id).copied().unwrap_or(match id {
-                    14..=22 | 45 | 47 => Format::Date,
-                    46 => Format::Duration,
+                    14..=22 => Format::Date,
+                    45..=47 => Format::Duration,
                     _ => Format::Number,
                 });
                 styles.push(format);
@@ -1196,9 +1196,10 @@ enum Format {
 
 /// A number format writes a date or a time when it names a year, month, day, hour or second
 /// outside quoted words, brackets and escaped characters; hours, minutes or seconds in brackets
-/// (`[h]:mm`) count a length of time.
+/// (`[h]:mm`), or seconds with no hour and no day (`mm:ss`), count a length of time.
 fn format_of(code: &str) -> Format {
-    let (mut quoted, mut escaped, mut date) = (false, false, false);
+    let (mut quoted, mut escaped) = (false, false);
+    let (mut minutes, mut seconds, mut others) = (false, false, false);
     let mut bracket: Option<String> = None;
     for c in code.chars() {
         if escaped {
@@ -1224,10 +1225,20 @@ fn format_of(code: &str) -> Format {
             _ if quoted => {}
             '\\' | '_' | '*' => escaped = true,
             '[' => bracket = Some(String::new()),
-            _ => date |= matches!(c.to_ascii_lowercase(), 'y' | 'm' | 'd' | 'h' | 's'),
+            _ => match c.to_ascii_lowercase() {
+                // A month too, in a date.
+                'm' => minutes = true,
+                's' => seconds = true,
+                'y' | 'd' | 'h' => others = true,
+                _ => {}
+            },
         }
     }
-    if date { Format::Date } else { Format::Number }
+    match (seconds, others) {
+        (true, false) => Format::Duration,
+        _ if minutes || others => Format::Date,
+        _ => Format::Number,
+    }
 }
 
 /// A count of days as hours and minutes, `36:00`, with seconds when there are any.
@@ -1243,14 +1254,18 @@ fn duration(days: f64) -> Option<String> {
     })
 }
 
-/// A spreadsheet's day number as `2026-03-05`, `2026-03-05 14:30` or `14:30`.
+/// A spreadsheet's day number as `2026-03-05`, `2026-03-05 14:30` or `14:30`, with seconds when
+/// there are any.
 fn date(serial: f64, from_1904: bool) -> Option<String> {
     if !(0.0..2_958_466.0).contains(&serial) {
         return None;
     }
-    let minutes = (serial * 1440.0).round() as i64;
-    let (day, minute) = (minutes / 1440, minutes % 1440);
-    let time = format!("{:02}:{:02}", minute / 60, minute % 60);
+    let seconds = (serial * 86_400.0).round() as i64;
+    let (day, second) = (seconds / 86_400, seconds % 86_400);
+    let mut time = format!("{:02}:{:02}", second / 3_600, second / 60 % 60);
+    if second % 60 != 0 {
+        let _ = write!(time, ":{:02}", second % 60);
+    }
     if day == 0 {
         return Some(time);
     }
@@ -1266,7 +1281,7 @@ fn date(serial: f64, from_1904: bool) -> Option<String> {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + i64::from(m <= 2);
     let mut out = format!("{y:04}-{m:02}-{d:02}");
-    if minute != 0 {
+    if second != 0 {
         let _ = write!(out, " {time}");
     }
     Some(out)
@@ -1300,6 +1315,7 @@ fn rows(
     let (mut at, mut kind, mut style) = (0usize, String::new(), 0usize);
     let (mut value, mut formula, mut in_value, mut in_formula) =
         (String::new(), String::new(), false, false);
+    let mut stored = false;
     parts.walk(name, |node| {
         match node {
             Node::Open("row", e) => {
@@ -1315,8 +1331,9 @@ fn rows(
                 style = attribute(e, "s").and_then(|s| s.parse().ok()).unwrap_or(0);
                 value.clear();
                 formula.clear();
+                stored = false;
             }
-            Node::Open("v" | "t", _) => in_value = true,
+            Node::Open("v" | "t", _) => (in_value, stored) = (true, true),
             Node::Close("v" | "t") => in_value = false,
             Node::Open("f", _) => in_formula = true,
             Node::Close("f") => in_formula = false,
@@ -1332,6 +1349,8 @@ fn rows(
                         .cloned()
                         .ok_or_else(broken)?,
                     "b" => if value == "1" { "TRUE" } else { "FALSE" }.to_owned(),
+                    // A formula that gave an empty text: the cell shows nothing.
+                    "str" if stored && value.is_empty() => String::new(),
                     _ if value.is_empty() && !formula.is_empty() => {
                         // A file marks the functions that came after Excel 2007.
                         format!("={}", formula.replace("_xlfn.", ""))
@@ -1455,6 +1474,52 @@ pub(crate) mod tests {
     /// Run again as a process of its own, which gives up its rights as the reader does: what it
     /// may still do is asked there, not in the test runner.
     #[cfg(target_os = "macos")]
+    #[test]
+    fn times_keep_their_seconds_and_an_empty_result_is_no_formula() {
+        for (serial, shown) in [
+            (46_086.0, "2026-03-05"),
+            (46_086.999_826_388_9, "2026-03-05 23:59:45"),
+            (46_086.604_166_666_7, "2026-03-05 14:30"),
+            (0.604_166_666_7, "14:30"),
+        ] {
+            assert_eq!(date(serial, false).as_deref(), Some(shown));
+        }
+        for (code, format) in [
+            ("mm:ss", Format::Duration),
+            ("mmss.0", Format::Duration),
+            ("h:mm:ss", Format::Date),
+            ("mmm yy", Format::Date),
+            ("mmmm", Format::Date),
+            ("0.00\\s", Format::Number),
+        ] {
+            assert!(format_of(code) == format, "{code}");
+        }
+
+        let styles =
+            r#"<styleSheet><cellXfs><xf numFmtId="0"/><xf numFmtId="45"/></cellXfs></styleSheet>"#;
+        let sheet = format!(
+            r#"<worksheet><sheetData><row r="1"><c r="A1" s="1"><v>{}</v></c><c r="B1" t="str"><f>IF(A2="","",A2)</f><v></v></c><c r="C1" t="str"><f>A2</f></c><c r="D1"><f>A3</f><v></v></c></row></sheetData></worksheet>"#,
+            205.0 / 86_400.0
+        );
+        let file = zipped(&[
+            ("xl/styles.xml", styles),
+            ("xl/worksheets/sheet1.xml", &sheet),
+        ]);
+        let mut parts = Parts::open(&file).unwrap_or_else(|_| panic!("a zip"));
+        let formats = date_styles(&mut parts).unwrap_or_else(|_| panic!("styles"));
+        let mut out = Text(String::new());
+        rows(
+            &mut parts,
+            "xl/worksheets/sheet1.xml",
+            &[],
+            &formats,
+            false,
+            &mut out,
+        )
+        .unwrap_or_else(|_| panic!("rows"));
+        assert_eq!(out.0, "row 1: 0:03:25\t\t=A2\t=A3\n");
+    }
+
     #[test]
     fn the_reading_process_can_open_no_file_of_the_person_write_nothing_and_reach_no_network() {
         const INSIDE: &str = "BATE_TEST_CONFINED";
