@@ -127,7 +127,7 @@ fn parts(word: Option<&Word>) -> (&str, &str) {
 pub fn group(cx: &Cx, app: &App, k: &Tokens) -> V {
     let mut rows = vec![forms::paragraph(
         k,
-        "Names and terms Bate should know when you speak, in a dictation or in a recording. If it writes one wrong, say what it writes, and Bate puts the right word there. They stay on this Mac.",
+        "Names and terms Bate should know when you dictate. If it writes one wrong, there or in a recording, say what it writes, and Bate puts the right word there. They stay on this Mac.",
     )];
     rows.extend(loading(app, k, WORDS));
     rows.extend(load_problem(app, k, WORDS));
@@ -221,7 +221,7 @@ fn form(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
             HEARD,
             field(HEARD, "In place of", heard, "Tao"),
             Some(
-                "What Bate writes when it hears this wrong. Leave it empty if Bate only has to know the word.",
+                "What Bate writes when it hears this wrong. Left empty, the word helps when you dictate, but changes nothing in a recording.",
             ),
         ));
     let saves = &app.state.pages.saves;

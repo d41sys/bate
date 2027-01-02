@@ -175,7 +175,7 @@ impl<'a> Rules<'a> {
 }
 
 /// A text as it is compared: accents apart from their letters, small letters, one space for any
-/// run of them.
+/// run of them, and a Vietnamese tone in one place ("hòa" is "hoà").
 struct Letters {
     letters: Vec<char>,
     /// The byte in the text at which what each letter is part of starts (a letter with its
@@ -208,6 +208,17 @@ impl Letters {
             }
             from.resize(letters.len(), start);
         }
+        // The tone of oa, oe and uy is written on either letter: here on the second.
+        for at in 2..letters.len() {
+            let pair = (letters[at - 2], letters[at]);
+            if matches!(pair, ('o', 'a' | 'e') | ('u', 'y'))
+                && is_tone(letters[at - 1])
+                && !letters.get(at + 1).is_some_and(|c| is_combining_mark(*c))
+            {
+                letters.swap(at - 1, at);
+                from[at - 1] = from[at];
+            }
+        }
         from.push(text.len());
         Self { letters, from }
     }
@@ -223,6 +234,11 @@ impl Letters {
         let (before, after) = (self.letters[at - 1], self.letters[at]);
         !(in_word(before) && in_word(after)) || unspaced(before) || unspaced(after)
     }
+}
+
+/// One of the five tone marks of Vietnamese.
+fn is_tone(c: char) -> bool {
+    matches!(c, '\u{300}' | '\u{301}' | '\u{303}' | '\u{309}' | '\u{323}')
 }
 
 fn in_word(c: char) -> bool {
@@ -311,6 +327,30 @@ mod tests {
         assert_eq!(replaced(&words, "nguyen thao"), "nguyen thao");
         let typed_apart = [checked("Nguyễn", &decomposed("nguyên"), &[], None).unwrap()];
         assert_eq!(replaced(&typed_apart, "nguyên"), "Nguyễn");
+    }
+
+    #[test]
+    fn a_vietnamese_tone_is_the_same_on_either_letter() {
+        let words = list(&["Hoa<hòa", "Thi<thuý", "Khoe<khỏe"]);
+        for (said, right) in [
+            ("Hòa, hoà và HOÀ!", "Hoa, Hoa và Hoa!"),
+            ("Thúy Thuý", "Thi Thi"),
+            ("khoẻ khỏe", "Khoe Khoe"),
+            // Another tone, another letter or a longer word is another word.
+            ("hóa hoá hoằ hoàn hoa thùy", "hóa hoá hoằ hoàn hoa thùy"),
+            // What is beside a match keeps the place its tone was written in.
+            ("lòa hoà loà", "lòa Hoa loà"),
+        ] {
+            assert_eq!(replaced(&words, said), right);
+            let apart = replaced(&words, &decomposed(said))
+                .nfc()
+                .collect::<String>();
+            assert_eq!(apart, right);
+        }
+        assert!(checked("Hoà", "", &list(&["Hòa"]), None).is_err());
+        assert!(checked("x", "thúy", &words, None).is_err());
+        // The way the person writes it is the way it is put there.
+        assert_eq!(replaced(&list(&["Hoà<Hòa"]), "hòa"), "Hoà");
     }
 
     #[test]
