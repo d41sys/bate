@@ -618,6 +618,8 @@ fn show_handed(app: &mut App, act: &mut Act) {
 /// The box is being drawn: where its answer comes, and Escape while it does.
 struct Drawing {
     turn: u64,
+    /// The person went back: a picture that was being made already is not taken.
+    stopped: bool,
     _escape: Option<Held>,
 }
 
@@ -655,6 +657,7 @@ fn draw(app: &mut App, act: &mut Act) {
     let turn = quick.turn;
     quick.drawing = Some(Drawing {
         turn,
+        stopped: false,
         _escape: escape,
     });
     app.run(&part_key(turn), "quick_area", json!({}), &[]);
@@ -663,9 +666,11 @@ fn draw(app: &mut App, act: &mut Act) {
 
 /// No box is drawn after all: the service then answers what the panel waits for.
 fn stop_drawing(app: &mut App, act: &mut Act) {
-    let Some(turn) = app.shell.quick.drawing.as_ref().map(|d| d.turn) else {
+    let Some(drawing) = &mut app.shell.quick.drawing else {
         return;
     };
+    drawing.stopped = true;
+    let turn = drawing.turn;
     app.run("quick:stop", "quick_area_stop", json!({}), &[]);
     if !drawn(app, act) {
         give_up_after(app, turn, STOP_WAITS);
@@ -698,15 +703,21 @@ pub fn give_up_drawing(app: &mut App, act: &mut Act) {
 /// The panel is back once the service has answered: with the picture, without one, or with why
 /// there is none. False while nothing was waited for, or still is.
 fn drawn(app: &mut App, act: &mut Act) -> bool {
-    let Some(drawing) = &app.shell.quick.drawing else {
+    let drawing = app.shell.quick.drawing.as_ref();
+    let key = drawing.map(|d| part_key(d.turn));
+    // A picture that came after its turn was over is nobody's.
+    let saves = &mut app.state.pages.saves;
+    saves.forget_outputs(PART, key.as_deref());
+    let (Some(drawing), Some(key)) = (drawing, key) else {
         return false;
     };
-    let key = part_key(drawing.turn);
     let saves = &app.state.pages.saves;
     let what = if gone(app) {
         Err(LOST.to_owned())
     } else if saves.busy(&key) {
         return false;
+    } else if drawing.stopped {
+        Ok(None)
     } else if let Some(why) = saves.error(&key) {
         Err(why.to_owned())
     } else if let Some(answer) = saves.output(&key) {

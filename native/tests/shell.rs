@@ -820,6 +820,44 @@ fn a_service_that_goes_or_does_not_answer_gives_escape_and_the_panel_back() {
 }
 
 #[test]
+fn a_picture_that_comes_after_esc_or_too_late_is_dropped() {
+    let mut s = shell();
+    s.w.service.answer("quick_area", json!({"picture": PART}));
+    s.w.service.answer("quick_area_stop", json!({}));
+    let p = open_panel(&mut s);
+    panel_type(&p, "What is this?");
+    let kept = |s: &Shell, key: &str| s.w.rt.state().state.pages.saves.output(key).is_some();
+
+    s.w.service.hold("quick_area");
+    draw_a_part(&mut s, &p);
+    s.keys.press("escape");
+    s.w.rt.run_proxied();
+    assert!(!p.is_open(), "the picture is still being made");
+    s.w.service.release("quick_area");
+    settle(&mut s.w.rt, |a| a.shell.quick.is_open());
+    p.runtime().finish_rows();
+    assert!(node_of(&mut p.runtime(), "quick-part").is_none());
+    assert_eq!(
+        node_of(&mut p.runtime(), "quick-text").expect("the box")["value"],
+        "What is this?"
+    );
+    assert!(!kept(&s, "quick:part:1"));
+
+    s.w.service.hold("quick_area");
+    draw_a_part(&mut s, &p);
+    s.w.rt.update(quick_ask::give_up_drawing);
+    s.w.service.release("quick_area");
+    // Answered after it, on the same connection.
+    s.w.rt.update(|app, _| {
+        app.run("after", "quick_area_stop", json!({}), &[]);
+    });
+    settle(&mut s.w.rt, |a| a.state.pages.saves.saved("after"));
+    assert!(!kept(&s, "quick:part:2"));
+    p.runtime().finish_rows();
+    assert!(node_of(&mut p.runtime(), "quick-part").is_none());
+}
+
+#[test]
 fn nothing_keeps_the_picture_once_the_panel_is_closed() {
     let mut s = shell();
     s.w.service.answer("quick_area", json!({"picture": PART}));
