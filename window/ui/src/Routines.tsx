@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
 import { RowMenu } from "./RowMenu.tsx";
 import { Sheet } from "./Sheet.tsx";
-import { dayTime, EVERY, when } from "./times.ts";
-import { afterText, checkText, heldText, reasonClass, runNote, runWord, skipWhy, watchArguments, watchText, watchTools } from "./routines.ts";
+import { dayTime, EVERY, localTime, when } from "./times.ts";
+import { afterText, allowedRoutine, checkText, heldText, reasonClass, runNote, runWord, scheduleOf, skipWhy, watchArguments, watchText, watchTools } from "./routines.ts";
 import { estimateText, limitText, runUsed } from "./usage.ts";
 import { inShell, listen, openInBrowser, request } from "./service.ts";
 import type { After, Bot, Connector, Frequency, Permissions, Routine, RoutineRun } from "./types.ts";
+import { useConnection } from "./useConnection.ts";
 import { useLater } from "./useLater.ts";
 
 const CHANNEL_NAME: Record<string, string> = { telegram: "Telegram", discord: "Discord", slack: "Slack" };
@@ -17,11 +18,10 @@ const splitDeliver = (value: string): { deliverChannel?: string; deliverChat?: s
 };
 
 /** The fields of the dialog; a routine with no schedule starts only from its web address or a chat. */
-const blank = { name: "", prompt: "", scheduled: true, frequency: "daily" as Frequency, interval: 1, time: "09:00", after: false, afterBot: "", afterOutcome: "done" as After["outcome"], webhook: false, chat: false, precheck: "", watching: false, connector: "", tool: "", args: "{}", every: 5, deliver: "", limit: "default" as "default" | "number" | "none", tokens: 200_000 };
-const formOf = (r: Routine): typeof blank => ({ name: r.name, prompt: r.prompt, scheduled: !!r.schedule, frequency: r.schedule?.frequency ?? blank.frequency, interval: r.schedule?.interval ?? 1, time: r.schedule?.time ?? blank.time, after: !!r.after, afterBot: r.after?.bot ?? "", afterOutcome: r.after?.outcome ?? blank.afterOutcome, webhook: r.webhook, chat: r.chat, precheck: r.precheck ?? "", watching: !!r.watch, connector: r.watch?.connector ?? "", tool: r.watch?.tool ?? "", args: JSON.stringify(r.watch?.arguments ?? {}), every: r.watch?.every ?? blank.every, deliver: deliverKey(r.deliverChannel, r.deliverChat), limit: typeof r.tokenLimit === "number" ? "number" : r.tokenLimit === "none" ? "none" : "default", tokens: typeof r.tokenLimit === "number" ? r.tokenLimit : r.cost?.limit ?? blank.tokens });
+const blank = { name: "", prompt: "", scheduled: true, frequency: "daily" as Frequency, interval: 1, time: "09:00", at: "", after: false, afterBot: "", afterOutcome: "done" as After["outcome"], webhook: false, chat: false, precheck: "", watching: false, connector: "", tool: "", args: "{}", every: 5, deliver: "", limit: "default" as "default" | "number" | "none", tokens: 200_000 };
+const formOf = (r: Routine): typeof blank => ({ name: r.name, prompt: r.prompt, scheduled: !!r.schedule, frequency: r.schedule?.frequency ?? blank.frequency, interval: r.schedule?.interval ?? 1, time: r.schedule?.time || blank.time, at: localTime(r.schedule?.runAtMs), after: !!r.after, afterBot: r.after?.bot ?? "", afterOutcome: r.after?.outcome ?? blank.afterOutcome, webhook: r.webhook, chat: r.chat, precheck: r.precheck ?? "", watching: !!r.watch, connector: r.watch?.connector ?? "", tool: r.watch?.tool ?? "", args: JSON.stringify(r.watch?.arguments ?? {}), every: r.watch?.every ?? blank.every, deliver: deliverKey(r.deliverChannel, r.deliverChat), limit: typeof r.tokenLimit === "number" ? "number" : r.tokenLimit === "none" ? "none" : "default", tokens: typeof r.tokenLimit === "number" ? r.tokenLimit : r.cost?.limit ?? blank.tokens });
 
-/** A device on the network may not set a precheck, a watch, or a delivery chat: its frames leave them out and the service keeps the ones there are. */
-const frame = (r: Routine): Routine => (inShell ? r : { ...r, precheck: undefined, watch: undefined, deliverChannel: undefined, deliverChat: undefined, deliverFiles: undefined });
+const frame = (r: Routine): Routine => (inShell ? r : allowedRoutine(r));
 
 /** How a run stands: a quiet badge when there is nothing to do about it, a plain one when the person should look. */
 const Outcome = ({ run }: { run: RoutineRun }) => <span className={["sent", "done", "silent", "skipped"].includes(run.outcome) ? "badge quiet" : "badge"}>{runWord(run)}</span>;
@@ -79,6 +79,7 @@ export function Routines({ bot }: { bot: string }) {
   const [error, setError] = useState("");
   const [bots, setBots] = useState<Bot[]>([]);
   const { later } = useLater(bot);
+  const connection = useConnection();
   const [connectors, setConnectors] = useState<Connector[]>([]);
   const [permissions, setPermissions] = useState<Permissions>();
   const [pairedChats, setPairedChats] = useState<PairedChat[]>([]);
@@ -91,11 +92,11 @@ export function Routines({ bot }: { bot: string }) {
     return listen((frame) => {
       if (frame.type === "routines_changed" && frame.bot === bot) load();
     });
-  }, [bot]);
+  }, [bot, connection]);
 
   useEffect(() => {
     request<{ bots: Bot[] }>("list_bots").then((d) => setBots(d.bots), () => {});
-  }, []);
+  }, [connection]);
 
   /** The bot's connectors and paired channel chats, for the dialog's choices. */
   useEffect(() => {
@@ -115,7 +116,7 @@ export function Routines({ bot }: { bot: string }) {
   const open = (edit?: Routine) => (setForm(edit ? formOf(edit) : blank), setAsk({ edit }));
   const save = async () => {
     const { edit } = ask!;
-    const { name, prompt, scheduled, frequency, interval, time, after, afterBot, afterOutcome, webhook, chat, precheck, watching, connector, tool, args, every, deliver, limit, tokens } = form;
+    const { name, prompt, scheduled, after, afterBot, afterOutcome, webhook, chat, precheck, watching, connector, tool, args, every, deliver, limit, tokens } = form;
     if (!scheduled && !after && !watching && !webhook && !chat) throw new Error("Choose what starts it: a schedule, another bot, a change in a connected app, a web address or a chat.");
     if (after && !afterBot) throw new Error("Choose the bot it follows.");
     const { deliverChannel, deliverChat } = splitDeliver(deliver);
@@ -123,7 +124,7 @@ export function Routines({ bot }: { bot: string }) {
     const tokenLimit = limit === "number" ? tokens : limit === "none" ? "none" : edit?.tokenLimit === undefined ? undefined : "default";
     await request("set_routine", {
       bot,
-      routine: frame({ ...edit, name, prompt, enabled: edit?.enabled ?? true, webhook, chat, precheck: precheck.trim() || undefined, deliverChannel, deliverChat, schedule: scheduled ? { ...edit?.schedule, frequency, interval, time } : undefined, after: after ? { bot: afterBot, outcome: afterOutcome } : undefined, watch: watching ? { connector, tool: tool.trim(), arguments: watchArguments(args), every } : undefined, tokenLimit }),
+      routine: frame({ ...edit, name, prompt, enabled: edit?.enabled ?? true, webhook, chat, precheck: precheck.trim() || undefined, deliverChannel, deliverChat, schedule: scheduled ? scheduleOf(form, edit?.schedule) : undefined, after: after ? { bot: afterBot, outcome: afterOutcome } : undefined, watch: watching ? { connector, tool: tool.trim(), arguments: watchArguments(args), every } : undefined, tokenLimit }),
     });
     setError("");
     setSaved(true);
@@ -226,15 +227,20 @@ export function Routines({ bot }: { bot: string }) {
             {form.scheduled && (
               <>
                 <div className="field">
-                  <label htmlFor="routine-every">Every</label>
+                  <label htmlFor={form.frequency === "once" ? "routine-unit" : "routine-every"}>{form.frequency === "once" ? "How often" : "Every"}</label>
                   <div className="find">
-                    <input id="routine-every" type="number" min={1} max={1440} value={form.interval} onChange={(e) => setForm({ ...form, interval: Number(e.target.value) })} />
-                    <select aria-label="Unit" value={form.frequency} onChange={(e) => setForm({ ...form, frequency: e.target.value as Frequency })}>
+                    {form.frequency !== "once" && <input id="routine-every" type="number" min={1} max={1440} value={form.interval} onChange={(e) => setForm({ ...form, interval: Number(e.target.value) })} />}
+                    <select id="routine-unit" aria-label={form.frequency === "once" ? undefined : "Unit"} value={form.frequency} onChange={(e) => setForm({ ...form, frequency: e.target.value as Frequency })}>
                       {(Object.keys(EVERY) as Frequency[]).map((f) => <option key={f} value={f}>{EVERY[f]}</option>)}
+                      <option value="once">once</option>
                     </select>
                   </div>
                 </div>
-                <label>From <input type="time" required value={form.time} onChange={(e) => setForm({ ...form, time: e.target.value })} /></label>
+                {form.frequency === "once" ? (
+                  <label>At <input type="datetime-local" required value={form.at} onChange={(e) => setForm({ ...form, at: e.target.value })} /></label>
+                ) : (
+                  <label>From <input type="time" required value={form.time} onChange={(e) => setForm({ ...form, time: e.target.value })} /></label>
+                )}
               </>
             )}
             <label><input type="checkbox" checked={form.after} onChange={(e) => setForm({ ...form, after: e.target.checked, scheduled: e.target.checked ? false : form.scheduled, watching: e.target.checked ? false : form.watching })} /> After another bot</label>

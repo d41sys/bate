@@ -1,11 +1,13 @@
 import { useEffect, useState } from "react";
 import { listen, request } from "./service.ts";
 import type { Bot } from "./types.ts";
+import { useConnection } from "./useConnection.ts";
 
 /** What each bot has of one kind (`list_skills` or `list_connectors`), read again when any bot's list changes. */
 export function usePerBot<T>(bots: Bot[], command: string, key: string, changed: string) {
   const [lists, setLists] = useState<{ bot: string; items: T[] }[]>([]);
   const [error, setError] = useState("");
+  const connection = useConnection();
   const ids = bots.map((b) => b.id).join();
   useEffect(() => {
     let gone = false;
@@ -32,6 +34,6 @@ export function usePerBot<T>(bots: Bot[], command: string, key: string, changed:
       gone = true;
       stop();
     };
-  }, [ids, command, key, changed]);
+  }, [ids, command, key, changed, connection]);
   return { lists, error };
 }

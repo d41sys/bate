@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { dayTime, greeting, took, when } from "./times.ts";
+import { dayTime, greeting, localTime, took, when } from "./times.ts";
 
 // Saturday 21 November 2026, 10:00, local time: the expected clock is the system's own, whatever its locale.
 const now = new Date(2026, 10, 21, 10, 0).getTime();
@@ -11,6 +11,11 @@ test("today, tomorrow and yesterday say so, with the time", () => {
   assert.equal(dayTime(at(21, 23, 59), now), `Today ${clock(at(21, 23, 59))}`);
   assert.equal(dayTime(at(22, 8, 0), now), `Tomorrow ${clock(at(22, 8, 0))}`);
   assert.equal(dayTime(at(20, 11, 41), now), `Yesterday ${clock(at(20, 11, 41))}`);
+});
+
+test("a moment fills a date and time field in the device's own zone", () => {
+  assert.equal(localTime(at(1, 8, 5, 0)), "2026-01-01T08:05");
+  assert.equal(localTime(undefined), "");
 });
 
 test("a day is a calendar day, not 24 hours", () => {
