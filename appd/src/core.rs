@@ -369,6 +369,7 @@ pub enum Msg {
     Unpacked {
         client: u64,
         id: Value,
+        command: &'static str,
         result: Result<(), Refusal>,
     },
     /// News from the reader of a bot's channel; `reader` says which reader.
@@ -3320,7 +3321,12 @@ impl Core {
                 let result = found.and_then(|c| self.add_claude_connector(client, &bot, &c));
                 self.reply(client, &id, "add_claude_connector", result);
             }
-            Msg::Unpacked { client, id, result } => self.on_unpacked(client, &id, result),
+            Msg::Unpacked {
+                client,
+                id,
+                command,
+                result,
+            } => self.on_unpacked(client, &id, command, result),
             Msg::Recovered(found) => self.on_recovered(found),
             Msg::TurnUndone {
                 client,
@@ -7186,23 +7192,13 @@ impl Core {
                 let path = PathBuf::from(str_field(f, "path")?);
                 let password = str_field(f, "password")?.to_owned();
                 let shown = str_field(f, "backup")?.to_owned();
-                if self.restoring {
-                    return Err(("busy", "a backup is being restored: wait for it".into()));
-                }
-                if self.at_work() {
-                    return Err(at_work());
-                }
-                self.restoring = true;
-                let (tx, id) = (self.tx.clone(), id.clone());
-                thread::spawn(move || {
-                    let home = paths::home();
-                    let result = fs::canonicalize(&home)
-                        .map_err(|e| ("backup_failed", e.to_string()))
-                        .and_then(|home| backup::unpack(&home, &path, &password, &shown, now_ms()));
-                    let _ = tx.send(Msg::Unpacked { client, id, result });
-                });
-                Ok(None)
+                self.change_places(client, id, "restore_backup", move |home| {
+                    backup::unpack(home, &path, &password, &shown, now_ms())
+                })
             }
+            "undo_restore" => self.change_places(client, id, "undo_restore", |home| {
+                backup::go_back(home, now_ms())
+            }),
             "get_restored" => Ok(Some(backup::told(&paths::home()))),
             "find_files" => {
                 let bot = self.bot_of(f)?;
@@ -7292,6 +7288,10 @@ impl Core {
                 };
                 let settings = with("settings", true)?;
                 self.vault_refuses_new_bot()?;
+                let told = match settings {
+                    true => self.not_copied(&bot).map_err(internal)?,
+                    false => Vec::new(),
+                };
                 let asked = botfile::CopyOf {
                     snapshot: botfile::ExportSnapshot::load(&self.store, &bot)
                         .map_err(|e| ("copy_failed", e))?,
@@ -7299,6 +7299,7 @@ impl Core {
                     parts,
                     settings,
                     with_keys: self.store.connectors_with_keys(&bot).map_err(internal)?,
+                    told,
                 };
                 let secrets: Vec<(String, String)> =
                     self.secret_cache.get(&bot).cloned().unwrap_or_default();
@@ -12053,17 +12054,49 @@ impl Core {
         std::process::exit(code)
     }
 
-    /// Whether a bot is in a turn, or about to be, or conversations come in from a file.
+    /// Whether a bot is in a turn, or about to be, or conversations or a backup come in from a file.
     fn at_work(&self) -> bool {
-        !self.holds.is_empty()
+        self.restoring
+            || !self.holds.is_empty()
             || self.imports.runs()
             || !self.starting.is_empty()
             || (self.engines.iter()).any(|(bot, r)| self.occupied(bot) || r.compacting > 0)
     }
 
-    /// The backup waits beside the data: the next start puts it in its place, before it opens
+    /// Has `ready` make other data ready beside the data that is there, for `command`, which is
+    /// answered by `on_unpacked`.
+    fn change_places(
+        &mut self,
+        client: u64,
+        id: &Value,
+        command: &'static str,
+        ready: impl FnOnce(&Path) -> Result<(), Refusal> + Send + 'static,
+    ) -> Reply {
+        if self.restoring {
+            return Err(("busy", "a backup is being restored: wait for it".into()));
+        }
+        if self.at_work() {
+            return Err(at_work());
+        }
+        self.restoring = true;
+        let (tx, id) = (self.tx.clone(), id.clone());
+        thread::spawn(move || {
+            let result = fs::canonicalize(paths::home())
+                .map_err(|e| ("backup_failed", e.to_string()))
+                .and_then(|home| ready(&home));
+            let _ = tx.send(Msg::Unpacked {
+                client,
+                id,
+                command,
+                result,
+            });
+        });
+        Ok(None)
+    }
+
+    /// The other data waits beside the data: the next start puts it in its place, before it opens
     /// anything. launchd starts the service again at once.
-    fn on_unpacked(&mut self, client: u64, id: &Value, result: Result<(), Refusal>) {
+    fn on_unpacked(&mut self, client: u64, id: &Value, command: &str, result: Result<(), Refusal>) {
         self.restoring = false;
         let result = result.and_then(|()| match self.at_work() {
             true => {
@@ -12073,9 +12106,9 @@ impl Core {
             false => Ok(()),
         });
         let done = result.is_ok();
-        self.reply(client, id, "restore_backup", result.map(|()| json!({})));
+        self.reply(client, id, command, result.map(|()| json!({})));
         if done {
-            log!("a backup is ready: restarting");
+            log!("{command}: ready, restarting");
             // shortcut: a pause for the answer to leave the socket, as before an update.
             thread::sleep(Duration::from_millis(200));
             self.end(update::RESTART_CODE)
@@ -12213,7 +12246,6 @@ impl Core {
         )
     }
 
-    /// Whether `bot` is paused. Unreadable counts as paused: no turn starts on a guess.
     /// A new bot's id, kept from others that are made at the same time until its message is in.
     fn reserve_bot_id(&mut self) -> Result<String, Refusal> {
         loop {
@@ -12227,6 +12259,26 @@ impl Core {
                 return Ok(candidate);
             }
         }
+    }
+
+    /// What a copy of `bot` has to be given before it can do what `bot` does, as that is not
+    /// copied.
+    fn not_copied(&self, bot: &str) -> rusqlite::Result<Vec<String>> {
+        let mut told = Vec::new();
+        let agent = self.store.agent(bot)?;
+        let confined = |command: &[String]| {
+            Agent::of(command).is_some_and(|agent| agent.capabilities().confinement)
+        };
+        if agent.is_some_and(|command| !confined(&command)) && self.store.whole_disk(bot)? {
+            told.push(
+                "It runs an installed agent, which cannot start before you give this bot the whole disk."
+                    .to_owned(),
+            );
+        }
+        if self.store.web_search(bot, Searcher::Bate)? {
+            told.push("Bate's own web search is off until you turn it on.".to_owned());
+        }
+        Ok(told)
     }
 
     /// Makes the bot `id`, whose folder is there, and tells the windows. When that fails the
@@ -12288,6 +12340,7 @@ impl Core {
         Ok(())
     }
 
+    /// Whether `bot` is paused. Unreadable counts as paused: no turn starts on a guess.
     fn is_paused(&self, bot: &str) -> bool {
         self.store.paused(bot).unwrap_or(true)
     }
@@ -26749,7 +26802,7 @@ fn valid_provider_id(id: &str) -> bool {
 
 /// The scheme, host and port of an `http://` or `https://` URL without a user, password,
 /// query or fragment (each request's path is added to the URL); `None` for anything else.
-fn host_of(url: &str) -> Option<String> {
+pub(crate) fn host_of(url: &str) -> Option<String> {
     let uri: ureq::http::Uri = url.parse().ok()?;
     let (scheme, authority) = (uri.scheme_str()?, uri.authority()?);
     let host = authority.as_str();

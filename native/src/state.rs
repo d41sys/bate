@@ -3089,7 +3089,6 @@ impl State {
         self.more = more && first.is_some();
     }
 
-    /// An entry of a conversation: shown if it is the open one's.
     /// Asks each bot `text`, in a new chat of its own; with each is the nonce of its prompt.
     pub fn ask_several(&mut self, text: String, bots: Vec<(String, String)>) -> Vec<String> {
         self.several_text = text;
@@ -3171,6 +3170,7 @@ impl State {
         }
     }
 
+    /// An entry of a conversation: shown if it is the open one's.
     fn transcript(&mut self, frame: &Value) {
         self.take_several(frame);
         let Some(open) = &self.open else {

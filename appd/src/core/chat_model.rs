@@ -164,8 +164,8 @@ impl Core {
         Ok(())
     }
 
-    /// Sends a question asked aside, on the model of `conversation` when the person asked it at a
-    /// window. The engine takes its model as it comes, and then goes back to the one it was on:
+    /// Sends a question asked aside, on the model of `conversation` when the person asked it, or
+    /// for a skill, at a window. The engine takes its model as it comes, and then goes back to the one it was on:
     /// a prompt may wait in it.
     pub(super) fn send_aside(
         &mut self,
@@ -177,7 +177,7 @@ impl Core {
         let window = matches!(
             waiter,
             Waiter::Aside {
-                asker: Asker::Window { .. },
+                asker: Asker::Window { .. } | Asker::Skill { .. },
                 ..
             }
         );

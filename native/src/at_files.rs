@@ -18,7 +18,7 @@ type V = El<App>;
 /// The list over the box.
 pub const LIST: &str = "at-list";
 /// What the service found last.
-const FOUND: &str = "at:files";
+pub const FOUND: &str = "at:files";
 /// How long typing pauses before the service is asked, in seconds.
 const PAUSE: f32 = 0.12;
 /// The most lines seen at once: the half of one says that there are more under it.

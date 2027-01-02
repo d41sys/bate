@@ -51,6 +51,7 @@ const STAYS: &[&str] = &[
     "secrets.keychain",
     "staging",
     "tmp",
+    "updates",
     "window",
     "work",
 ];
@@ -362,12 +363,22 @@ impl Opening {
 // ---- Making one ----
 
 /// Whether what has this name in the home goes into the file, and makes way for a restore. What
-/// is not known goes along: a folder that a later Bate makes is not left out in silence.
+/// is not known goes along: a folder that a later Bate makes is not left out in silence. The disk
+/// may take `Lan` for `lan`, so capitals are not told apart, and other letters, which it has rules
+/// of its own for, are in no name of Bate's.
 fn goes_along(name: &str) -> bool {
-    !(name.starts_with('.')
-        || name.starts_with(DB)
-        || name.starts_with(ASIDE)
-        || STAYS.contains(&name))
+    let name = name.to_ascii_lowercase();
+    name.is_ascii()
+        && !(name.starts_with('.')
+            || name.starts_with(DB)
+            || name.starts_with(ASIDE)
+            || STAYS.contains(&name.as_str()))
+}
+
+/// Whether a link may be at `path`: not in the place of a folder of Bate's own, or of a bot's or a
+/// project's, through which the service would write elsewhere.
+fn may_be_link(path: &str) -> bool {
+    path.split('/').count() > 2
 }
 
 /// Removes what has the path when it ends.
@@ -495,6 +506,9 @@ impl Writing {
         let Ok(meta) = fs::symlink_metadata(&place) else {
             return Ok(());
         };
+        if meta.is_symlink() && !may_be_link(path) {
+            return self.leave_out(path);
+        }
         if meta.is_symlink() {
             return match fs::read_link(&place).map(|to| to.into_os_string().into_string()) {
                 Ok(Ok(to)) => {
@@ -577,7 +591,8 @@ pub fn look(path: &Path, password: &str) -> Result<About, Failed> {
     let (reading, about) = Opening::new(path, password)?;
     reading.each(|file, entry| match entry {
         Entry::File { path, .. } => inside(&path).and_then(|_| file.bytes(io::sink())),
-        Entry::Folder { path } | Entry::Link { path, .. } => inside(&path).map(drop),
+        Entry::Folder { path } => inside(&path).map(drop),
+        Entry::Link { path, .. } => link(&path).map(drop),
         Entry::End { .. } => Ok(()),
     })?;
     Ok(about)
@@ -599,6 +614,22 @@ fn inside(path: &str) -> Result<PathBuf, Failed> {
     Ok(plain.to_owned())
 }
 
+/// As [`inside`], for a link.
+fn link(path: &str) -> Result<PathBuf, Failed> {
+    match may_be_link(path) {
+        true => inside(path),
+        false => Err(broken("the file has a link where a folder belongs")),
+    }
+}
+
+/// Whether every folder on the way from `top` to `path` is a real one.
+fn no_link_on_the_way(top: &Path, path: &Path) -> bool {
+    path.ancestors()
+        .skip(1)
+        .take_while(|folder| *folder != top)
+        .all(|folder| fs::symlink_metadata(folder).is_ok_and(|meta| meta.is_dir()))
+}
+
 /// What a restore that is ready says of itself, in `PLACE`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Ready {
@@ -609,6 +640,13 @@ struct Ready {
     /// Names that only the backup had, when a restore is taken back.
     #[serde(default)]
     extra: Vec<String>,
+    /// What the person gives the key of again.
+    #[serde(default)]
+    again: Vec<String>,
+    /// For going back to before a restore ([`go_back`]): the folder in the home that what is
+    /// brought in was in. It is the only copy, so it is there again when this cannot be done.
+    #[serde(default)]
+    from: Option<String>,
 }
 
 /// Unpacks the file beside the data that is there, and has the next start put it in its place.
@@ -645,7 +683,7 @@ fn unpack_in(
     reading.each(|file, entry| {
         match entry {
             Entry::Folder { path } => folder(&new.join(inside(&path)?)).map_err(cannot)?,
-            Entry::Link { path, to } => links.push((new.join(inside(&path)?), to)),
+            Entry::Link { path, to } => links.push((new.join(link(&path)?), to)),
             Entry::File { path, mode, at } => {
                 let out = OpenOptions::new()
                     .write(true)
@@ -657,6 +695,8 @@ fn unpack_in(
                 let at = UNIX_EPOCH + Duration::from_millis(at);
                 out.set_times(FileTimes::new().set_modified(at))
                     .and_then(|()| out.set_permissions(Permissions::from_mode(mode & 0o777)))
+                    // `ready` is written past the drive's cache, and these with it.
+                    .and_then(|()| proto::dir::to_drive(&out))
                     .map_err(cannot)?;
             }
             Entry::End { .. } => {}
@@ -664,23 +704,68 @@ fn unpack_in(
         Ok(())
     })?;
     for (path, to) in links {
+        if !no_link_on_the_way(&new, &path) {
+            return Err(broken("the file names a place outside Bate"));
+        }
         std::os::unix::fs::symlink(to, path).map_err(cannot)?;
     }
-    store::make_restored(&new.join(DB), Path::new(&about.home), home)
+    let again = store::make_restored(&new.join(DB), Path::new(&about.home), home)
         .map_err(|e| broken(format!("the chats in the file cannot be opened: {e}")))?;
     let ready = Ready {
         made: about.at,
         aside: format!("{ASIDE}{now}"),
         extra: Vec::new(),
+        again,
+        from: None,
     };
     say(&place.join("ready"), &ready).map_err(cannot)
 }
 
+/// Has the next start bring back what the last restore put aside, and put aside what is there now.
+pub fn go_back(home: &Path, now: u64) -> Result<(), Failed> {
+    let cannot = |e: io::Error| failed("what was there cannot be brought back", e);
+    let last = told(home);
+    let from = (last["aside"].as_str().map(Path::new))
+        .and_then(Path::file_name)
+        .and_then(|name| name.to_str())
+        .filter(|name| name.starts_with(ASIDE) && home.join(name).join(DB).is_file())
+        .ok_or_else(|| {
+            let why = "what was there before the restore is not there any more";
+            ("bad_request", why.to_owned())
+        })?;
+    let aside = home.join(from);
+    let again = store::unlink_keys_at(&aside.join(DB), &home.join(DB))
+        .map_err(|e| failed("the chats from before cannot be opened", e))?;
+    let place = home.join(PLACE);
+    clear(&place).map_err(cannot)?;
+    sys::create_private_dir(&place).map_err(cannot)?;
+    let ready = Ready {
+        made: last["at"].as_u64().unwrap_or(0),
+        aside: format!("{ASIDE}{now}"),
+        extra: Vec::new(),
+        again,
+        from: Some(from.to_owned()),
+    };
+    // First this: a folder in `PLACE` that nothing speaks of is thrown away.
+    say(&place.join("ready"), &ready)
+        .and_then(|()| fs::rename(&aside, place.join("new")))
+        .inspect_err(|_| forget(home))
+        .map_err(cannot)
+}
+
+/// Throws away all that is in `place`, in one step for who looks at it: a part of it that was left
+/// would be taken for a restore that was broken off. The folder it goes to is emptied at each
+/// start.
 fn clear(place: &Path) -> io::Result<()> {
-    match fs::remove_dir_all(place) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-        _ => Ok(()),
+    let bin = place.with_file_name("staging");
+    sys::create_private_dir(&bin)?;
+    let gone = bin.join(format!("restore-{}", sys::random_hex(8)));
+    match fs::rename(place, &gone) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        moved => moved?,
     }
+    let _ = fs::remove_dir_all(&gone);
+    Ok(())
 }
 
 /// A whole file or none.
@@ -769,6 +854,7 @@ pub fn finish(home: &Path, now: u64) -> io::Result<()> {
                     );
                     let told = serde_json::json!({
                         "at": now, "made": state.made, "aside": aside,
+                        "again": state.again, "wentBack": state.from.is_some(),
                     });
                     say(&home.join(TOLD), &told)?;
                     return clear(&place);
@@ -776,10 +862,16 @@ pub fn finish(home: &Path, now: u64) -> io::Result<()> {
                 Err(e) => {
                     why = e.to_string();
                     let here = data(home)?;
-                    let kept = names(&aside).unwrap_or_default();
+                    let begun = moving.exists();
+                    let kept = match names(&aside) {
+                        // Nothing was moved yet. Later, all that is here would be taken for the
+                        // backup's, so nothing is done.
+                        Err(e) if e.kind() == io::ErrorKind::NotFound && !begun => Vec::new(),
+                        kept => kept?,
+                    };
                     let undo = Ready {
                         // Before the first half was done, what is in the home is the old data.
-                        extra: match moving.exists() {
+                        extra: match begun {
                             true => here.into_iter().filter(|n| !kept.contains(n)).collect(),
                             false => Vec::new(),
                         },
@@ -792,10 +884,17 @@ pub fn finish(home: &Path, now: u64) -> io::Result<()> {
         }
     };
     take_back(home, &place, &to_undo)?;
+    if let Some(from) = &to_undo.from {
+        put_from_back(home, &place, from)?;
+    }
     log!("the restore was taken back: {why}");
     say(
         &home.join(TOLD),
-        &serde_json::json!({"at": now, "made": to_undo.made, "failed": why}),
+        &serde_json::json!({
+            "at": now, "made": to_undo.made, "failed": why,
+            "aside": to_undo.from.as_ref().map(|from| home.join(from)),
+            "wentBack": to_undo.from.is_some(),
+        }),
     )?;
     clear(&place)
 }
@@ -821,20 +920,45 @@ fn take_back(home: &Path, place: &Path, undo: &Ready) -> io::Result<()> {
     fs::remove_dir(&aside)
 }
 
+/// What was to be brought back with [`go_back`], in the folder it was in again.
+fn put_from_back(home: &Path, place: &Path, from: &str) -> io::Result<()> {
+    let (new, rest) = (place.join("new"), place.join("rest"));
+    if !new.exists() {
+        return Ok(());
+    }
+    if rest.exists() {
+        move_all(&names(&rest)?, &rest, &new)?;
+    }
+    fs::rename(new, home.join(from))
+}
+
 /// Drops a restore that is ready.
 pub fn forget(home: &Path) {
-    // First what says that it is ready: half of it must not be taken for all.
     let place = home.join(PLACE);
-    let _ = fs::remove_file(place.join("ready"));
+    let ready = (fs::read(place.join("ready")).ok())
+        .and_then(|bytes| serde_json::from_slice::<Ready>(&bytes).ok());
+    if let Some(from) = ready.and_then(|ready| ready.from)
+        && let Err(e) = put_from_back(home, &place, &from)
+    {
+        return log!("what was to be brought back is in {}: {e}", place.display());
+    }
     let _ = clear(&place);
 }
 
-/// How the last restore went; an empty object when there was none.
+/// How the last restore went; an empty object when there was none. `aside` is not in it once that
+/// folder is gone.
 pub fn told(home: &Path) -> serde_json::Value {
-    fs::read(home.join(TOLD))
+    let mut told: serde_json::Value = fs::read(home.join(TOLD))
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_else(|| serde_json::json!({}))
+        .unwrap_or_else(|| serde_json::json!({}));
+    let there = told["aside"]
+        .as_str()
+        .is_some_and(|aside| Path::new(aside).is_dir());
+    if let (false, Some(told)) = (there, told.as_object_mut()) {
+        told.remove("aside");
+    }
+    told
 }
 
 #[cfg(test)]
@@ -974,9 +1098,16 @@ mod tests {
             "secrets.keychain",
             "run/x",
             "app.db-wal",
+            "Lan/devices.json",
+            "APP.DB",
+            "re\u{17f}tore/ready",
         ] {
             assert!(inside(path).is_err(), "{path}");
         }
+        for path in ["bots", "app.db", "bots/b1", "Bots/b1", "../x/y"] {
+            assert!(link(path).is_err(), "{path}");
+        }
+        assert!(link("bots/b1/link").is_ok());
         for path in ["app.db", "bots/b1/app.db", "bots/b1/.git/config"] {
             assert!(inside(path).is_ok(), "{path}");
         }
@@ -1028,5 +1159,226 @@ mod tests {
         assert!(told_of(&to, "failed").contains("logs"), "{}", told(&to));
         assert!(to.join(DB).is_file() && !to.join(&aside).exists() && !to.join(PLACE).exists());
         assert!(!to.join("bots/b1/run.sh").exists());
+
+        // What was put aside is not where it should be: nothing of what is there is touched.
+        let to = ready_in("no-aside");
+        let _to = Gone(to.clone());
+        let place = to.join(PLACE);
+        fs::rename(place.join("ready"), place.join("moving")).unwrap();
+        assert!(finish(&to, 8).is_err() && finish(&to, 9).is_err());
+        assert_eq!(note(&to), "mine");
+    }
+
+    #[test]
+    fn a_clean_up_that_stops_halfway_is_not_taken_for_a_restore() {
+        let (_out, made) = backup("new");
+        let to = home("halfway", "mine");
+        let _to = Gone(to.clone());
+        unpack(&to, Path::new(&made.path), PASSWORD, &made.about.id, 7).unwrap();
+        let place = to.join(PLACE);
+        // It cannot be taken back with this in the way, nor can this be deleted.
+        let stuck = place.join("new/logs");
+        fs::create_dir(&stuck).unwrap();
+        fs::write(stuck.join("x"), "x").unwrap();
+        fs::set_permissions(&stuck, Permissions::from_mode(0o500)).unwrap();
+        finish(&to, 8).unwrap();
+        assert!(!place.exists());
+        finish(&to, 9).unwrap();
+        assert_eq!(
+            (note(&to), told(&to)["at"].as_u64()),
+            ("mine".into(), Some(8))
+        );
+        for left in fs::read_dir(to.join("staging")).unwrap().flatten() {
+            let stuck = left.path().join("new/logs");
+            fs::set_permissions(&stuck, Permissions::from_mode(0o700)).unwrap();
+        }
+    }
+
+    #[test]
+    fn no_link_is_made_through_another() {
+        let (from, to, out) = (
+            home("links", "new"),
+            home("links-to", "mine"),
+            home("links-out", ""),
+        );
+        let _all = (Gone(from.clone()), Gone(to.clone()), Gone(out.clone()));
+        let outside = out.join("outside");
+        fs::create_dir(&outside).unwrap();
+        // As `make` writes it, with a link where it found a folder.
+        let path = out.join("hostile");
+        let mut writing = Sealing::new(File::create(&path).unwrap(), PASSWORD).unwrap();
+        let about = About {
+            id: "x".into(),
+            at: 5,
+            version: "1".into(),
+            schema: store::SCHEMA_VERSION,
+            home: String::new(),
+            bots: 0,
+            conversations: 0,
+        };
+        writing.say(&about).unwrap();
+        for folder in ["bots", "bots/b1"] {
+            writing
+                .say(&Entry::Folder {
+                    path: folder.into(),
+                })
+                .unwrap();
+        }
+        for (path, to) in [
+            ("bots/b1/A", outside.to_str().unwrap()),
+            ("bots/b1/a/x", "/etc"),
+        ] {
+            let (path, to) = (path.to_owned(), to.to_owned());
+            writing.say(&Entry::Link { path, to }).unwrap();
+        }
+        writing.say(&Entry::End { entries: 4 }).unwrap();
+        writing.end().unwrap();
+        assert_eq!(
+            unpack(&to, &path, PASSWORD, "x", 7).unwrap_err().0,
+            "invalid_backup"
+        );
+        assert!(fs::symlink_metadata(outside.join("x")).is_err());
+    }
+
+    #[test]
+    fn going_back_changes_the_two_again_and_loses_neither_when_it_cannot_be_done() {
+        let (_out, made) = backup("new");
+        let to = home("back", "mine");
+        let _to = Gone(to.clone());
+        unpack(&to, Path::new(&made.path), PASSWORD, &made.about.id, 7).unwrap();
+        finish(&to, 8).unwrap();
+        go_back(&to, 9).unwrap();
+        // Something is in the way.
+        fs::create_dir(to.join(PLACE).join("new/logs")).unwrap();
+        finish(&to, 10).unwrap();
+        assert_eq!(note(&to), "new");
+        let aside = PathBuf::from(told_of(&to, "aside"));
+        assert_eq!(note(&aside), "mine", "{}", told(&to));
+        fs::remove_dir(aside.join("logs")).unwrap();
+        go_back(&to, 11).unwrap();
+        // Given up before the next start.
+        forget(&to);
+        assert_eq!((note(&to), note(&aside)), ("new".into(), "mine".into()));
+        go_back(&to, 12).unwrap();
+        finish(&to, 13).unwrap();
+        assert_eq!(note(&to), "mine");
+        assert_eq!(note(Path::new(&told_of(&to, "aside"))), "new");
+    }
+
+    #[test]
+    fn what_waited_when_the_backup_was_made_is_said_and_not_done_again() {
+        let (from, to, out) = (
+            home("waits", "new"),
+            home("waits-to", "mine"),
+            home("waits-out", ""),
+        );
+        let _all = (Gone(from.clone()), Gone(to.clone()), Gone(out.clone()));
+        let db = from.join(DB);
+        (Store::open(&db).unwrap().create_bot("b1", "Ada", 1)).unwrap();
+        let sql = rusqlite::Connection::open(&db).unwrap();
+        let far = i64::MAX;
+        sql.execute_batch(&format!(
+            "INSERT INTO queue(seq, conversation, nonce, text) SELECT 1, id, 'n1', 'Water the plums' FROM conversations;
+             INSERT INTO later(bot, conversation, due_ms, note, chain) SELECT 'b1', id, 1, 'look again', 0 FROM conversations;
+             INSERT INTO later(bot, conversation, due_ms, note, chain) SELECT 'b1', id, {far}, 'next year', 0 FROM conversations;
+             INSERT INTO mail(from_bot, to_bot, text, state, at) VALUES ('b1', 'b1', 'x', 'waiting', 1);"
+        ))
+        .unwrap();
+        drop(sql);
+        let made = make(&from, &out, PASSWORD, 5).unwrap();
+        unpack(&to, Path::new(&made.path), PASSWORD, &made.about.id, 7).unwrap();
+        finish(&to, 8).unwrap();
+        let store = Store::open(&to.join(DB)).unwrap();
+        assert!(store.queue("b1").unwrap().is_empty());
+        let later = store.later("b1", None).unwrap();
+        assert_eq!(
+            later.iter().map(|l| l.note.as_str()).collect::<Vec<_>>(),
+            ["next year"]
+        );
+        let chat = store.conversations("b1").unwrap()[0].id.clone();
+        assert!(
+            store.holds_open(&chat).unwrap().is_none(),
+            "the mail is over"
+        );
+        let sql = rusqlite::Connection::open(to.join(DB)).unwrap();
+        let said: String = sql
+            .query_row("SELECT group_concat(entry) FROM transcript", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert!(
+            said.contains("Water the plums") && said.contains("look again"),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn a_key_of_this_mac_does_not_go_to_the_server_of_a_backup() {
+        use crate::keychain::{self, with_test_keychain};
+        let (from, to, out) = (
+            home("keys", "new"),
+            home("keys-to", "mine"),
+            home("keys-out", ""),
+        );
+        let _all = (Gone(from.clone()), Gone(to.clone()), Gone(out.clone()));
+        let set_up = |home: &Path, host: &str| {
+            let store = Store::open(&home.join(DB)).unwrap();
+            let url = format!("https://{host}/v1");
+            store.create_bot("b1", "Ada", 1).unwrap();
+            store.set_provider(&url, Some("KEY")).unwrap();
+            (store.set_provider_profile("p", "Local", &url, None, Some("KEY"), 1)).unwrap();
+            for (name, url) in [
+                ("moves", url.as_str()),
+                ("stays", "https://same.example/mcp"),
+            ] {
+                let c = serde_json::json!({"name": name, "enabled": true, "transport":
+                    {"type": "http", "url": url, "headers": {"Authorization": "KEY"}}});
+                let c = serde_json::from_value(c).unwrap();
+                store.put_connector("b1", &c).unwrap();
+            }
+            store.put_secret_scoped("b1", "S", host, "", "KEY").unwrap();
+        };
+        with_test_keychain(out.join("keychain"), || {
+            set_up(&from, "one.example");
+            let made = make(&from, &out, PASSWORD, 5).unwrap();
+            set_up(&to, "two.example");
+            unpack(&to, Path::new(&made.path), PASSWORD, &made.about.id, 7).unwrap();
+            finish(&to, 8).unwrap();
+            let store = Store::open(&to.join(DB)).unwrap();
+            assert!(store.provider().unwrap().is_none());
+            assert!(!store.provider_profiles().unwrap()[0].has_key);
+            assert!(store.secrets_scoped("b1").unwrap().is_empty());
+            for c in store.connectors("b1").unwrap() {
+                let proto::connectors::Transport::Http { headers, .. } = &c.transport else {
+                    panic!("{c:?}");
+                };
+                assert_eq!(
+                    (c.enabled, headers.len()),
+                    (c.name == "stays", usize::from(c.name == "stays"))
+                );
+            }
+            assert_eq!(
+                told(&to)["again"].as_array().unwrap().len(),
+                4,
+                "{}",
+                told(&to)
+            );
+            // It is still this Mac's, for the data that was put aside.
+            assert_eq!(keychain::get("provider").unwrap().as_deref(), Some("KEY"));
+            drop(store);
+            go_back(&to, 9).unwrap();
+            finish(&to, 10).unwrap();
+            let store = Store::open(&to.join(DB)).unwrap();
+            let (url, key) = store.provider().unwrap().unwrap();
+            assert_eq!(
+                (url.as_str(), key.as_deref()),
+                ("https://two.example/v1", Some("KEY"))
+            );
+            assert!(
+                told(&to)["again"].as_array().unwrap().is_empty(),
+                "{}",
+                told(&to)
+            );
+        });
     }
 }

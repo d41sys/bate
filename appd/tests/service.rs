@@ -3981,6 +3981,7 @@ fn another_device_pairs_with_a_code_and_then_works_as_a_window() {
         "make_backup",
         "check_backup",
         "restore_backup",
+        "undo_restore",
         "get_restored",
         "copy_bot",
         "list_instruction_versions",
@@ -16896,8 +16897,16 @@ fn a_copy_of_a_bot_has_its_instructions_model_and_limits_and_no_permission_key_o
     w.ok(
         "set_bot",
         json!({"bot": bot, "name": "Ada", "instructions": "Be brief.", "avatar": "🌼",
-            "about": "Writes briefs", "stepLimit": 7}),
+            "about": "Writes briefs", "stepLimit": 7, "makePictures": false}),
     );
+    // A skill that is not all text stays behind, and is said.
+    let skills = home.join("bots").join(&bot).join("skills");
+    for name in ["words", "drawn"] {
+        fs::create_dir_all(skills.join(name)).unwrap();
+        let file = format!("---\nname: {name}\ndescription: x\n---\nLook.\n");
+        fs::write(skills.join(name).join("SKILL.md"), file).unwrap();
+    }
+    fs::write(skills.join("drawn/a.png"), [0x89, 0xff]).unwrap();
     w.ok("set_model", json!({"bot": bot, "model": "deep-1"}));
     for (kind, level) in [("run", "never"), ("write", "always")] {
         w.ok(
@@ -16926,7 +16935,9 @@ fn a_copy_of_a_bot_has_its_instructions_model_and_limits_and_no_permission_key_o
         json!({"bot": bot, "name": "Ada for work", "routines": true}),
     );
     assert_eq!(made["missing"], json!(["keyed"]));
-    assert_eq!(made["warnings"], json!([]));
+    let warnings = made["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 1, "{made}");
+    assert!(warnings[0].as_str().unwrap().contains("drawn"), "{made}");
     let copy = &made["bot"];
     let new = copy["id"].as_str().unwrap().to_owned();
     assert_ne!(new, bot);
@@ -16937,6 +16948,7 @@ fn a_copy_of_a_bot_has_its_instructions_model_and_limits_and_no_permission_key_o
         ("about", json!("Writes briefs")),
         ("stepLimit", json!(7)),
         ("model", json!("deep-1")),
+        ("makePictures", json!(false)),
     ] {
         assert_eq!(copy[key], value, "{key}: {copy}");
     }
@@ -21398,6 +21410,7 @@ const ANSWERS_LATER: &[&str] = &[
     "make_backup",
     "check_backup",
     "restore_backup",
+    "undo_restore",
     "copy_bot",
     "find_files",
     "export_bot",

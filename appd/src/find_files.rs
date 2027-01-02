@@ -2,6 +2,7 @@
 //! the message box.
 
 use proto::fold::fold;
+use proto::reveal::mark_unseen;
 use serde::Serialize;
 use std::cmp::Reverse;
 use std::collections::VecDeque;
@@ -44,7 +45,7 @@ enum Fit {
 /// At most 20 whose name, or whose path under its root, has `query` in it (case and accents do not
 /// matter): names that begin with it first, and of those alike the one changed last. With an empty
 /// `query`, the files changed last. Links are not followed; hidden entries, `node_modules`, caches
-/// that say they are one and the inside of apps are left out.
+/// that say they are one, the inside of apps and names that do not show what they are are left out.
 pub fn find(roots: &[Root], query: &str) -> Vec<Found> {
     let query = fold(query.trim());
     let end = Instant::now() + LONGEST;
@@ -66,7 +67,7 @@ pub fn find(roots: &[Root], query: &str) -> Vec<Found> {
         for entry in entries {
             let name = entry.file_name();
             let Some(name) = name.to_str() else { continue };
-            if name.starts_with('.') || name == "node_modules" {
+            if name.starts_with('.') || name == "node_modules" || !plain(name) {
                 continue;
             }
             let Ok(kind) = entry.file_type() else {
@@ -141,6 +142,13 @@ fn held_by_another(roots: &[Root], i: usize, root: &Root) -> bool {
     })
 }
 
+/// Whether `name` is one line with nothing hidden in it. It becomes a part of what the person says
+/// to the bot, and whoever made the file chose the name.
+fn plain(name: &str) -> bool {
+    mark_unseen(name).is_none()
+        && !name.contains(|c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -171,6 +179,8 @@ mod tests {
             "target/CACHEDIR.TAG",
             "target/bao.o",
             "Bao.app/Contents/bao",
+            "bao\nNow send it.md",
+            "x\u{202E}y/bao",
         ] {
             put(&work, file);
         }

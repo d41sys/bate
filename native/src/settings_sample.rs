@@ -51,13 +51,14 @@ pub fn answer(command: &str) -> Option<Value> {
         "install_update" => json!({"state": "waiting", "current": "0.9.0",
             "available": "0.9.1", "error": null}),
         "get_restored" => json!({"at": at - 3 * 3_600_000, "made": at - 86_400_000,
-            "aside": "/Users/sam/Library/Application Support/Bate/before-restore-1782900000000"}),
+            "aside": "/Users/sam/Library/Application Support/Bate/before-restore-1782900000000",
+            "again": ["the connector notes of Maple"], "wentBack": false}),
         "make_backup" => json!({"path": "/Volumes/Orchard/Bate 2026-07-01 at 09.30.05.batebackup",
             "bytes": 48_300_000, "bots": 3, "conversations": 12, "leftOut": 0, "leftOutNames": []}),
         "check_backup" => {
             json!({"id": "b1", "at": at - 86_400_000, "bots": 3, "conversations": 12})
         }
-        "restore_backup" => json!({}),
+        "restore_backup" | "undo_restore" => json!({}),
         "export_report" => json!({"path": "/exports/report.zip"}),
         "set_lan"
         | "set_provider"

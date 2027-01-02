@@ -3193,6 +3193,13 @@ fn secrets_in(db: &Connection) -> Result<Vec<Found>> {
     Ok(found)
 }
 
+fn blank_secrets(db: &Connection) -> Result<()> {
+    for (_, _, blank, params) in secrets_in(db)? {
+        db.execute(blank, rusqlite::params_from_iter(params))?;
+    }
+    Ok(())
+}
+
 /// Writes a copy of the database `from` to the new file `to`, with no secret in it: how many bots
 /// and conversations it has. The service goes on writing to `from` meanwhile.
 pub fn copy_without_secrets(from: &Path, to: &Path) -> Result<(u64, u64)> {
@@ -3213,9 +3220,7 @@ pub fn copy_without_secrets(from: &Path, to: &Path) -> Result<(u64, u64)> {
         .execute("VACUUM INTO ?1", [target])?;
     let copy = Connection::open(to)?;
     copy.pragma_update(None, "secure_delete", true)?;
-    for (_, _, blank, params) in secrets_in(&copy)? {
-        copy.execute(blank, rusqlite::params_from_iter(params))?;
-    }
+    blank_secrets(&copy)?;
     let count = |what| copy.query_row(what, [], |r| r.get(0));
     Ok((
         count("SELECT count(*) FROM bots")?,
@@ -3224,10 +3229,12 @@ pub fn copy_without_secrets(from: &Path, to: &Path) -> Result<(u64, u64)> {
 }
 
 /// Makes the database of a backup, at `path`, ready to be this Mac's: in the form of this
-/// version, every bot paused, and nothing that waited to be sent is sent a second time. A folder
-/// that Bate made for a project was in `old_home` and is in `home` now.
-pub fn make_restored(path: &Path, old_home: &Path, home: &Path) -> Result<()> {
-    let store = Store::open(path)?;
+/// version, every bot paused, and nothing that waited is done a second time. A folder that Bate
+/// made for a project was in `old_home` and is in `home` now. What has to be given again, as
+/// [`unlink_keys`] says.
+pub fn make_restored(path: &Path, old_home: &Path, home: &Path) -> Result<Vec<String>> {
+    // A secret in it is not one of this Mac's, and takes the place of none.
+    let store = Store::opened(path, blank_secrets)?;
     let db = &store.0;
     let sound: String = db.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
     if sound != "ok" {
@@ -3243,6 +3250,8 @@ pub fn make_restored(path: &Path, old_home: &Path, home: &Path) -> Result<()> {
         "UPDATE delivery_outbox SET dead_lettered = 1, last_error = 'not sent: this came back from a backup' WHERE dead_lettered = 0",
         [],
     )?;
+    drop_what_waited(&store, crate::sys::now_ms())?;
+    let again = unlink_keys(&tx, &Store::open_readonly(&home.join("app.db"))?.0, false)?;
     let projects: Vec<(String, String)> = tx
         .prepare("SELECT id, project FROM projects")?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
@@ -3281,7 +3290,187 @@ pub fn make_restored(path: &Path, old_home: &Path, home: &Path) -> Result<()> {
             let _ = std::fs::remove_file(file.path());
         }
     }
+    Ok(again)
+}
+
+/// As [`unlink_keys`], for the database at `path`, which was in use before the one at `now` and is
+/// to be again.
+pub fn unlink_keys_at(path: &Path, now: &Path) -> Result<Vec<String>> {
+    let store = Store::open(path)?;
+    let tx = store.0.unchecked_transaction()?;
+    let again = unlink_keys(&tx, &Store::open_readonly(now)?.0, true)?;
+    tx.commit()?;
+    store
+        .0
+        .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+    Ok(again)
+}
+
+/// Prompts, later turns that are due and mail between bots that waited when a backup was made:
+/// they may have been done since, so each chat says what was not done instead.
+fn drop_what_waited(store: &Store, now: u64) -> Result<()> {
+    let db = &store.0;
+    let rows = |sql: &str| -> Result<Vec<(String, String, String)>> {
+        db.prepare(sql)?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect()
+    };
+    let queued = rows("SELECT conversation, nonce, text FROM queue ORDER BY seq")?;
+    let due = rows(&format!(
+        "SELECT conversation, '', note FROM later WHERE due_ms <= {now} \
+         AND NOT EXISTS (SELECT 1 FROM ledger WHERE ledger.bot = later.bot AND nonce = 'later-' || later.id) \
+         ORDER BY due_ms, id"
+    ))?;
+    // The words of these are Bate's own, round another's.
+    let own = ["mail-", "answer-", "room-", "continue-", "later-"];
+    for (conversation, nonce, text) in queued.iter().chain(&due) {
+        let mut said = "This waited when the backup was made, and may have been done since, so it was not done now".to_owned();
+        if !own.iter().any(|start| nonce.starts_with(start)) {
+            let short: String = text.chars().take(300).collect();
+            said = format!("{said}: {short}");
+        }
+        store.append(
+            conversation,
+            now,
+            &serde_json::json!({"type": "notice", "text": said}),
+        )?;
+    }
+    db.execute("DELETE FROM queue", [])?;
+    db.execute("DELETE FROM later WHERE due_ms <= ?1", [now])?;
+    db.execute(
+        "UPDATE mail SET state = 'answered', \
+         error = 'not done: this came back from a backup' WHERE state IN ('waiting', 'working')",
+        [],
+    )?;
     Ok(())
+}
+
+/// The Keychain of this Mac stays when another database, `db`, takes the place of the one in use,
+/// `now`, and each key in it is for the server the person gave it for. What has the same name in
+/// both and is for another server is cut from its key; the name of each, for the person to give
+/// its key again. A key that nothing in `now` uses is of what was in use before: of `db`, or not
+/// (`its_own`).
+fn unlink_keys(db: &Connection, now: &Connection, its_own: bool) -> Result<Vec<String>> {
+    // One that cannot be read now may be there.
+    let kept = |account: String| !matches!(keychain::get_silent(&account), Ok(key) if key.as_deref().is_none_or(str::is_empty));
+    let same_server = |a: &str, b: &str| {
+        let host = crate::core::host_of;
+        a == b || host(a).is_some_and(|a| Some(a) == host(b))
+    };
+    let mut again = Vec::new();
+
+    let url = |db: &Connection| {
+        db.query_row("SELECT url FROM providers WHERE id = 1", [], |r| {
+            r.get::<_, String>(0)
+        })
+        .optional()
+    };
+    let used = url(now)?;
+    if let Some(theirs) = url(db)?
+        && !used.map_or(its_own, |used| same_server(&used, &theirs))
+        && kept(PROVIDER_KEY.into())
+    {
+        db.execute("DELETE FROM providers", [])?;
+        again.push("the model server".to_owned());
+    }
+
+    let profiles = |db: &Connection| -> Result<BTreeMap<String, (String, String)>> {
+        db.prepare("SELECT id, url, name FROM provider_profiles WHERE has_key")?
+            .query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?
+            .collect()
+    };
+    let used = profiles(now)?;
+    for (id, (url, name)) in profiles(db)? {
+        if !(used.get(&id)).map_or(its_own, |(used, _)| same_server(used, &url)) {
+            db.execute(
+                "UPDATE provider_profiles SET has_key = 0 WHERE id = ?1",
+                [&id],
+            )?;
+            if kept(keychain::provider_profile_account(&id)) {
+                again.push(format!("the model server {name}"));
+            }
+        }
+    }
+
+    type OfBot = BTreeMap<(String, String), (String, String)>;
+    let of_bots = |db: &Connection, sql: &str| -> Result<OfBot> {
+        db.prepare(sql)?
+            .query_map([], |r| Ok(((r.get(0)?, r.get(1)?), (r.get(2)?, r.get(3)?))))?
+            .collect()
+    };
+    let name_of = |bot: &str| -> Result<String> {
+        db.query_row("SELECT name FROM bots WHERE id = ?1", [bot], |r| r.get(0))
+    };
+
+    let sql = "SELECT bot, name, site, profile FROM secrets";
+    let used = of_bots(now, sql)?;
+    for (key, place) in of_bots(db, sql)? {
+        let (bot, name) = &key;
+        if !(used.get(&key)).map_or(its_own, |used| *used == place)
+            && kept(secret_account(bot, name))
+        {
+            db.execute(
+                "DELETE FROM secrets WHERE bot = ?1 AND name = ?2",
+                [bot, name],
+            )?;
+            again.push(format!("the secret {name} of {}", name_of(bot)?));
+        }
+    }
+
+    let sql = "SELECT c.bot, c.name, c.connector, CAST(o.key IS NOT NULL AS TEXT) FROM connectors c \
+         LEFT JOIN oauth o ON o.bot = c.bot AND o.name = c.name";
+    let used = of_bots(now, sql)?;
+    for (key, (text, _)) in of_bots(db, sql)? {
+        let (bot, name) = &key;
+        let Ok(mut stored) = serde_json::from_str::<StoredConnector>(&text) else {
+            continue;
+        };
+        let used = (used.get(&key)).and_then(|(text, signs_in)| {
+            let used = serde_json::from_str::<StoredConnector>(text).ok()?;
+            (used.keychain_secret.is_some() || signs_in == "1").then_some(used)
+        });
+        let same = used.map_or(its_own, |used| {
+            match (&used.connector.transport, &stored.connector.transport) {
+                (Transport::Http { url: a, .. }, Transport::Http { url: b, .. }) => {
+                    same_server(a, b)
+                }
+                (
+                    Transport::Stdio {
+                        command: a,
+                        args: with_a,
+                        ..
+                    },
+                    Transport::Stdio {
+                        command: b,
+                        args: with_b,
+                        ..
+                    },
+                ) => a == b && with_a == with_b,
+                _ => false,
+            }
+        });
+        let has_key = || {
+            [ConnectorSecret::Env, ConnectorSecret::Headers]
+                .iter()
+                .any(|kind| kept(connector_secret_account(bot, name, *kind)))
+                || kept(oauth_account(bot, name))
+        };
+        if same || !has_key() {
+            continue;
+        }
+        stored.connector.enabled = false;
+        stored.keychain_secret = None;
+        db.execute(
+            "UPDATE connectors SET connector = ?3 WHERE bot = ?1 AND name = ?2",
+            params![bot, name, json(&stored)],
+        )?;
+        db.execute(
+            "DELETE FROM oauth WHERE bot = ?1 AND name = ?2",
+            [bot, name],
+        )?;
+        again.push(format!("the connector {name} of {}", name_of(bot)?));
+    }
+    Ok(again)
 }
 
 impl Store {
@@ -3289,6 +3478,11 @@ impl Store {
     /// a prompt still `sending` becomes uncertain, open questions are dropped and a turn that
     /// was under way is closed as interrupted.
     pub fn open(path: &Path) -> Result<Store> {
+        Self::opened(path, move_secrets)
+    }
+
+    /// As `open`; `secrets` does what is to be done with those that are in the file.
+    fn opened(path: &Path, secrets: fn(&Connection) -> Result<()>) -> Result<Store> {
         let mut conn = Connection::open(path)?;
         // `open_writer` writes too. Its steps are short, so its end is looked for often: SQLite's
         // own waits grow to 100 ms and would miss the pauses. 5 s in all, as SQLite is asked for
@@ -3327,7 +3521,7 @@ impl Store {
         moved_off_the_old_claude_adapter(&store, at)?;
         lost_runs(&tx)?;
         tx.commit()?;
-        move_secrets(&store.0)?;
+        secrets(&store.0)?;
         Ok(store)
     }
 
@@ -3420,6 +3614,7 @@ impl Store {
                 ("step_limits", "steps"),
                 ("checks", "kind, with_what"),
                 ("web_search", "enabled"),
+                ("make_pictures", "enabled"),
                 (
                     "token_limits",
                     "day, month, everything, handover, daily_spend_cents",

@@ -63,6 +63,13 @@ pub fn sync_file(file: &File) -> io::Result<()> {
     or_fsync(file.sync_all(), file)
 }
 
+/// Hands what is in `file` to the drive. A later `sync_file` of any file on it takes this past the
+/// drive's cache too: one for many files, each of which would be slow alone.
+pub fn to_drive(file: &File) -> io::Result<()> {
+    // SAFETY: `file` is open for as long as it is borrowed.
+    done(unsafe { libc::fsync(file.as_raw_fd()) })
+}
+
 /// What `full`, the flush past the drive's cache, comes to: `fsync` when it is not supported.
 fn or_fsync(full: io::Result<()>, file: &File) -> io::Result<()> {
     match full {
