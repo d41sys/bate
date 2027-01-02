@@ -35621,7 +35621,8 @@ fn a_bridge_browser_call_runs_in_the_profile_it_names_and_only_on_a_page_that_wa
     let (site, seen) = web_site();
     let shop = format!("{site}/shop");
     let _service = Service::start_with(&home, |c| {
-        c.env("APPD_CHROME", &chrome)
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("APPD_CHROME", &chrome)
             .env("BATE_BROWSER_ALLOW_LOCAL", "1");
     });
     let mut w = Window::connect(&home);

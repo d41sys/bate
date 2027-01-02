@@ -18994,7 +18994,11 @@ impl Core {
                 self.stamp_page_tool(bot, action, &mut parsed, confirmed);
                 // It runs only on the page it was judged by. The element is compared only where a
                 // person saw it: a page may redraw its own labels.
-                let shown = self.guarded_page(bot, action).map(|mut page| {
+                // A page tool is held to the origin of the page by its own script.
+                let tool_call =
+                    action.get("action").and_then(Value::as_str) == Some("call_page_tool");
+                let shown = self.guarded_page(bot, action).filter(|_| !tool_call);
+                let shown = shown.map(|mut page| {
                     if !confirmed {
                         page.element = None;
                     }

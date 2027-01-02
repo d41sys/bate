@@ -2769,10 +2769,9 @@ fn the_browser_tool_asks_once_for_the_browser_and_waits_for_what_the_service_did
         error: None,
     };
     assert!(engine.request(reply).is_some());
-    assert_eq!(
-        engine.request(result(request, Some("Title: Example"), None)),
-        None
-    );
+    // With its address the page counts as read: a number means something on it.
+    let opened = "Title: Example\nAddress: https://example.com/";
+    assert_eq!(engine.request(result(request, Some(opened), None)), None);
 
     answer(&mut engine, "Approve");
     let asked = engine.until(|e| matches!(e, Event::Browser { .. }));
@@ -2788,7 +2787,7 @@ fn the_browser_tool_asks_once_for_the_browser_and_waits_for_what_the_service_did
     let nonce = session_nonce(&requests[0]);
     let result =
         |n: usize| requests[n]["messages"].as_array().unwrap().last().unwrap()["content"].clone();
-    assert_eq!(result(1), wrapped("browser", &nonce, "Title: Example"));
+    assert_eq!(result(1), wrapped("browser", &nonce, opened));
     assert_eq!(result(2), wrapped("browser", &nonce, gone));
     // Not an action: not asked about, nor sent.
     assert_eq!(
