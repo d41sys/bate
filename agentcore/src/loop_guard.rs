@@ -13,6 +13,8 @@ use serde_json::Value;
 use std::collections::VecDeque;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
+/// How many replies back are looked at: replies, so that one asking for many calls at once
+/// does not push out the ones before it.
 const WINDOW: usize = 32;
 
 const REPEAT_NUDGE: usize = 3;
@@ -76,7 +78,8 @@ impl LoopGuard {
         (tool, arguments, content, images).hash(&mut hasher);
         let exact_hash = hasher.finish();
 
-        if self.window.len() == WINDOW {
+        let reply = self.reply;
+        while (self.window.front()).is_some_and(|e| reply - e.reply >= WINDOW) {
             self.window.pop_front();
         }
         self.window.push_back(Entry {
@@ -470,5 +473,18 @@ mod tests {
                 assert!(matches!(action, LoopAction::Break(_)));
             }
         }
+    }
+
+    #[test]
+    fn many_calls_in_each_reply_do_not_hide_that_the_replies_repeat() {
+        let mut guard = super::LoopGuard::default();
+        let mut last = LoopAction::Continue;
+        for _ in 0..super::REPEAT_BREAK {
+            guard.new_reply();
+            for _ in 0..8 {
+                last = guard.record("read", "{}", Some("same"), &Value::Null, false);
+            }
+        }
+        assert!(matches!(last, LoopAction::Break(_)), "{last:?}");
     }
 }

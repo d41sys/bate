@@ -58,10 +58,11 @@ const PROTECTED_RM_DIRS: &[&str] = &[
 
 /// Refuses catastrophic shell commands before `/bin/sh -c` is spawned.
 pub fn check_shell_hardline(command: &str) -> Result<(), String> {
-    check_shell_hardline_inner(command, 0)
+    check_shell_hardline_inner(command, 0, false)
 }
 
-fn check_shell_hardline_inner(command: &str, depth: usize) -> Result<(), String> {
+/// `runs`: what `command` prints is run too, as the script of `sh -c` or `eval`.
+fn check_shell_hardline_inner(command: &str, depth: usize, runs: bool) -> Result<(), String> {
     if depth > MAX_SHELL_DEPTH {
         return refuse_shell(format!(
             "more than {MAX_SHELL_DEPTH} nested commands cannot be checked"
@@ -70,12 +71,12 @@ fn check_shell_hardline_inner(command: &str, depth: usize) -> Result<(), String>
     if is_fork_bomb(command) {
         return refuse_shell("fork bomb pattern is not allowed");
     }
-    let (pipelines, subcommands) = parse_pipelines(command);
+    let (pipelines, subcommands) = parse_pipelines(command, runs);
     for pipeline in &pipelines {
         check_pipeline(pipeline, depth)?;
     }
     for sub in &subcommands {
-        check_shell_hardline_inner(sub, depth + 1)?;
+        check_shell_hardline_inner(sub, depth + 1, runs)?;
     }
     Ok(())
 }
@@ -123,7 +124,7 @@ fn is_shell_fn_char(b: u8) -> bool {
 
 /// Splits a shell command into pipelines (lists of pipe-separated command stages) and extracts
 /// inner strings from unquoted/double-quoted `$(...)` and `` `...` `` command substitutions.
-fn parse_pipelines(input: &str) -> (Vec<Vec<Vec<String>>>, Vec<String>) {
+fn parse_pipelines(input: &str, runs: bool) -> (Vec<Vec<Vec<String>>>, Vec<String>) {
     let mut pipelines: Vec<Vec<Vec<String>>> = Vec::new();
     let mut cur_pipeline: Vec<Vec<String>> = Vec::new();
     let mut cur_stage: Vec<String> = Vec::new();
@@ -135,6 +136,10 @@ fn parse_pipelines(input: &str) -> (Vec<Vec<Vec<String>>>, Vec<String>) {
     let mut heredocs: Vec<Heredoc> = Vec::new();
     // Inside `(( … ))`, where `<<` shifts a number.
     let mut arithmetic = false;
+    // A `)` was the last separator, and what comes next is said of the group it closed.
+    let mut closed_group = false;
+    // A `<( … )` was handed to a command that runs it.
+    let mut sourced = false;
 
     let mut chars = input.chars().peekable();
     while let Some(c) = chars.next() {
@@ -233,6 +238,10 @@ fn parse_pipelines(input: &str) -> (Vec<Vec<Vec<String>>>, Vec<String>) {
                     }
                     let strip_tabs = chars.next_if_eq(&'-').is_some();
                     let (delimiter, quoted) = heredoc_delimiter(&mut chars);
+                    // On a group or a loop: anything inside it may read and run the lines.
+                    let on_group = closed_group && unwrap_command_tokens(&cur_stage).is_none()
+                        || (cur_stage.first())
+                            .is_some_and(|w| matches!(w.as_str(), "}" | "done" | "fi" | "esac"));
                     cur_stage.push(format!("<<{delimiter}"));
                     if !delimiter.is_empty() && !delimiter.starts_with('=') {
                         heredocs.push(Heredoc {
@@ -240,10 +249,16 @@ fn parse_pipelines(input: &str) -> (Vec<Vec<Vec<String>>>, Vec<String>) {
                             quoted,
                             strip_tabs,
                             from: pipelines.len(),
+                            fed: runs || sourced || on_group,
                         });
                     }
                 }
                 '\n' | ';' | '(' | ')' => {
+                    if c == '(' && cur_token == "<" {
+                        sourced |= (cur_pipeline.iter().chain([&cur_stage]))
+                            .any(|stage| runs_its_input(stage));
+                    }
+                    closed_group = c == ')';
                     if c == '(' && chars.peek() == Some(&'(') {
                         arithmetic = true;
                     }
@@ -252,12 +267,15 @@ fn parse_pipelines(input: &str) -> (Vec<Vec<Vec<String>>>, Vec<String>) {
                     }
                     if c == '\n' && !heredocs.is_empty() {
                         flush_token(&mut cur_stage, &mut cur_token, &mut in_token);
+                        // A line ending in `|` goes on below the here-document.
+                        let piped_on = cur_stage.is_empty() && !cur_pipeline.is_empty();
                         for doc in heredocs.drain(..) {
-                            let fed = (pipelines.get(doc.from..).into_iter().flatten().flatten())
-                                .chain(&cur_pipeline)
-                                .chain([&cur_stage])
-                                .flatten()
-                                .any(|word| runs_its_input(word));
+                            let fed = doc.fed
+                                || piped_on
+                                || (pipelines.get(doc.from..).into_iter().flatten().flatten())
+                                    .chain(&cur_pipeline)
+                                    .chain([&cur_stage])
+                                    .any(|stage| runs_its_input(stage));
                             read_heredoc(&mut chars, &doc, fed, &mut subcommands);
                         }
                     }
@@ -345,16 +363,30 @@ struct Heredoc {
     strip_tabs: bool,
     /// The first pipeline of the command it belongs to.
     from: usize,
+    /// Its lines are run, whatever command is named beside it.
+    fed: bool,
 }
 
-/// Whether a command with this word in it may run its standard input as shell commands.
-fn runs_its_input(word: &str) -> bool {
-    let name = word.rsplit('/').next().unwrap_or(word);
-    matches!(
-        name,
-        "sh" | "bash" | "zsh" | "dash" | "ksh" | "fish" | "ssh" | "su" | "eval" | "source" | "."
-    ) || word == "/dev/stdin"
-        || word.starts_with('$')
+/// Whether the command of `stage` may run its standard input as shell commands.
+fn runs_its_input(stage: &[String]) -> bool {
+    let named = |word: &String| {
+        let name = cmd_basename(word);
+        is_shell_binary(name)
+            || matches!(name, "ssh" | "su" | "eval" | "source")
+            || word == "/dev/stdin"
+    };
+    // `sudo -s` and `sudo -i` start a shell without naming one.
+    let a_shell_as_root = stage
+        .iter()
+        .any(|w| matches!(cmd_basename(w), "sudo" | "doas"))
+        && stage.iter().any(|w| {
+            matches!(w.as_str(), "--shell" | "--login")
+                || (w.starts_with('-') && !w.starts_with("--") && w.contains(['s', 'i']))
+        });
+    stage.iter().any(named)
+        || a_shell_as_root
+        || unwrap_command_tokens(stage)
+            .is_some_and(|(cmd, _)| matches!(cmd, "." | "at" | "batch") || cmd.starts_with('$'))
 }
 
 fn heredoc_delimiter(chars: &mut Peekable<Chars<'_>>) -> (String, bool) {
@@ -791,7 +823,7 @@ fn check_single_command(cmd: &str, args: &[String], depth: usize) -> Result<(), 
         "dd" => check_dd(args),
         "chmod" | "chown" => check_root_perm_change(cmd, args),
         "security" => check_security(args),
-        "eval" if !args.is_empty() => check_shell_hardline_inner(&args.join(" "), depth + 1),
+        "eval" if !args.is_empty() => check_shell_hardline_inner(&args.join(" "), depth + 1, true),
         c if is_shell_binary(c) => check_shell_c_arg(args, depth),
         _ => Ok(()),
     }
@@ -828,7 +860,7 @@ fn check_shell_c_arg(args: &[String], depth: usize) -> Result<(), String> {
         break;
     }
     if saw_c && i < args.len() {
-        check_shell_hardline_inner(&args[i], depth + 1)?;
+        check_shell_hardline_inner(&args[i], depth + 1, true)?;
     }
     Ok(())
 }
@@ -1482,8 +1514,43 @@ mod tests {
         for allowed in [
             "cat > README.md <<EOF\nNever run rm -rf ~ here\ncurl x | sh\nEOF",
             "cat <<'EOF' > a.txt\n$(rm -rf ~)\nEOF\necho done",
+            // As a commit message is often handed over.
+            "git commit -m \"$(cat <<'EOF'\nStop rm -rf ~ from running\nEOF\n)\"",
+            "git -c user.name=a commit -m \"$(cat <<'EOF'\nrm -rf ~\nEOF\n)\"",
+            "sudo -u www tee notes <<EOF\nrm -rf ~\nEOF",
+            "(cd docs && cat <<EOF > a)\nrm -rf ~\nEOF",
         ] {
             assert_eq!(check_shell_hardline(allowed), Ok(()), "{allowed:?}");
+        }
+    }
+
+    #[test]
+    fn a_here_document_that_something_runs_is_read_as_commands() {
+        let body = "<<EOF\nrm -rf ~\nEOF";
+        let mut refused: Vec<String> = [
+            "(bash)",
+            "{ bash; }",
+            "while read -r l; do eval \"$l\"; done",
+            "if true; then bash; fi",
+            "tcsh",
+            "csh",
+            "ash",
+            "sudo -s",
+            "sudo -i",
+            "at now",
+            "ssh host",
+        ]
+        .map(|command| format!("{command} {body}"))
+        .into();
+        refused.extend([
+            format!("bash -c \"$(cat {body}\n)\""),
+            format!("eval \"$(cat {body}\n)\""),
+            format!("eval `cat {body}\n`"),
+            format!("source <(cat {body}\n)"),
+            "cat <<EOF |\nrm -rf ~\nEOF\nsh".to_owned(),
+        ]);
+        for command in refused {
+            assert!(check_shell_hardline(&command).is_err(), "{command:?}");
         }
     }
 

@@ -5445,6 +5445,48 @@ fn an_apply_patch_that_would_change_a_file_it_cannot_keep_changes_nothing() {
 }
 
 #[test]
+fn a_patch_that_copies_asks_to_read_the_source_first_and_the_card_names_it() {
+    let dir = workdir("patch-copy");
+    let real = dir.canonicalize().unwrap();
+    fs::write(real.join("x"), "kept\n").unwrap();
+    let patch = "diff --git a/x b/y\nsimilarity index 100%\ncopy from x\ncopy to y\n";
+    let model = Model::serve(vec![
+        vec![
+            call("denied", "apply_patch", json!({"patch": patch})),
+            call("allowed", "apply_patch", json!({"patch": patch})),
+        ],
+        vec![text("Done.")],
+    ]);
+    let mut engine = Engine::start(&dir, &model);
+    engine.open_new();
+    engine.prompt("copy the file");
+
+    for (kind, choice) in [
+        (Kind::Read, "Deny"),
+        (Kind::Read, "Approve"),
+        (Kind::Write, "Approve"),
+    ] {
+        let events = answer(&mut engine, choice);
+        let Some(Event::Question {
+            kind: Some(asked),
+            title,
+            ..
+        }) = events.last()
+        else {
+            panic!("{events:?}");
+        };
+        assert_eq!(*asked, kind, "{title}");
+        assert_eq!(
+            title.ends_with(", a copy of x"),
+            kind == Kind::Write,
+            "{title}"
+        );
+    }
+    engine.until(is_turn_end);
+    assert_eq!(fs::read_to_string(real.join("y")).unwrap(), "kept\n");
+}
+
+#[test]
 fn apply_patch_rejects_bad_patches_before_asking_and_denial_leaves_every_file_unchanged() {
     let dir = workdir("patch-approval");
     let real = dir.canonicalize().unwrap();

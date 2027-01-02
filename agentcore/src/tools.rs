@@ -3295,6 +3295,17 @@ fn check_collisions(staged: &[StagedOp]) -> Result<(), String> {
     Ok(())
 }
 
+/// The files a patch copies, each with where to.
+pub fn patch_copies(patch: &str) -> Result<Vec<(String, String)>, String> {
+    let ops = parse_patch(patch)?.into_iter();
+    Ok(ops
+        .filter_map(|op| match op {
+            PatchOp::Copy { path, to, .. } => Some((path, to)),
+            _ => None,
+        })
+        .collect())
+}
+
 /// The files `apply_patch` would change, each once, in the order the patch names them, bound,
 /// and with the change to show for each: it is asked about on its own, by its full path with no
 /// link in it. The patch is checked whole first, so one that cannot apply asks nothing.

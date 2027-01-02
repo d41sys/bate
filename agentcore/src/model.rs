@@ -313,6 +313,8 @@ pub struct Fail {
     wait: Option<Duration>,
     /// The long wait for a first line ran out: one more request, then no more.
     once: bool,
+    /// What a reply the model or its server held back still used.
+    pub usage: Option<Tokens>,
 }
 
 /// How the reason of a call that the limit of the person's ChatGPT plan refused begins.
@@ -336,6 +338,7 @@ impl From<String> for Fail {
             streamed: false,
             wait: None,
             once: false,
+            usage: None,
         }
     }
 }
@@ -1540,6 +1543,7 @@ impl Provider {
                         streamed: false,
                         wait: asked,
                         once: false,
+                        usage: None,
                     });
                 }
                 if !status.is_success() {
@@ -1568,6 +1572,7 @@ impl Provider {
                         streamed: false,
                         wait: asked,
                         once: false,
+                        usage: None,
                     });
                 }
                 // What came while no line was one of a stream.
@@ -1989,6 +1994,7 @@ fn chat(
     let mut at = HashMap::<u64, usize>::new();
     let mut finished = false;
     let mut length = false;
+    let mut filtered = false;
     let mut first = true;
     loop {
         let line = match next(lines, abort, idle, first)? {
@@ -2027,12 +2033,8 @@ fn chat(
             Some("length") => length = true,
             // DeepSeek ran out of room for the request and stopped.
             Some("insufficient_system_resource") => return Err(cut_off()),
-            // Some servers say after it what was found.
-            Some(reason) if reason.starts_with("content_filter") => {
-                return Err(Fail::from(
-                    "the model server's content filter stopped the reply".to_owned(),
-                ));
-            }
+            // Read on: some servers say after it what was found, and what was used.
+            Some(reason) if reason.starts_with("content_filter") => filtered = true,
             _ => {}
         }
         let delta = &chunk["choices"][0]["delta"];
@@ -2089,6 +2091,12 @@ fn chat(
                 .push_str(c["function"]["arguments"].as_str().unwrap_or(""));
         }
     }
+    if filtered {
+        return Err(Fail {
+            usage: reply.usage,
+            ..Fail::from("the model server's content filter stopped the reply".to_owned())
+        });
+    }
     // The server stopped the model at its output limit: this is half an answer, not a whole one.
     // When tool calls were emitted, mark the whole batch truncated so the caller refuses every
     // call before execution or approval without burning transport retries.
@@ -2099,6 +2107,17 @@ fn chat(
         reply.truncated = true;
     }
     Ok(reply)
+}
+
+/// `counted`: the input not from the cache, what was written to it, and what was read from it.
+fn anthropic_tokens(counted: [u64; 3], output: u64) -> Tokens {
+    let [_, cache_write, cached] = counted;
+    Tokens {
+        input: counted.iter().sum(),
+        cached,
+        cache_write,
+        output,
+    }
 }
 
 /// Reads an Anthropic `/v1/messages` SSE stream to its `message_stop`.
@@ -2244,13 +2263,6 @@ fn anthropic_stream(
                 }
             }
             "message_delta" => {
-                match event["delta"]["stop_reason"].as_str() {
-                    Some("max_tokens" | "model_context_window_exceeded") => cut = true,
-                    Some("refusal") => {
-                        return Err(Fail::from("the model refused to answer".to_owned()));
-                    }
-                    _ => {}
-                }
                 // Some servers count the input only here, and say 0 at the start.
                 let late = counts(&event["usage"]);
                 if late.iter().flatten().any(|n| *n > 0) {
@@ -2262,6 +2274,16 @@ fn anthropic_stream(
                 if let Some(o) = event["usage"]["output_tokens"].as_u64() {
                     out_tokens = o;
                     saw_usage = true;
+                }
+                match event["delta"]["stop_reason"].as_str() {
+                    Some("max_tokens" | "model_context_window_exceeded") => cut = true,
+                    Some("refusal") => {
+                        return Err(Fail {
+                            usage: saw_usage.then(|| anthropic_tokens(counted, out_tokens)),
+                            ..Fail::from("the model refused to answer".to_owned())
+                        });
+                    }
+                    _ => {}
                 }
             }
             "message_stop" => {
@@ -2286,15 +2308,7 @@ fn anthropic_stream(
                         call.arguments = "{}".to_owned();
                     }
                 }
-                if saw_usage {
-                    let [_, cache_write, cached] = counted;
-                    reply.usage = Some(Tokens {
-                        input: counted.iter().sum(),
-                        cached,
-                        cache_write,
-                        output: out_tokens,
-                    });
-                }
+                reply.usage = saw_usage.then(|| anthropic_tokens(counted, out_tokens));
                 if cut {
                     if reply.calls.is_empty() {
                         return Err(cut_off());
@@ -2448,7 +2462,11 @@ mod tests {
                 &end,
                 r#"data: {"type":"message_stop"}"#,
             ]);
-            assert!(reply.is_err_and(|e| e.why.contains(why)), "{reason}");
+            let failed = reply.err().expect(reason);
+            assert!(failed.why.contains(why), "{reason}");
+            if reason == "refusal" {
+                assert_eq!(failed.usage.expect("counted").output, 5);
+            }
         }
         for (reason, why) in [
             ("content_filter", "content filter"),
@@ -2460,13 +2478,18 @@ mod tests {
                 &stream(&[
                     r#"data: {"choices":[{"delta":{"content":"half"}}]}"#,
                     &end,
+                    r#"data: {"choices":[],"usage":{"prompt_tokens":7,"completion_tokens":5}}"#,
                     "data: [DONE]",
                 ]),
                 &AtomicBool::new(false),
                 Duration::from_secs(5),
                 |_| {},
             );
-            assert!(reply.is_err_and(|e| e.why.contains(why)), "{reason}");
+            let failed = reply.err().expect(reason);
+            assert!(failed.why.contains(why), "{reason}");
+            if reason == "content_filter" {
+                assert_eq!(failed.usage.expect("counted").output, 5);
+            }
         }
     }
 

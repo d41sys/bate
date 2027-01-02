@@ -21,7 +21,7 @@ use proto::sources::Searcher;
 use proto::tooldefs::{self, browser_schema, desktop_schema};
 use proto::{
     AgentState, CheckResult, ContextCategory, ContextReport, ContextSegment, Event,
-    MAX_EVENT_FRAME, ModelLimit, TurnEnd, TurnMode,
+    MAX_EVENT_FRAME, ModelLimit, Tokens, TurnEnd, TurnMode,
 };
 use serde_json::{Map, Value, json};
 use std::borrow::Cow;
@@ -3057,6 +3057,19 @@ impl Run<'_> {
         }
     }
 
+    /// Counts what a model call used that gave no reply.
+    fn used(&self, model: Option<String>, side: bool, tokens: Tokens) {
+        if let Some(helper) = self.helper {
+            (helper.tokens).fetch_add(tokens.input + tokens.output, Ordering::Relaxed);
+        }
+        self.out.send(&Event::Usage {
+            reported: true,
+            model,
+            side,
+            tokens,
+        });
+    }
+
     /// `stream` that gives up when `abort` is set. With `failover`, a configured cross-provider
     /// `FallbackPolicy` routes through its `CircuitBreaker`, or else the same provider's
     /// `fallback_model` is switched to for the rest of this turn; without, `url` alone is asked.
@@ -3115,6 +3128,13 @@ impl Run<'_> {
             }
             let refused = answer.as_ref().is_err_and(Fail::plan_limit);
             self.plan_stopped.store(refused, Ordering::Relaxed);
+            // A reply held back was paid for like one that came.
+            if let Err(fail) = &answer
+                && let Some(tokens) = fail.usage
+            {
+                let model = (ep_url == url).then(|| ep_ask.model.to_owned());
+                self.used(model, false, tokens);
+            }
             answer
         };
         // What answered: the model of the last call at `url`, or none when another server did.
@@ -3683,7 +3703,12 @@ impl Run<'_> {
             ask.prompt_cache = false;
             ask.cache_key = session;
             let abort = self.control.aborted_flag();
-            (self.provider.stream(url, key, api, &ask, abort, |_| {})).map_err(|f| f.why)
+            (self.provider.stream(url, key, api, &ask, abort, |_| {})).map_err(|fail| {
+                if let Some(tokens) = fail.usage {
+                    self.used(Some(model.to_owned()), true, tokens);
+                }
+                fail.why
+            })
         };
         let reply = match asked(&url, key.as_deref(), api, &model) {
             Err(why) if self.lost(&model, &why) => {
@@ -3941,6 +3966,12 @@ impl Run<'_> {
                 .get("patch")
                 .and_then(Value::as_str)
                 .ok_or("`patch` must be text")?;
+            // A copy reads its source: asked as a read, before the patch is tried on it.
+            let copies = tools::patch_copies(patch)?;
+            for (from, _) in &copies {
+                let args = Map::from_iter([("path".to_owned(), from.as_str().into())]);
+                self.may_read("read", &args)?;
+            }
             let (approved, changes) = tools::patch_targets(&self.work, &self.dir, patch)?;
             let named = |b: &Binding| b.path.to_string_lossy().into_owned();
             if self.ephemeral
@@ -3950,8 +3981,15 @@ impl Run<'_> {
             {
                 return Err(EPHEMERAL_MEMORY_ERR.into());
             }
-            for (path, change) in approved.iter().map(named).zip(changes) {
-                let title = format!("Apply patch to {path}");
+            for (binding, change) in approved.iter().zip(changes) {
+                let path = named(binding);
+                let source = copies.iter().find(|(_, to)| {
+                    tools::bind_target(&self.work, to).is_ok_and(|to| to.path == binding.path)
+                });
+                let title = match source {
+                    Some((from, _)) => format!("Apply patch to {path}, a copy of {from}"),
+                    None => format!("Apply patch to {path}"),
+                };
                 self.ask_person(Kind::Write, path, title, Some(change), None)?;
             }
             // Planned again: written only if it still changes exactly the files approved.
