@@ -7,6 +7,7 @@ use crate::controls::words;
 use crate::forms::{self, Kind};
 use crate::plugins::{self, Recipe, RecipesListed};
 use crate::resource::Resource;
+use crate::state::Bot;
 use crate::tokens::*;
 use weft::{Align, Cx, El, Role, col, row, wrap_row};
 
@@ -125,10 +126,7 @@ pub fn view(app: &App, cx: &Cx, k: &Tokens, bot: Option<&str>) -> Option<V> {
         // The conversation's bot, or on Today the chosen one, or the first that can.
         let to = match bot {
             Some(bot) => Some(bot.to_owned()).filter(|b| can(b)),
-            None => (app.state.bots.iter())
-                .find(|b| b.id == app.jobs.bot && can(&b.id))
-                .or_else(|| app.state.bots.iter().find(|b| can(&b.id)))
-                .map(|b| b.id.clone()),
+            None => bot_for(app, &app.jobs.bot, |b| can(&b.id)).map(|b| b.id.clone()),
         };
         match to {
             Some(to) => offered.push((recipe, to)),
@@ -184,6 +182,38 @@ pub fn view(app: &App, cx: &Cx, k: &Tokens, bot: Option<&str>) -> Option<V> {
         list = list.child(forms::error(k, why).key("jobs-error"));
     }
     Some(list)
+}
+
+/// The bot for what Today offers, where no conversation says which: the `chosen` one, or the first
+/// that can.
+pub(crate) fn bot_for<'a>(
+    app: &'a App,
+    chosen: &str,
+    can: impl Fn(&Bot) -> bool,
+) -> Option<&'a Bot> {
+    let bots = &app.state.bots;
+    (bots.iter())
+        .find(|b| b.id == chosen && can(b))
+        .or_else(|| bots.iter().find(|b| can(b)))
+}
+
+/// The choice of that bot: the words before it, and those a screen reader says.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn bot_choice(
+    app: &App,
+    cx: &Cx,
+    k: &Tokens,
+    key: &str,
+    (says, label): (&str, &str),
+    bots: &[(&str, &str)],
+    bot: &str,
+    pick: impl Fn(&mut App, &str) + 'static,
+) -> V {
+    row()
+        .gap(SPACE_2)
+        .align(Align::Center)
+        .child(small(k, says))
+        .child(forms::select(app, cx, key, label, bots, bot, pick).w(CONTROL_W_SHORT + SPACE_5))
 }
 
 fn job(app: &App, cx: &Cx, k: &Tokens, recipe: &Recipe, bot: &str, choose: bool) -> V {
@@ -250,31 +280,23 @@ fn job(app: &App, cx: &Cx, k: &Tokens, recipe: &Recipe, bot: &str, choose: bool)
             .filter(|b| !recipe.unable.contains(&b.id))
             .map(|b| (b.id.as_str(), b.name.as_str()))
             .collect();
-        tile = tile.child(
-            row()
-                .gap(SPACE_2)
-                .align(Align::Center)
-                .child(small(k, "For"))
-                .child(
-                    forms::select(
-                        app,
-                        cx,
-                        BOT_FIELD,
-                        "Install for",
-                        &bots,
-                        bot,
-                        move |app, v| {
-                            app.jobs.bot = v.to_owned();
-                            if let Some((_, on)) = &mut app.jobs.open {
-                                v.clone_into(on);
-                            }
-                            app.forms.forget(CHAT_FIELD);
-                            plugins::watch_chats(app, v);
-                        },
-                    )
-                    .w(CONTROL_W_SHORT + SPACE_5),
-                ),
-        );
+        tile = tile.child(bot_choice(
+            app,
+            cx,
+            k,
+            BOT_FIELD,
+            ("For", "Install for"),
+            &bots,
+            bot,
+            move |app, v| {
+                app.jobs.bot = v.to_owned();
+                if let Some((_, on)) = &mut app.jobs.open {
+                    v.clone_into(on);
+                }
+                app.forms.forget(CHAT_FIELD);
+                plugins::watch_chats(app, v);
+            },
+        ));
     }
     if send {
         tile = tile.child(plugins::chat_choice(app, cx, k, CHAT_FIELD, bot));

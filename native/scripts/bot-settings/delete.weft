@@ -2,7 +2,7 @@
 size 900 760
 press panel-toggle
 settle
-press page-menu-list:3
+press page-menu-list:4
 wait
 settle
 scroll bot-settings 3000

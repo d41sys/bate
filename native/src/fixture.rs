@@ -10,10 +10,12 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use crate::coming_up::{Event, Reading, Source};
 use crate::times::Fixed;
 
 /// How long a test waits for a request before it says it never came: a safety for a test that
@@ -59,7 +61,7 @@ pub fn filled_today() -> Value {
             run("r4", "Mail", json!({"atMs": at(29, 23, 30), "outcome": "failed", "runId": "4",
                 "error": "The model server refused the request."})),
             run("r5", "Backup", json!({"atMs": at(29, 23, 0), "outcome": "skipped", "reason": "busy"})),
-            run("r6", "Harvest notes", json!({"atMs": at(29, 19, 0), "outcome": "missed",
+            run("r6", "Harvest notes for everyone who helps in the orchard and for the water board", json!({"atMs": at(29, 19, 0), "outcome": "missed",
                 "missedCount": 3, "firstMissedAtMs": at(29, 17, 0)})),
         ],
         "spend": [
@@ -129,6 +131,99 @@ pub fn undelivered(n: usize) -> Value {
             one
         })
         .collect()
+}
+
+/// Calendars that say what they are told to, and count how often they were read. None: macOS asks,
+/// and nobody answers.
+pub struct Calendars {
+    pub says: Option<Reading>,
+    pub read: AtomicUsize,
+}
+
+impl Source for Calendars {
+    fn read(&self, _: i64, _: i64, _: bool, done: Box<dyn FnOnce(Reading) + Send>) {
+        self.read.fetch_add(1, Ordering::SeqCst);
+        if let Some(says) = self.says.clone() {
+            done(says);
+        }
+    }
+}
+
+/// Gives the window the made-up calendars `name` (`--calendar`); all but `off` are shown from the
+/// start, and `asking` once the button is pressed.
+pub fn calendar(page: &mut crate::coming_up::Page, name: &str) -> Result<(), String> {
+    let at = |day: u32, hour: u32, minute: u32| Fixed(0).ms(2026, 11, day, hour, minute);
+    let tomorrow = at(30, 0, 0) + 86_400_000;
+    let hours = |hours: i64, minutes: i64| (hours * 60 + minutes) * 60_000;
+    let event = |title: &str, place: &str, calendar: &str, start: i64, end: i64| Event {
+        title: title.into(),
+        place: place.into(),
+        calendar: calendar.into(),
+        start,
+        end,
+        ..Event::default()
+    };
+    let all_day = |title: &str| Event {
+        all_day: true,
+        ..event(
+            title,
+            "",
+            "Family",
+            tomorrow,
+            tomorrow + hours(24, 0) - 1000,
+        )
+    };
+    let events = vec![
+        all_day("Ada's birthday"),
+        event(
+            "Team stand-up",
+            "",
+            "Work",
+            tomorrow + hours(9, 0),
+            tomorrow + hours(9, 15),
+        ),
+        event(
+            "Yearly review of the irrigation of the northern slope with everyone who helps with the harvest, the neighbours and the water board",
+            "Community hall of the lower village, second floor, the large room at the end of the corridor\nOrchard Lane 128\n4102 Lower Orchard",
+            "Orchard and water board",
+            tomorrow + hours(11, 0),
+            tomorrow + hours(12, 30),
+        ),
+        event(
+            "Harvest supper",
+            "The barn",
+            "Family",
+            at(30, 21, 0),
+            at(30, 22, 30),
+        ),
+        event(
+            "Night watch for frost",
+            "Northern slope",
+            "Work",
+            at(30, 23, 30),
+            tomorrow + hours(1, 0),
+        ),
+        all_day("Bins go out"),
+        all_day("School is closed"),
+        all_day("Rent is due"),
+        event("Over already", "", "Work", at(30, 9, 0), at(30, 10, 0)),
+    ];
+    let says = match name {
+        "off" | "events" => Some(Reading::Events(events)),
+        "refused" => Some(Reading::Refused),
+        "none" => Some(Reading::Events(Vec::new())),
+        "no-account" => Some(Reading::NoCalendar),
+        "asking" => None,
+        _ => return Err(format!("--calendar knows no `{name}`")),
+    };
+    page.read_from(Arc::new(Calendars {
+        says,
+        read: AtomicUsize::new(0),
+    }));
+    if !matches!(name, "off" | "asking") {
+        page.start_on();
+    }
+    Ok(())
 }
 
 /// A picture of one pixel, base64, for a step frame the data gives no picture for.
@@ -1675,6 +1770,7 @@ fn answer(shared: &Shared, request: &Value) -> (String, Vec<Value>) {
         "get_import" => json!({"import": null}),
         "list_changes" => sample_changes(),
         "turn_files" => json!({"files": []}),
+        "bot_files" => json!({"files": [], "more": false}),
         "list_recordings" => {
             let all: Vec<Value> = (inner.data.recordings.iter())
                 .map(|name| json!({"name": name, "bytes": 24_431_000}))
