@@ -1799,11 +1799,11 @@ fn user_message(app: &App, cx: &Cx, said: &Said, ringed: bool, k: &Tokens) -> Ve
             (nonce, words),
         );
         actions = actions
-            .child(
+            .children((!said.only_reads).then(|| {
                 controls::tool(k, format!("retry-{id}"), "Retry", Glyph::Retry, busy)
                     .tip("Retry: send it again")
-                    .on_press(move |app: &mut App| app.retry(&retry.0, &retry.1)),
-            )
+                    .on_press(move |app: &mut App| app.retry(&retry.0, &retry.1))
+            }))
             .child(
                 controls::tool(k, format!("edit-{id}"), "Edit", Glyph::Pencil, busy)
                     .on_press_with(move |app: &mut App, act| app.edit(&edit.0, &edit.1, act)),
@@ -2391,7 +2391,9 @@ fn line(cx: &Cx, app: &App, item: &Item, latest: bool, k: &Tokens) -> V {
     };
     // A turn that stopped: what stopped it, and Continue if it can go on.
     let stopped = |words: String, interrupted: Option<Interrupted>| {
-        let offered = latest && interrupted.as_ref().is_none_or(Interrupted::goes_on);
+        let offered = latest
+            && interrupted.as_ref().is_none_or(Interrupted::goes_on)
+            && !app.last_only_read();
         let end = item.id();
         let go_on = offered.then(|| {
             controls::small(k, "continue-turn".to_owned(), "Continue", "Continue", busy)

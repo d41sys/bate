@@ -2173,17 +2173,25 @@ fn step_args(args: &serde_json::Map<String, Value>) -> Value {
 /// or a chat of a channel), not a routine's, the service's or another bot's.
 /// Whether the turn is a run of a routine.
 fn runs_routine(waiter: &Waiter) -> bool {
-    matches!(
-        waiter,
-        Waiter::Routine { .. }
-            | Waiter::Peer {
-                caller: Caller::Chat {
-                    routine: Some(_),
+    run_carried(waiter).is_some()
+}
+
+/// The routine the prompt that `waiter` carries is a run of, and the prompt's nonce.
+fn run_carried(waiter: &Waiter) -> Option<(&str, &str)> {
+    match waiter {
+        Waiter::Routine {
+            routine, prompt, ..
+        }
+        | Waiter::Peer {
+            caller:
+                Caller::Chat {
+                    routine: Some(routine),
                     ..
                 },
-                ..
-            }
-    )
+            prompt,
+        } => Some((&routine.routine, &prompt.nonce)),
+        _ => None,
+    }
 }
 
 fn person_started(waiter: &Waiter) -> bool {
@@ -9439,6 +9447,18 @@ impl Core {
         let text = imported.unwrap_or(text);
         // The engine is told too, so that it has nothing that reaches the network.
         if mode == TurnMode::Act && self.waiter_reads_only(bot, &waiter) {
+            if self.waiter_reads_apps(bot, &waiter)
+                && self.store.agent(bot).map_err(internal)?.is_some()
+            {
+                let _ = self.store.forget_ledger(bot, &nonce);
+                return Err((
+                    "not_supported",
+                    "this job may only read while nobody is there, and Bate cannot hold an \
+                     installed agent to that, so the run is not started. Give the job to a bot \
+                     on Bate's own engine, or press Run to run it yourself."
+                        .into(),
+                ));
+            }
             mode = TurnMode::ReadOnly;
         }
         match self.cannot_ask(bot, &waiter).map_err(internal)? {
@@ -21401,18 +21421,14 @@ impl Core {
 
     /// Whether the run that the prompt `waiter` carries starts only reads.
     fn waiter_reads_only(&self, bot: &str, waiter: &Waiter) -> bool {
-        match waiter {
-            Waiter::Routine {
-                routine, prompt, ..
-            } => self.run_reads_only(bot, &routine.routine, &prompt.nonce),
-            Waiter::Peer {
-                caller: Caller::Chat {
-                    routine: Some(at), ..
-                },
-                prompt,
-            } => self.run_reads_only(bot, &at.routine, &prompt.nonce),
-            _ => false,
-        }
+        run_carried(waiter).is_some_and(|(id, nonce)| self.run_reads_only(bot, id, nonce))
+    }
+
+    /// Whether the routine of that run is from a recipe that reads Apple apps.
+    fn waiter_reads_apps(&self, bot: &str, waiter: &Waiter) -> bool {
+        run_carried(waiter)
+            .and_then(|(id, _)| self.routine_of(bot, id))
+            .is_some_and(|r| r.reads_apps || !r.reads.is_empty())
     }
 
     /// The Apple apps the recipe of the running read-only run reads.
@@ -21420,15 +21436,17 @@ impl Core {
         let id = (self.engines.get(bot))
             .filter(|r| r.reads_only)
             .and_then(|r| r.routine.as_ref().map(|r| r.routine.clone()));
-        let Some(id) = id else {
-            return Vec::new();
-        };
-        self.store
-            .routines_without_tokens(bot)
-            .ok()
-            .and_then(|all| all.into_iter().find(|r| r.id.as_deref() == Some(&id)))
+        id.and_then(|id| self.routine_of(bot, &id))
             .map(|r| r.reads)
             .unwrap_or_default()
+    }
+
+    fn routine_of(&self, bot: &str, id: &str) -> Option<Routine> {
+        self.store
+            .routines_without_tokens(bot)
+            .ok()?
+            .into_iter()
+            .find(|r| r.id.as_deref() == Some(id))
     }
 
     /// A read-only run was refused a read of the Apple app `target` names: if its recipe reads
@@ -22693,16 +22711,19 @@ impl Core {
         }
         // Only installing a recipe says what a routine came from, what it reads and that it
         // only reads.
-        (r.recipe, r.reads, r.read_only, r.recipe_left) = match installing {
+        (r.recipe, r.reads, r.reads_apps, r.read_only, r.recipe_left) = match installing {
             Some(recipe) => (
                 Some(recipe.id.clone()),
                 recipe.reads.clone(),
+                // `reads` holds what the person picked, which can be none.
+                recipe.pick || !recipe.reads.is_empty(),
                 recipe.read_only,
                 r.recipe_left.take(),
             ),
             None => (
                 old.and_then(|o| o.recipe.clone()),
                 old.map(|o| o.reads.clone()).unwrap_or_default(),
+                old.is_some_and(|o| o.reads_apps),
                 old.is_some_and(|o| o.read_only),
                 old.and_then(|o| o.recipe_left.clone()),
             ),
