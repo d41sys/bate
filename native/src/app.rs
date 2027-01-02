@@ -668,9 +668,9 @@ impl App {
         crate::call_pictures::after_lines(self);
         crate::steady::follow(self, act);
         crate::palette::after_lines(self);
-        crate::search_page::after_lines(self, act);
         crate::newbot::after(self);
         crate::conversation_delete::follow(self);
+        crate::search_page::after_lines(self, act);
         if let Some((bot, current)) = self.state.gone.take()
             && self.state.open.as_ref().is_some_and(|o| o.bot == bot)
         {

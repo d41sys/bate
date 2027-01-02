@@ -91,6 +91,11 @@ wait
 settle
 snapshot search-archived-light
 select-all
+type o
+settle
+expect search:status text contains two letters
+snapshot search-short-light
+select-all
 type offline
 wait
 settle
@@ -120,7 +125,7 @@ press search-tab:1
 wait
 settle
 snapshot search-notes-light
-press search-note-0
+press search-note-b1-orchard-rows.md
 wait
 settle
 expect search-back w > 10
@@ -128,7 +133,7 @@ snapshot search-note-opened-light
 press search-back
 wait
 settle
-expect search-note-0 w > 10
+expect search-note-b1-orchard-rows.md w > 10
 dark on
 settle
 snapshot search-notes-dark

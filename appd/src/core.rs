@@ -1052,6 +1052,13 @@ type Refusal = (&'static str, String);
 /// `Ok(None)`: the reply comes later, when the engine answers.
 type Reply = Result<Option<Value>, Refusal>;
 
+/// What `work` gives, or an error when it panics: who asked would else wait for ever. The panic is
+/// in the log as any other.
+fn ended(work: impl FnOnce() -> Result<Value, Refusal>) -> Result<Value, Refusal> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
+        .unwrap_or_else(|_| Err(("internal", "a fault in Bate stopped this".into())))
+}
+
 fn internal(e: rusqlite::Error) -> Refusal {
     // The keychain's answers (`store::kc` carries them) have codes of their own.
     if let rusqlite::Error::ToSqlConversionFailure(inner) = &e
@@ -3864,7 +3871,7 @@ impl Core {
     }
 
     /// Answers a request with what `work` gives, which waits for the network: on a thread of its
-    /// own, so that the service goes on meanwhile.
+    /// own, so that the service goes on meanwhile. Work that breaks off is answered too.
     fn reply_later(
         &self,
         client: u64,
@@ -3874,7 +3881,7 @@ impl Core {
     ) {
         let (tx, id) = (self.tx.clone(), id.clone());
         thread::spawn(move || {
-            let result = work();
+            let result = ended(work);
             let _ = tx.send(Msg::Replied {
                 client,
                 id,
@@ -26887,6 +26894,18 @@ mod waits {
         assert_eq!(frames.len(), 1);
         assert_eq!((frames[0].step_index, step), (5, 6));
         assert_eq!(files(&bot_dir), 1);
+    }
+}
+
+#[cfg(test)]
+mod reply_tests {
+    use super::*;
+
+    #[test]
+    fn work_that_panics_is_answered_with_an_error() {
+        assert_eq!(ended(|| Ok(json!(1))).unwrap(), 1);
+        let broken = ended(|| panic!("for the test"));
+        assert_eq!(broken.unwrap_err().0, "internal");
     }
 }
 

@@ -2665,7 +2665,8 @@ fn sentence(text: &str, needle: &str) -> Option<String> {
         shown = shown.trim_start_matches('…').trim_start().to_owned();
     }
     if after.is_some() && to < chars.len() {
-        shown.truncate(shown.len() - '…'.len_utf8());
+        // None was put there when only marks follow, which go with the letter before them.
+        shown = shown.strip_suffix('…').unwrap_or(&shown).to_owned();
     }
     Some(shown.trim_end().to_owned())
 }

@@ -6,7 +6,10 @@
 //! light is moved by the pointer and by the arrow keys; Enter opens what it is on, at its place.
 //!
 //! All the page shows is kept in [`Page`], not in what a screen forgets when it is left: coming
-//! back from a hit finds the words, the choices, the hits and the place in them as they were.
+//! back from a hit finds the words, the choices, the hits and the place in them as they were. What
+//! was found is not trusted for long: it is asked for again each time the page is shown, and when
+//! the service tells of a change meanwhile, without a word of it on the page. An answer that was
+//! asked for before a change is not shown.
 
 use crate::app::{App, Screen};
 use crate::controls::{self, words};
@@ -14,14 +17,15 @@ use crate::conversations;
 use crate::dots::Dotted;
 use crate::forms::{self, Kind};
 use crate::icons::Glyph;
-use crate::memory::{self, SearchHit, SearchResults};
+use crate::memory::{self, SearchHit, SearchResults, Which};
 use crate::nav::{self, Hit, Hits};
 use crate::pages;
 use crate::palette::TYPING_PAUSE;
-use crate::state::Bot;
+use crate::state::{Bot, State};
 use crate::tokens::*;
 use crate::view::avatar;
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use weft::{Act, Align, Cx, Edges, El, Role, col, el, list, rich, row, span, wrap_row};
 use weft_kit::{CalendarLabels, DatePicker, DatePickerModel, DateValue, Segmented};
 
@@ -50,6 +54,13 @@ pub const BACK: &str = "search-back";
 
 /// The key of the request.
 const ASKED: &str = "search:asked";
+/// Changes come in bursts while bots work: the hits are read again this long after the first.
+const SOON: f32 = 0.5;
+const AGAIN_SOON: &str = "search:again-soon";
+/// How many answers in a row may be dropped for a change that came after they were asked for.
+const DROPS: u8 = 3;
+/// The most hits the service gives at once.
+const MOST: usize = 200;
 /// How many hits are read at a time.
 const PAGE: usize = 100;
 /// How many notes: there is no more to read after them.
@@ -125,6 +136,17 @@ pub struct Choices {
     pub no_archived: bool,
 }
 
+/// What a request is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ask {
+    /// The words and the choices as they now are.
+    New,
+    /// The page after the hits that are shown.
+    More,
+    /// The hits that are shown, as they now are.
+    Again,
+}
+
 /// The hits of one conversation, the newest first.
 struct Group {
     bot: String,
@@ -166,8 +188,21 @@ pub struct Page {
     needles: Vec<String>,
     /// The words were typed and the pause has not ended: nothing is asked of the service yet.
     waiting: bool,
-    /// A request has no answer yet; whether it is for the next page.
-    asking: Option<bool>,
+    /// A request has no answer yet, and what for.
+    asking: Option<Ask>,
+    /// How many changes the service had told of (`State::changes`) when the request was made, and
+    /// when the one was whose hits are shown.
+    asked_at: u64,
+    shown_at: u64,
+    /// Answers dropped in a row.
+    drops: u8,
+    /// The shown hits are read again soon.
+    due: bool,
+    /// What was read again so far, and where the next part goes on.
+    read: Vec<Hit>,
+    read_to: Option<String>,
+    /// The conversations that were deleted in this window.
+    gone: HashSet<String>,
     /// The hits are those of the words and the choices.
     answered: bool,
     /// Why the last request failed, and whether it was for the next page.
@@ -200,6 +235,13 @@ impl Default for Page {
             needles: Vec::new(),
             waiting: false,
             asking: None,
+            asked_at: 0,
+            shown_at: 0,
+            drops: 0,
+            due: false,
+            read: Vec::new(),
+            read_to: None,
+            gone: HashSet::new(),
             answered: false,
             failed: None,
             at: 0,
@@ -256,7 +298,11 @@ impl Page {
                 format!("search-hit-{}-{}", hit.conversation, hit.seq)
             }
             Line::Rest(g) => format!("search-rest-{}", self.groups[g].conversation),
-            Line::Note(n) => format!("search-note-{n}"),
+            Line::Note(n) => {
+                let note = &self.notes[n];
+                let of = note.bot.as_ref().or(note.project.as_ref());
+                format!("search-note-{}-{}", of.map_or("", |id| id), note.name)
+            }
             Line::More => "search-more".to_owned(),
         }
     }
@@ -287,12 +333,24 @@ impl Page {
             .unwrap_or(0)
     }
 
-    /// A page of hits is put with what was read before it. The light stays on its line, and goes
-    /// from the line that read the page to the first conversation it brought.
+    /// A page of hits is put with what was read before it. The light goes from the line that read
+    /// the page to the first conversation it brought.
     fn add(&mut self, hits: Vec<Hit>) {
-        let on = self.lines.get(self.at).map(|&line| self.key_of(line));
         let before = self.groups.len();
+        let read_more = self.lines.get(self.at) == Some(&Line::More);
+        self.keep_place(|page| page.group(hits));
+        let brought = (self.lines.iter()).position(|l| *l == Line::Head(before));
+        if let Some(head) = brought.filter(|_| read_more) {
+            self.at = self.first_from(head);
+        }
+    }
+
+    /// Puts each hit under its conversation.
+    fn group(&mut self, hits: Vec<Hit>) {
         for hit in hits {
+            if self.gone.contains(&hit.conversation) {
+                continue;
+            }
             match (self.groups.iter_mut()).find(|g| g.conversation == hit.conversation) {
                 Some(group) => group.hits.push(hit),
                 None => self.groups.push(Group {
@@ -305,14 +363,77 @@ impl Page {
                 }),
             }
         }
-        let read_more = self.lines.get(self.at) == Some(&Line::More);
+    }
+
+    /// The hits that are shown, as they now are, in the place of what they were.
+    fn replace(&mut self, hits: Vec<Hit>) {
+        self.keep_place(|page| {
+            let was = std::mem::take(&mut page.groups);
+            page.group(hits);
+            for group in &mut page.groups {
+                group.open = (was.iter()).any(|w| w.open && w.conversation == group.conversation);
+            }
+        });
+    }
+
+    /// Changes what was found. The light and the first line in view stay on their lines; when one
+    /// of them is gone, on what stands where it was.
+    fn keep_place(&mut self, change: impl FnOnce(&mut Page)) {
+        let key = |page: &Page, i: usize| page.lines.get(i).map(|&line| page.key_of(line));
+        let (on, top) = (key(self, self.at), key(self, self.top));
+        change(self);
         self.lay_out();
-        let brought = (self.lines.iter()).position(|l| *l == Line::Head(before));
-        let same = (self.lines.iter()).position(|&l| Some(self.key_of(l)) == on);
-        self.at = match brought {
-            Some(head) if read_more => self.first_from(head),
-            _ => same.unwrap_or_else(|| self.first_from(0)),
+        let place = |page: &Page, of: Option<String>, was: usize| {
+            let found = of.and_then(|of| page.lines.iter().position(|&l| page.key_of(l) == of));
+            found.unwrap_or(was.min(page.lines.len().saturating_sub(1)))
         };
+        self.at = self.first_from(place(self, on, self.at));
+        self.top = place(self, top, self.top);
+        if self.put_back.is_some() {
+            self.put_back = Some(self.top);
+        }
+    }
+
+    /// A conversation was deleted here: nothing of it is shown again.
+    pub fn forget(&mut self, conversation: &str) {
+        if self.gone.insert(conversation.to_owned()) {
+            self.keep_place(|page| page.groups.retain(|g| g.conversation != conversation));
+        }
+    }
+
+    /// A note was deleted here.
+    pub(crate) fn forget_note(&mut self, of: &Which, name: &str) {
+        self.keep_place(|page| {
+            page.notes.retain(|n| {
+                let here = match of {
+                    Which::Bot(id) => n.bot.as_ref() == Some(id),
+                    Which::Project(id) => n.project.as_ref() == Some(id),
+                };
+                !here || n.name != name
+            });
+        });
+    }
+
+    /// What is of a bot or a project that is gone goes with it.
+    fn sweep(&mut self, state: &State) {
+        let bot = |id: &str| state.bots.iter().any(|b| b.id == id);
+        let project = |id: &str| state.projects.iter().any(|p| p.id == id);
+        let note = |n: &SearchHit| {
+            n.bot.as_deref().is_none_or(bot) && n.project.as_deref().is_none_or(project)
+        };
+        if self.groups.iter().all(|g| bot(&g.bot)) && self.notes.iter().all(note) {
+            return;
+        }
+        self.keep_place(|page| {
+            page.groups.retain(|g| bot(&g.bot));
+            page.notes.retain(note);
+        });
+    }
+
+    /// The oldest hit that is shown, by which the order goes.
+    fn oldest(&self) -> Option<(i64, i64)> {
+        let hits = self.groups.iter().filter_map(|g| g.hits.last());
+        hits.map(|h| (h.at_ms, h.seq)).min()
     }
 }
 
@@ -343,9 +464,9 @@ pub fn open_with(app: &mut App, act: &mut Act, words: String) {
     page.choices = Choices::default();
     page.waiting = false;
     // Asked as the page comes up.
-    page.asking = Some(false);
+    page.asking = Some(Ask::New);
     if app.screen == Screen::Search {
-        ask(app, false);
+        ask(app, Ask::New);
     }
     show(app, act);
 }
@@ -357,13 +478,17 @@ pub fn show(app: &mut App, act: &mut Act) {
     act.focus(INPUT);
 }
 
-/// The page is shown: a request that was on its way when it was left is made again.
+/// The page is shown: a request that was on its way when it was left is made again, and else what
+/// was found is read again, as anything may have been deleted since.
 pub fn enter(app: &mut App) {
     let page = &mut app.search;
     page.put_back = Some(page.top);
     page.pointer = controls::Moves::default();
-    if let Some(more) = page.asking {
-        ask(app, more);
+    // Not true until it was read again, even when something else is asked for first.
+    page.shown_at = u64::MAX;
+    let again = page.answered.then_some(Ask::Again);
+    if let Some(what) = page.asking.or(again) {
+        ask(app, what);
     }
 }
 
@@ -379,7 +504,7 @@ fn typed(app: &mut App, act: &mut Act, words: &str) {
     if app.search.waiting {
         act.after(ASKED, TYPING_PAUSE, |app: &mut App, _| {
             if app.search.waiting {
-                ask(app, false);
+                ask(app, Ask::New);
             }
         });
     } else {
@@ -390,7 +515,7 @@ fn typed(app: &mut App, act: &mut Act, words: &str) {
 /// A choice was made.
 fn choose(app: &mut App, change: impl FnOnce(&mut Choices)) {
     change(&mut app.search.choices);
-    ask(app, false);
+    ask(app, Ask::New);
 }
 
 fn widen(app: &mut App) {
@@ -401,7 +526,7 @@ fn turn_to(app: &mut App, tab: Tab) {
     if app.search.tab != tab {
         app.search.tab = tab;
         app.search.clear();
-        ask(app, false);
+        ask(app, Ask::New);
     }
 }
 
@@ -411,9 +536,18 @@ fn starts(app: &App, day: DateValue, after: i32) -> i64 {
     (app.zone).local_ms(day.year, day.month.into(), day.day.into(), 0, 0)
 }
 
-/// The service is asked for what the words and the choices say, or (`more`) for the page after
-/// the hits that are shown.
-fn ask(app: &mut App, more: bool) {
+/// The service is asked. Words or choices that have no answer yet go before the hits of the old
+/// ones.
+fn ask(app: &mut App, what: Ask) {
+    let new = app.search.waiting || app.search.asking == Some(Ask::New);
+    let what = if new { Ask::New } else { what };
+    app.search.drops = 0;
+    app.search.read.clear();
+    app.search.read_to = None;
+    send(app, what);
+}
+
+fn send(app: &mut App, what: Ask) {
     app.state.unwatch(ASKED);
     app.search.waiting = false;
     app.search.failed = None;
@@ -422,21 +556,32 @@ fn ask(app: &mut App, more: bool) {
         app.search.clear();
         return;
     };
-    app.search.asking = Some(more);
+    app.search.asking = Some(what);
     // Asked when the page is shown again.
     if app.screen != Screen::Search {
         return;
     }
-    if !more {
+    if what != Ask::More && app.search.read_to.is_none() {
         let words = words[..words.floor_char_boundary(MAX_WORDS)].trim_end();
         let fields = fields(app, words);
         app.search.fields = fields;
     }
-    let mut fields = app.search.fields.clone();
-    if more {
-        fields["next"] = json!(app.search.next);
+    let page = &mut app.search;
+    page.asked_at = app.state.changes;
+    let mut fields = page.fields.clone();
+    match what {
+        Ask::New => {}
+        Ask::More => fields["next"] = json!(page.next),
+        Ask::Again => {
+            if page.tab == Tab::Conversations {
+                fields["limit"] = json!(MOST);
+            }
+            if let Some(to) = &page.read_to {
+                fields["next"] = json!(to);
+            }
+        }
     }
-    let command = match app.search.tab {
+    let command = match page.tab {
         Tab::Conversations => "search",
         Tab::Notes => "search_memory",
     };
@@ -494,46 +639,90 @@ fn fields(app: &mut App, words: &str) -> Value {
 
 /// What the service said since the last time. Run after every line taken in.
 pub fn after_lines(app: &mut App, act: &mut Act) {
-    let Some(more) = app.search.asking else {
-        return;
-    };
+    let old = app.search.shown_at != app.state.changes;
+    if old && app.state.listed {
+        app.search.sweep(&app.state);
+    }
     if app.screen != Screen::Search {
         return;
     }
+    let Some(what) = app.search.asking else {
+        let page = &mut app.search;
+        if old && page.answered && !page.waiting && !page.due {
+            page.due = true;
+            act.after(AGAIN_SOON, SOON, |app: &mut App, _| {
+                let page = &mut app.search;
+                page.due = false;
+                if page.answered && !page.waiting && page.asking.is_none() {
+                    ask(app, Ask::Again);
+                }
+            });
+        }
+        return;
+    };
     if let Some(said) = app.state.pages.get(ASKED).cloned() {
         app.state.unwatch(ASKED);
-        let page = &mut app.search;
-        page.asking = None;
-        if !more {
-            page.clear();
-            page.needles = nav::needles(page.fields["text"].as_str().unwrap_or_default());
-            act.scroll_to_row(LIST, 0, Align::Start);
+        // It may have what was deleted since it was asked for.
+        if app.search.asked_at != app.state.changes && app.search.drops < DROPS {
+            app.search.drops += 1;
+            app.search.read.clear();
+            app.search.read_to = None;
+            send(app, what);
+            return;
         }
-        page.answered = true;
-        match page.tab {
-            Tab::Conversations => {
-                let found: Hits = serde_json::from_value(said).unwrap_or_default();
-                page.next = found.next;
-                page.add(found.hits);
-            }
-            Tab::Notes => {
-                let found: SearchResults = serde_json::from_value(said).unwrap_or_default();
-                page.notes = found.hits;
-                page.lay_out();
-            }
-        }
+        answer(app, act, what, said);
     } else if let Some(why) = app.state.pages.error(ASKED).map(str::to_owned) {
         app.state.unwatch(ASKED);
         let page = &mut app.search;
         page.asking = None;
-        if !more {
+        if what != Ask::More {
             page.clear();
         }
-        page.failed = Some((why, more));
+        page.failed = Some((why, what == Ask::More));
     } else if app.connected() && !app.state.pages.awaits(ASKED) {
         // The connection it was asked on is gone.
-        ask(app, more);
+        ask(app, what);
     }
+}
+
+fn answer(app: &mut App, act: &mut Act, what: Ask, said: Value) {
+    let page = &mut app.search;
+    page.asking = None;
+    page.drops = 0;
+    if what == Ask::New {
+        page.clear();
+        page.needles = nav::needles(page.fields["text"].as_str().unwrap_or_default());
+        act.scroll_to_row(LIST, 0, Align::Start);
+    }
+    if what != Ask::More {
+        page.shown_at = page.asked_at;
+    }
+    page.answered = true;
+    if page.tab == Tab::Notes {
+        let found: SearchResults = serde_json::from_value(said).unwrap_or_default();
+        page.keep_place(|page| page.notes = found.hits);
+    } else {
+        let found: Hits = serde_json::from_value(said).unwrap_or_default();
+        if what == Ask::Again {
+            page.read.extend(found.hits);
+            // As far as the hits that are shown go, or to the end when they did.
+            let last = page.read.last().map(|h| (h.at_ms, h.seq));
+            let far = page.next.is_some() && page.oldest().is_none_or(|o| last <= Some(o));
+            if found.next.is_some() && !far {
+                page.read_to = found.next;
+                send(app, Ask::Again);
+                return;
+            }
+            page.next = found.next;
+            page.read_to = None;
+            let hits = std::mem::take(&mut page.read);
+            page.replace(hits);
+        } else {
+            page.next = found.next;
+            page.add(found.hits);
+        }
+    }
+    app.search.sweep(&app.state);
 }
 
 // ---- The list ----
@@ -557,8 +746,8 @@ pub fn step(app: &mut App, act: &mut Act, by: i32) {
 /// Enter: what is lit opens. Words that were only just typed are searched for first.
 pub fn pick_chosen(app: &mut App, act: &mut Act) {
     if app.search.waiting {
-        ask(app, false);
-    } else if app.search.asking.is_none() {
+        ask(app, Ask::New);
+    } else if app.search.asking != Some(Ask::New) {
         pick(app, act, app.search.at);
     }
 }
@@ -587,8 +776,8 @@ fn pick(app: &mut App, act: &mut Act, i: usize) {
             app.search.came = true;
         }
         Line::More => {
-            if page.asking.is_none() {
-                ask(app, true);
+            if page.asking != Some(Ask::More) {
+                ask(app, Ask::More);
             }
         }
     }
@@ -830,11 +1019,18 @@ fn day(
     .segment_names("Year", "Month", "Day");
     let mut picker = DatePicker::new(key, label, model, of)
         .labels(&labels)
-        .on_change(|app: &mut App, _, _| ask(app, false));
+        .on_change(|app: &mut App, _, _| ask(app, Ask::New));
     if let Some(today) = DateValue::parse_iso(&app.zone.iso_date(app.now)) {
         picker = picker.today(today);
     }
-    controls::kit_cx_field(k.scheme, |cx| picker.build(cx))
+    // The kit sets the digits 8 px and the picture of the calendar 11 px in from the frame: this
+    // one, of the same fill, brings both to where the words of every field start.
+    row()
+        .fill(k.bg_field)
+        .radius(RADIUS_M)
+        .pad_start(SPACE_3 - 8.0)
+        .pad_end(SPACE_3 - 11.0)
+        .child(controls::kit_cx_field(k.scheme, |cx| picker.build(cx)))
 }
 
 /// How many were found so far, or that they are looked for.
@@ -844,8 +1040,10 @@ fn status(app: &App, k: &Tokens) -> V {
         Tab::Conversations => page.groups.iter().map(|g| g.hits.len()).sum(),
         Tab::Notes => page.notes.len(),
     };
-    let says = if page.waiting || page.asking == Some(false) {
+    let says = if page.waiting || page.asking == Some(Ask::New) {
         "Searching…".to_owned()
+    } else if !page.query.trim().is_empty() && nav::search_words(&page.query).is_none() {
+        "Type two letters or more.".to_owned()
     } else if n == 0 {
         String::new()
     } else {
@@ -865,11 +1063,11 @@ fn results(app: &App, k: &Tokens) -> V {
     let body = if let Some((why, false)) = &page.failed {
         says(
             forms::error(k, &format!("Search failed: {why}")),
-            Some(again(k, false)),
+            Some(again(k, Ask::New)),
         )
     } else if !page.lines.is_empty() {
         found(app)
-    } else if page.waiting || page.asking.is_some() {
+    } else if page.waiting || page.asking == Some(Ask::New) {
         el()
     } else if page.answered {
         let nothing = format!("Nothing matches “{}”.", page.query.trim());
@@ -913,9 +1111,9 @@ fn says(what: V, button: Option<V>) -> V {
         .children(button)
 }
 
-fn again(k: &Tokens, more: bool) -> V {
+fn again(k: &Tokens, what: Ask) -> V {
     forms::action(k, AGAIN, "Try again", Kind::Fill, true, true)
-        .on_press(move |app: &mut App| ask(app, more))
+        .on_press(move |app: &mut App| ask(app, what))
 }
 
 fn found(app: &App) -> V {
@@ -964,12 +1162,12 @@ fn line(app: &App, cx: &Cx, i: usize) -> V {
         Line::More => match &page.failed {
             Some((why, _)) => says(
                 forms::error(k, &format!("Search failed: {why}")),
-                Some(again(k, true)),
+                Some(again(k, Ask::More)),
             ),
             None => {
                 let says = match page.asking {
-                    Some(_) => "Searching…",
-                    None => "More results",
+                    Some(Ask::More) => "Searching…",
+                    _ => "More results",
                 };
                 let what = words(says, SIZE_UI, LEADING, k.fg);
                 pressed(app, k, i, says, INDENT, what)

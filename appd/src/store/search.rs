@@ -367,6 +367,23 @@ mod tests {
         assert_eq!(read, wanted);
     }
 
+    #[test]
+    fn marks_alone_after_a_hit_and_a_word_of_one_character_are_read() {
+        let Made(store, _) = &made("marks");
+        store.create_bot("a", "A", 1).unwrap();
+        let talk = store.current_conversation("a").unwrap();
+        for (at, text) in [(10, "a plum\n\u{301}\u{301}"), (20, "一杯水。两杯茶。")] {
+            store.append(&talk, at, &said("n", text)).unwrap();
+        }
+        for (text, begins) in [("plum", "a plum"), ("水", "一杯水。两杯茶。")] {
+            let mut of = asked(text);
+            of.sentence = true;
+            let hits = store.search_page(&of).unwrap().hits;
+            assert_eq!(hits.len(), 1, "{text}");
+            assert!(hits[0].snippet.starts_with(begins), "{}", hits[0].snippet);
+        }
+    }
+
     /// Run by hand, for how long a page takes: 100,000 messages, half of them hits.
     #[test]
     #[ignore = "a measurement, not a check"]

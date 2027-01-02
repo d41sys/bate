@@ -100,7 +100,7 @@ pub fn unsaved(open: Option<&str>, name: &str, text: &str, saved: &str) -> bool 
 
 /// Whose notes: a bot's own, or a project's, which all its bots share.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Which {
+pub(crate) enum Which {
     Bot(String),
     Project(String),
 }
@@ -486,6 +486,7 @@ fn sync_pending(app: &mut App, id: &str) {
             let open = app.memory.targets[id].open.clone();
             match p.then {
                 Then::Delete => {
+                    app.search.forget_note(&which_of(id), &p.name);
                     if open.as_deref() == Some(p.name.as_str()) {
                         clear_editor(app, id);
                     }

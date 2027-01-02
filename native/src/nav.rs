@@ -476,10 +476,24 @@ pub struct Hits {
     pub next: Option<String>,
 }
 
-/// The words to search conversations for: what is typed, when it is at least two characters long.
+/// The words to search conversations for: what is typed, when it is at least two characters long,
+/// or one that is a word of its own.
 pub fn search_words(query: &str) -> Option<&str> {
     let words = query.trim();
-    (words.chars().count() >= 2).then_some(words)
+    let mut chars = words.chars();
+    let first = chars.next()?;
+    (chars.next().is_some() || is_word(first)).then_some(words)
+}
+
+/// A character that Chinese, Japanese or Korean writes a word or a syllable with.
+fn is_word(c: char) -> bool {
+    matches!(c,
+        '\u{3040}'..='\u{30ff}'
+        | '\u{3400}'..='\u{4dbf}'
+        | '\u{4e00}'..='\u{9fff}'
+        | '\u{ac00}'..='\u{d7a3}'
+        | '\u{f900}'..='\u{faff}'
+        | '\u{20000}'..='\u{3ffff}')
 }
 
 /// The words of a search that a hit has in it, as they are matched (`proto::fold`): those left

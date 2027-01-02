@@ -40,9 +40,16 @@ pub fn ask(app: &mut App, c: &Conversation) {
 
 /// The question goes once the service says that the conversation is gone.
 pub fn follow(app: &mut App) {
-    if let Some(asked) = &app.deleting
-        && app.state.pages.saves.output(&asked.key()).is_some()
-    {
+    let Some(asked) = &app.deleting else {
+        return;
+    };
+    let saves = &app.state.pages.saves;
+    let gone = saves.output(&asked.key()).is_some();
+    let left = (saves.failure(&asked.key())).is_some_and(|f| f.code == "not_all_deleted");
+    if gone || left {
+        app.search.forget(&asked.conversation);
+    }
+    if gone {
         app.deleting = None;
     }
 }

@@ -44,6 +44,8 @@ pub fn kit_cx_field<R>(scheme: Scheme, f: impl FnOnce(&Cx) -> R) -> R {
     let mut t = theme(scheme);
     t.colors.raised = Tokens::of(scheme).bg_field;
     t.colors.line_strong = Color::TRANSPARENT;
+    // The line of a field that has the focus: the part of the date that is typed in is lit.
+    t.colors.text_faint = Color::TRANSPARENT;
     kit_cx_of(t, SIZE_UI, LEADING, f)
 }
 
