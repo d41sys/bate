@@ -8,7 +8,7 @@ use crate::core::check_connector_name;
 use crate::skills::{self, Limits};
 use crate::store::Workplace;
 use crate::{download, egress};
-use crate::{paths, sys, update};
+use crate::{paths, sys};
 use proto::dir::Dir;
 use proto::skills::Skill;
 use ring::digest;
@@ -566,7 +566,7 @@ pub fn commit(prepared: Prepared, in_use: impl FnOnce(&str) -> bool) -> Result<W
             let replaces = fs::symlink_metadata(&target).is_ok();
             if replaces {
                 // In one step: a stop here leaves the one or the other, never neither.
-                update::exchange(&staged, &target).map_err(failed)?;
+                sys::exchange(&staged, &target).map_err(failed)?;
             } else {
                 fs::rename(&staged, &target).map_err(failed)?;
             }

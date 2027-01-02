@@ -1735,6 +1735,16 @@ for name in [
         ] {
             assert!(!sh(&script), "{script}");
         }
+        // A worktree's `.git` file can be removed, and nothing is moved onto it.
+        fs::create_dir_all(rw.join("wt")).unwrap();
+        fs::write(rw.join("wt/.git"), "gitdir: kept\n").unwrap();
+        fs::write(rw.join("evil"), "gitdir: evil\n").unwrap();
+        assert!(!sh(&format!("mv -f '{}' '{}'", at("evil"), at("wt/.git"))));
+        assert_eq!(
+            fs::read_to_string(rw.join("wt/.git")).unwrap(),
+            "gitdir: kept\n"
+        );
+        assert!(sh(&format!("rm '{}'", at("wt/.git"))));
         // Credentials inside the folder are unreadable, under another name too; the rest of the
         // work on them goes on.
         assert!(!sh(&format!("cat '{}'", at(".ssh/id"))));
