@@ -365,6 +365,7 @@ pub fn content(app: &App, cx: &Cx, k: &Tokens, bots: impl Fn(&str) -> Vec<Item>)
                         command: "install_skill_link",
                         fields,
                         then: vec![addons::list_key("skills", bot)],
+                        what: None,
                     }
                 })
                 .collect()

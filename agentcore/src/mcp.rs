@@ -6,6 +6,7 @@ use proto::connectors::{Connector, Transport};
 use proto::deadlines;
 use proto::pipe::{retire, set_nonblocking, write_bounded};
 use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
@@ -98,15 +99,34 @@ impl LastWords {
         LastWords { tail, closed }
     }
 
-    /// The last line of a program that has ended.
-    fn line(self) -> Option<String> {
+    /// Why a program that was given `env` ended, in its own words.
+    fn line(self, env: &BTreeMap<String, String>) -> Option<String> {
         // What it left running may hold stderr open: what came until then is enough.
         let _ = self.closed.recv_timeout(Duration::from_millis(300));
         let tail = lock(&self.tail);
-        let text = String::from_utf8_lossy(&tail);
-        let line = text.lines().rev().find(|l| !l.trim().is_empty())?.trim();
-        Some(line[..line.floor_char_boundary(300)].to_owned())
+        why_it_ended(&String::from_utf8_lossy(&tail), env)
     }
+}
+
+/// The line of `said` that gives the reason: the last one, but for a Node program, which puts its
+/// stack and its version after the error. A program may print the key it was given, so the values
+/// of `env` and what looks like a key are taken out, before the cut could leave half of one.
+fn why_it_ended(said: &str, env: &BTreeMap<String, String>) -> Option<String> {
+    let lines = || said.lines().map(str::trim).filter(|l| !l.is_empty()).rev();
+    let of_node = lines()
+        .next()
+        .filter(|last| last.starts_with("Node.js v"))
+        .and_then(|_| lines().find(|l| l.contains("Error") && !l.starts_with("at ")));
+    let line = of_node.or_else(|| lines().next())?;
+    // A short value (a port, `true`) is no secret, and would be taken out of other words.
+    let given: Vec<(&str, &str)> = (env.iter())
+        .filter(|(_, value)| value.len() >= 6)
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect();
+    let line = proto::secrets::scrub(line, &given);
+    let mut line = proto::safety::redact_tool_secrets(&line).0;
+    line.truncate(line.floor_char_boundary(300));
+    Some(line)
 }
 
 /// Per-connector circuit breaker state machine, parameterized by `now_ms` (Unix epoch ms).
@@ -904,7 +924,8 @@ impl Server {
                 drop(starting);
                 let stdin = child.stdin.take().expect("stdin is piped");
                 set_nonblocking(&stdin).map_err(|e| format!("cannot start `{command}`: {e}"))?;
-                said = Some(LastWords::of(child.stderr.take().expect("stderr is piped")));
+                let stderr = child.stderr.take().expect("stderr is piped");
+                said = Some((LastWords::of(stderr), env));
                 let mut stdout = BufReader::new(child.stdout.take().expect("stdout is piped"));
                 // Bounded: a server that floods its output waits for us instead of filling memory.
                 let (tx, messages) = mpsc::sync_channel(256);
@@ -969,7 +990,8 @@ impl Server {
         if let Err(e) = server.begin(connector, control) {
             // A program that ends at once says why on stderr: a key that is missing, a file it
             // may not read. "The server stopped" alone leaves the person nothing to go by.
-            let why = (said.filter(|_| e != ABORTED && !server.alive())).and_then(LastWords::line);
+            let why = (said.filter(|_| e != ABORTED && !server.alive()))
+                .and_then(|(words, env)| words.line(env));
             return Err(match why {
                 Some(why) => format!("{STOPPED}: {why}"),
                 None => e,
@@ -2600,7 +2622,6 @@ fn format_connector_instructions<'a>(
 mod tests {
     use super::*;
     use proto::connectors::ToolFilter;
-    use std::collections::BTreeMap;
     use std::fs;
     use std::io::Write;
     use std::net::{TcpListener, TcpStream};
@@ -3311,6 +3332,32 @@ done
             })
         );
         assert_eq!(servers.annotations("fake__missing"), None);
+    }
+
+    #[test]
+    fn a_connector_that_ends_says_its_error_and_not_its_key() {
+        let env = BTreeMap::from([
+            ("API_KEY".to_owned(), "sk-live-123456".to_owned()),
+            ("PORT".to_owned(), "3000".to_owned()),
+        ]);
+        let why = |said: &str| why_it_ended(said, &env);
+        let node = "/srv/a.js:1\nthrow new Error(\"no key\")\n^\n\nError: API_KEY is missing\n    at Object.<anonymous> (/srv/a.js:1:7)\n    at ErrorLoader.run (node:internal:3:1)\n\nNode.js v25.8.2\n";
+        assert_eq!(why(node).unwrap(), "Error: API_KEY is missing");
+        assert_eq!(
+            why("starting\nport 3000 refused sk-live-123456\n\n").unwrap(),
+            "port 3000 refused [secret API_KEY]"
+        );
+        // One that came as an argument is not in `env`.
+        let other = format!("sk-ant-api03-{}", "a1B2".repeat(12));
+        assert!(
+            !why(&format!("invalid key {other}"))
+                .unwrap()
+                .contains("a1B2")
+        );
+        let long = format!("{} sk-live-123456", "x".repeat(292));
+        assert!(!why(&long).unwrap().contains("sk-"));
+        assert_eq!(why("Node.js v25.8.2").unwrap(), "Node.js v25.8.2");
+        assert_eq!(why(" \n"), None);
     }
 
     #[test]

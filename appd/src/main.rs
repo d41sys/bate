@@ -23,6 +23,7 @@ mod doctor;
 mod download;
 mod egress;
 mod filmstrip;
+mod from_claude;
 mod gate;
 mod heartbeat;
 mod hooks;

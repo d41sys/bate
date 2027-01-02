@@ -58,6 +58,8 @@ pub struct Item {
 /// and that every other waits for (an install).
 pub struct Step {
     pub who: String,
+    /// What it is about, when one id has several: said with its error.
+    pub what: Option<String>,
     pub command: &'static str,
     pub fields: Value,
     /// The resources to read again when it went.
@@ -109,14 +111,15 @@ pub struct Open {
 #[derive(Debug)]
 struct Job {
     queue: VecDeque<StepAsk>,
-    /// The key of the request that is out, and the id it is for.
-    current: Option<(String, String)>,
+    /// The key of the request that is out, the id it is for and what it is about.
+    current: Option<(String, String, Option<String>)>,
     failed: Vec<(String, String)>,
 }
 
 #[derive(Debug)]
 struct StepAsk {
     who: String,
+    what: Option<String>,
     command: &'static str,
     fields: Value,
     then: Vec<String>,
@@ -245,6 +248,7 @@ pub fn go(app: &mut App) {
                 .into_iter()
                 .map(|s| StepAsk {
                     who: s.who,
+                    what: s.what,
                     command: s.command,
                     fields: s.fields,
                     then: s.then,
@@ -275,10 +279,10 @@ pub fn advance(app: &mut App) {
         let Some(mut job) = open.job.take() else {
             return;
         };
-        if let Some((key, who)) = job.current.take() {
+        if let Some((key, who, what)) = job.current.take() {
             let pages = &app.state.pages;
             if pages.saves.busy(&key) {
-                job.current = Some((key, who));
+                job.current = Some((key, who, what));
                 open.job = Some(job);
                 return;
             }
@@ -288,6 +292,10 @@ pub fn advance(app: &mut App) {
                 .or_else(|| lost.then(|| "the connection to the service was lost".to_owned()))
             {
                 Some(why) => {
+                    let why = match what {
+                        Some(what) => format!("{what}: {why}"),
+                        None => why,
+                    };
                     job.failed.push((who.clone(), why));
                     // What must go first failed: nothing else is tried.
                     if who.is_empty() {
@@ -309,7 +317,7 @@ pub fn advance(app: &mut App) {
         app.addons.serial += 1;
         let key = format!("addons:sheet:run:{}", app.addons.serial);
         let then: Vec<&str> = step.then.iter().map(String::as_str).collect();
-        job.current = Some((key.clone(), step.who));
+        job.current = Some((key.clone(), step.who, step.what));
         open.job = Some(job);
         app.run(&key, step.command, step.fields, &then);
     }
@@ -338,11 +346,12 @@ fn finish(app: &mut App, failed: Vec<(String, String)>) {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    let again: Vec<String> = failed
-        .into_iter()
-        .map(|(id, _)| id)
-        .filter(|id| !id.is_empty())
-        .collect();
+    let mut again: Vec<String> = Vec::new();
+    for (id, _) in failed {
+        if !id.is_empty() && !again.contains(&id) {
+            again.push(id);
+        }
+    }
     if let Some(open) = &mut app.addons.sheet {
         open.error = error;
         if who.is_some() && !again.is_empty() {
@@ -397,38 +406,64 @@ pub(crate) fn checkbox(k: &Tokens, on: bool) -> V {
     row().shrink(0.0).pad(SPACE_0).child(b)
 }
 
-/// `label.row`: a checkbox, the bot's avatar and its name; one that cannot be ticked is dimmed and
-/// its small line says why.
-fn who_row(k: &Tokens, item: &Item, on: bool) -> V {
-    let dim = |v: V| if item.off { v.opacity(0.6) } else { v };
-    let note = (item.note.as_ref()).map(|n| words(n, SIZE_SMALL, LEADING_SMALL, k.fg_muted));
-    let name = crate::forms::named(
-        dim(words(&item.label, SIZE_UI, LEADING, k.fg)),
-        note.into_iter().collect(),
-    )
-    .w(0.0)
-    .grow(1.0);
-    let id = item.id.clone();
-    let b = crate::controls::button(k, format!("sheet-who-{}", item.id), &item.label, item.off)
+/// `label.row`: a checkbox, a face and a name over its small lines; one that cannot be ticked is
+/// dimmed and a small line says why.
+pub(crate) struct Row<'a> {
+    pub key: String,
+    pub name: &'a str,
+    pub face: Option<V>,
+    pub lines: Vec<V>,
+    pub on: bool,
+    pub off: bool,
+}
+
+pub(crate) fn tick_row(k: &Tokens, row: Row, press: impl Fn(&mut App) + 'static) -> V {
+    let dim = |v: V| if row.off { v.opacity(0.6) } else { v };
+    let many = row.lines.len() > 1;
+    let name = crate::forms::named(dim(words(row.name, SIZE_UI, LEADING, k.fg)), row.lines)
+        .w(0.0)
+        .grow(1.0);
+    // Beside more than one small line the mark stands by the name, not by the middle of them.
+    let side = match many {
+        true => Align::Start,
+        false => Align::Center,
+    };
+    let b = crate::controls::button(k, row.key, row.name, row.off)
+        .align(side)
         .role(Role::Checkbox)
-        .checked(on)
+        .checked(row.on)
         .opacity(1.0)
         .w_full()
         .min_h(ROW_H)
         .pad_xy(SPACE_2, SPACE_1)
         .gap(SPACE_2)
-        .child(dim(checkbox(k, on)));
-    let b = match &item.bot {
-        Some(bot) => b.child(dim(avatar(bot, AVATAR, k))),
-        None => b,
-    };
-    let b = b.child(name);
-    if item.off {
+        .child(
+            weft::row()
+                .h(LEADING)
+                .shrink(0.0)
+                .align(Align::Center)
+                .child(dim(checkbox(k, row.on))),
+        )
+        .children(row.face.map(dim))
+        .child(name);
+    if row.off {
         b
     } else {
-        b.hover_fill(k.bg_hover)
-            .on_press(move |app: &mut App| tick(app, &id))
+        b.hover_fill(k.bg_hover).on_press(press)
     }
+}
+
+fn who_row(k: &Tokens, item: &Item, on: bool) -> V {
+    let id = item.id.clone();
+    let row = Row {
+        key: format!("sheet-who-{}", item.id),
+        name: &item.label,
+        face: item.bot.as_ref().map(|bot| avatar(bot, AVATAR, k)),
+        lines: (item.note.iter()).map(|n| addons::small(k, n)).collect(),
+        on,
+        off: item.off,
+    };
+    tick_row(k, row, move |app: &mut App| tick(app, &id))
 }
 
 /// `.sheet > form button`: the one action a form is for.

@@ -419,6 +419,7 @@ pub fn sheet(cx: &Cx, app: &App, k: &Tokens, ask: &Ask) -> Option<Content> {
                             fields["bot"] = json!(bot);
                             Step {
                                 who: bot.clone(),
+                                what: None,
                                 command,
                                 fields,
                                 then: vec![addons::list_key("skills", bot)],
@@ -470,6 +471,7 @@ pub fn sheet(cx: &Cx, app: &App, k: &Tokens, ask: &Ask) -> Option<Content> {
                     ids.iter()
                         .map(|bot| Step {
                             who: bot.clone(),
+                            what: None,
                             command: "delete_skill",
                             fields: json!({"bot": bot, "name": name}),
                             then: vec![addons::list_key("skills", bot)],
@@ -552,6 +554,7 @@ pub fn sheet(cx: &Cx, app: &App, k: &Tokens, ask: &Ask) -> Option<Content> {
                     ids.iter()
                         .map(|bot| Step {
                             who: bot.clone(),
+                            what: None,
                             command: "save_recorded_skill",
                             fields: json!({"bot": bot, "markdown": markdown}),
                             then: vec![addons::list_key("skills", bot)],
@@ -629,6 +632,7 @@ fn recording(app: &App, cx: &Cx, k: &Tokens, bot: &str) -> Content {
             }
             vec![Step {
                 who,
+                what: None,
                 command: "start_recording",
                 fields,
                 then: Vec::new(),

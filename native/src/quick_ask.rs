@@ -28,6 +28,7 @@ use crate::reveal;
 use crate::settings::{Section, run_key};
 use crate::settings_quick::display;
 use crate::state::{Bot, Open};
+use crate::text_size;
 use crate::tokens::*;
 use crate::view::{BOX_WORDS, message_box};
 use proto::quick::Shortcut;
@@ -1360,8 +1361,8 @@ fn asking(app: &App, cx: &Cx, k: &Tokens, panel: &Panel, root: V) -> V {
         .grow(1.0)
         .h(0.0)
         .pad_xy(BOX_WORDS.0, BOX_WORDS.1)
-        .font_size(SIZE_CHAT)
-        .line_height(LEADING_CHAT)
+        .font_size(text_size::of(SIZE_CHAT))
+        .line_height(text_size::of(LEADING_CHAT))
         .color(k.fg)
         .focus_ring(weft::Color::TRANSPARENT);
     let mut body = root.child(head);
@@ -1625,7 +1626,10 @@ fn answering(app: &App, cx: &Cx, k: &Tokens, panel: &Panel, root: V) -> V {
     if !reply.text.is_empty() {
         // On the panel itself, as the chat has it; what may be put in, letter for letter.
         let said = match panel.about {
-            Some(_) => words(marked.unwrap_or(shown), SIZE_CHAT, LEADING_CHAT, k.fg).selectable(),
+            Some(_) => {
+                let (size, line) = (text_size::of(SIZE_CHAT), text_size::of(LEADING_CHAT));
+                words(marked.unwrap_or(shown), size, line, k.fg).selectable()
+            }
             None => crate::view::reply(app, cx, 0, &reply.text),
         };
         answer = answer.child(col().shrink(0.0).child(said));
