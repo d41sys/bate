@@ -491,7 +491,7 @@ impl App {
         if !self.follow_clock {
             app.voice = Box::new(crate::system::Quiet);
         } else if let Some(backend) = self.voice_ptt.backend() {
-            app.voice_ptt.set_backend(backend);
+            app.set_voice_backend(backend);
         }
         app.settings.look = self.settings.look;
         if let Some(viewer) = self.projects.pane.viewer() {
@@ -589,6 +589,7 @@ impl App {
     /// Configures the local click-to-dictate voice capture and transcription backend.
     pub fn set_voice_backend(&mut self, backend: std::sync::Arc<dyn crate::voice::VoiceBackend>) {
         self.voice_ptt.set_backend(backend);
+        crate::settings_words::watch(self);
     }
 
     /// Whether the window records and transcribes by itself (else the system's Dictation).
@@ -1814,6 +1815,7 @@ impl App {
                 crate::dictate::give_microphone(self);
                 if self.voice_ptt.has_backend() {
                     self.shell.dictation_error = None;
+                    self.voice_ptt.set_words(crate::settings_words::kept(self));
                     if let Some(proxy) = self.proxy.get().cloned() {
                         let _ = self.voice_ptt.start(move |generation, event| {
                             proxy.send(move |app: &mut App, act| {

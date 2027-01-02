@@ -5,6 +5,7 @@
 //! macOS on-device Speech recognition (`requiresOnDeviceRecognition = true`) in production and a
 //! deterministic in-memory [`MockVoiceBackend`] in tests (zero real microphone, zero sleeps).
 
+use proto::words::Word;
 use std::io::{BufRead, BufReader, Read};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -74,7 +75,12 @@ pub trait VoiceSession: Send {
 /// Pluggable local voice capture + on-device transcription backend.
 pub trait VoiceBackend: Send + Sync {
     /// Starts capturing voice strictly off the calling thread and delivers results via `on_event`.
-    fn start(&self, on_event: VoiceCallback) -> Result<Box<dyn VoiceSession>, String>;
+    /// `words` are what the recognizer is told to expect.
+    fn start(
+        &self,
+        words: &[&str],
+        on_event: VoiceCallback,
+    ) -> Result<Box<dyn VoiceSession>, String>;
 
     /// The language it hears, in words, if it can hear one on this Mac. Opens no microphone;
     /// blocks: not for the UI thread.
@@ -280,6 +286,8 @@ pub struct VoiceController {
     state: VoiceState,
     /// The words heard so far of the capture under way (see [`VoiceEvent::Partial`]).
     partial: String,
+    /// The person's own words, as they were when the capture started.
+    words: Vec<Word>,
     generation: u64,
     session: Option<Box<dyn VoiceSession>>,
     backend: Option<Arc<dyn VoiceBackend>>,
@@ -293,6 +301,16 @@ impl VoiceController {
     /// The words heard so far, shown dimmed until the final text replaces them.
     pub fn partial(&self) -> &str {
         &self.partial
+    }
+
+    /// The same with the person's words in it, for when no final text will come.
+    pub fn left(&self) -> String {
+        proto::words::replaced(&self.words, &self.partial).into_owned()
+    }
+
+    /// The person's own words, for the captures that start from now on.
+    pub fn set_words(&mut self, words: Vec<Word>) {
+        self.words = words;
     }
 
     pub fn is_listening(&self) -> bool {
@@ -359,7 +377,7 @@ impl VoiceController {
         self.partial.clear();
         let generation = self.generation;
         let cb: VoiceCallback = Box::new(move |ev| on_event(generation, ev));
-        match backend.start(cb) {
+        match backend.start(&proto::words::expected(&self.words), cb) {
             Ok(session) => {
                 self.session = Some(session);
                 self.state = VoiceState::Listening;
@@ -424,7 +442,8 @@ impl VoiceController {
                 self.session = None;
                 self.partial.clear();
                 self.state = VoiceState::Idle;
-                Some(sanitize_transcript(raw.as_bytes()))
+                let text = sanitize_transcript(raw.as_bytes());
+                Some(proto::words::replaced(&self.words, &text).into_owned())
             }
             VoiceEvent::Error(msg) => {
                 self.session = None;
@@ -552,7 +571,11 @@ impl SubprocessVoiceBackend {
 }
 
 impl VoiceBackend for SubprocessVoiceBackend {
-    fn start(&self, on_event: VoiceCallback) -> Result<Box<dyn VoiceSession>, String> {
+    fn start(
+        &self,
+        words: &[&str],
+        on_event: VoiceCallback,
+    ) -> Result<Box<dyn VoiceSession>, String> {
         let control = Arc::new((
             Mutex::new(SubprocessControl {
                 stop_requested: false,
@@ -563,16 +586,19 @@ impl VoiceBackend for SubprocessVoiceBackend {
             Condvar::new(),
         ));
         let worker_control = Arc::clone(&control);
-        let program = self.program.clone();
-        let args = self.args.clone();
+        let mut command = Command::new(&self.program);
+        safe_env(command.args(&self.args));
+        // Not among the arguments, which every program on this Mac can read.
+        if !words.is_empty() {
+            command.env(WORDS_ENV, serde_json::json!(words).to_string());
+        }
         let capture_timeout = self.capture_timeout;
         let finalize_timeout = self.finalize_timeout;
         let announces = self.announces;
 
         std::thread::spawn(move || {
             run_subprocess_worker(
-                program,
-                args,
+                command,
                 announces,
                 capture_timeout,
                 finalize_timeout,
@@ -585,9 +611,11 @@ impl VoiceBackend for SubprocessVoiceBackend {
     }
 }
 
+/// The person's words for the helper, a JSON list: what it tells the recognizer to expect.
+const WORDS_ENV: &str = "BATE_VOICE_WORDS";
+
 fn run_subprocess_worker(
-    program: String,
-    args: Vec<String>,
+    mut command: Command,
     announces: bool,
     capture_timeout: Duration,
     finalize_timeout: Duration,
@@ -599,15 +627,14 @@ fn run_subprocess_worker(
         let on_event = Arc::clone(&on_event);
         move |ev: VoiceEvent| (*on_event)(ev)
     };
-    let mut cmd = Command::new(&program);
-    safe_env(cmd.args(&args))
+    command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     #[cfg(unix)]
-    cmd.process_group(0);
+    command.process_group(0);
 
-    let mut child = match cmd.spawn() {
+    let mut child = match command.spawn() {
         Ok(c) => c,
         Err(_) if announces => {
             emit(VoiceEvent::Unavailable);
@@ -859,9 +886,13 @@ impl Default for MacVoiceBackend {
 
 #[cfg(target_os = "macos")]
 impl VoiceBackend for MacVoiceBackend {
-    fn start(&self, on_event: VoiceCallback) -> Result<Box<dyn VoiceSession>, String> {
+    fn start(
+        &self,
+        words: &[&str],
+        on_event: VoiceCallback,
+    ) -> Result<Box<dyn VoiceSession>, String> {
         match &self.inner {
-            Some(inner) => inner.start(on_event),
+            Some(inner) => inner.start(words, on_event),
             None => {
                 // The program's own place is unknown: never look the helper up on PATH.
                 on_event(VoiceEvent::Unavailable);
@@ -891,6 +922,7 @@ struct MockInner {
     on_finish: Option<VoiceEvent>,
     hold_listening: bool,
     heard: Option<String>,
+    words: Vec<String>,
     active_callback: Option<Arc<VoiceCallback>>,
 }
 
@@ -946,6 +978,12 @@ impl MockVoiceBackend {
         self.inner.lock().unwrap_or_else(|e| e.into_inner()).heard = Some(words.to_owned());
     }
 
+    /// The words the last capture was told to expect.
+    pub fn words(&self) -> Vec<String> {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.words.clone()
+    }
+
     /// Delivers `event` to the currently active session callback, if any.
     pub fn deliver(&self, event: VoiceEvent) {
         let cb = self
@@ -998,8 +1036,13 @@ impl VoiceSession for MockSession {
 }
 
 impl VoiceBackend for MockVoiceBackend {
-    fn start(&self, on_event: VoiceCallback) -> Result<Box<dyn VoiceSession>, String> {
+    fn start(
+        &self,
+        words: &[&str],
+        on_event: VoiceCallback,
+    ) -> Result<Box<dyn VoiceSession>, String> {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.words = words.iter().map(|word| (*word).to_owned()).collect();
         if let Some(err) = inner.start_error.clone() {
             return Err(err);
         }
@@ -1090,24 +1133,29 @@ mod tests {
             "/bin/sh",
             vec![
                 "-c".to_owned(),
-                "cat >/dev/null; printf 'heard %s %s %s\\n' \"$HOME\" \"$PATH\" \"${LOGNAME:-empty}\"".to_owned(),
+                "cat >/dev/null; printf 'heard %s %s %s %s\\n' \"$HOME\" \"$PATH\" \"${LOGNAME:-empty}\" \"$BATE_VOICE_WORDS\"".to_owned(),
             ],
         );
         let (tx, rx) = mpsc::channel();
         let mut session = backend
-            .start(Box::new(move |ev| {
-                let _ = tx.send(ev);
-            }))
+            .start(
+                &["Thảo", "Mai"],
+                Box::new(move |ev| {
+                    let _ = tx.send(ev);
+                }),
+            )
             .expect("spawn subprocess");
         session.finish();
         let ev = rx
             .recv_timeout(Duration::from_secs(5))
             .expect("transcript event");
-        // Only the person's home, and the system's own programs, are seen; no other variable.
+        // Only the person's home, the system's own programs and the words are seen; no other variable.
         let home = std::env::var("HOME").expect("HOME");
         assert_eq!(
             ev,
-            VoiceEvent::Transcript(format!("heard {home} /usr/bin:/bin empty"))
+            VoiceEvent::Transcript(format!(
+                "heard {home} /usr/bin:/bin empty [\"Thảo\",\"Mai\"]"
+            ))
         );
     }
 
@@ -1126,9 +1174,12 @@ mod tests {
         .with_timeouts(Duration::ZERO, Duration::from_secs(60));
         let (tx, rx) = mpsc::channel();
         let _session = backend
-            .start(Box::new(move |ev| {
-                let _ = tx.send(ev);
-            }))
+            .start(
+                &[],
+                Box::new(move |ev| {
+                    let _ = tx.send(ev);
+                }),
+            )
             .expect("spawn subprocess");
         let next = || rx.recv_timeout(Duration::from_secs(60)).expect("an event");
         assert_eq!(next(), VoiceEvent::Transcribing);
@@ -1156,9 +1207,12 @@ mod tests {
         let backend = SubprocessVoiceBackend::new("/bin/sh", vec!["-c".to_owned(), script]);
         let (tx, rx) = mpsc::channel();
         let mut session = backend
-            .start(Box::new(move |ev| {
-                let _ = tx.send(ev);
-            }))
+            .start(
+                &[],
+                Box::new(move |ev| {
+                    let _ = tx.send(ev);
+                }),
+            )
             .expect("spawn subprocess");
 
         // Wait deterministically for the grandchild PID line to be written (file gate).
@@ -1246,9 +1300,12 @@ mod tests {
         let backend = MacVoiceBackend::beside(&beside.exe());
         let (tx, rx) = mpsc::channel();
         let _session = backend
-            .start(Box::new(move |ev| {
-                let _ = tx.send(ev);
-            }))
+            .start(
+                &[],
+                Box::new(move |ev| {
+                    let _ = tx.send(ev);
+                }),
+            )
             .expect("start");
         loop {
             match rx.recv_timeout(Duration::from_secs(10)).expect("an event") {

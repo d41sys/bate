@@ -1994,6 +1994,10 @@ impl Bridge {
                 self.skills_off = names;
                 respond(id, Ok(()));
             }
+            Op::Words { words } => {
+                crate::document::set_words(words);
+                respond(id, Ok(()));
+            }
             // The agent has no other bots to reach, and handles its own fallback and limits.
             Op::FallbackModel { .. }
             | Op::FastModel { .. }

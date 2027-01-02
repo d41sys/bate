@@ -36,6 +36,11 @@ pub fn answer(command: &str) -> Option<Value> {
             {"name": "customer", "text": "Rewrite this for a customer, short and friendly: {cursor}"},
             {"name": "week", "text": "Look through my notes of this week.\nList what is done, what waits, and what I promised to whom."},
         ]}),
+        "list_words" => json!({"words": [
+            {"word": "Bramley"},
+            {"word": "Nguyễn Thảo", "heard": "Win Tao"},
+            {"word": "Thảo", "heard": "Tao"},
+        ]}),
         "get_quick_ask" | "set_quick_ask" => {
             json!({"shortcut": "Ctrl+Alt+Space", "selection": true, "screenshot": false})
         }

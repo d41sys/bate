@@ -757,6 +757,10 @@ impl Engine {
                 self.blocked_tools = names;
                 self.respond(id, Ok(()));
             }
+            Op::Words { words } => {
+                document::set_words(words);
+                self.respond(id, Ok(()));
+            }
             Op::Instructions { text } => {
                 self.instructions = text;
                 self.respond(id, Ok(()));

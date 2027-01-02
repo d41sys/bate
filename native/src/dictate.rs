@@ -252,8 +252,10 @@ fn start(app: &mut App, at_ms: u64, act: &mut Act) {
             app.shell.quick.keys.hold_escape(with.as_ref(), press).ok()
         })
         .collect();
+    let words = crate::settings_words::kept(app);
     let any = &mut app.shell.anywhere;
     any.voice.set_backend(backend);
+    any.voice.set_words(words);
     any.field = Field::Asked;
     any.down = Some(at_ms);
     any.escape = escape;
@@ -282,7 +284,7 @@ fn heard(app: &mut App, generation: u64, event: VoiceEvent, act: &mut Act) {
     }
     let unavailable = event == VoiceEvent::Unavailable;
     // Of a capture that fails, the last words heard are left.
-    let partial = voice.partial().to_owned();
+    let partial = voice.left();
     if let Some(transcript) = voice.on_event(generation, event) {
         if transcript.is_empty() {
             end(app, act);

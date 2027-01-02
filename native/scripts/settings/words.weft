@@ -1,0 +1,55 @@
+# Words, under Quick Ask and voice: some words, one pointed at, one changed, one that cannot be
+# kept, and one that is about to go. Light, then dark. Run it with `--scale 1`.
+size 1000 700
+press settings
+wait
+press settings-nav-quick
+settle
+scroll-to-end settings-page
+settle
+snapshot native-settings-words-light
+hover settings-word-edit-Thảo:Tao
+settle
+snapshot native-settings-words-hover-light
+press settings-word-remove-Thảo:Tao
+settle
+snapshot native-settings-words-remove-light
+press settings-word-keep-Thảo:Tao
+press settings-word-edit-Thảo:Tao
+settle
+snapshot native-settings-words-edit-light
+press settings-word-cancel
+settle
+press settings-word-new
+settle
+focus settings:words:word
+type Dao
+focus settings:words:heard
+type tao
+press settings-word-save
+settle
+snapshot native-settings-words-error-light
+dark on
+settle
+snapshot native-settings-words-error-dark
+press settings-word-cancel
+settle
+press settings-word-edit-Thảo:Tao
+settle
+snapshot native-settings-words-edit-dark
+press settings-word-cancel
+settle
+move 5 5
+settle
+snapshot native-settings-words-dark
+hover settings-word-edit-Thảo:Tao
+settle
+snapshot native-settings-words-hover-dark
+size 480 700
+settle
+scroll-to-end settings-page
+settle
+snapshot native-settings-words-narrow-dark
+dark off
+settle
+snapshot native-settings-words-narrow-light

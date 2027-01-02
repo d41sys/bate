@@ -2516,6 +2516,57 @@ fn saved_prompts_are_kept_for_every_window_under_a_name_that_nothing_else_has() 
 }
 
 #[test]
+fn words_are_kept_for_every_window_changed_and_taken_off() {
+    let home = home("words");
+    let mut service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let mut other = Window::connect(&home);
+    let refused = |w: &mut Window, command: &str, fields: Value| {
+        let id = w.send(command, fields);
+        w.wait_for(|f| f["type"] == "response" && f["id"] == id.as_str())["code"].clone()
+    };
+    let tao = json!({"word": "Thảo", "heard": "Tao"});
+    let kept = w.ok("set_word", json!({"word": " Tha\u{309}o ", "heard": "Tao"}));
+    assert_eq!(kept["word"], tao);
+    other.wait_for(|f| f["type"] == "words_changed");
+    w.ok("set_word", json!({"word": "Mai"}));
+
+    // A loop, a word twice, and a change of one that is gone.
+    for (fields, code) in [
+        (json!({"word": "Tao", "heard": "Thảo"}), "bad_request"),
+        (json!({"word": "mai", "heard": ""}), "bad_request"),
+        (
+            json!({"word": "x", "was": {"word": "never"}}),
+            "no_such_word",
+        ),
+    ] {
+        assert_eq!(
+            refused(&mut w, "set_word", fields.clone()),
+            code,
+            "{fields}"
+        );
+    }
+    let dao = json!({"word": "Thảo", "heard": "Dao"});
+    w.ok(
+        "set_word",
+        json!({"word": "Thảo", "heard": "Dao", "was": tao}),
+    );
+    service.kill();
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    assert_eq!(
+        w.ok("list_words", json!({}))["words"],
+        json!([{"word": "Mai"}, dao])
+    );
+    assert_eq!(refused(&mut w, "delete_word", tao), "no_such_word");
+    w.ok("delete_word", dao);
+    assert_eq!(
+        w.ok("list_words", json!({}))["words"],
+        json!([{"word": "Mai"}])
+    );
+}
+
+#[test]
 fn a_skill_switched_off_is_left_out_by_the_engine_survives_a_restart_and_is_forgotten_when_removed()
 {
     let home = home("skills-off");
@@ -4003,6 +4054,9 @@ fn another_device_pairs_with_a_code_and_then_works_as_a_window() {
         "list_saved_prompts",
         "set_saved_prompt",
         "delete_saved_prompt",
+        "list_words",
+        "set_word",
+        "delete_word",
         // Work that starts by itself later is set in the window on this Mac.
         "continue_later",
         // The Shortcuts folder limit is set in the window on this Mac, never from the network.
