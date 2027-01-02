@@ -49,6 +49,14 @@ pub struct Helper {
 }
 
 impl AttentionItem {
+    /// What it is called where it is listed.
+    pub fn name(&self) -> &str {
+        match self.title.as_str() {
+            "" => "Untitled",
+            title => title,
+        }
+    }
+
     pub fn helper(&self, agent: &str) -> Option<&Helper> {
         self.agents.iter().find(|h| h.agent == agent)
     }

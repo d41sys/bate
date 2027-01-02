@@ -582,6 +582,8 @@ pub fn main(args: impl IntoIterator<Item = String>) -> Result<(), String> {
         let real = service.is_none();
         return weft::run_with("Bate", size, app, view, move |rt| {
             prepare(rt);
+            #[cfg(target_os = "macos")]
+            crate::menus::watch_open(rt.state());
             if watch {
                 rt.update(|app, _| crate::shell::start(app));
             }

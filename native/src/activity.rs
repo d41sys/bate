@@ -135,17 +135,13 @@ fn line(cx: &Cx, app: &App, item: &AttentionItem, section: Section, k: &Tokens) 
                 .color(k.fg),
         )
         .child(
-            text(if item.title.is_empty() {
-                "Untitled"
-            } else {
-                &item.title
-            })
-            .max_lines(1)
-            .font_size(SIZE_UI)
-            .line_height(LEADING)
-            .color(k.fg_muted)
-            .w(0.0)
-            .grow(1.0),
+            text(item.name())
+                .max_lines(1)
+                .font_size(SIZE_UI)
+                .line_height(LEADING)
+                .color(k.fg_muted)
+                .w(0.0)
+                .grow(1.0),
         );
     let mut said = Vec::new();
     if !item.asked_by.is_empty() {

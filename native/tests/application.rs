@@ -9,19 +9,239 @@
 
 mod support;
 
-use native::app::App;
+use native::app::{App, Screen};
+use native::attention::AttentionItem;
 use native::bridge::Bridge;
 use native::window::{runtime, settle};
 use native::zone::Zone;
+use serde_json::{Value, json};
 use std::path::Path;
 use support::*;
-use weft_platform::{Lifetime, Scene};
+use weft::{AppRequest, Runtime};
+use weft_platform::{Entry, Item, Lifetime, Scene};
 
 #[test]
 fn the_application_runs_on_when_its_window_is_closed() {
     let w = world();
     assert!(w.rt.keeps_running());
     assert_eq!(Scene::lifetime(&w.rt), Lifetime::KeepRunning);
+}
+
+// ---- What waits and what works, in the menu bar ----
+
+/// A conversation as `list_attention` says it: one that waits for an answer, or one at work.
+fn chat(bot: &str, conversation: &str, title: &str, waits: bool) -> Value {
+    let questions = if waits {
+        json!([{"question": format!("q-{conversation}"), "title": "Run it?", "options": ["Allow", "Deny"]}])
+    } else {
+        json!([])
+    };
+    json!({"bot": bot, "conversation": conversation, "title": title, "atMs": 1,
+        "busy": !waits, "questions": questions})
+}
+
+fn set(w: &mut World, chats: Value) {
+    let items: Vec<AttentionItem> = serde_json::from_value(chats).expect("items");
+    w.rt.update(|app, _| app.state.attention = Some(items));
+}
+
+/// The items of the status item's menu that are the app's own.
+fn items(rt: &mut Runtime<App>) -> Vec<Item> {
+    let tray = rt.tray().expect("a status item");
+    (tray.menu.entries.iter())
+        .filter_map(|e| match e {
+            Entry::Item(item) => Some(item.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The lines over Open Bate.
+fn lines(rt: &mut Runtime<App>) -> Vec<String> {
+    (items(rt).into_iter().map(|i| i.title))
+        .take_while(|t| t != "Open Bate")
+        .collect()
+}
+
+fn number(rt: &mut Runtime<App>) -> Option<String> {
+    rt.tray().expect("a status item").title.clone()
+}
+
+fn open_chat(rt: &Runtime<App>) -> (String, String) {
+    let open = rt.state().state.open.as_ref().expect("an open chat");
+    (
+        open.bot.clone(),
+        open.conversation.clone().unwrap_or_default(),
+    )
+}
+
+fn name_of(w: &World, bot: &str) -> String {
+    let mut bots = w.rt.state().state.bots.iter();
+    bots.find(|b| b.id == bot).expect("the bot").name.clone()
+}
+
+#[test]
+fn the_menu_bar_counts_what_waits_and_a_line_opens_its_chat_with_no_window() {
+    let mut w = world();
+    let (b1, b2) = (name_of(&w, "b1"), name_of(&w, "b2"));
+    set(
+        &mut w,
+        json!([
+            chat("b1", "c-b1-plums", "Plums", true),
+            chat("b2", "c-b2", "", true),
+            chat("b1", "c-b1-pears", "Pears\u{202E}", false),
+        ]),
+    );
+    assert_eq!(number(&mut w.rt).as_deref(), Some("2"));
+    let plums = format!("{b1}: Plums");
+    assert_eq!(
+        lines(&mut w.rt),
+        [
+            "Needs You (2)".to_owned(),
+            plums.clone(),
+            format!("{b2}: Untitled"),
+            "Working".to_owned(),
+            format!("{b1}: Pears[U+202E]"),
+        ]
+    );
+    w.rt.update(native::notify::after_lines);
+    assert_eq!(
+        w.rt.take_app_requests(),
+        [AppRequest::Badge(Some("2".to_owned()))],
+        "the Dock has the same number"
+    );
+
+    // No window is open here: choosing a line asks for one.
+    assert!(w.rt.press_tray_item(&[&plums]));
+    assert_eq!(w.rt.take_app_requests(), [AppRequest::ShowMain]);
+    assert_eq!(open_chat(&w.rt), ("b1".into(), "c-b1-plums".into()));
+
+    set(&mut w, json!([]));
+    assert_eq!(number(&mut w.rt), None);
+    assert!(lines(&mut w.rt).is_empty());
+}
+
+#[test]
+fn an_answered_question_takes_its_line_away_and_nothing_new_makes_no_new_menu() {
+    let mut w = world();
+    let line = format!("{}: Notes about the orchard", name_of(&w, "b3"));
+    assert!(lines(&mut w.rt).contains(&line));
+    let asked = (w.rt.state().state.attention.iter().flatten())
+        .find(|i| i.bot == "b3")
+        .expect("b3 waits")
+        .clone();
+    let _ = Scene::tray(&mut w.rt);
+    w.rt.update(|_, _| {});
+    assert!(Scene::tray(&mut w.rt).is_none(), "nothing changed");
+
+    // The list is not asked again before the line is gone.
+    w.service.hold("list_attention");
+    let question = asked.questions[0].question.clone();
+    (w.rt).update(|app, _| app.answer_in("b3", &asked.conversation, &question, "Deny"));
+    settle(&mut w.rt, |a| {
+        (a.state.attention.iter().flatten()).all(|i| i.questions.is_empty())
+    });
+    assert!(!lines(&mut w.rt).contains(&line));
+    assert_eq!(number(&mut w.rt), None);
+    w.service.release("list_attention");
+}
+
+#[test]
+fn what_is_over_five_is_on_today_and_a_bot_is_called_what_it_is_called_now() {
+    let mut w = world();
+    let many = |n: usize, waits: bool| -> Vec<Value> {
+        (0..n)
+            .map(|i| chat("b1", &format!("c{waits}{i}"), &format!("Chat {i}"), waits))
+            .collect()
+    };
+    let mut all = many(7, true);
+    all.extend(many(6, false));
+    set(&mut w, json!(all));
+    assert_eq!(number(&mut w.rt).as_deref(), Some("7"));
+    let shown = lines(&mut w.rt);
+    assert_eq!(shown.len(), 1 + 5 + 1 + 5 + 1, "{shown:?}");
+    assert!(w.rt.press_tray_item(&["Show All on Today"]));
+    assert_eq!(w.rt.state().screen, Screen::Today);
+    assert_eq!(w.rt.take_app_requests(), [AppRequest::ShowMain]);
+
+    set(&mut w, json!(many(5, true)));
+    assert!(!lines(&mut w.rt).contains(&"Show All on Today".to_owned()));
+    // What waits and is no conversation is in the number, and on Today.
+    w.service.answer(
+        "list_today",
+        json!({"briefs": [], "runs": [], "spend": [], "missed": [],
+            "undelivered": native::fixture::undelivered(1)}),
+    );
+    w.service.send(json!({"type": "outbox_changed"}));
+    settle(&mut w.rt, |a| native::today::waiting(a) == 6);
+    assert_eq!(number(&mut w.rt).as_deref(), Some("6"));
+    assert!(lines(&mut w.rt).contains(&"Show All on Today".to_owned()));
+    w.rt.update(|app, _| {
+        let mut bots = app.state.bots.iter_mut();
+        bots.find(|b| b.id == "b1").expect("b1").name = "Renamed".into();
+    });
+    assert_eq!(lines(&mut w.rt)[1], "Renamed: Chat 0");
+    w.rt.update(|app, _| app.state.bots.retain(|b| b.id != "b1"));
+    assert!(!lines(&mut w.rt).iter().any(|l| l.contains("Chat")));
+}
+
+/// The system keeps an open menu as it was and says only the place of the line that was chosen.
+#[test]
+fn a_line_of_an_open_menu_opens_the_chat_it_says_whatever_changed_meanwhile() {
+    let mut w = world();
+    let plums = chat("b1", "c-b1-plums", "Plums", true);
+    let pears = chat("b1", "c-b1-pears", "Pears", true);
+    set(&mut w, json!([plums, pears]));
+    let seen = items(&mut w.rt);
+    let aimed = seen.iter().find(|i| i.title.ends_with("Pears")).unwrap().id;
+    let _ = Scene::tray(&mut w.rt);
+
+    let open = w.rt.state().shell.menus.open.clone();
+    let first = open.began();
+    set(&mut w, json!([pears]));
+    assert!(Scene::tray(&mut w.rt).is_none(), "the open menu is let be");
+    Scene::menu_chosen(&mut w.rt, aimed);
+    assert_eq!(open_chat(&w.rt), ("b1".into(), "c-b1-pears".into()));
+
+    // Opened again before the first was done with: the second still holds.
+    let second = open.began();
+    assert!(!open.ended(first));
+    w.rt.update(|_, _| {});
+    assert!(Scene::tray(&mut w.rt).is_none());
+    // The bot is deleted while its line is in sight.
+    w.rt.update(|app, _| app.state.bots.retain(|b| b.id != "b1"));
+    Scene::menu_chosen(&mut w.rt, aimed);
+    assert_eq!(w.rt.state().screen, Screen::Today);
+    assert!(open.ended(second));
+    w.rt.update(|_, _| {});
+    assert!(Scene::tray(&mut w.rt).is_some());
+    assert!(!lines(&mut w.rt).iter().any(|l| l.ends_with("Pears")));
+}
+
+#[test]
+fn the_switch_takes_the_number_away_and_is_kept_for_the_next_time() {
+    let dir = std::env::temp_dir().join(format!("native-number-{}", std::process::id()));
+    let file = dir.join("look");
+    let next = |file: &Path| {
+        let mut page = native::settings::Page::default();
+        page.keep_in(file.to_path_buf());
+        page.menu_number
+    };
+    let mut w = world();
+    w.rt.update(|app, _| app.settings.keep_in(file.clone()));
+    set(&mut w, json!([chat("b1", "c-b1-plums", "Plums", true)]));
+    assert_eq!(number(&mut w.rt).as_deref(), Some("1"), "on at first");
+    category(&mut w, "appearance");
+    press(&mut w, "settings-menu-number");
+    w.rt.run_proxied();
+    set(&mut w, json!([chat("b1", "c-b1-plums", "Plums", true)]));
+    assert_eq!(number(&mut w.rt), None);
+    assert_eq!(lines(&mut w.rt)[0], "Needs You (1)");
+    assert!(!next(&file));
+    press(&mut w, "settings-menu-number");
+    assert!(next(&file));
+    assert_eq!(number(&mut w.rt).as_deref(), Some("1"));
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 // ---- Another window, and menu items that go to the window that has the keys ----

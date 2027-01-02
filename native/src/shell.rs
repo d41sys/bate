@@ -118,6 +118,7 @@ pub enum Start {
 pub struct Shell {
     pub notifier: Box<dyn Notifier>,
     pub notices: notify::Page,
+    pub menus: crate::menus::Menus,
     pub quick: Hold,
     /// The key that listens while it is held.
     pub talk: crate::settings_voice::Key,
@@ -149,6 +150,7 @@ impl Default for Shell {
         Shell {
             notifier: Box::new(Quiet),
             notices: notify::Page::default(),
+            menus: crate::menus::Menus::default(),
             quick: Hold::default(),
             talk: crate::settings_voice::Key::default(),
             anywhere: crate::dictate::Anywhere::default(),
