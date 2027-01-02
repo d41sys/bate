@@ -11791,6 +11791,16 @@ fn an_install_waits_for_the_reply_to_end_and_then_swaps_the_programs() {
     let bot = u.window.create_bot();
     assert_eq!(u.window.ok("check_update", json!({}))["state"], "ready");
 
+    // A table at work between two of its rows, when no engine is asked anything.
+    let db = rusqlite::Connection::open(u.home.join("app.db")).unwrap();
+    db.busy_timeout(TIMEOUT).unwrap();
+    db.execute(
+        "INSERT INTO row_runs(id, bot, file, sheets, semicolons, columns, state, upto, total, at) \
+         VALUES (1, ?1, 'a.csv', 0, 0, '[\"a\"]', 'running', 1, 1, 0)",
+        [&bot],
+    )
+    .unwrap();
+
     // A reply is under way (it takes a second): the install is asked for, and waits.
     u.window
         .ok("prompt", json!({"bot": bot, "nonce": "n1", "text": "hi"}));
@@ -11812,6 +11822,10 @@ fn an_install_waits_for_the_reply_to_end_and_then_swaps_the_programs() {
         .window
         .wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
     assert_eq!(end["entry"]["reason"], "done");
+    assert_eq!(u.window.ok("get_update", json!({}))["state"], "waiting");
+    assert!(u.untouched(), "the programs were swapped under a table");
+    u.window
+        .ok("act_rows", json!({"run": 1, "action": "pause"}));
     let service = &mut u.service;
     let mut code = None;
     eventually("the service to exit", || {

@@ -61,13 +61,13 @@ fn guarded(text: &str) -> String {
 }
 
 /// A cell of a workbook, where text that looks like a formula is only text and a CSV file would
-/// make it one. With a sign and no letter it is a phone number, and is left as it is.
+/// make it one. With a sign and then no letter and nothing to work out, it is a phone number, and
+/// is left as it is.
 fn of_workbook(text: &str) -> String {
-    let signed = text.starts_with(['+', '-', '＋', '－']);
-    if signed && !text.contains(char::is_alphabetic) {
-        text.to_owned()
-    } else {
-        guarded(text)
+    let works_out = |c: char| c.is_alphabetic() || "+-*/^＋－＊／＾".contains(c);
+    match text.strip_prefix(['+', '-', '＋', '－']) {
+        Some(rest) if !rest.contains(works_out) => text.to_owned(),
+        _ => guarded(text),
     }
 }
 
@@ -155,6 +155,22 @@ mod tests {
         }
         for plain in ["-5", "+1,5 %", "-1.200,50", "-1.5E-05", "a=b", "", "5-3"] {
             assert_eq!(guarded(plain), plain);
+        }
+    }
+
+    #[test]
+    fn a_phone_number_of_a_workbook_is_no_sum() {
+        for plain in ["+84 90 123 456", "+84 (0)90.123.456", "-5"] {
+            assert_eq!(of_workbook(plain), plain);
+        }
+        for sum in [
+            "+1-234-567-8900",
+            "-2*3",
+            "+1/2",
+            "-2^2",
+            "+84 90 123 456 ext",
+        ] {
+            assert_eq!(of_workbook(sum), format!("'{sum}"));
         }
     }
 

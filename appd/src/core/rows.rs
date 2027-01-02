@@ -461,6 +461,16 @@ impl Core {
         r.waiting.values().any(|w| matches!(w, Waiter::Row(_)))
     }
 
+    /// Whether a table is at work, or a row of a paused one is still under way: cut off now, those
+    /// rows would be paid for twice. Between two rows only the store knows.
+    pub(super) fn tables_at_work(&self) -> bool {
+        self.engines.values().any(Self::asks_rows)
+            || self.store.any_rows_running().unwrap_or_else(|e| {
+                log!("whether a table is at work is not known: {e}");
+                true
+            })
+    }
+
     /// A request for a row was answered: what it used is counted for it too.
     pub(super) fn count_for_row(
         &self,

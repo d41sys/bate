@@ -11778,7 +11778,7 @@ impl Core {
         self.broadcast(&json!({"type": "update_changed"}));
     }
 
-    /// With an install asked for and no bot replying, swaps the programs and exits for launchd
+    /// With an install asked for, no bot replying and no table at work, swaps the programs and exits for launchd
     /// to start the new ones. This thread is the only one that starts turns, so none begins
     /// between the check and the exit.
     fn install_if_idle(&mut self) {
@@ -11787,7 +11787,8 @@ impl Core {
         }
         let busy = !self.holds.is_empty()
             || !self.starting.is_empty()
-            || (self.engines.iter()).any(|(bot, r)| self.occupied(bot) || r.compacting > 0);
+            || (self.engines.iter()).any(|(bot, r)| self.occupied(bot) || r.compacting > 0)
+            || self.tables_at_work();
         if busy {
             return;
         }

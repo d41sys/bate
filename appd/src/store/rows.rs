@@ -169,6 +169,14 @@ impl Store {
             .optional()
     }
 
+    pub fn any_rows_running(&self) -> Result<bool> {
+        self.0.query_row(
+            "SELECT EXISTS(SELECT 1 FROM row_runs WHERE state = 'running')",
+            [],
+            |r| r.get(0),
+        )
+    }
+
     /// The next rows to ask, `most` of them, without those in `asked`, each with its cells.
     pub fn next_rows(
         &self,

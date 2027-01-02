@@ -338,7 +338,7 @@ fn picked(app: &App, cx: &Cx, k: &Tokens, path: &str) -> V {
     let mut rows = vec![forms::setting(
         k,
         &counted(seen.rows, "row", "rows"),
-        first_sheet(seen.sheet.as_deref(), seen.sheets).as_deref(),
+        about_sheets(seen.sheet.as_deref(), seen.sheets).as_deref(),
         another(),
     )];
     if bots.is_empty() {
@@ -377,12 +377,11 @@ fn picked(app: &App, cx: &Cx, k: &Tokens, path: &str) -> V {
     col().child(forms::group(k, "rows-file", &name, rows))
 }
 
-fn first_sheet(sheet: Option<&str>, sheets: u64) -> Option<String> {
-    (sheets > 1).then(|| {
-        format!(
-            "Only the first sheet, “{}”, is read. The file has {sheets}.",
-            sheet.unwrap_or_default()
-        )
+fn about_sheets(sheet: Option<&str>, sheets: u64) -> Option<String> {
+    let merged = "Of merged cells, only the top left one has the value.";
+    sheet.map(|sheet| match sheets {
+        0 | 1 => merged.to_owned(),
+        _ => format!("Only the first sheet, “{sheet}”, is read. The file has {sheets}. {merged}"),
     })
 }
 
@@ -506,7 +505,7 @@ fn opened(app: &App, cx: &Cx, k: &Tokens) -> V {
     let mut file = vec![forms::setting(
         k,
         &about,
-        first_sheet(run.sheet.as_deref(), run.sheets).as_deref(),
+        about_sheets(run.sheet.as_deref(), run.sheets).as_deref(),
         delete(app, k, run.run),
     )];
     if run.trial && run.state != "running" {
@@ -554,6 +553,10 @@ fn delete(app: &App, k: &Tokens, run: i64) -> V {
 fn act_on(app: &mut App, run: i64, action: &str) {
     app.state.pages.saves.forget_output(SAVE);
     app.run(ACT, "act_rows", json!({"run": run, "action": action}), &[]);
+    if action == "again" {
+        // None counts as failed while it is asked again, so those alone would be an empty list.
+        turn_to(app, 0, false);
+    }
 }
 
 /// How far the run is, what it used, and what can be done about it. `same`: the request that is

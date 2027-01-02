@@ -339,3 +339,51 @@ fn a_limit_pauses_a_table_with_the_reason_and_rows_that_fail_are_asked_again() {
     let no = w.err("try_rows", asks("Trang", REQUEST));
     assert_eq!(no["code"], "not_supported", "{no}");
 }
+
+#[test]
+fn pause_keeps_the_answers_under_way_stop_ends_them_and_a_bot_works_on_one_table() {
+    let (rows, home) = (serve(), home("rows-pause"));
+    let _service = start(&home, &rows);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok("set_model", json!({"bot": bot, "model": "m1"}));
+    let path = table(&home, 20);
+    let asks = json!({"bot": bot, "path": path, "request": REQUEST, "column": "Trang"});
+    let run = w.ok("try_rows", asks.clone())["run"].clone();
+    once(&mut w, &run, "the first rows", |r| r["state"] == "done");
+
+    rows.now(Does::HoldAfter(5));
+    w.ok("act_rows", json!({"run": run, "action": "run_all"}));
+    eventually("three rows to be under way", || {
+        (6..=8).all(|n| rows.times(&n.to_string()) == 1)
+    });
+    assert_eq!(w.err("try_rows", asks)["code"], "busy");
+    w.ok("act_rows", json!({"run": run, "action": "pause"}));
+    rows.now(Does::HoldAfter(10));
+    let paused = once(&mut w, &run, "the answers under way", |r| {
+        r["answered"] == 8
+    });
+    assert_eq!(paused["state"], "paused");
+    assert_eq!(rows.all(), 8, "nothing more is asked");
+
+    w.ok("act_rows", json!({"run": run, "action": "go_on"}));
+    eventually("three more rows to be under way", || {
+        (11..=13).all(|n| rows.times(&n.to_string()) == 1)
+    });
+    once(&mut w, &run, "row 10", |r| r["answered"] == 10);
+    w.ok("act_rows", json!({"run": run, "action": "stop"}));
+    let stopped = once(&mut w, &run, "the run", |_| true);
+    assert_eq!(stopped["state"], "stopped");
+    // The server still holds the first requests: only ended ones let these rows be asked again.
+    w.ok("act_rows", json!({"run": run, "action": "go_on"}));
+    eventually("the stopped rows to be asked again", || {
+        (11..=13).all(|n| rows.times(&n.to_string()) == 2)
+    });
+    rows.now(Does::Answer);
+    let done = once(&mut w, &run, "all rows", |r| r["state"] == "done");
+    assert_eq!(
+        (&done["answered"], &done["failed"]),
+        (&json!(20), &json!(0))
+    );
+    assert_eq!(rows.all(), 23);
+}

@@ -82,6 +82,11 @@ fn a_large_table_is_shown_a_part_at_a_time() {
     come(&mut w);
     let part = requests_of(&w.service, "open_rows").pop().unwrap();
     assert_eq!((&part["from"], &part["failed"]), (&json!(0), &json!(true)));
+    // Those that are asked again are no longer among the failed ones.
+    press(&mut w, "rows-again");
+    come(&mut w);
+    let part = requests_of(&w.service, "open_rows").pop().unwrap();
+    assert_eq!((&part["from"], &part["failed"]), (&json!(0), &json!(false)));
     press(&mut w, "rows-save");
     come(&mut w);
     assert!(has_key(&mut w.rt, "rows-saved"));
