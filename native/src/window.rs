@@ -360,10 +360,10 @@ struct Asked {
     today: bool,
     /// Today, with this many things that did not reach a chat.
     undelivered: usize,
-    /// Today, with messages in several conversations that were written and not sent.
-    unsent: bool,
     /// A made-up world in which a bot asks for a secret.
     secret: bool,
+    /// Today, with messages in several conversations that were written and not sent.
+    unsent: bool,
     /// A made-up world in which the messages waiting behind Quill's turn are held.
     queue_paused: bool,
     /// A made-up world for a bot's Settings: what it reads and changes is answered.
@@ -400,8 +400,8 @@ fn ask(args: impl IntoIterator<Item = String>) -> Result<Asked, String> {
         fixture: false,
         today: false,
         undelivered: 0,
-        unsent: false,
         secret: false,
+        unsent: false,
         pictures: false,
         queue_paused: false,
         bot_settings: false,
@@ -428,8 +428,8 @@ fn ask(args: impl IntoIterator<Item = String>) -> Result<Asked, String> {
                     (n.parse()).map_err(|_| format!("--undelivered wants a number, got `{n}`"))?;
                 asked.today = true;
             }
-            "--unsent" => (asked.today, asked.unsent) = (true, true),
             "--secret" => asked.secret = true,
+            "--unsent" => (asked.today, asked.unsent) = (true, true),
             "--pictures" => asked.pictures = true,
             "--queue-paused" => asked.queue_paused = true,
             "--bot-settings" => asked.bot_settings = true,
@@ -492,10 +492,10 @@ fn default_snapshots(script: &Path) -> PathBuf {
 /// - `--meeting`: a meeting can be recorded, by a recorder that hears nothing;
 /// - `--changes`: in the made-up world Maple wrote files that can be undone.
 /// - `--pictures`: Wren and Sedge made pictures, and Moss could not.
+/// - `--unsent`: `--today` with messages that were written and not sent.
 /// - `--today`: the made-up service has a Brief, runs and spend for Today, and no bot is asked for,
 ///   so the window is on its first screen.
 /// - `--undelivered N`: `--today` with N things that did not reach a chat.
-/// - `--unsent`: `--today` with messages that were written and not sent.
 /// - `--projects`: a project's room, bots, settings and surfaces are answered, and change;
 /// - `--colours zinc`: a set of colours of `palettes`, until one is read or chosen in Settings;
 /// - `--glass sidebar`: how much of the window lets the desktop through (`glass`), likewise.

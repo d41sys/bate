@@ -234,6 +234,8 @@ pub struct App {
     draft_seen_sync: u64,
     /// What the box held before the message in `editing` was put in it.
     aside: String,
+    /// What was written and not sent, in every conversation.
+    pub unsent: crate::unsent::Page,
     /// Last `(bot, conversation, revision)` for which `mark_seen` was sent.
     seen_sent: Option<(String, String, u64)>,
     nonce_prefix: String,
@@ -247,8 +249,6 @@ pub struct App {
     pub(crate) land: bool,
     /// The local day Today asked about.
     pub today: crate::today::Page,
-    /// What was written and not sent, in every conversation.
-    pub unsent: crate::unsent::Page,
     /// The Brief actions whose editor is open.
     pub brief_editors: crate::brief::Editors,
     /// The Brief card of Today whose Start Study is open.
@@ -414,6 +414,7 @@ impl App {
             anew: false,
             draft_seen_sync: 0,
             aside: String::new(),
+            unsent: Default::default(),
             seen_sent: None,
             nonce_prefix: format!("w{}-{started:x}", std::process::id()),
             sent: 0,
@@ -422,7 +423,6 @@ impl App {
             screen: Screen::Chat,
             land: want.is_none(),
             today: Default::default(),
-            unsent: Default::default(),
             brief_editors: Default::default(),
             study: None,
             editing: None,
