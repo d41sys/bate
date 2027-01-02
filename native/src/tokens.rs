@@ -420,6 +420,8 @@ impl Tokens {
         if !self.scheme.is_dark() {
             k.bg_soft = self.bg_soft_2;
             k.bg_soft_2 = self.bg_soft_3;
+            // The same step once more, or a button pointed at would keep its fill.
+            k.bg_soft_3 = self.bg_soft_3.mix(self.fg, 0.05);
         }
         k
     }
