@@ -868,6 +868,8 @@ fn put(items: &mut Vec<Item>, row: &Row) -> bool {
         // These changed what came before (`late`), or make nothing in the conversation.
         Entry::TurnStart { .. }
         | Entry::ToolEnd { .. }
+        | Entry::ToolPictures { .. }
+        | Entry::Picture { .. }
         | Entry::Undone { .. }
         | Entry::Session { .. }
         | Entry::Question(_)
