@@ -52,7 +52,7 @@ pub const APPS: [App; 7] = [
     },
     App {
         tool: "notes",
-        about: "Notes. `list` shows notes, optionally with `query` in the title; `read` returns the note `id`; `create` makes a note with `title` and `body`; `edit` replaces the content of note `id` with `body` (under `title` if given); `delete` removes it.",
+        about: "Notes. `list` shows notes, optionally with `query` in the title; `read` returns the note `id`; `create` makes a note with `title` and `body`; `edit` replaces the whole text of note `id` with `body` (under `title` if given), so `body` is needed: read the note first and give all that is to stay. `delete` removes it.",
         reads: &["list", "read"],
         changes: &["create", "edit", "delete"],
         fields: &[
@@ -219,6 +219,11 @@ impl App {
             argv.push(value.to_owned());
         }
         shown.pop();
+        // The note's text is taken out for the new one: with none given, it would just be gone.
+        let body = args.get("body").and_then(Value::as_str).unwrap_or("");
+        if self.tool == "notes" && action == "edit" && body.is_empty() {
+            return Err("`body` is needed: `edit` replaces the whole text of the note with it. Read the note first and give all that is to stay.".into());
+        }
         if self.tool == "shortcuts" {
             let query = argv[1].as_str();
             let name = argv[2].as_str();
@@ -305,6 +310,21 @@ mod tests {
                 json!({"action": "send", "to": "+49", "text": "a\nb"})
             )
             .is_ok()
+        );
+    }
+
+    #[test]
+    fn an_edit_of_a_note_says_the_text_that_takes_the_place_of_the_whole_note() {
+        for no_body in [
+            json!({"action": "edit", "id": "n1", "title": "New heading"}),
+            json!({"action": "edit", "id": "n1", "title": "New heading", "body": ""}),
+        ] {
+            assert!(parse("notes", no_body.clone()).is_err(), "{no_body}");
+        }
+        let edit = json!({"action": "edit", "id": "n1", "body": "All of it"});
+        assert_eq!(
+            parse("notes", edit).unwrap().shown,
+            "id: n1\nbody: All of it"
         );
     }
 

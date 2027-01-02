@@ -63,7 +63,7 @@ fn at_work(r: &Running) -> bool {
                     | Waiter::Queued { .. }
                     | Waiter::Later { .. }
                     | Waiter::Window {
-                        settles: Settles::Prompt(_),
+                        settles: Settles::Prompt(..),
                         ..
                     }
             )

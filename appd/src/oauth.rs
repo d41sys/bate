@@ -562,7 +562,9 @@ fn grant(
             refused: false,
             why: format!("cannot reach {token_endpoint}: {e}"),
         })?;
-    let refused = response.status().is_client_error();
+    let status = response.status();
+    // A server that is busy or was kept waiting has not said no.
+    let refused = status.is_client_error() && !matches!(status.as_u16(), 408 | 429);
     let answer = json_of(response, "the sign-in server").map_err(|why| Failed { refused, why })?;
     let access = answer["access_token"].as_str().ok_or(Failed {
         refused: true,
@@ -1091,6 +1093,40 @@ mod tests {
         server.join().unwrap();
         assert_eq!(tokens.access, "tok");
         assert_eq!(tokens.expires_ms, Some(u64::MAX));
+    }
+
+    #[test]
+    fn a_busy_sign_in_server_has_not_refused_to_renew() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+
+        let cases = [(429, false), (408, false), (400, true), (401, true)];
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}/token", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            for (status, _) in cases {
+                let (mut stream, _) = listener.accept().unwrap();
+                let (mut reader, mut length) = (BufReader::new(&stream), 0);
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    let line = line.to_ascii_lowercase();
+                    if let Some(value) = line.strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap();
+                    } else if line.trim().is_empty() {
+                        break;
+                    }
+                }
+                reader.read_exact(&mut vec![0; length]).unwrap();
+                let head = format!("HTTP/1.1 {status} No\r\nContent-Length: 2\r\n");
+                write!(stream, "{head}Connection: close\r\n\r\n{{}}").unwrap();
+            }
+        });
+        for (status, refused) in cases {
+            let failed = grant(&endpoint, None, "cid", "http://127.0.0.1/mcp", None, &[]);
+            assert_eq!(failed.err().unwrap().refused, refused, "{status}");
+        }
+        server.join().unwrap();
     }
 
     #[test]

@@ -247,7 +247,9 @@ const SENSITIVE_SEGMENTS: &[&[&str]] = &[
 const WRITE_PROTECTED: &[&[&str]] = &[
     &[".git", "hooks"],
     &[".git", "config"],
+    &[".git", "commondir"],
     &[".git", "modules", "*", "hooks"],
+    &[".git", "modules", "*", "config"],
     &[".envrc"],
     &[".zshrc"],
     &[".zprofile"],
@@ -492,7 +494,8 @@ fn resolve_extra_folder_with_homes(
 ///
 /// The denials come after every grant (the last matching rule wins, and one folder may hold
 /// another): credential places inside a folder stay unreadable, and in a read-write folder the
-/// entries in [`WRITE_PROTECTED`] stay unwritable, including ones made later.
+/// entries in [`WRITE_PROTECTED`] stay unwritable, including ones made later. Neither these, nor
+/// the credential places, nor a `.git` entry can be moved away.
 pub fn extra_folder_rules(folders: &[ExtraFolder]) -> Result<String, String> {
     let mut rules = String::new();
     let mut validated_paths = Vec::with_capacity(folders.len());
@@ -508,8 +511,23 @@ pub fn extra_folder_rules(folders: &[ExtraFolder]) -> Result<String, String> {
     for (folder, validated) in folders.iter().zip(&validated_paths) {
         for name in credential_names() {
             deny_entry(&mut rules, "file-read*", validated, &[name], true);
+            if !folder.read_only {
+                // Under another name it would be read.
+                deny_entry(&mut rules, "file-write-unlink", validated, &[name], true);
+            }
         }
         if !folder.read_only {
+            // The `.git` entry itself, and not what is in it: what it leads to stays what it was.
+            // So no `.git` file is written, which would name other hooks and settings, and with it
+            // no worktree is made inside the folder. Removing such a file is allowed, for
+            // `git worktree remove`.
+            let git = format!("^{}/(.*/)?\\.git$", escape_regex(validated));
+            let git = escape_sbpl_string(&git);
+            let _ = writeln!(rules, "(deny file-write* (regex \"{git}\"))");
+            let _ = writeln!(
+                rules,
+                "(allow file-write-unlink (require-all (regex \"{git}\") (vnode-type REGULAR-FILE)))"
+            );
             for segments in WRITE_PROTECTED {
                 deny_entry(&mut rules, "file-write*", validated, segments, true);
             }
@@ -1628,11 +1646,13 @@ for name in [
         );
         assert!(combined.starts_with(grants), "grants come before denials");
         let denials = &combined[grants.len()..];
-        assert!(!denials.contains("(allow"));
+        // The one thing given back: a `.git` file can be removed.
+        assert_eq!(denials.matches("(allow").count(), 1, "{denials}");
         // Write denials only for the read-write folder.
+        // Each protected place, and the `.git` of the folder itself.
         assert_eq!(
             denials.matches("deny file-write*").count(),
-            WRITE_PROTECTED.len()
+            WRITE_PROTECTED.len() + 1
         );
         assert!(!denials.contains("deny file-write* (regex \"^/Users/alice/ref"));
     }
@@ -1706,8 +1726,22 @@ for name in [
         )));
         assert!(!sh(&format!("mkdir -p '{}'", at("later/.git/hooks"))));
         assert!(sh(&format!("echo ok > '{}'", at("pkg/lib.rs"))));
-        // Credentials inside the folder are unreadable.
+        // What a `.git` entry leads to stays what it was.
+        for script in [
+            format!("mv '{}' '{}'", at(".git"), at("g")),
+            format!("echo x > '{}'", at(".git/commondir")),
+            format!("echo x > '{}'", at(".git/modules/sub/config")),
+            format!("echo x > '{}'", at("later/.git")),
+        ] {
+            assert!(!sh(&script), "{script}");
+        }
+        // Credentials inside the folder are unreadable, under another name too; the rest of the
+        // work on them goes on.
         assert!(!sh(&format!("cat '{}'", at(".ssh/id"))));
+        assert!(!sh(&format!("mv '{}' '{}'", at(".ssh"), at("s"))));
+        assert!(rw.join(".ssh/id").exists());
+        assert!(sh(&format!("echo A=1 > '{}'", at("later/.env"))));
+        assert!(!sh(&format!("mv '{}' '{}'", at("later/.env"), at("e"))));
         assert!(sh(&format!("cat '{}'", at(".git/config"))));
     }
 

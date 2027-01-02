@@ -318,6 +318,7 @@ fn file_of(
             // A routine that only a watch starts reads a connector of this Mac: it does not travel.
             .filter(|r| parts.routines && (r.schedule.is_some() || r.webhook || r.chat))
             .map(|r| FileRoutine {
+                reads_apps: crate::recipes::routine_reads_apps(&r), // first: it reads all of `r`
                 after_miss: r.after_miss.filter(|&a| Some(a) != r.default_after_miss()),
                 name: r.name,
                 prompt: r.prompt,
@@ -329,7 +330,6 @@ fn file_of(
                 dedupe_history: r.dedupe_history,
                 read_only: r.read_only,
                 reads: r.reads,
-                reads_apps: r.reads_apps,
             })
             .collect(),
         notes: match parts.notes {

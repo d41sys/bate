@@ -809,7 +809,12 @@ impl Lan {
                 if r.path == "/api/send" {
                     send(&s, &r.body)
                 } else {
-                    recv(&s)
+                    let answer = recv(&s);
+                    // Removed, or the page turned off, while it waited: it gets nothing more.
+                    if !lock(&self.0).sessions.contains_key(session) {
+                        return Answer::error(410, "this page's connection is gone");
+                    }
+                    answer
                 }
             }
             _ => Answer::error(404, "not found"),
@@ -1186,9 +1191,14 @@ fn usable(pem: &str) -> bool {
         .is_ok_and(|key| rustls::crypto::ring::sign::any_supported_type(&key).is_ok())
 }
 
+/// Whether a certificate made for `made_for` names everything in `names`.
+fn covers(made_for: &str, names: &str) -> bool {
+    (names.split(',')).all(|name| made_for.split(',').any(|has| has == name))
+}
+
 /// The certificate (made on first use, kept in `lan/`) and its SHA-256 fingerprint. It is made
-/// again when `names` (what it must cover) are not what it was made for, or its key is not
-/// [`usable`]. The private key is made beside it, then moved into the Keychain (`lan.key`) and its
+/// again when it does not cover `names`, or its key is not [`usable`]. A name that is missing for
+/// now (Tailscale starts after the service) makes no new one, which each device would warn of. The private key is made beside it, then moved into the Keychain (`lan.key`) and its
 /// file removed; a key file an older version left is moved the same way.
 fn tls(names: &str) -> io::Result<(ServerConfig, String)> {
     const ACCOUNT: &str = "lan.key";
@@ -1201,7 +1211,7 @@ fn tls(names: &str) -> io::Result<(ServerConfig, String)> {
     };
     if !cert.exists()
         || !kept.is_some_and(|pem| usable(&pem))
-        || fs::read_to_string(&made_for).ok().as_deref() != Some(names)
+        || !fs::read_to_string(&made_for).is_ok_and(|made_for| covers(&made_for, names))
     {
         sys::create_private_dir(&dir())?;
         for target in [&cert, &key] {
@@ -1858,6 +1868,15 @@ mod tests {
             self.data = &self.data[n..];
             Ok(n)
         }
+    }
+
+    #[test]
+    fn a_certificate_stays_while_a_name_it_has_is_missing() {
+        let all = "DNS:mac.local,DNS:mac.tail.example,IP:100.64.0.1";
+        assert!(covers(all, all));
+        assert!(covers(all, "DNS:mac.local"));
+        assert!(!covers("DNS:mac.local", all));
+        assert!(!covers(all, "DNS:mac.local,IP:100.64.0.10"));
     }
 
     #[test]
