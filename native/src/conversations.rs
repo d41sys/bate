@@ -37,6 +37,9 @@ pub struct Conversation {
     /// What that model was found to take none of.
     #[serde(default)]
     pub model_lacks: Vec<String>,
+    /// The start of what was written in it and not sent. None while it is off the record.
+    #[serde(default)]
+    pub draft: Option<String>,
 }
 
 /// What the person sees: the name they gave, else the title the first reply made, else that it has none yet.
@@ -105,6 +108,7 @@ mod tests {
             model: None,
             effort: None,
             model_lacks: Vec::new(),
+            draft: None,
         }
     }
 

@@ -1,0 +1,49 @@
+# Messages that were written and not sent: the pen by a bot's name, "Draft:" in the lists, and the
+# section of Today: at rest, a row pointed at, one discarded, and with a long draft. Light and dark,
+# wide and narrow. Run it with `--scale 1 --unsent`.
+size 1180 1760
+wait
+settle
+press bot-fold-b1
+wait
+settle
+snapshot native-unsent-light
+dark on
+settle
+snapshot native-unsent-dark
+hover unsent-discard-c-b2
+settle
+snapshot native-unsent-hover-dark
+dark off
+settle
+snapshot native-unsent-hover-light
+press unsent-discard-c-b2
+wait
+settle
+snapshot native-unsent-undo-light
+dark on
+settle
+snapshot native-unsent-undo-dark
+press unsent-undo-c-b2
+wait
+settle
+hover bot-b6
+settle
+snapshot native-unsent-bot-hover-dark
+size 480 2000
+settle
+snapshot native-unsent-narrow-dark
+dark off
+settle
+snapshot native-unsent-narrow-light
+size 1180 760
+settle
+press bot-b1
+wait
+settle
+press conversation-chip
+settle
+snapshot native-unsent-chip-light
+dark on
+settle
+snapshot native-unsent-chip-dark

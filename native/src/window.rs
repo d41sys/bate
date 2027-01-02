@@ -372,6 +372,8 @@ struct Asked {
     calendar: Option<String>,
     /// A made-up world in which a bot asks for a secret.
     secret: bool,
+    /// Today, with messages in several conversations that were written and not sent.
+    unsent: bool,
     /// A made-up world in which the messages waiting behind Quill's turn are held.
     queue_paused: bool,
     /// A made-up world for a bot's Settings: what it reads and changes is answered.
@@ -412,6 +414,7 @@ fn ask(args: impl IntoIterator<Item = String>) -> Result<Asked, String> {
         undelivered: 0,
         calendar: None,
         secret: false,
+        unsent: false,
         pictures: false,
         queue_paused: false,
         bot_settings: false,
@@ -444,6 +447,7 @@ fn ask(args: impl IntoIterator<Item = String>) -> Result<Asked, String> {
                 asked.today = true;
             }
             "--secret" => asked.secret = true,
+            "--unsent" => (asked.today, asked.unsent) = (true, true),
             "--pictures" => asked.pictures = true,
             "--queue-paused" => asked.queue_paused = true,
             "--bot-settings" => asked.bot_settings = true,
@@ -508,6 +512,7 @@ fn default_snapshots(script: &Path) -> PathBuf {
 /// - `--search`: there are many conversations and notes to search in;
 /// - `--changes`: in the made-up world Maple wrote files that can be undone.
 /// - `--pictures`: Wren and Sedge made pictures, and Moss could not.
+/// - `--unsent`: `--today` with messages that were written and not sent.
 /// - `--today`: the made-up service has a Brief, runs and spend for Today, and no bot is asked for,
 ///   so the window is on its first screen.
 /// - `--undelivered N`: `--today` with N things that did not reach a chat.
@@ -536,6 +541,9 @@ pub fn main(args: impl IntoIterator<Item = String>) -> Result<(), String> {
         };
         if asked.first_run {
             data = Data::nobody();
+        }
+        if asked.unsent {
+            crate::fixture::leave_unsent(&mut data);
         }
         if asked.queue_paused {
             data.queue_paused.insert("b2".into(), true);

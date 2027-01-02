@@ -375,6 +375,17 @@ fn conversation_row(r: &rusqlite::Row) -> Result<Conversation> {
     })
 }
 
+/// An unsent draft, whole and as it was stored, with the conversation it is in.
+pub struct Draft {
+    pub bot: String,
+    pub conversation: String,
+    /// The name the person gave the conversation, else the one it got.
+    pub title: String,
+    pub text: String,
+    /// When it was written, in Unix milliseconds.
+    pub at: i64,
+}
+
 /// What checks a bot's answers (see Check before done in PROTOCOL.md).
 #[derive(Clone, Debug, PartialEq)]
 pub enum CheckWith {
@@ -6836,6 +6847,27 @@ impl Store {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
+    }
+
+    /// The drafts in the conversations of `bot`, or of every bot, the newest first. Those of
+    /// conversations that are off the record are left out.
+    pub fn drafts(&self, bot: Option<&str>) -> Result<Vec<Draft>> {
+        let mut stmt = self.0.prepare_cached(
+            "SELECT d.bot, d.conversation, CASE c.name WHEN '' THEN c.title ELSE c.name END, \
+             d.text, d.updated_at \
+             FROM conversation_drafts d JOIN conversations c ON c.id = d.conversation \
+             WHERE c.ephemeral = 0 AND (?1 IS NULL OR d.bot = ?1) ORDER BY d.updated_at DESC",
+        )?;
+        stmt.query_map([bot], |r| {
+            Ok(Draft {
+                bot: r.get(0)?,
+                conversation: r.get(1)?,
+                title: r.get(2)?,
+                text: r.get(3)?,
+                at: r.get(4)?,
+            })
+        })?
+        .collect()
     }
 
     /// Saves or replaces the draft for `conversation`; an empty `text` deletes the row.

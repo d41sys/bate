@@ -684,11 +684,20 @@ fn talk(app: &App, k: &Tokens, c: &Conversation, shown: &str) -> V {
     }
     let label = conversations::label(c);
     let acting = app.acting.as_deref() == Some(c.id.as_str());
-    let said = if c.busy {
-        "Working…".to_owned()
+    let draft = crate::unsent::words_of(app, k, c);
+    let says = if draft.is_some() {
+        format!("{label}, draft")
     } else {
-        conversations::when(c.touched_at, app.now, &app.zone)
+        label.to_owned()
     };
+    let said = draft.unwrap_or_else(|| {
+        let when = if c.busy {
+            "Working…".to_owned()
+        } else {
+            conversations::when(c.touched_at, app.now, &app.zone)
+        };
+        words(when, SIZE_SMALL, LEADING_SMALL, k.fg_muted).shrink(0.0)
+    });
     let mut name: Vec<V> = Vec::new();
     if c.pinned {
         name.push(
@@ -721,7 +730,7 @@ fn talk(app: &App, k: &Tokens, c: &Conversation, shown: &str) -> V {
         );
     }
     let pick = id.clone();
-    let mut main = controls::button(k, format!("talk-pick-{}", c.id), label, false)
+    let mut main = controls::button(k, format!("talk-pick-{}", c.id), &says, false)
         .w(0.0)
         .grow(1.0)
         .h(CONTROL_H)
@@ -739,7 +748,7 @@ fn talk(app: &App, k: &Tokens, c: &Conversation, shown: &str) -> V {
                 .grow(1.0)
                 .children(name),
         )
-        .child(words(said, SIZE_SMALL, LEADING_SMALL, k.fg_muted).shrink(0.0));
+        .child(said);
     if c.id == shown {
         main = main.child(
             sign(Glyph::Check, ICON, k.fg_muted)

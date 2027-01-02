@@ -243,3 +243,5 @@ pub mod shell_made_up;
 pub mod surfaces;
 #[cfg(feature = "gui")]
 pub mod undelivered;
+#[cfg(feature = "gui")]
+pub mod unsent;
