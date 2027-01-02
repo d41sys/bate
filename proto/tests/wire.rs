@@ -333,6 +333,7 @@ fn browser_result_omits_empty_images_and_round_trips_inline_images() {
             output: Some("Title: Example".into()),
             error: None,
             images: Vec::new(),
+            active_profile: None,
         },
     };
     let plain_json = serde_json::to_value(&plain).unwrap();
@@ -355,6 +356,7 @@ fn browser_result_omits_empty_images_and_round_trips_inline_images() {
                 media_type: "image/png".into(),
                 data: "iVBORw==".into(),
             }],
+            active_profile: None,
         },
     };
     let img_json = serde_json::to_value(&with_img).unwrap();
