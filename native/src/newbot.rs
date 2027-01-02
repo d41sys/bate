@@ -144,8 +144,7 @@ pub fn after(app: &mut App) {
                 }
                 return;
             }
-            let fields =
-                json!({"bot": id, "instructions": making.purpose, "avatar": making.icon});
+            let fields = json!({"bot": id, "instructions": making.purpose, "avatar": making.icon});
             making.made = Some(id);
             app.newbot.making = Some(making);
             app.run(SET, "set_bot", fields, &[]);

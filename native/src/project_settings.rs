@@ -712,9 +712,12 @@ pub fn advance(app: &mut App) {
                 }
                 projects::Outcome::Done(_) if last => {
                     app.projects.settings.job = None;
-                    if here && app.screen.of_project() {
+                    if here {
+                        let shown = app.screen.of_project();
                         app.project = None;
-                        app.go(Screen::Projects);
+                        if shown {
+                            app.go(Screen::Projects);
+                        }
                     }
                     return;
                 }

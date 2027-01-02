@@ -736,7 +736,8 @@ fn a_follow_up_lost_with_the_connection_can_be_asked_again() {
 fn the_draft_of_the_bots_own_chat_does_not_take_the_place_of_the_question() {
     let mut s = shell();
     s.w.service.change(|d| {
-        d.drafts.insert("c-b1".to_owned(), "Buy a ladder".to_owned());
+        d.drafts
+            .insert("c-b1".to_owned(), "Buy a ladder".to_owned());
         d.talks.get_mut("b1").expect("its chats").push(
             json!({"id": "c-b1-new", "bot": "b1", "createdAt": 0, "touchedAt": 0, "title": "",
                 "name": "", "pinned": false, "archived": false, "busy": false}),
@@ -774,14 +775,10 @@ fn the_selected_text_is_asked_for_again_when_its_answer_was_lost() {
     s.w.service.hold("quick_context");
     press_shortcut(&mut s);
     let p = panel_of(&s);
-    until_asked(&p, || {
-        requests_of(&s.w.service, "quick_context").len() == 1
-    });
+    until_asked(&p, || requests_of(&s.w.service, "quick_context").len() == 1);
     s.w.service
         .send(json!({"type": "hello", "app": "appd", "protocols": [1], "pid": 2}));
-    until_asked(&p, || {
-        requests_of(&s.w.service, "quick_context").len() == 2
-    });
+    until_asked(&p, || requests_of(&s.w.service, "quick_context").len() == 2);
     s.w.service.release("quick_context");
     settle_panel(&p);
     assert!(has_key(&mut p.runtime(), "quick-quote"));
@@ -1418,6 +1415,16 @@ fn the_key_of_another_server_is_forgotten_with_the_card() {
 }
 
 #[test]
+fn a_typed_claude_key_is_forgotten_when_a_sign_in_takes_the_card_away() {
+    let mut s = claude();
+    s.machine.sign_in(&s.w.service);
+    settle(&mut s.w.rt, |a| {
+        native::first_run::needed(a) == Some(false) && a.state.idle()
+    });
+    assert_eq!(s.w.rt.state().forms.typed("claude-key"), None);
+}
+
+#[test]
 fn a_check_left_on_the_card_saves_nothing_and_the_key_is_forgotten() {
     type Way = fn(&mut Shell);
     let ways: [(&str, Way); 4] = [
@@ -1597,10 +1604,12 @@ fn an_answer_is_seen_only_in_the_window_with_the_focus() {
 
     focus(&mut other, false);
     let before = other.state().state.revision;
-    say(&mut s.w, "b1", json!({"type": "text", "delta": "One more."}));
-    settle(&mut other, |a| {
-        a.state.revision > before && a.state.idle()
-    });
+    say(
+        &mut s.w,
+        "b1",
+        json!({"type": "text", "delta": "One more."}),
+    );
+    settle(&mut other, |a| a.state.revision > before && a.state.idle());
     assert_eq!(seen(&s), 1);
 }
 

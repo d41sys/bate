@@ -2241,7 +2241,6 @@ mod tests {
         app.state.bots = bots(&["b1", "b2"]);
         app.text = "Hello".to_owned();
         let mut p = Panel::new(None, None);
-        p.context_asked = true;
         p.context_applied = true;
         p.stage = Stage::Sending;
         p.asked = Some(("b1".to_owned(), "c1".to_owned()));
