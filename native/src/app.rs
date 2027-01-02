@@ -723,6 +723,8 @@ impl App {
             self.unread = false;
             self.save_soon();
         }
+        // After the draft was read: no other line may come that would bring them.
+        crate::notify::words_back(self);
         // Mark the open conversation seen on focus/load and whenever new entries arrive while open.
         if self.screen.of_bot() && self.state.loaded && !self.state.running {
             self.maybe_mark_seen();

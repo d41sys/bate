@@ -555,7 +555,7 @@ pub fn after_lines(app: &mut App, act: &mut Act) {
 }
 
 /// What became of the replies written in notifications. One the service did not take is told, and
-/// its words wait for their conversation to be opened.
+/// its words wait for their conversation to be opened ([`words_back`]).
 fn follow_replies(app: &mut App) {
     let saves = &mut app.state.pages.saves;
     let (over, sent) = std::mem::take(&mut app.shell.notices.sent)
@@ -582,6 +582,12 @@ fn follow_replies(app: &mut App) {
         });
         app.shell.notices.unsent.push(reply);
     }
+    words_back(app);
+}
+
+/// The replies that were not taken go into the message box of their conversation, once it is open
+/// and its draft was read.
+pub fn words_back(app: &mut App) {
     if app.shell.notices.unsent.is_empty() || app.editing.is_some() || app.draft_unread() {
         return;
     }
