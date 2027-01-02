@@ -206,3 +206,40 @@ fn the_notes_and_the_words_of_a_deleted_bot_go_with_it() {
     press(&mut w, "search-tab:0");
     assert!(has(&w, "c-b2-sensors") && !has(&w, "c-b1-graft"));
 }
+
+#[test]
+fn what_is_read_again_is_as_much_as_is_shown() {
+    let mut w = searched("orchard");
+    assert_eq!(found(&w).len(), 100);
+    press(&mut w, "search-hit-c-b1-graft-7");
+    deleted_elsewhere(&w, "b2", "c-b2-sensors");
+    press(&mut w, page::BACK);
+    assert!(!has(&w, "c-b2-sensors"));
+    assert_eq!(found(&w).len(), 100);
+}
+
+#[test]
+fn a_reading_of_several_parts_ends_while_changes_keep_coming() {
+    let mut w = searched("orchard");
+    for _ in 0..2 {
+        w.rt.update(|app, act| (0..60).for_each(|_| page::step(app, act, 1)));
+        w.rt.update(page::pick_chosen);
+        quiet(&mut w);
+    }
+    let all = found(&w).len();
+    assert!(all > 200, "it takes more than one part");
+    // Every answer is followed by a change, which makes the next one old.
+    w.service.answer_with("search", |data, request| {
+        let mut reply = native::search_made_up::search(data, request);
+        reply
+            .then
+            .push(json!({"type": "conversations_changed", "bot": "b1"}));
+        reply
+    });
+    let gone = found(&w).iter().filter(|h| h.0 == "c-b2-sensors").count();
+    deleted_elsewhere(&w, "b2", "c-b2-sensors");
+    settle(&mut w.rt, |a| {
+        a.search.found().iter().all(|h| h.1 != "c-b2-sensors")
+    });
+    assert_eq!(found(&w).len(), all - gone);
+}

@@ -185,7 +185,7 @@ fn has(text: &str, needles: &[String]) -> bool {
     !needles.is_empty() && needles.iter().all(|n| text.contains(n.as_str()))
 }
 
-fn search(data: &mut Data, request: &Value) -> Reply {
+pub fn search(data: &mut Data, request: &Value) -> Reply {
     let words = request["text"].as_str().unwrap_or_default();
     if words.contains("offline") {
         return refused();

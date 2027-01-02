@@ -55,6 +55,14 @@ snapshot search-calendar-dark
 dark off
 key Escape
 settle
+focus search:from:seg:0
+key Tab
+settle
+snapshot search-date-focus-light
+dark on
+settle
+snapshot search-date-focus-dark
+dark off
 press search:who
 settle
 press search:who:list:2

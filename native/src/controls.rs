@@ -5,6 +5,7 @@ use crate::app::App;
 use crate::dots::{self, Dotted};
 use crate::icons::Glyph;
 use crate::tokens::*;
+use std::rc::Rc;
 use weft::motion::{Motion, Transition};
 use weft::{
     Act, Align, Color, ColorExt, Cursor, Cx, El, Placement, Point, Role, Scheme, Side, TextSize,
@@ -39,14 +40,21 @@ pub fn kit_cx_lit<R>(k: &Tokens, size: f32, line: f32, f: impl FnOnce(&Cx) -> R)
     kit_cx_of(t, size, line, f)
 }
 
-/// [`kit_cx`] for a field of the kit's own (a date): the fill of the app's fields, and no line.
-pub fn kit_cx_field<R>(scheme: Scheme, f: impl FnOnce(&Cx) -> R) -> R {
-    let mut t = theme(scheme);
-    t.colors.raised = Tokens::of(scheme).bg_field;
+/// A field of the kit's own (a date): the fill of the app's fields, and no line. It is built with
+/// the window's own context, for the kit asks it which part has the focus: that one is lit, and
+/// shows what is typed in it.
+pub fn kit_field(cx: &Cx, f: impl FnOnce(&Cx) -> V) -> V {
+    let mut t = theme(cx.scheme());
+    t.colors.raised = Tokens::of(cx.scheme()).bg_field;
     t.colors.line_strong = Color::TRANSPARENT;
-    // The line of a field that has the focus: the part of the date that is typed in is lit.
     t.colors.text_faint = Color::TRANSPARENT;
-    kit_cx_of(t, SIZE_UI, LEADING, f)
+    let ui_text = TextSize {
+        size: SIZE_UI,
+        line: LEADING,
+    };
+    t.text.sm = ui_text;
+    t.text.md = ui_text;
+    cx.themed(&Rc::new(t), f)
 }
 
 /// [`kit_cx`] for a checkbox: its edge is the one of the ticks in a list (`sheet::checkbox`), to be

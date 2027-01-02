@@ -26,7 +26,7 @@ use crate::tokens::*;
 use crate::view::avatar;
 use serde_json::{Value, json};
 use std::collections::HashSet;
-use weft::{Act, Align, Cx, Edges, El, Role, col, el, list, rich, row, span, wrap_row};
+use weft::{Act, Align, Cx, Edges, El, Role, Shadow, col, el, list, rich, row, span, wrap_row};
 use weft_kit::{CalendarLabels, DatePicker, DatePickerModel, DateValue, Segmented};
 
 type V = El<App>;
@@ -57,7 +57,8 @@ const ASKED: &str = "search:asked";
 /// Changes come in bursts while bots work: the hits are read again this long after the first.
 const SOON: f32 = 0.5;
 const AGAIN_SOON: &str = "search:again-soon";
-/// How many answers in a row may be dropped for a change that came after they were asked for.
+/// How many answers of one search may be dropped for a change that came after they were asked
+/// for: beside busy bots it would never end.
 const DROPS: u8 = 3;
 /// The most hits the service gives at once.
 const MOST: usize = 200;
@@ -430,10 +431,18 @@ impl Page {
         });
     }
 
-    /// The oldest hit that is shown, by which the order goes.
-    fn oldest(&self) -> Option<(i64, i64)> {
-        let hits = self.groups.iter().filter_map(|g| g.hits.last());
-        hits.map(|h| (h.at_ms, h.seq)).min()
+    /// How many hits are shown, with those that are folded.
+    fn shown(&self) -> usize {
+        self.groups.iter().map(|g| g.hits.len()).sum()
+    }
+
+    /// How many hits are read again: as many as are shown, so that the page does not grow by
+    /// itself. One that shows all there is takes in what is new, up to a page.
+    fn wanted(&self) -> usize {
+        match self.shown() {
+            n if n == 0 || self.next.is_none() => n.max(PAGE),
+            n => n,
+        }
     }
 }
 
@@ -574,7 +583,8 @@ fn send(app: &mut App, what: Ask) {
         Ask::More => fields["next"] = json!(page.next),
         Ask::Again => {
             if page.tab == Tab::Conversations {
-                fields["limit"] = json!(MOST);
+                let rest = page.wanted().saturating_sub(page.read.len());
+                fields["limit"] = json!(rest.clamp(1, MOST));
             }
             if let Some(to) = &page.read_to {
                 fields["next"] = json!(to);
@@ -688,13 +698,13 @@ pub fn after_lines(app: &mut App, act: &mut Act) {
 fn answer(app: &mut App, act: &mut Act, what: Ask, said: Value) {
     let page = &mut app.search;
     page.asking = None;
-    page.drops = 0;
     if what == Ask::New {
         page.clear();
         page.needles = nav::needles(page.fields["text"].as_str().unwrap_or_default());
         act.scroll_to_row(LIST, 0, Align::Start);
     }
-    if what != Ask::More {
+    // Of several parts, the first is the oldest.
+    if what != Ask::More && page.read_to.is_none() {
         page.shown_at = page.asked_at;
     }
     page.answered = true;
@@ -705,10 +715,7 @@ fn answer(app: &mut App, act: &mut Act, what: Ask, said: Value) {
         let found: Hits = serde_json::from_value(said).unwrap_or_default();
         if what == Ask::Again {
             page.read.extend(found.hits);
-            // As far as the hits that are shown go, or to the end when they did.
-            let last = page.read.last().map(|h| (h.at_ms, h.seq));
-            let far = page.next.is_some() && page.oldest().is_none_or(|o| last <= Some(o));
-            if found.next.is_some() && !far {
+            if found.next.is_some() && page.read.len() < page.wanted() {
                 page.read_to = found.next;
                 send(app, Ask::Again);
                 return;
@@ -722,6 +729,7 @@ fn answer(app: &mut App, act: &mut Act, what: Ask, said: Value) {
             page.add(found.hits);
         }
     }
+    app.search.drops = 0;
     app.search.sweep(&app.state);
 }
 
@@ -972,11 +980,11 @@ fn choices(app: &App, cx: &Cx, k: &Tokens) -> V {
                 ..Edges::default()
             })
             .child(words("From", SIZE_UI, LEADING, k.fg_muted))
-            .child(day(app, k, FROM, "From", &app.search.from, |app| {
+            .child(day(app, cx, k, FROM, "From", &app.search.from, |app| {
                 &mut app.search.from
             }))
             .child(words("to", SIZE_UI, LEADING, k.fg_muted))
-            .child(day(app, k, TO, "To", &app.search.to, |app| {
+            .child(day(app, cx, k, TO, "To", &app.search.to, |app| {
                 &mut app.search.to
             }))
     });
@@ -989,6 +997,7 @@ fn choices(app: &App, cx: &Cx, k: &Tokens) -> V {
 /// A date that is typed, or picked from a calendar.
 fn day(
     app: &App,
+    cx: &Cx,
     k: &Tokens,
     key: &str,
     label: &str,
@@ -1023,6 +1032,9 @@ fn day(
     if let Some(today) = DateValue::parse_iso(&app.zone.iso_date(app.now)) {
         picker = picker.today(today);
     }
+    // The ring of who comes by the keys goes round the whole field.
+    let parts = [0, 1, 2].map(|i| format!("{key}:seg:{i}"));
+    let ring = cx.focus_visible() && parts.iter().any(|part| cx.is_focused(part));
     // The kit sets the digits 8 px and the picture of the calendar 11 px in from the frame: this
     // one, of the same fill, brings both to where the words of every field start.
     row()
@@ -1030,14 +1042,15 @@ fn day(
         .radius(RADIUS_M)
         .pad_start(SPACE_3 - 8.0)
         .pad_end(SPACE_3 - 11.0)
-        .child(controls::kit_cx_field(k.scheme, |cx| picker.build(cx)))
+        .shadows(ring.then(|| Shadow::new(0.0, 0.0, 0.0, 2.0, k.accent)))
+        .child(controls::kit_field(cx, |cx| picker.build(cx)))
 }
 
 /// How many were found so far, or that they are looked for.
 fn status(app: &App, k: &Tokens) -> V {
     let page = &app.search;
     let n = match page.tab {
-        Tab::Conversations => page.groups.iter().map(|g| g.hits.len()).sum(),
+        Tab::Conversations => page.shown(),
         Tab::Notes => page.notes.len(),
     };
     let says = if page.waiting || page.asking == Some(Ask::New) {
