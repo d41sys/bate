@@ -24,6 +24,7 @@ use crate::settings_shortcuts as shortcuts;
 use crate::settings_updates as updates;
 use crate::settings_vault as vault;
 use crate::settings_voice as voice;
+use crate::text_size;
 use crate::times::{self, Calendar};
 use crate::tokens::*;
 use crate::zone::Zone;
@@ -80,6 +81,7 @@ pub(crate) const REPLACE_KEY: &str = "settings:claude:replace";
 const LOOK: &str = "settings:run:look";
 const GLASS: &str = "settings:run:glass";
 const SETS: &str = "settings:run:colours";
+const TEXT: &str = "settings:run:text-size";
 const SIGN: &str = "settings:run:chatgpt";
 const NOTIFY_LEVEL: &str = "settings:run:notify-level";
 const NOTIFY_QUIET: &str = "settings:run:notify-quiet";
@@ -91,6 +93,7 @@ const REPORT: &str = "settings:run:report";
 pub enum Section {
     Appearance,
     About,
+    Prompts,
     ChatGpt,
     Claude,
     ClaudePlan,
@@ -159,9 +162,7 @@ impl Topic {
     /// The line under the title.
     pub fn line(self) -> &'static str {
         match self {
-            Topic::General => {
-                "How Bate looks, what bots know about you, and when this Mac stays awake."
-            }
+            Topic::General => "How Bate looks, what bots know about you, and the prompts you keep.",
             Topic::Models => "What your bots think with. One of these is enough.",
             Topic::Notifications => "When Bate may interrupt you.",
             Topic::Quick => "Ask a bot from any app, and speak instead of typing.",
@@ -186,7 +187,12 @@ impl Topic {
     /// Its sections, in the order they are shown.
     pub fn sections(self) -> &'static [Section] {
         match self {
-            Topic::General => &[Section::Appearance, Section::About, Section::General],
+            Topic::General => &[
+                Section::Appearance,
+                Section::About,
+                Section::Prompts,
+                Section::General,
+            ],
             Topic::Models => &[
                 Section::ChatGpt,
                 Section::ClaudePlan,
@@ -208,9 +214,10 @@ impl Topic {
 
 impl Section {
     /// Every section, as the pages list them.
-    pub const ALL: [Section; 17] = [
+    pub const ALL: [Section; 18] = [
         Section::Appearance,
         Section::About,
+        Section::Prompts,
         Section::General,
         Section::ChatGpt,
         Section::ClaudePlan,
@@ -231,7 +238,9 @@ impl Section {
     /// The page the section is on.
     pub fn topic(self) -> Topic {
         match self {
-            Section::Appearance | Section::About | Section::General => Topic::General,
+            Section::Appearance | Section::About | Section::Prompts | Section::General => {
+                Topic::General
+            }
             Section::ChatGpt | Section::ClaudePlan | Section::Claude | Section::Model => {
                 Topic::Models
             }
@@ -248,6 +257,7 @@ impl Section {
         match self {
             Section::Appearance => "appearance",
             Section::About => "about",
+            Section::Prompts => "prompts",
             Section::General => "general",
             Section::ChatGpt => "chatgpt",
             Section::Claude => "claude",
@@ -270,6 +280,7 @@ impl Section {
         match self {
             Section::Appearance => "Appearance",
             Section::About => "About you",
+            Section::Prompts => "Saved prompts",
             Section::General => "Sleep",
             Section::ChatGpt => "ChatGPT",
             Section::Claude => "Claude API key",
@@ -353,6 +364,8 @@ pub struct Page {
     set_store: Option<PathBuf>,
     /// Where how much is glass is kept, beside `store`.
     glass_store: Option<PathBuf>,
+    /// Where the size of a conversation's words is kept, beside `store`.
+    text_store: Option<PathBuf>,
     /// Where `look` is kept for the next time; none for a window that is not a person's.
     store: Option<PathBuf>,
     /// The Shortcut button waits for the next chord.
@@ -363,6 +376,8 @@ pub struct Page {
     pub pairing: u32,
     /// Inline form for creating or editing a named model-server profile.
     pub profile_form: Option<ProfileForm>,
+    /// What is open of the saved prompts.
+    pub prompts: crate::settings_prompts::Page,
     /// Masked API key buffer for the inline profile form; wiped on submit, cancel, leave, and drop.
     pub profile_api_key: String,
     /// How often the other devices are asked again while the screen is shown; none for a window
@@ -379,10 +394,12 @@ impl Default for Page {
             store: None,
             set_store: None,
             glass_store: None,
+            text_store: None,
             recording: false,
             recording_talk: None,
             pairing: 0,
             profile_form: None,
+            prompts: Default::default(),
             profile_api_key: String::new(),
             every: None,
         }
@@ -415,6 +432,11 @@ impl Page {
         if let Ok(name) = std::fs::read_to_string(&glass) {
             glass::choose(name.trim());
         }
+        let text = file.with_file_name("text-size");
+        if let Ok(size) = std::fs::read_to_string(&text) {
+            text_size::choose(size.trim());
+        }
+        self.text_store = Some(text);
         self.glass_store = Some(glass);
         self.set_store = Some(set);
         self.store = Some(file);
@@ -468,6 +490,7 @@ pub fn enter(app: &mut App) -> Vec<String> {
     crate::dictate::ask_language(app);
     app.settings.current = Section::Appearance;
     app.settings.profile_form = None;
+    app.settings.prompts = Default::default();
     forms::wipe_string(&mut app.settings.profile_api_key);
     watch(
         app,
@@ -486,6 +509,12 @@ pub fn enter(app: &mut App) -> Vec<String> {
         crate::settings_about::ABOUT,
         "get_about_you",
         &["about_you_changed"],
+    );
+    watch(
+        app,
+        crate::settings_prompts::PROMPTS,
+        "list_saved_prompts",
+        &["saved_prompts_changed"],
     );
     watch(
         app,
@@ -567,6 +596,7 @@ pub fn after_lines(app: &mut App) {
     }
     shortcuts::forget_when_saved(app);
     crate::settings_about::forget_when_saved(app);
+    crate::settings_prompts::close_when_saved(app);
     vault::forget_when_saved(app);
     import::forget_when_saved(app);
     let saves = &app.state.pages.saves;
@@ -701,6 +731,7 @@ fn section(app: &App, cx: &Cx, k: &Tokens, section: Section) -> V {
     match section {
         Section::Appearance => appearance(app, k),
         Section::About => crate::settings_about::group(cx, app, k),
+        Section::Prompts => crate::settings_prompts::group(cx, app, k),
         Section::General => crate::settings_general::group(app, k),
         Section::ChatGpt => chatgpt(app, k),
         Section::Claude => claude(cx, app, k),
@@ -791,6 +822,7 @@ fn appearance(app: &App, k: &Tokens) -> V {
         vec![
             with_error(app, k, row, LOOK),
             see_through(app, k),
+            chat_text(app, k),
             sets(app, k),
         ],
     )
@@ -824,6 +856,33 @@ fn see_through(app: &App, k: &Tokens) -> V {
         controls_of(app, k, GLASS, vec![choose]),
     );
     with_error(app, k, row, GLASS)
+}
+
+/// How large the words of a conversation are.
+fn chat_text(app: &App, k: &Tokens) -> V {
+    let names: [String; text_size::STEPS.len()] = std::array::from_fn(text_size::name);
+    let choose = controls::segments(
+        k,
+        weft_kit::Segmented::new(
+            "settings-text",
+            "Text in a chat",
+            names.each_ref().map(String::as_str),
+        )
+        .selected(Some(text_size::chosen()))
+        .on_select(text_size::set),
+    );
+    let row = forms::setting(
+        k,
+        "Text in a chat",
+        Some("Messages, replies and the message box. ⌘+ and ⌘− change it from anywhere."),
+        controls_of(app, k, TEXT, vec![choose]),
+    );
+    with_error(app, k, row, TEXT)
+}
+
+pub(crate) fn keep_text_size(app: &mut App, name: &str) {
+    let kept = keep(app.settings.text_store.as_deref(), name);
+    say_kept(app, TEXT, kept);
 }
 
 /// How wide a set of colours stands: five on the page's card.

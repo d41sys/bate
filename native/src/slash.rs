@@ -1,5 +1,5 @@
-//! What a `/` at the start of a message calls up: the commands of the chat and the skills of its
-//! bot, in a list over the message box. The focus stays in the box, whose arrows, Enter, Tab and
+//! What a `/` at the start of a message calls up: the commands of the chat, the prompts the person
+//! saved and the skills of its bot, in a list over the message box. The focus stays in the box, whose arrows, Enter, Tab and
 //! Esc choose a line; what is typed on narrows the list. With no line left there is no list, and
 //! the words are a message like any other (`/usr/bin` is one from its second `/` on).
 
@@ -8,9 +8,11 @@ use crate::controls::{self, Moves};
 use crate::icons::{Glyph, sign};
 use crate::nav::Do;
 use crate::resource::Resource;
+use crate::settings_prompts;
 use crate::talk;
 use crate::tokens::*;
 use crate::view::{self, over_box};
+use proto::prompts::SavedPrompt;
 use serde_json::json;
 use weft::{Act, Align, Cursor, El, Justify, KeyEvent, Role, col};
 
@@ -20,6 +22,25 @@ type V = El<App>;
 pub const LIST: &str = "slash-list";
 /// What the bot's skills are kept under while its chat is open.
 const SKILLS: &str = "slash:skills";
+/// What the saved prompts are kept under while a chat is open.
+const PROMPTS: &str = "slash:prompts";
+/// The words of the commands: no saved prompt may have one of them for its name.
+pub const WORDS: [&str; 14] = [
+    "new",
+    "temp",
+    "compact",
+    "plan",
+    "aside",
+    "model",
+    "find",
+    "changes",
+    "attach",
+    "picture",
+    "recording",
+    "meeting",
+    "teach",
+    "stop",
+];
 /// The most lines seen at once: the half of one says that there are more under it.
 const SEEN: f32 = 8.5;
 /// How much sooner a line's quiet words are cut than what it does: so much that not a letter of
@@ -34,6 +55,11 @@ pub fn line_key(word: &str) -> String {
 /// The key of the line of the skill `name`, which may be named as a command is.
 pub fn skill_key(name: &str) -> String {
     format!("slash-skill-{name}")
+}
+
+/// The key of the line of the saved prompt `name`.
+pub fn prompt_key(name: &str) -> String {
+    format!("slash-prompt-{name}")
 }
 
 #[derive(Default)]
@@ -61,8 +87,21 @@ enum Run {
     Meeting,
     Teach,
     Stop,
+    /// The text of the saved prompt goes into the box.
+    Prompt,
     /// The message goes on with the skill named.
     Skill,
+}
+
+impl Run {
+    /// The group its line is in.
+    fn group(self) -> &'static str {
+        match self {
+            Run::Prompt => "Saved prompts",
+            Run::Skill => "Skills",
+            _ => "Commands",
+        }
+    }
 }
 
 struct Line {
@@ -81,6 +120,7 @@ struct Line {
 impl Line {
     fn key(&self) -> String {
         match self.run {
+            Run::Prompt => prompt_key(&self.word),
             Run::Skill => skill_key(&self.word),
             _ => line_key(&self.word),
         }
@@ -111,6 +151,7 @@ fn commands(app: &App) -> Vec<Line> {
     let own = bot.agent.as_ref().is_none_or(Vec::is_empty);
     let mut all = Vec::new();
     let mut add = |word: &str, label: String, off: Option<&str>, run| {
+        debug_assert!(WORDS.contains(&word), "{word}");
         all.push(Line {
             word: word.to_owned(),
             label,
@@ -180,6 +221,20 @@ fn commands(app: &App) -> Vec<Line> {
     all
 }
 
+/// The prompts the person saved.
+fn prompts(app: &App) -> Vec<Line> {
+    let line = |p: SavedPrompt| Line {
+        hint: settings_prompts::gist(&p.text).to_owned(),
+        label: p.name.clone(),
+        word: p.name,
+        off: false,
+        on: false,
+        run: Run::Prompt,
+    };
+    let kept = settings_prompts::read(app.state.pages.get(PROMPTS));
+    kept.into_iter().map(line).collect()
+}
+
 /// The skills of the open bot that are on.
 fn skills(app: &App) -> Vec<Line> {
     app.state
@@ -219,6 +274,7 @@ fn lines(app: &App) -> Vec<Line> {
         all
     };
     let mut all = narrowed(commands(app));
+    all.extend(narrowed(prompts(app)));
     all.extend(narrowed(skills(app)));
     all
 }
@@ -231,8 +287,8 @@ fn chosen(lines: &[Line], at: usize) -> Option<usize> {
         .or_else(|| (0..lines.len()).find(can))
 }
 
-/// The person typed in the box: the list starts again at its first line. The skills are asked for
-/// with the first `/`.
+/// The person typed in the box: the list starts again at its first line. The prompts and the skills
+/// are asked for with the first `/`.
 pub fn changed(app: &mut App) {
     let open = typed(&app.text).is_some();
     app.slash = Page {
@@ -243,6 +299,12 @@ pub fn changed(app: &mut App) {
         return;
     }
     if let Some(bot) = app.state.open.as_ref().map(|o| o.bot.clone()) {
+        app.watch(Resource::new(
+            PROMPTS,
+            "list_saved_prompts",
+            json!({}),
+            &["saved_prompts_changed"],
+        ));
         app.watch(Resource::new(
             SKILLS,
             "list_skills",
@@ -255,6 +317,7 @@ pub fn changed(app: &mut App) {
 /// Another conversation is opened.
 pub fn forget(app: &mut App) {
     app.slash = Page::default();
+    app.state.unwatch(PROMPTS);
     app.state.unwatch(SKILLS);
 }
 
@@ -298,13 +361,22 @@ pub fn key(app: &mut App, act: &mut Act, ev: &KeyEvent) -> bool {
 /// A line is chosen: what was typed goes, and it does what it says.
 fn pick(app: &mut App, act: &mut Act, word: &str, run: Run) {
     app.slash.open = false;
-    let said = match run {
-        Run::Skill => format!("Use the {word} skill: "),
-        _ => String::new(),
+    let (said, caret) = match run {
+        Run::Skill => {
+            let said = format!("Use the {word} skill: ");
+            let end = said.len();
+            (said, end)
+        }
+        Run::Prompt => settings_prompts::read(app.state.pages.get(PROMPTS))
+            .iter()
+            .find(|p| p.name == word)
+            .map(SavedPrompt::filled)
+            .unwrap_or_default(),
+        _ => Default::default(),
     };
     app.type_composer(&said);
     act.focus(COMPOSER);
-    act.set_caret(COMPOSER, said.len());
+    act.set_caret(COMPOSER, caret);
     let as_palette = |app: &mut App, act: &mut Act, run| crate::palette::run_it(app, act, run);
     match run {
         Run::New => app.new_conversation(),
@@ -325,7 +397,7 @@ fn pick(app: &mut App, act: &mut Act, word: &str, run: Run) {
             }
         }
         Run::Stop => app.stop(),
-        Run::Skill => {}
+        Run::Prompt | Run::Skill => {}
     }
 }
 
@@ -336,8 +408,8 @@ pub fn view(app: &App, k: &Tokens) -> Option<V> {
         return None;
     }
     let at = chosen(&lines, app.slash.at);
-    // The groups are named only where there are two kinds to tell apart.
-    let named = lines.iter().any(|l| l.run == Run::Skill);
+    // The groups are named only where there are commands and others to tell apart.
+    let named = lines.iter().any(|l| l.run.group() != Run::New.group());
     let head = if named {
         LEADING_SMALL + 2.0 * SPACE_1
     } else {
@@ -346,18 +418,18 @@ pub fn view(app: &App, k: &Tokens) -> Option<V> {
     let mut list = col().scroll_y().max_h(SPACE_2 + head + SEEN * CONTROL_H);
     let mut group = None;
     for (i, line) in lines.iter().enumerate() {
-        let skill = line.run == Run::Skill;
-        if named && group != Some(skill) {
-            list = list.child(heading(if skill { "Skills" } else { "Commands" }, k));
+        let of = line.run.group();
+        if named && group != Some(of) {
+            list = list.child(heading(of, k));
         }
-        group = Some(skill);
+        group = Some(of);
         list = list.child(row(line, i, at == Some(i), k));
     }
     Some(over_box(
         k,
         BOX,
         LIST,
-        "Commands and skills",
+        "Commands, prompts and skills",
         |app| app.slash.open = false,
         list,
     ))

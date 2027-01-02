@@ -19,6 +19,7 @@ mod loop_guard;
 mod mcp;
 mod memory;
 mod model;
+mod office;
 mod outline;
 mod pictures;
 mod processes;

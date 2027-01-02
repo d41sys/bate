@@ -331,6 +331,35 @@ impl From<String> for Fail {
     }
 }
 
+/// Why no answer came from `url`, for the person who waits for it.
+fn unreached(url: &str, e: &ureq::Error) -> String {
+    use std::io::ErrorKind::{ConnectionRefused, HostUnreachable, NetworkDown, NetworkUnreachable};
+    // `https://name:secret@host/v1/messages` -> `host`
+    let server = url.split('/').nth(2).unwrap_or(url);
+    let server = server.rsplit('@').next().unwrap_or(server);
+    let no_such_host = match e {
+        ureq::Error::HostNotFound => true,
+        // The standard library gives a failed lookup no kind of its own.
+        ureq::Error::Io(e) => e.to_string().starts_with("failed to lookup address"),
+        _ => false,
+    };
+    match e {
+        _ if no_such_host => {
+            format!("{server} cannot be found: this Mac may be offline, or the address is wrong")
+        }
+        ureq::Error::Io(e) if e.kind() == ConnectionRefused => {
+            format!("nothing answers at {server}: the model server may not be running")
+        }
+        ureq::Error::Io(e)
+            if matches!(e.kind(), HostUnreachable | NetworkDown | NetworkUnreachable) =>
+        {
+            format!("there is no way to {server}: this Mac may be offline")
+        }
+        ureq::Error::Timeout(_) => format!("{server} did not answer in time"),
+        _ => format!("cannot reach the model server at {server}: {e}"),
+    }
+}
+
 fn transient(why: String) -> Fail {
     Fail {
         transient: true,
@@ -1390,7 +1419,7 @@ impl Provider {
                 let sent = request.send(&body[..]);
                 drop(answered);
                 let response = sent.map_err(|e| {
-                    let why = format!("cannot reach the model server at {url}: {e}");
+                    let why = unreached(&url, &e);
                     // An address that cannot be used stays so; anything else is the network.
                     if matches!(e, ureq::Error::BadUri(_)) {
                         Fail::from(why)
