@@ -92,8 +92,10 @@ pub const MOST_FILES: usize = 20;
 pub const MOST_TEXT: usize = 100_000;
 /// How long Enter sends nothing once something is handed over, and after each Enter in that time
 /// (milliseconds): the Return that chose the menu item may still be held, and comes again and again.
+/// It is longer where the person has keys repeat later or slower: by this much over their setting.
 const ENTER_WAITS: i64 = 1000;
 const ENTER_COMES_AGAIN: i64 = 500;
+const ENTER_MARGIN: i64 = 300;
 /// How many rows of what goes with the question are seen at once: half a row shows there are more.
 const ROWS_SEEN: f32 = 2.5;
 
@@ -780,6 +782,8 @@ pub struct Panel {
     quote_cut: bool,
     /// Enter sends nothing until then.
     enter_from: i64,
+    /// [`enter_waits`] as it was then.
+    enter_waits: (i64, i64),
     /// What was handed over while the question was on its way.
     handed: Handed,
     /// Where each file of the list is on this Mac.
@@ -818,6 +822,7 @@ impl Panel {
             quote_handed: false,
             quote_cut: false,
             enter_from: 0,
+            enter_waits: (ENTER_WAITS, ENTER_COMES_AGAIN),
             handed: Handed::default(),
             files: Vec::new(),
             files_of: None,
@@ -1223,11 +1228,37 @@ fn can_send(app: &App) -> bool {
     bot_of(app).is_some() && !app.text.trim().is_empty() && panel.stage == Stage::Writing
 }
 
+/// After how many seconds a held key comes again, and how many lie between the next ones.
+fn key_repeat() -> (f64, f64) {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_app_kit::NSEvent;
+        (NSEvent::keyRepeatDelay(), NSEvent::keyRepeatInterval())
+    }
+    #[cfg(not(target_os = "macos"))]
+    (0.0, 0.0)
+}
+
+/// How long Enter sends nothing at first and after each that is held, where a held key comes again
+/// after `delay` and then every `interval` (seconds). With repeating off macOS gives minutes: no
+/// held key comes again then.
+fn enter_waits(delay: f64, interval: f64) -> (i64, i64) {
+    let after = |seconds: f64| match seconds {
+        0.0..5.0 => (seconds * 1000.0) as i64 + ENTER_MARGIN,
+        _ => 0,
+    };
+    (
+        ENTER_WAITS.max(after(delay)),
+        ENTER_COMES_AGAIN.max(after(interval)),
+    )
+}
+
 /// Enter in the box, at `now`, is one that has been held since before the panel had it.
 fn held_over(panel: &mut Panel, now: i64) -> bool {
-    let held = (1..=ENTER_WAITS).contains(&(panel.enter_from - now));
+    let (first, again) = panel.enter_waits;
+    let held = (1..=first.max(again)).contains(&(panel.enter_from - now));
     if held {
-        panel.enter_from = panel.enter_from.max(now + ENTER_COMES_AGAIN);
+        panel.enter_from = panel.enter_from.max(now + again);
     }
     held
 }
@@ -1282,7 +1313,9 @@ pub fn take_up(app: &mut App, what: Handed) {
     let now = app.now_ms();
     let panel = panel_mut(app);
     if what != Handed::default() {
-        panel.enter_from = now + ENTER_WAITS;
+        let (delay, interval) = key_repeat();
+        panel.enter_waits = enter_waits(delay, interval);
+        panel.enter_from = now + panel.enter_waits.0;
     }
     match panel.stage {
         Stage::Writing => {}
@@ -2111,13 +2144,24 @@ mod tests {
     fn a_return_held_since_the_menu_sends_nothing_however_long_it_is_held() {
         let mut panel = Panel::new(None, None);
         assert!(!held_over(&mut panel, 5_000), "nothing was handed over");
-        panel.enter_from = 5_000 + ENTER_WAITS;
-        for now in (5_200..9_000).step_by(100) {
-            assert!(held_over(&mut panel, now), "{now}");
+        // As macOS has it at first, with both at their longest, and with repeating off.
+        for (delay, interval, lets_go) in
+            [(0.5, 0.083, 500), (1.8, 1.8, 2_100), (450.0, 1.8, 2_100)]
+        {
+            panel.enter_waits = enter_waits(delay, interval);
+            panel.enter_from = 5_000 + panel.enter_waits.0;
+            let mut now = 5_000;
+            if delay < 5.0 {
+                now += (delay * 1000.0) as i64;
+                while now < 12_000 {
+                    assert!(held_over(&mut panel, now), "{delay} {interval}: {now}");
+                    now += (interval * 1000.0) as i64;
+                }
+            }
+            assert!(!held_over(&mut panel, now + lets_go), "it was let go");
         }
-        assert!(!held_over(&mut panel, 9_500), "it was let go");
         // The clock was set back.
-        panel.enter_from = 5_000 + ENTER_WAITS;
+        panel.enter_from = 5_000 + panel.enter_waits.0;
         assert!(!held_over(&mut panel, 1_000));
     }
 
