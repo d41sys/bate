@@ -3435,6 +3435,33 @@ fn a_recording_that_a_waiting_message_has_is_not_deleted() {
 }
 
 #[test]
+fn a_recording_is_not_deleted_while_the_bot_works_with_it() {
+    let home = home("recordings-turn");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let name = "meeting-2026-11-30-101500.aac";
+    let fields = json!({"bot": bot, "name": name, "data": "eA==", "last": true});
+    let path = w.ok("attach", fields)["path"].as_str().unwrap().to_owned();
+    let text = format!("Attached:\n- {path}\nhang");
+    w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": text}));
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_start");
+    let found = w.ok("list_recordings", json!({"bot": bot}))["recordings"][0].clone();
+    assert_eq!(
+        (&found["waits"], &found["inTurn"]),
+        (&json!(false), &json!(true))
+    );
+    let id = w.send("delete_recording", json!({"bot": bot, "name": name}));
+    let refused = w.wait_for(|f| f["type"] == "response" && f["id"] == id.as_str());
+    assert_eq!(refused["code"], "busy");
+    assert!(home.join("bots").join(&bot).join(&path).exists());
+
+    w.ok("abort", json!({"bot": bot}));
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+    w.ok("delete_recording", json!({"bot": bot, "name": name}));
+}
+
+#[test]
 fn only_a_meeting_bate_recorded_is_deleted_and_never_through_a_link() {
     let home = home("recordings");
     let _service = Service::start(&home);

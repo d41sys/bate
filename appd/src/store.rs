@@ -5705,6 +5705,21 @@ impl Store {
         tx.commit()
     }
 
+    /// The person's messages in the turn that runs in `conversation`.
+    pub fn said_in_turn(&self, conversation: &str) -> Result<Vec<String>> {
+        self.0
+            .prepare_cached(
+                "SELECT json_extract(entry, '$.text') FROM transcript \
+                 WHERE conversation = ?1 AND json_extract(entry, '$.type') IN ('prompt', 'steered') \
+                   AND seq > ifnull((SELECT seq FROM transcript WHERE conversation = ?1 \
+                     AND json_extract(entry, '$.type') = 'turn_end' ORDER BY seq DESC LIMIT 1), 0)",
+            )?
+            .query_map([conversation], |r| {
+                Ok(r.get::<_, Option<String>>(0)?.unwrap_or_default())
+            })?
+            .collect()
+    }
+
     /// The conversation of `bot` whose last message with the attached file `name` is the newest. The
     /// file was put there at `since_ms`: only what was said after that is read through.
     pub fn conversation_with(

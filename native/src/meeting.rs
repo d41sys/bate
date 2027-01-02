@@ -1357,6 +1357,8 @@ pub struct Listed {
     pub conversation: Option<String>,
     /// A message in the bot's queue has it.
     waits: bool,
+    /// A message of the turn that runs has it.
+    pub in_turn: bool,
 }
 
 /// What `list_recordings` said, the newest first.
@@ -1369,16 +1371,19 @@ pub fn listed(found: &Value) -> Vec<Listed> {
         let bytes = copy["bytes"].as_u64().unwrap_or(0);
         let conversation = copy["conversation"].as_str().map(str::to_owned);
         let waits = copy["waits"] == true;
+        let in_turn = copy["inTurn"] == true;
         if let Some(of) = all.iter_mut().find(|of| of.name == name) {
             of.bytes += bytes;
             of.conversation = of.conversation.take().or(conversation);
             of.waits |= waits;
+            of.in_turn |= in_turn;
         } else {
             all.push(Listed {
                 name: name.to_owned(),
                 bytes,
                 conversation,
                 waits,
+                in_turn,
             });
         }
     }

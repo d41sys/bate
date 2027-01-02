@@ -42,6 +42,8 @@ fn line(cx: Ctx<'_>, of: &Listed) -> V {
     }
     if unsent {
         hint.push_str(". Its message is not sent yet.");
+    } else if of.in_turn {
+        hint.push_str(". The bot is working with it.");
     }
     let open = conversation.map(|c| {
         let (bot, id) = (bot.clone(), c.id.clone());
@@ -55,8 +57,9 @@ fn line(cx: Ctx<'_>, of: &Listed) -> V {
         )
         .on_press(move |app: &mut App| app.open_conversation(&bot, &id))
     });
-    // No Delete while a message needs it: it is taken out of the message, or sent, first.
-    let delete = (!unsent).then(|| {
+    // No Delete while a message needs it: it is taken out of the message, or sent, and the bot is
+    // done with it, first.
+    let delete = (!unsent && !of.in_turn).then(|| {
         let key = cx.key(&format!("recording-delete-{}", of.name));
         meeting::delete_listed(app, k, &key, Kind::Fill, bot, of)
     });

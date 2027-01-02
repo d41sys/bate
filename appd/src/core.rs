@@ -7014,6 +7014,7 @@ impl Core {
             "list_recordings" => {
                 let bot = self.bot_of(f)?;
                 let db_path = paths::db();
+                let turn = self.said_in_turn(&bot)?;
                 self.reply_later(client, id, "list_recordings", move || {
                     let found =
                         attach::recordings(&bot).map_err(|e| ("internal", e.to_string()))?;
@@ -7031,6 +7032,7 @@ impl Core {
                             "conversation": (store.conversation_with(&bot, &of.name, of.copied_ms))
                                 .map_err(internal)?,
                             "waits": queue.iter().any(|q| attach::has_meeting(&q.text, meeting)),
+                            "inTurn": turn.iter().any(|text| attach::has_meeting(text, meeting)),
                         }));
                     }
                     Ok(json!({"recordings": all}))
@@ -7048,6 +7050,10 @@ impl Core {
                         "busy",
                         "a message that waits for the bot has this recording".into(),
                     ));
+                }
+                let turn = self.said_in_turn(&bot)?;
+                if turn.iter().any(|text| attach::has_meeting(text, &name)) {
+                    return Err(("busy", "the bot is working with this recording".into()));
                 }
                 self.reply_later(client, id, "delete_recording", move || {
                     match attach::delete_recording(&bot, &name) {
@@ -10989,6 +10995,14 @@ impl Core {
             }
         }
         Ok((files, self.file_rights(bot)?))
+    }
+
+    /// The person's messages in the turn that `bot` is in; none when it is in none.
+    fn said_in_turn(&self, bot: &str) -> Result<Vec<String>, Refusal> {
+        match self.engines.get(bot).filter(|r| r.busy) {
+            Some(r) => self.store.said_in_turn(&r.conversation).map_err(internal),
+            None => Ok(Vec::new()),
+        }
     }
 
     /// Where the files of `bot` may be opened from.
