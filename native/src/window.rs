@@ -18,7 +18,7 @@ use crate::view::view;
 use crate::zone::Zone;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, LazyLock, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use weft::script::{self, Options};
 use weft::{Act, Args, Cx, El, FontSystem, KeyEvent, Runtime, Scheme, Shortcuts, Window};
 use weft_platform::Scene;
@@ -99,8 +99,8 @@ pub(crate) fn repaint(app: &App, act: &mut Act) {
 }
 
 /// The chords of the window (`nav.ts`, the page's `shortcut`): ⌘1 to ⌘9 and ⌘[ and ⌘] (or ⌃Tab
-/// and ⇧⌃Tab) open a bot, ⌘F finds in the conversation, ⌘J asks aside, ⌘, opens Settings, ⌘K the palette, ⌘N
-/// the page for a new bot and ⇧⌘N another window. A bot that is opened by a key has the focus in
+/// and ⇧⌃Tab) open a bot, ⌘F finds in the conversation, ⌘J asks aside, ⌘, opens Settings, ⌘Z takes back what was archived last while the conversations are listed, ⌘K the palette, ⌘N
+/// the page for a new bot and ⇧⌘N another window; ⌘+, ⌘- and ⌘0 set how large a chat's words are. A bot that is opened by a key has the focus in
 /// its message box. Behind a sheet that is open none of them does anything.
 fn shortcuts() -> Shortcuts<App> {
     let open = |app: &mut App, act: &mut Act, to: &dyn Fn(&mut App)| {
@@ -147,10 +147,32 @@ fn shortcuts() -> Shortcuts<App> {
             app.show(act);
             crate::palette::open(app)
         })
+        .bind("mod+z", "undo-archive", |app, _| crate::archive::undo(app))
         .bind("mod+n", "new-bot", |app, act| {
             if !covered(app) {
                 app.show(act);
                 crate::palette::new_bot(app, act);
+            }
+        })
+        .bind("mod+plus", "bigger-text", |app, act| {
+            if !covered(app) {
+                crate::text_size::bigger(app, act);
+            }
+        })
+        // The same key without Shift, where + is over =.
+        .bind("mod+=", "bigger-text-plain", |app, act| {
+            if !covered(app) {
+                crate::text_size::bigger(app, act);
+            }
+        })
+        .bind("mod+-", "smaller-text", |app, act| {
+            if !covered(app) {
+                crate::text_size::smaller(app, act);
+            }
+        })
+        .bind("mod+0", "usual-text", |app, act| {
+            if !covered(app) {
+                crate::text_size::usual(app, act);
             }
         })
         .bind("mod+shift+n", "new-window", |app, act| {
@@ -232,6 +254,16 @@ pub fn runtime(app: App, size: (f32, f32), scale: f32, dark: bool) -> Runtime<Ap
 /// Takes in what the service sends until `done` says the window has what it wanted, waiting for
 /// the service as long as it takes, up to `SETTLE_LIMIT` of silence.
 pub fn wait_until(rt: &mut Runtime<App>, done: impl Fn(&App) -> bool) -> Result<(), String> {
+    wait_within(rt, SETTLE_LIMIT, done)
+}
+
+/// `wait_until`, with at most `limit` of silence by the clock on the wall, and four times that in
+/// all: a window and a service that answer each other for ever are never silent.
+pub fn wait_within(
+    rt: &mut Runtime<App>,
+    limit: Duration,
+    done: impl Fn(&App) -> bool,
+) -> Result<(), String> {
     // The wake of a window is the proxy's: this one is a gate that the waiting thread sleeps on.
     let gate = Arc::new((Mutex::new(false), Condvar::new()));
     let opened = gate.clone();
@@ -242,27 +274,44 @@ pub fn wait_until(rt: &mut Runtime<App>, done: impl Fn(&App) -> bool) -> Result<
             opened.1.notify_all();
         }),
     );
+    let began = Instant::now();
+    let mut heard = began;
     loop {
         rt.run_proxied();
         if done(rt.state()) {
             return Ok(());
         }
         // What the window itself waits for (typing that pauses, the next look at the devices) comes
-        // by its clock, which only its host moves.
+        // by its clock, which only its host moves. It is no word of the service.
         let due = rt.timer_delay().map(Duration::from_secs_f32);
+        let left = limit.saturating_sub(heard.elapsed());
         let (lock, wake) = &*gate;
         let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-        let (mut woken, over) = wake
-            .wait_timeout_while(guard, due.unwrap_or(SETTLE_LIMIT), |woken| !*woken)
+        let (mut woken, _) = wake
+            .wait_timeout_while(guard, due.map_or(left, |due| due.min(left)), |woken| {
+                !*woken
+            })
             .unwrap_or_else(|e| e.into_inner());
-        let slept = over.timed_out().then_some(due);
-        if slept == Some(None) {
-            return Err("the service did not say what the window waited for".to_owned());
-        }
-        *woken = false;
+        let said = std::mem::take(&mut *woken);
         drop(woken);
-        if let Some(Some(due)) = slept {
-            rt.advance(due.as_secs_f32().max(0.001));
+        if said {
+            heard = Instant::now();
+            if heard - began > limit * 4 {
+                return Err(format!(
+                    "the window and the service went on talking, and what was waited for did not come; no answer yet to {:?}",
+                    rt.state().state.unanswered()
+                ));
+            }
+            continue;
+        }
+        match due {
+            Some(due) if due < left => rt.advance(due.as_secs_f32().max(0.001)),
+            _ => {
+                return Err(format!(
+                    "the service did not say what the window waited for; no answer yet to {:?}",
+                    rt.state().state.unanswered()
+                ));
+            }
         }
     }
 }
@@ -325,6 +374,8 @@ struct Asked {
     projects: bool,
     /// A made-up world for the machine side: a model can be reached, a shortcut, notifications.
     shell: bool,
+    /// Three bots were asked for pictures.
+    pictures: bool,
     /// A dictation that has already heard some words, to look at.
     voice: bool,
     /// A made-up recorder, for a meeting.
@@ -348,6 +399,7 @@ fn ask(args: impl IntoIterator<Item = String>) -> Result<Asked, String> {
         today: false,
         undelivered: 0,
         secret: false,
+        pictures: false,
         queue_paused: false,
         bot_settings: false,
         bot_pages: false,
@@ -374,6 +426,7 @@ fn ask(args: impl IntoIterator<Item = String>) -> Result<Asked, String> {
                 asked.today = true;
             }
             "--secret" => asked.secret = true,
+            "--pictures" => asked.pictures = true,
             "--queue-paused" => asked.queue_paused = true,
             "--bot-settings" => asked.bot_settings = true,
             "--bot-pages" => asked.bot_pages = true,
@@ -434,6 +487,7 @@ fn default_snapshots(script: &Path) -> PathBuf {
 /// - `--voice`: a dictation has heard some words by the time the microphone is open.
 /// - `--meeting`: a meeting can be recorded, by a recorder that hears nothing;
 /// - `--changes`: in the made-up world Maple wrote files that can be undone.
+/// - `--pictures`: Wren and Sedge made pictures, and Moss could not.
 /// - `--today`: the made-up service has a Brief, runs and spend for Today, and no bot is asked for,
 ///   so the window is on its first screen.
 /// - `--undelivered N`: `--today` with N things that did not reach a chat.
@@ -472,6 +526,9 @@ pub fn main(args: impl IntoIterator<Item = String>) -> Result<(), String> {
             let mut today = crate::fixture::filled_today();
             today["undelivered"] = crate::fixture::undelivered(asked.undelivered);
             service.answer("list_today", today);
+        }
+        if asked.pictures {
+            crate::made_pictures_made_up::install(&service);
         }
         if asked.bot_settings {
             crate::bot_settings_made_up::install(&service);

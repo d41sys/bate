@@ -2,6 +2,7 @@
 
 use crate::document;
 use crate::files::{self, Binding, Change, Journal};
+use crate::office;
 use crate::safety::{WorkspaceIgnore, check_shell_hardline, check_workspace_path};
 use proto::permissions::Kind;
 use proto::safety::{check_credential_path, check_credential_search_root};
@@ -76,6 +77,8 @@ pub struct Control {
     pub reading: Mutex<Option<u64>>,
     /// Files read or modified by `read`, `write`, `edit`, or `apply_patch` during the current call.
     pub touched: Mutex<Vec<PathBuf>>,
+    /// The page that `web_fetch` opened, for the turn to take as a source of its reply.
+    pub page: Mutex<Option<proto::sources::Source>>,
 }
 
 /// An image read from disk and base64-encoded for vision-capable models.
@@ -160,6 +163,26 @@ pub fn definitions() -> Value {
             "Create or overwrite a file.",
             json!({"path": path, "content": {"type": "string"}}),
             &["path", "content"]
+        ),
+        tool(
+            "write_document",
+            "Make a Word (.docx), Excel (.xlsx) or PowerPoint (.pptx) file that the user can open and edit; the end of `path` says which. Give `text` for Word, `sheets` for Excel, `slides` for PowerPoint. It makes whole files: to change one, `read` it and make it again with `replace`.",
+            json!({"path": path,
+            "title": {"type": "string", "description": "Word: the title over the text. In all three: the file's own title"},
+            "text": {"type": "string", "description": "Markdown: headings, bold, italic, links, lists, tables, quotations, code"},
+            "sheets": {"type": "array", "items": {"type": "object", "properties": {
+                "name": {"type": "string"},
+                "rows": {"type": "array", "description": "The first row is the head. A cell is text, a number, true, false or null; text that starts with = is a formula with English names and commas (=SUM(B2:B9)), and 2026-03-05 or 2026-03-05 14:30 is a date; start text with ' to keep it as it is", "items": {"type": "array", "items": {}}},
+                "formats": {"type": "array", "description": "How each column shows its numbers, as Excel writes it: \"#,##0 ₫\", \"0.0%\", \"yyyy-mm-dd\"; \"\" for none", "items": {"type": "string"}}},
+                "required": ["rows"]}},
+            "slides": {"type": "array", "items": {"type": "object", "properties": {
+                "title": {"type": "string"},
+                "subtitle": {"type": "string", "description": "For a slide with only a title"},
+                "points": {"type": "array", "description": "Short lines; two spaces before one set it in", "items": {"type": "string"}},
+                "table": {"type": "array", "description": "Rows of cells, the first is the head", "items": {"type": "array", "items": {}}}},
+                "required": ["title"]}},
+            "replace": {"type": "boolean", "description": "true to replace the file that is at `path`; without it such a file is left alone"}}),
+            &["path"]
         ),
         tool(
             "edit",
@@ -247,7 +270,10 @@ pub fn action(tool: &str, args: &Map<String, Value>) -> Option<(Kind, String, St
         }
         // Asked about file by file: `patch_targets`.
         "apply_patch" => return None,
-        "write" => (Kind::Write, path.to_owned(), format!("Write {path}")),
+        "write_document" if args.get("replace") == Some(&Value::Bool(true)) => {
+            (Kind::Write, path.to_owned(), format!("Replace {path}"))
+        }
+        "write" | "write_document" => (Kind::Write, path.to_owned(), format!("Write {path}")),
         "edit" => (Kind::Write, path.to_owned(), format!("Edit {path}")),
         "run" => {
             let command = arg("command");
@@ -345,6 +371,28 @@ pub fn run(
             let after = content.as_bytes().to_vec();
             replace(binding, &p, before, after, control, journal)?;
             Ok(format!("wrote {} bytes to {}", content.len(), p.display()))
+        }
+        "write_document" => {
+            let p = path("path", true)?;
+            let made = office::make(&p, args)?;
+            check_memory_write_policy_op(bot_dir, dir, &p, MemoryOp::PreEdit)?;
+            let (binding, journal) =
+                authorised.ok_or("write_document runs only once it is allowed")?;
+            binding.check()?;
+            let before = files::current(&binding.path)?;
+            if before.is_some() && args.get("replace").and_then(Value::as_bool) != Some(true) {
+                return Err(format!(
+                    "{}: there is a file already; pass `replace`: true to replace all of it, or choose another name",
+                    p.display()
+                ));
+            }
+            let size = made.bytes.len();
+            replace(binding, &p, before, made.bytes, control, journal)?;
+            Ok(format!(
+                "wrote {} ({}, {size} bytes)",
+                p.display(),
+                made.holds
+            ))
         }
         "edit" => {
             let p = path("path", true)?;
@@ -479,6 +527,11 @@ pub fn expand_home(tool: &str, args: &mut Map<String, Value>, home: Option<&Path
     }
 }
 
+/// Whether `tool` changes the one file its `path` names.
+pub fn changes_file(tool: &str) -> bool {
+    matches!(tool, "write" | "write_document" | "edit")
+}
+
 /// Binds the file a `write` or `edit` of `raw` would change, for authorising it.
 pub fn bind_target(dir: &Path, raw: &str) -> Result<Binding, String> {
     files::bind(&checked_path(dir, raw, true)?)
@@ -582,9 +635,14 @@ pub fn change_shown(
 ) -> Option<String> {
     checked_path(dir, args.get("path")?.as_str()?, true).ok()?;
     check_credential_path(&binding.path).ok()?;
-    let before = files::current(&binding.path).ok()?;
+    let mut before = files::current(&binding.path).ok()?;
     let after = match tool {
         "write" => args.get("content")?.as_str()?.to_owned(),
+        "write_document" => {
+            // The words of the new file; those of a file it replaces are not read for this.
+            before = before.map(|_| Vec::new());
+            office::make(&binding.path, args).ok()?.words
+        }
         _ => edited(before.clone(), edits(args).ok()?, &binding.path).ok()?,
     };
     let dir = dir.canonicalize().ok()?;
@@ -1266,8 +1324,8 @@ fn detect_image_mime(head: &[u8]) -> Option<&'static str> {
     }
 }
 
-/// Parse `(width, height)` from PNG/GIF/JPEG headers when available.
-fn image_dimensions(mime: &str, bytes: &[u8]) -> Option<(u32, u32)> {
+/// Parse `(width, height)` from PNG/GIF/JPEG/WebP headers when available.
+pub(crate) fn image_dimensions(mime: &str, bytes: &[u8]) -> Option<(u32, u32)> {
     match mime {
         "image/png" if bytes.len() >= 24 => {
             let w = u32::from_be_bytes(bytes[16..20].try_into().ok()?);
@@ -1278,6 +1336,23 @@ fn image_dimensions(mime: &str, bytes: &[u8]) -> Option<(u32, u32)> {
             let w = u16::from_le_bytes(bytes[6..8].try_into().ok()?) as u32;
             let h = u16::from_le_bytes(bytes[8..10].try_into().ok()?) as u32;
             Some((w, h))
+        }
+        "image/webp" if bytes.len() >= 30 => {
+            let two = |at: usize| u32::from(u16::from_le_bytes([bytes[at], bytes[at + 1]]));
+            match &bytes[12..16] {
+                // Each side less one, in 24 bits.
+                b"VP8X" => {
+                    let three = |at: usize| two(at) | u32::from(bytes[at + 2]) << 16;
+                    Some((three(24) + 1, three(27) + 1))
+                }
+                // Each side less one, in 14 bits, after the signature.
+                b"VP8L" => {
+                    let bits = two(21) | two(23) << 16;
+                    Some(((bits & 0x3fff) + 1, (bits >> 14 & 0x3fff) + 1))
+                }
+                b"VP8 " => Some((two(26) & 0x3fff, two(28) & 0x3fff)),
+                _ => None,
+            }
         }
         "image/jpeg" => {
             let mut i = 2usize;
@@ -1473,9 +1548,17 @@ pub fn page_text(args: &Map<String, Value>, control: &Control) -> Result<String,
     Ok(text)
 }
 
-/// Fetch an HTTP(S) URL with SSRF checks across redirects, HTML-to-text extraction, and spill-file
-/// support when content exceeds `max_bytes`.
-fn web_fetch(url: &str, max_bytes: usize, control: &Control) -> Result<String, String> {
+/// What an address answered, which may be a refusal (`status`).
+pub struct Got {
+    /// The address after the redirects.
+    url: String,
+    pub status: u16,
+    content_type: String,
+    pub body: Vec<u8>,
+}
+
+/// What asks an address of the web: it reaches public addresses only.
+fn web_agent() -> ureq::Agent {
     let config = ureq::Agent::config_builder()
         .http_status_as_error(false)
         .max_redirects(0)
@@ -1485,7 +1568,7 @@ fn web_fetch(url: &str, max_bytes: usize, control: &Control) -> Result<String, S
         .timeout_global(Some(Duration::from_secs(30)))
         .build();
     let allow_local = std::env::var("BATE_WEB_FETCH_ALLOW_LOCAL").as_deref() == Ok("1");
-    let agent = if allow_local {
+    if allow_local {
         ureq::Agent::new_with_config(config)
     } else {
         let resolver: PublicOnlyResolver = PublicOnlyResolver::default();
@@ -1494,7 +1577,28 @@ fn web_fetch(url: &str, max_bytes: usize, control: &Control) -> Result<String, S
             ureq::unversioned::transport::DefaultConnector::default(),
             resolver,
         )
-    };
+    }
+}
+
+/// Posts `body` to an HTTP(S) URL under the rules of `get`; a redirect is not followed.
+pub fn post_json(url: &str, body: &Value, cap: usize, control: &Control) -> Result<Got, String> {
+    check_fetch_url(url)?;
+    let resp = web_agent()
+        .post(url)
+        .config()
+        .timeout_global(Some(Duration::from_secs(15)))
+        .build()
+        .header("User-Agent", "bate-agentcore/0.1")
+        .header("Content-Type", "application/json")
+        .header("Accept", "application/json, text/event-stream")
+        .send(body.to_string())
+        .map_err(|e| format!("no answer from {url}: {e}"))?;
+    read_answer(resp, url.to_owned(), cap, control)
+}
+
+/// Gets at most `cap` bytes of an HTTP(S) URL with SSRF checks across redirects.
+fn get(url: &str, cap: usize, control: &Control) -> Result<Got, String> {
+    let agent = web_agent();
     let mut current = url.to_owned();
     let mut response = None;
     for _ in 0..6 {
@@ -1527,7 +1631,16 @@ fn web_fetch(url: &str, max_bytes: usize, control: &Control) -> Result<String, S
         response = Some(resp);
         break;
     }
-    let mut resp = response.ok_or_else(|| "too many redirects".to_owned())?;
+    let resp = response.ok_or_else(|| "too many redirects".to_owned())?;
+    read_answer(resp, current, cap, control)
+}
+
+fn read_answer(
+    mut resp: ureq::http::Response<ureq::Body>,
+    current: String,
+    cap: usize,
+    control: &Control,
+) -> Result<Got, String> {
     let status = resp.status().as_u16();
     let content_type = resp
         .headers()
@@ -1538,11 +1651,11 @@ fn web_fetch(url: &str, max_bytes: usize, control: &Control) -> Result<String, S
     let mut raw = Vec::new();
     let mut reader = resp.body_mut().as_reader();
     let mut buf = [0u8; 8192];
-    while raw.len() < SPILL_CAP {
+    while raw.len() < cap {
         if control.aborted() {
             return Err("aborted".into());
         }
-        let room = (SPILL_CAP - raw.len()).min(buf.len());
+        let room = (cap - raw.len()).min(buf.len());
         let n = reader
             .read(&mut buf[..room])
             .map_err(|e| format!("error reading response from {current}: {e}"))?;
@@ -1551,11 +1664,30 @@ fn web_fetch(url: &str, max_bytes: usize, control: &Control) -> Result<String, S
         }
         raw.extend_from_slice(&buf[..n]);
     }
+    Ok(Got {
+        url: current,
+        status,
+        content_type,
+        body: raw,
+    })
+}
+
+/// Fetch an HTTP(S) URL with HTML-to-text extraction and spill-file support when content exceeds
+/// `max_bytes`.
+fn web_fetch(url: &str, max_bytes: usize, control: &Control) -> Result<String, String> {
+    let Got {
+        url: current,
+        status,
+        content_type,
+        body: raw,
+    } = get(url, SPILL_CAP, control)?;
     let text = String::from_utf8_lossy(&raw);
+    let mut title = String::new();
     let body = if content_type.contains("text/html")
         || text.trim_start().starts_with("<!DOCTYPE")
         || text.trim_start().starts_with("<html")
     {
+        title = crate::web_search::title(&text);
         html_to_text(&text)
     } else {
         text.into_owned()
@@ -1564,6 +1696,7 @@ fn web_fetch(url: &str, max_bytes: usize, control: &Control) -> Result<String, S
         let end = body.floor_char_boundary(2048);
         return Err(format!("HTTP {status} from {current}:\n{}", &body[..end]));
     }
+    *lock(&control.page) = proto::sources::Source::new(&title, &current);
     if body.len() <= max_bytes {
         return Ok(body);
     }
@@ -3576,7 +3709,7 @@ mod tests {
         ledger: &Ledger,
     ) -> Result<String, String> {
         let binding = match name {
-            "write" | "edit" => Some(bind_target(dir, args["path"].as_str().unwrap())?),
+            _ if changes_file(name) => Some(bind_target(dir, args["path"].as_str().unwrap())?),
             _ => None,
         };
         let authorised = binding.as_ref().map(|b| (b, ledger as &dyn Journal));
@@ -3699,6 +3832,39 @@ mod tests {
         let ledger = Ledger::default();
         run_as_allowed(name, args, dir, dir, &Control::default(), &ledger)?;
         Ok(lock(&ledger.0).pop().expect("a copy"))
+    }
+
+    #[test]
+    fn a_document_replaces_a_file_only_when_told_to_and_is_kept_and_shown_as_words() {
+        let d = dir("document").canonicalize().unwrap();
+        let args = |text: &str| json!({"path": "out/Plan.docx", "text": text});
+        let binding = bind_target(&d, "out/Plan.docx").unwrap();
+        let shown = |args: &Value| {
+            change_shown("write_document", args.as_object().unwrap(), &d, &binding).unwrap()
+        };
+        assert!(shown(&args("# Plums")).contains("+# Plums"));
+        let made = kept("write_document", args("# Plums"), &d).unwrap();
+        assert_eq!(made.earlier, None);
+        let first = fs::read(d.join("out/Plan.docx")).unwrap();
+        assert_eq!(made.after, Some(proto::undo::digest(&first)));
+
+        let said = call("write_document", args("# Pears"), &d).unwrap_err();
+        assert!(said.contains("`replace`: true"), "{said}");
+        assert_eq!(fs::read(d.join("out/Plan.docx")).unwrap(), first);
+        let mut again = args("# Pears");
+        again["replace"] = json!(true);
+        assert!(shown(&again).contains("+# Pears"));
+        let over = kept("write_document", again, &d).unwrap();
+        assert_eq!(over.earlier.as_deref(), Some(first.as_slice()));
+
+        let bytes = fs::read(d.join("out/Plan.docx")).unwrap();
+        let kind = document::kind(Path::new("Plan.docx"), &bytes[..8]).unwrap();
+        let read = document::extract(kind, &bytes).unwrap();
+        assert!(read.contains("Pears") && !read.contains("Plums"), "{read}");
+        for path in ["/etc/Plan.docx", "../../../../etc/Plan.docx"] {
+            let out = json!({"path": path, "text": "x"});
+            assert!(call("write_document", out, &d).is_err(), "{path}");
+        }
     }
 
     #[test]

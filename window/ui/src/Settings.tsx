@@ -61,14 +61,10 @@ export function Settings({ bot, onDeleted }: { bot: Bot; onDeleted: () => void }
     load();
     return listen((frame) => (frame.type === "bots_changed" || frame.type === "projects_changed" || frame.type === "chatgpt_changed") && load());
   }, [bot.id, bot.project?.id, bot.agent]);
-  // Whether bots run on the ChatGPT plan; only Bate's own window may read the sign-in, as in Model.
-  const [onPlan, setOnPlan] = useState<boolean>();
-  useEffect(() => {
-    if (!inShell) return;
-    const load = () => request<{ signedIn: boolean }>("get_chatgpt").then((c) => setOnPlan(c.signedIn), () => {});
-    load();
-    return listen((frame) => frame.type === "chatgpt_changed" && load());
-  }, []);
+  const onPlan = bot.searcher === "provider";
+  const picturesOff = bot.network !== null && onPlan;
+  // A device may turn Bate's own search off, and not on.
+  const searchOnMac = !inShell && bot.searcher === "bate" && !bot.webSearch;
 
   useEffect(() => {
     const load = () =>
@@ -333,22 +329,46 @@ export function Settings({ bot, onDeleted }: { bot: Bot; onDeleted: () => void }
             </div>
           </form>
         )}
-        <Setting
-          id="bot-web-search"
-          inline
-          title="Search the web"
-          hint={
-            bot.network !== null
-              ? "Off while commands reach only some hosts."
-              : onPlan === false
-                ? "Needs the ChatGPT sign-in: this bot runs on the model server, which has no search."
-                : "The search runs at ChatGPT."
-          }
-          saved={saved("search")}
-          error={error("search")}
-        >
-          <input type="checkbox" role="switch" checked={bot.webSearch && bot.network === null} disabled={bot.network !== null} onChange={(e) => run("search", request("set_bot", { bot: bot.id, webSearch: e.target.checked }))} />
-        </Setting>
+        {bot.searcher !== "nobody" && (
+          <>
+            <Setting
+              id="bot-web-search"
+              inline
+              title="Search the web"
+              hint={
+                bot.network !== null
+                  ? "Off while commands reach only some hosts."
+                  : onPlan
+                    ? "The search runs at ChatGPT."
+                    : searchOnMac
+                      ? "Only Bate's own window turns this on."
+                      : "Bate asks exa.ai. It sees what the bot looks for, may keep it, and may train on it. Free, up to a limit it does not publish."
+              }
+              saved={saved("search")}
+              error={error("search")}
+            >
+              <input type="checkbox" role="switch" checked={bot.webSearch && bot.network === null} disabled={bot.network !== null || searchOnMac} onChange={(e) => run("search", request("set_bot", { bot: bot.id, webSearch: e.target.checked }))} />
+            </Setting>
+            <Setting
+              id="bot-make-pictures"
+              inline
+              title="Make pictures"
+              hint={
+                !inShell
+                  ? "Only Bate's own window changes this."
+                  : !onPlan
+                    ? "Made by the model server, with the picture model named in Settings on the Mac."
+                    : picturesOff
+                      ? "Off while commands reach only some hosts."
+                      : "Made at ChatGPT. They count in your plan, not in this bot's limits."
+              }
+              saved={saved("pictures")}
+              error={error("pictures")}
+            >
+              <input type="checkbox" role="switch" checked={bot.makePictures && !picturesOff} disabled={picturesOff || !inShell} onChange={(e) => run("pictures", request("set_bot", { bot: bot.id, makePictures: e.target.checked }))} />
+            </Setting>
+          </>
+        )}
       </Group>
       {bot.browserTaken && (
         <Group title="Browser">

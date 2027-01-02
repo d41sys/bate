@@ -28,6 +28,7 @@ use crate::shell::Start;
 use crate::starters;
 use crate::state::Bot;
 use crate::talk;
+use crate::text_size;
 use crate::times;
 use crate::today;
 use crate::tokens::*;
@@ -1408,8 +1409,12 @@ fn row_estimate(item: &Shown) -> f32 {
         Shown::Item(Item::User(said)) if crate::handover::carried(&said.nonce).is_some() => {
             ROW_GUESS
         }
-        Shown::Item(Item::User(said)) => lines(&said.text) * LEADING_BUBBLE + 2.0 * SPACE_5,
-        Shown::Item(Item::Reply { text, .. }) => lines(text) * LEADING_CHAT + SPACE_5,
+        Shown::Item(Item::User(said)) => {
+            lines(&said.text) * text_size::of(LEADING_BUBBLE) + 2.0 * SPACE_5
+        }
+        Shown::Item(Item::Reply { text, .. }) => {
+            lines(text) * text_size::of(LEADING_CHAT) + SPACE_5
+        }
         _ => ROW_GUESS,
     }
 }
@@ -1634,6 +1639,13 @@ fn message(app: &App, cx: &Cx, i: usize) -> V {
             inner = inner.child(line(cx, app, item, newest, &k));
         }
     }
+    inner = inner.children(crate::made_pictures::under(
+        app,
+        cx,
+        i,
+        column_room(app, cx),
+        &k,
+    ));
     if let Some(files) = crate::turn_files::chips(app, i, &k) {
         inner = inner.child(files);
     }
@@ -1682,12 +1694,12 @@ const SAID_SHARE: f32 = 0.75;
 /// What the person said: a bubble of the mark's night at the column's end. `folded` cuts a long one.
 pub(crate) fn said_bubble(typed: &str, room: f32, past: bool, folded: bool, k: &Tokens) -> V {
     let words = text(typed.to_owned())
-        .font_size(SIZE_BUBBLE)
-        .line_height(LEADING_BUBBLE)
+        .font_size(text_size::of(SIZE_BUBBLE))
+        .line_height(text_size::of(LEADING_BUBBLE))
         .color(k.on_bubble_user);
     let mut words = col().clip().child(words);
     if folded {
-        words = words.h(BUBBLE_FOLDED_H);
+        words = words.h(text_size::of(BUBBLE_FOLDED_H));
     }
     col()
         .align_self(Align::End)
@@ -1777,8 +1789,8 @@ fn user_message(app: &App, cx: &Cx, said: &Said, ringed: bool, k: &Tokens) -> Ve
         );
     }
     // Retry, Edit and Fork go back in the conversation: not past what it has been taken back to,
-    // and not for an installed agent's.
-    if !said.past && !on_its_way && app.can_go_back() {
+    // not for an installed agent's, and not to what came in with an import.
+    if !said.past && !on_its_way && app.can_go_back() && !said.nonce.starts_with("imported-") {
         let (id, nonce) = (said.id, said.nonce.clone());
         let words = said.text.clone();
         let (retry, edit, fork) = (
@@ -1924,7 +1936,7 @@ pub(crate) fn reply(app: &App, cx: &Cx, id: i64, words: &str) -> V {
             md.set(words);
         }
     }
-    md.view(cx)
+    text_size::read(cx, |cx| md.view(cx))
 }
 
 /// `.item.working`: under the last message while the bot works. A bot with a mascot is there
@@ -2064,11 +2076,11 @@ fn dot(color: Color) -> V {
 
 /// How far the arrow of a fold's head is drawn from the head's start: its padding, and the room in
 /// the arrow's own square.
-const FOLD_IN: f32 = SPACE_1 + SIZE_SMALL * 9.0 / 24.0;
+pub(crate) const FOLD_IN: f32 = SPACE_1 + SIZE_SMALL * 9.0 / 24.0;
 
 /// The head of a fold, as weft's disclosure row draws one: the chevron, a glyph where it says
 /// something, and the words. [`controls::fold`] makes it the control, with its keys and its states.
-fn fold_head(mark: Option<V>, words: &str, open: bool, k: &Tokens) -> V {
+pub(crate) fn fold_head(mark: Option<V>, words: &str, open: bool, k: &Tokens) -> V {
     row()
         .gap(SPACE_2)
         .pad_xy(SPACE_1, SPACE_0)
@@ -2452,6 +2464,7 @@ follows: true,
             note,
             by.as_deref().unwrap_or(""),
         )),
+        Item::Sources { id, sources } => crate::sources::fold(app, *id, sources, k),
         Item::Steered { text, .. } => quiet(format!("You steered: {text}")),
         Item::Forked { .. } => quiet(
             "Forked here. The bot goes on from before the greyed messages above; they are kept to read."
@@ -2689,8 +2702,8 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
         .min_rows(if starters::fresh(app) { 2 } else { 1 })
         .max_rows(8)
         .pad_xy(BOX_WORDS.0, BOX_WORDS.1)
-        .font_size(SIZE_CHAT)
-        .line_height(LEADING_CHAT)
+        .font_size(text_size::of(SIZE_CHAT))
+        .line_height(text_size::of(LEADING_CHAT))
         .color(k.fg)
         .focus_ring(Color::TRANSPARENT);
     let ready = !app.message().is_empty()
@@ -2801,10 +2814,13 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
     let voice_status = voice_status_badge(app, cx, k);
     // What is heard while the person speaks, dimmed: it is not the message until it is text.
     let heard = (!app.voice_partial().is_empty()).then(|| {
-        controls::words(app.voice_partial(), SIZE_CHAT, LEADING_CHAT, k.fg_muted)
-            .key(voice::VOICE_PARTIAL)
-            // Under what is typed, whose caret has a room of its own before it.
-            .pad_xy(BOX_WORDS.0 + settings::CARET_ROOM, 0.0)
+        {
+            let (size, line) = (text_size::of(SIZE_CHAT), text_size::of(LEADING_CHAT));
+            controls::words(app.voice_partial(), size, line, k.fg_muted)
+        }
+        .key(voice::VOICE_PARTIAL)
+        // Under what is typed, whose caret has a room of its own before it.
+        .pad_xy(BOX_WORDS.0 + settings::CARET_ROOM, 0.0)
     });
     // With no way to reach a model there is the sign-in instead of the model.
     let model = (!crate::first_run::signs_in(app, bot))

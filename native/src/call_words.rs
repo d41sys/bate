@@ -38,7 +38,7 @@ pub fn own_name<'a>(tool: &'a str, args: &'a Json) -> Option<(&'a str, &'a Json)
     let tool = match tool.strip_prefix("mcp__").unwrap_or(tool) {
         "Bash" | "bash" => "run",
         "Read" => "read",
-        "Write" => "write",
+        "Write" | "write_document" => "write",
         "Edit" | "MultiEdit" | "NotebookEdit" => "edit",
         "Grep" | "grep" => "search",
         "Glob" | "glob" | "LS" | "ls" => "find_files",
@@ -176,6 +176,10 @@ fn words(call: &Call) -> Option<Phrase> {
             "search the web",
             &arg(call, "query").map_or(String::new(), |q| format!("for {q}")),
         ),
+        "make_picture" => {
+            let of = arg(call, "prompt").map_or(String::new(), |p| format!(": {p}"));
+            phrase("Made", "Making", "make", &format!("a picture{of}"))
+        }
         "browser" => browser(call)?,
         "desktop" => match arg(call, "action")? {
             "apps" => phrase("Listed", "Listing", "list", "the open apps"),

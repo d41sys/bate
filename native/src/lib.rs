@@ -8,6 +8,7 @@ pub mod bridge;
 pub mod brief;
 pub mod call_words;
 pub mod chat;
+pub mod chat_model;
 pub mod conversations;
 pub mod live_strip;
 pub mod models;
@@ -32,6 +33,8 @@ pub mod addons;
 pub mod addons_fixture;
 #[cfg(feature = "gui")]
 pub mod app;
+#[cfg(feature = "gui")]
+pub mod archive;
 #[cfg(feature = "gui")]
 pub mod ask;
 #[cfg(feature = "gui")]
@@ -80,6 +83,10 @@ pub mod later;
 #[cfg(feature = "gui")]
 pub mod lists;
 #[cfg(feature = "gui")]
+pub mod made_pictures;
+#[cfg(feature = "gui")]
+pub mod made_pictures_made_up;
+#[cfg(feature = "gui")]
 pub mod meeting;
 #[cfg(feature = "gui")]
 pub mod menus;
@@ -101,6 +108,10 @@ pub mod settings_general;
 #[cfg(feature = "gui")]
 pub mod settings_helper;
 #[cfg(feature = "gui")]
+pub mod settings_import;
+#[cfg(feature = "gui")]
+pub mod settings_prompts;
+#[cfg(feature = "gui")]
 pub mod settings_quick;
 #[cfg(feature = "gui")]
 pub mod settings_sample;
@@ -119,11 +130,14 @@ pub mod slash;
 #[cfg(feature = "gui")]
 mod solar_icons_data;
 #[cfg(feature = "gui")]
+mod sources;
 pub mod starters;
 #[cfg(feature = "gui")]
 pub mod steady;
 #[cfg(feature = "gui")]
 pub mod talk;
+#[cfg(feature = "gui")]
+pub mod text_size;
 #[cfg(feature = "gui")]
 pub mod tokens;
 #[cfg(feature = "gui")]

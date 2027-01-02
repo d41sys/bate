@@ -30,13 +30,8 @@ impl Core {
         }
         // The bot always has a conversation that is kept. And what comes from a chat app goes into
         // the one last used: not into another of the person's, when it is this one that goes.
-        let all = self.store.conversations(bot).map_err(internal)?;
-        let last = (all.iter()).all(|c| c.id == conversation || c.ephemeral);
-        let mut from_chats = false;
-        for kind in channels::KINDS {
-            from_chats |= !self.store.chats(bot, kind).map_err(internal)?.is_empty();
-        }
-        let chats_here = from_chats
+        let last = !(self.store.has_other_to_write_in(bot, conversation)).map_err(internal)?;
+        let chats_here = self.has_chats(bot)?
             && (self.store.current_conversation_apart(bot))
                 .map_err(internal)?
                 .is_some_and(|c| c == conversation);
@@ -65,6 +60,56 @@ impl Core {
             Ok(json!({"current": current}))
         });
         Ok(())
+    }
+
+    /// Whether a chat app writes to `bot`.
+    fn has_chats(&self, bot: &str) -> Result<bool, Refusal> {
+        for kind in channels::KINDS {
+            if !self.store.chats(bot, kind).map_err(internal)?.is_empty() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Archives conversations of `bot`, as `archive` does, and says which went. What chat apps,
+    /// routines and other bots write goes into the conversation used last: when that one is archived they get a
+    /// new one, not another of the person's. `all`: an empty one is left where it is instead, or
+    /// each time would add one.
+    pub(super) fn archive_keeping_current(
+        &self,
+        bot: &str,
+        all: bool,
+        archive: impl FnOnce(&Store) -> rusqlite::Result<Vec<String>>,
+    ) -> Result<Vec<String>, Refusal> {
+        let current = (self.store.current_conversation_apart(bot)).map_err(internal)?;
+        let mut changed = archive(&self.store).map_err(internal)?;
+        let Some(current) = current.filter(|c| changed.contains(c)) else {
+            return Ok(changed);
+        };
+        let written_to = self.has_chats(bot)?
+            || !self.store.routines(bot).map_err(internal)?.is_empty()
+            || !self.peers_of(bot).map_err(internal)?.0.is_empty();
+        if !written_to && (self.store.has_other_to_write_in(bot, "")).map_err(internal)? {
+            return Ok(changed);
+        }
+        let (said, _) = (self.store.history(&current, i64::MAX, 1)).map_err(internal)?;
+        if all && said.is_empty() {
+            self.store
+                .archive_conversations(bot, &[current.as_str()], false, None)
+                .map_err(internal)?;
+            changed.retain(|c| *c != current);
+            return Ok(changed);
+        }
+        // Used just before the one it stands in for, which is the current one again when the
+        // person takes the archiving back.
+        let used = (self.store.conversation(&current))
+            .map_err(internal)?
+            .map_or_else(now_ms, |c| c.touched_at.saturating_sub(1));
+        self.store
+            .new_conversation_ephemeral(bot, used, false)
+            .map_err(internal)?;
+        Ok(changed)
     }
 
     /// The folders of notes `bot` may have changed: its own and every project's, for it may have

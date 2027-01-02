@@ -18,11 +18,13 @@ use crate::palettes;
 use crate::resource::{Failure, Resource};
 use crate::settings_devices as devices;
 use crate::settings_helper as helper;
+use crate::settings_import as import;
 use crate::settings_quick as quick;
 use crate::settings_shortcuts as shortcuts;
 use crate::settings_updates as updates;
 use crate::settings_vault as vault;
 use crate::settings_voice as voice;
+use crate::text_size;
 use crate::times::{self, Calendar};
 use crate::tokens::*;
 use crate::zone::Zone;
@@ -60,10 +62,12 @@ pub fn run_key(what: &str) -> String {
 
 const URL: &str = "settings:url";
 const KEY: &str = "settings:key";
+const PICTURES: &str = "settings:picture-model";
 pub const PROFILE_ID: &str = "settings:profile:id";
 pub const PROFILE_NAME: &str = "settings:profile:name";
 pub const PROFILE_URL: &str = "settings:profile:url";
 pub const PROFILE_MODEL: &str = "settings:profile:model";
+pub const PROFILE_PICTURES: &str = "settings:profile:picture-model";
 pub const PROFILE_KEY_INPUT: &str = "settings:profile:key";
 const PROFILE_SAVE: &str = "settings:run:profile-save";
 const PROFILE_DELETE: &str = "settings:run:profile-delete";
@@ -77,6 +81,7 @@ pub(crate) const REPLACE_KEY: &str = "settings:claude:replace";
 const LOOK: &str = "settings:run:look";
 const GLASS: &str = "settings:run:glass";
 const SETS: &str = "settings:run:colours";
+const TEXT: &str = "settings:run:text-size";
 const SIGN: &str = "settings:run:chatgpt";
 const NOTIFY_LEVEL: &str = "settings:run:notify-level";
 const NOTIFY_QUIET: &str = "settings:run:notify-quiet";
@@ -88,6 +93,7 @@ const REPORT: &str = "settings:run:report";
 pub enum Section {
     Appearance,
     About,
+    Prompts,
     ChatGpt,
     Claude,
     ClaudePlan,
@@ -98,6 +104,7 @@ pub enum Section {
     Voice,
     Shortcuts,
     Vault,
+    Import,
     General,
     Updates,
     Notifications,
@@ -155,13 +162,11 @@ impl Topic {
     /// The line under the title.
     pub fn line(self) -> &'static str {
         match self {
-            Topic::General => {
-                "How Bate looks, what bots know about you, and when this Mac stays awake."
-            }
+            Topic::General => "How Bate looks, what bots know about you, and the prompts you keep.",
             Topic::Models => "What your bots think with. One of these is enough.",
             Topic::Notifications => "When Bate may interrupt you.",
             Topic::Quick => "Ask a bot from any app, and speak instead of typing.",
-            Topic::Apps => "What bots may use of the apps on this Mac.",
+            Topic::Apps => "What bots may use on this Mac, and conversations from other apps.",
             Topic::Devices => "Bate from a phone or a tablet, and on this Mac.",
             Topic::Help => "The version you have, and what to send when something breaks.",
         }
@@ -182,7 +187,12 @@ impl Topic {
     /// Its sections, in the order they are shown.
     pub fn sections(self) -> &'static [Section] {
         match self {
-            Topic::General => &[Section::Appearance, Section::About, Section::General],
+            Topic::General => &[
+                Section::Appearance,
+                Section::About,
+                Section::Prompts,
+                Section::General,
+            ],
             Topic::Models => &[
                 Section::ChatGpt,
                 Section::ClaudePlan,
@@ -191,7 +201,7 @@ impl Topic {
             ],
             Topic::Notifications => &[Section::Notifications],
             Topic::Quick => &[Section::Quick, Section::Voice],
-            Topic::Apps => &[Section::Shortcuts, Section::Vault],
+            Topic::Apps => &[Section::Shortcuts, Section::Vault, Section::Import],
             Topic::Devices => &[Section::Devices, Section::Helper],
             Topic::Help => &[Section::Updates, Section::Report],
         }
@@ -204,9 +214,10 @@ impl Topic {
 
 impl Section {
     /// Every section, as the pages list them.
-    pub const ALL: [Section; 16] = [
+    pub const ALL: [Section; 18] = [
         Section::Appearance,
         Section::About,
+        Section::Prompts,
         Section::General,
         Section::ChatGpt,
         Section::ClaudePlan,
@@ -217,6 +228,7 @@ impl Section {
         Section::Voice,
         Section::Shortcuts,
         Section::Vault,
+        Section::Import,
         Section::Devices,
         Section::Helper,
         Section::Updates,
@@ -226,13 +238,15 @@ impl Section {
     /// The page the section is on.
     pub fn topic(self) -> Topic {
         match self {
-            Section::Appearance | Section::About | Section::General => Topic::General,
+            Section::Appearance | Section::About | Section::Prompts | Section::General => {
+                Topic::General
+            }
             Section::ChatGpt | Section::ClaudePlan | Section::Claude | Section::Model => {
                 Topic::Models
             }
             Section::Notifications => Topic::Notifications,
             Section::Quick | Section::Voice => Topic::Quick,
-            Section::Shortcuts | Section::Vault => Topic::Apps,
+            Section::Shortcuts | Section::Vault | Section::Import => Topic::Apps,
             Section::Devices | Section::Helper => Topic::Devices,
             Section::Updates | Section::Report => Topic::Help,
         }
@@ -243,6 +257,7 @@ impl Section {
         match self {
             Section::Appearance => "appearance",
             Section::About => "about",
+            Section::Prompts => "prompts",
             Section::General => "general",
             Section::ChatGpt => "chatgpt",
             Section::Claude => "claude",
@@ -254,6 +269,7 @@ impl Section {
             Section::Voice => "voice",
             Section::Shortcuts => "shortcuts",
             Section::Vault => "vault",
+            Section::Import => "import",
             Section::Updates => "updates",
             Section::Notifications => "notifications",
             Section::Report => "report",
@@ -264,6 +280,7 @@ impl Section {
         match self {
             Section::Appearance => "Appearance",
             Section::About => "About you",
+            Section::Prompts => "Saved prompts",
             Section::General => "Sleep",
             Section::ChatGpt => "ChatGPT",
             Section::Claude => "Claude API key",
@@ -275,6 +292,7 @@ impl Section {
             Section::Voice => "Voice",
             Section::Shortcuts => "Shortcuts app",
             Section::Vault => "Notes vault",
+            Section::Import => "Import conversations",
             Section::Updates => "Updates",
             Section::Notifications => "Notifications",
             Section::Report => "Bug report",
@@ -346,6 +364,8 @@ pub struct Page {
     set_store: Option<PathBuf>,
     /// Where how much is glass is kept, beside `store`.
     glass_store: Option<PathBuf>,
+    /// Where the size of a conversation's words is kept, beside `store`.
+    text_store: Option<PathBuf>,
     /// Where `look` is kept for the next time; none for a window that is not a person's.
     store: Option<PathBuf>,
     /// The Shortcut button waits for the next chord.
@@ -356,6 +376,8 @@ pub struct Page {
     pub pairing: u32,
     /// Inline form for creating or editing a named model-server profile.
     pub profile_form: Option<ProfileForm>,
+    /// What is open of the saved prompts.
+    pub prompts: crate::settings_prompts::Page,
     /// Masked API key buffer for the inline profile form; wiped on submit, cancel, leave, and drop.
     pub profile_api_key: String,
     /// How often the other devices are asked again while the screen is shown; none for a window
@@ -372,10 +394,12 @@ impl Default for Page {
             store: None,
             set_store: None,
             glass_store: None,
+            text_store: None,
             recording: false,
             recording_talk: None,
             pairing: 0,
             profile_form: None,
+            prompts: Default::default(),
             profile_api_key: String::new(),
             every: None,
         }
@@ -408,6 +432,11 @@ impl Page {
         if let Ok(name) = std::fs::read_to_string(&glass) {
             glass::choose(name.trim());
         }
+        let text = file.with_file_name("text-size");
+        if let Ok(size) = std::fs::read_to_string(&text) {
+            text_size::choose(size.trim());
+        }
+        self.text_store = Some(text);
         self.glass_store = Some(glass);
         self.set_store = Some(set);
         self.store = Some(file);
@@ -461,6 +490,7 @@ pub fn enter(app: &mut App) -> Vec<String> {
     crate::dictate::ask_language(app);
     app.settings.current = Section::Appearance;
     app.settings.profile_form = None;
+    app.settings.prompts = Default::default();
     forms::wipe_string(&mut app.settings.profile_api_key);
     watch(
         app,
@@ -482,6 +512,12 @@ pub fn enter(app: &mut App) -> Vec<String> {
     );
     watch(
         app,
+        crate::settings_prompts::PROMPTS,
+        "list_saved_prompts",
+        &["saved_prompts_changed"],
+    );
+    watch(
+        app,
         crate::settings_general::AWAKE,
         "get_awake",
         &["awake_changed"],
@@ -493,6 +529,7 @@ pub fn enter(app: &mut App) -> Vec<String> {
         &["shortcuts_folder_changed"],
     );
     watch(app, vault::VAULT, "get_vault", &["vault_changed"]);
+    watch(app, import::IMPORT, "get_import", &["import_progress"]);
     watch(app, UPDATE, "get_update", &["update_changed"]);
     watch(
         app,
@@ -559,7 +596,9 @@ pub fn after_lines(app: &mut App) {
     }
     shortcuts::forget_when_saved(app);
     crate::settings_about::forget_when_saved(app);
+    crate::settings_prompts::close_when_saved(app);
     vault::forget_when_saved(app);
+    import::forget_when_saved(app);
     let saves = &app.state.pages.saves;
     if saves.saved(SAVE) || saves.saved(REMOVE) {
         app.forms.forget(URL);
@@ -692,6 +731,7 @@ fn section(app: &App, cx: &Cx, k: &Tokens, section: Section) -> V {
     match section {
         Section::Appearance => appearance(app, k),
         Section::About => crate::settings_about::group(cx, app, k),
+        Section::Prompts => crate::settings_prompts::group(cx, app, k),
         Section::General => crate::settings_general::group(app, k),
         Section::ChatGpt => chatgpt(app, k),
         Section::Claude => claude(cx, app, k),
@@ -704,6 +744,7 @@ fn section(app: &App, cx: &Cx, k: &Tokens, section: Section) -> V {
         Section::Voice => voice::group(app, cx, k),
         Section::Shortcuts => shortcuts::group(cx, app, k),
         Section::Vault => vault::group(app, k),
+        Section::Import => import::group(app, cx, k),
         Section::Updates => updates::group(app, k),
         Section::Notifications => notifications(app, cx, k),
         Section::Report => report(app, k),
@@ -781,6 +822,7 @@ fn appearance(app: &App, k: &Tokens) -> V {
         vec![
             with_error(app, k, row, LOOK),
             see_through(app, k),
+            chat_text(app, k),
             sets(app, k),
         ],
     )
@@ -814,6 +856,33 @@ fn see_through(app: &App, k: &Tokens) -> V {
         controls_of(app, k, GLASS, vec![choose]),
     );
     with_error(app, k, row, GLASS)
+}
+
+/// How large the words of a conversation are.
+fn chat_text(app: &App, k: &Tokens) -> V {
+    let names: [String; text_size::STEPS.len()] = std::array::from_fn(text_size::name);
+    let choose = controls::segments(
+        k,
+        weft_kit::Segmented::new(
+            "settings-text",
+            "Text in a chat",
+            names.each_ref().map(String::as_str),
+        )
+        .selected(Some(text_size::chosen()))
+        .on_select(text_size::set),
+    );
+    let row = forms::setting(
+        k,
+        "Text in a chat",
+        Some("Messages, replies and the message box. ⌘+ and ⌘− change it from anywhere."),
+        controls_of(app, k, TEXT, vec![choose]),
+    );
+    with_error(app, k, row, TEXT)
+}
+
+pub(crate) fn keep_text_size(app: &mut App, name: &str) {
+    let kept = keep(app.settings.text_store.as_deref(), name);
+    say_kept(app, TEXT, kept);
 }
 
 /// How wide a set of colours stands: five on the page's card.
@@ -1136,6 +1205,8 @@ struct Provider {
     has_key: bool,
     #[serde(rename = "fromEnv")]
     from_env: bool,
+    #[serde(default, rename = "pictureModel")]
+    picture_model: Option<String>,
 }
 
 /// A saved model-server profile returned by `list_providers`.
@@ -1147,6 +1218,8 @@ pub struct ProviderProfile {
     pub name: String,
     pub url: String,
     pub default_model: Option<String>,
+    /// The model that makes pictures there.
+    pub picture_model: Option<String>,
     pub has_key: bool,
 }
 
@@ -1186,6 +1259,11 @@ pub fn parse_provider_profiles(value: &Value) -> Vec<ProviderProfile> {
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
                         .map(str::to_owned);
+                    let picture_model = obj
+                        .get("pictureModel")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned);
                     let has_key = obj
                         .get("hasKey")
                         .or_else(|| obj.get("has_key"))
@@ -1196,6 +1274,7 @@ pub fn parse_provider_profiles(value: &Value) -> Vec<ProviderProfile> {
                         name,
                         url,
                         default_model,
+                        picture_model,
                         has_key,
                     })
                 })
@@ -1210,6 +1289,7 @@ pub fn provider_profile_payload(
     name: &str,
     url: &str,
     default_model: &str,
+    picture_model: &str,
     api_key: &str,
 ) -> Result<Value, String> {
     let id = id.trim();
@@ -1240,6 +1320,10 @@ pub fn provider_profile_payload(
     if model.chars().count() > 200 || model.contains(char::is_control) {
         return Err("Default model must be at most 200 characters on one line.".to_owned());
     }
+    let pictures = picture_model.trim();
+    if pictures.chars().count() > 200 || pictures.contains(char::is_control) {
+        return Err("Picture model must be at most 200 characters on one line.".to_owned());
+    }
     if api_key.contains(char::is_control) {
         return Err("API key must be on one line.".to_owned());
     }
@@ -1252,6 +1336,8 @@ pub fn provider_profile_payload(
     } else {
         fields.insert("defaultModel".to_owned(), json!(model));
     }
+    let pictures = (!pictures.is_empty()).then_some(pictures);
+    fields.insert("pictureModel".to_owned(), json!(pictures));
     let trimmed_key = api_key.trim();
     if !trimmed_key.is_empty() {
         fields.insert("apiKey".to_owned(), json!(trimmed_key));
@@ -1266,6 +1352,7 @@ fn open_add_profile_form(app: &mut App) {
     app.forms.set(PROFILE_NAME, "");
     app.forms.set(PROFILE_URL, "");
     app.forms.set(PROFILE_MODEL, "");
+    app.forms.set(PROFILE_PICTURES, "");
     forms::wipe_string(&mut app.settings.profile_api_key);
     app.settings.profile_form = Some(ProfileForm {
         editing: None,
@@ -1283,6 +1370,10 @@ fn open_edit_profile_form(app: &mut App, profile: &ProviderProfile) {
         PROFILE_MODEL,
         profile.default_model.as_deref().unwrap_or(""),
     );
+    app.forms.set(
+        PROFILE_PICTURES,
+        profile.picture_model.as_deref().unwrap_or(""),
+    );
     forms::wipe_string(&mut app.settings.profile_api_key);
     app.settings.profile_form = Some(ProfileForm {
         editing: Some(profile.id.clone()),
@@ -1293,7 +1384,13 @@ fn open_edit_profile_form(app: &mut App, profile: &ProviderProfile) {
 fn close_profile_form(app: &mut App) {
     app.settings.profile_form = None;
     forms::wipe_string(&mut app.settings.profile_api_key);
-    for key in [PROFILE_ID, PROFILE_NAME, PROFILE_URL, PROFILE_MODEL] {
+    for key in [
+        PROFILE_ID,
+        PROFILE_NAME,
+        PROFILE_URL,
+        PROFILE_MODEL,
+        PROFILE_PICTURES,
+    ] {
         app.forms.forget(key);
     }
 }
@@ -1314,7 +1411,9 @@ fn save_profile_form(app: &mut App) {
     let name = app.forms.value(PROFILE_NAME, "").to_owned();
     let url = app.forms.value(PROFILE_URL, "").to_owned();
     let model = app.forms.value(PROFILE_MODEL, "").to_owned();
-    let result = provider_profile_payload(&id, &name, &url, &model, &app.settings.profile_api_key);
+    let pictures = app.forms.value(PROFILE_PICTURES, "").to_owned();
+    let key = &app.settings.profile_api_key;
+    let result = provider_profile_payload(&id, &name, &url, &model, &pictures, key);
     match result {
         Ok(fields) => {
             // The typed key stays until the save succeeds, so a refusal can be retried.
@@ -1501,6 +1600,19 @@ fn provider_profiles_panel(cx: &Cx, app: &App, k: &Tokens, profiles: &[ProviderP
             .child(
                 col()
                     .gap(SPACE_1)
+                    .child(words("Picture model (optional)", SIZE_UI, LEADING, k.fg))
+                    .child(
+                        forms::field(app, k, PROFILE_PICTURES, "Picture model", "")
+                            .placeholder("for a server that makes pictures")
+                            .max_len(200)
+                            .on_submit(|app: &mut App, _| save_profile_form(app))
+                            .build(cx)
+                            .w_full(),
+                    ),
+            )
+            .child(
+                col()
+                    .gap(SPACE_1)
                     .child(words("API key (optional)", SIZE_UI, LEADING, k.fg))
                     .child(
                         forms::secret_field(
@@ -1627,11 +1739,16 @@ fn save(app: &mut App) {
         return;
     }
     let key = app.forms.value(KEY, "").trim().to_owned();
+    let pictures = app
+        .forms
+        .value(PICTURES, picture_model(app, &provider))
+        .trim()
+        .to_owned();
     claude_key::end(app);
     app.run(
         SAVE,
         "set_provider",
-        json!({"url": url, "key": key}),
+        json!({"url": url, "key": key, "pictureModel": pictures}),
         &[PROVIDER, first_run::PROVIDER],
     );
 }
@@ -1641,6 +1758,14 @@ fn save(app: &mut App) {
 fn server_url<'a>(app: &App, provider: &'a Provider) -> &'a str {
     match provider.url.as_deref() {
         Some(url) if !claude_saved(app) => url,
+        _ => "",
+    }
+}
+
+/// The model that makes pictures on the saved model server.
+fn picture_model<'a>(app: &App, provider: &'a Provider) -> &'a str {
+    match provider.picture_model.as_deref() {
+        Some(model) if !claude_saved(app) => model,
         _ => "",
     }
 }
@@ -1687,6 +1812,23 @@ fn model(cx: &Cx, app: &App, k: &Tokens) -> V {
             "API key",
             Some("Optional. A saved key is never shown again; enter a new one to change it."),
             key,
+        ));
+        let pictures = typed_field(
+            app,
+            k,
+            PICTURES,
+            "Picture model",
+            picture_model(app, &provider),
+        )
+        .placeholder("optional")
+        .max_len(200)
+        .on_submit(|app: &mut App, _| save(app))
+        .build(cx);
+        rows.push(forms::setting_wide(
+            k,
+            "Picture model",
+            Some("The model that makes pictures, for a server that can. Without one, bots make none."),
+            pictures,
         ));
         let ready = !claude || !app.forms.value(URL, "").trim().is_empty();
         let button = forms::action(k, "settings-save", "Save", Kind::Primary, false, ready);
@@ -2044,6 +2186,7 @@ mod tests {
                     name: "Local server".to_owned(),
                     url: "http://127.0.0.1:1234/v1".to_owned(),
                     default_model: Some("model-one".to_owned()),
+                    picture_model: None,
                     has_key: true,
                 },
                 ProviderProfile {
@@ -2051,6 +2194,7 @@ mod tests {
                     name: "Staging server".to_owned(),
                     url: "https://models.example.net/v1".to_owned(),
                     default_model: None,
+                    picture_model: None,
                     has_key: false,
                 },
             ]

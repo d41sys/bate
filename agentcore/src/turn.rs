@@ -9,12 +9,15 @@ use crate::model::{
 };
 use crate::session::Session;
 use crate::tools::{self, Control, lock};
+use crate::web_search::{self, WEB_SEARCH};
 use crate::{Out, Work};
 use proto::connectors::Connector;
 use proto::deadlines;
 use proto::permissions::{APPROVE, DENY, Kind};
+use proto::pictures::Maker;
 use proto::projects::Peer;
 use proto::risk::{BrowserContext, DesktopContext, RiskSummary};
+use proto::sources::Searcher;
 use proto::tooldefs::{self, browser_schema, desktop_schema};
 use proto::{
     AgentState, CheckResult, ContextCategory, ContextReport, ContextSegment, Event,
@@ -111,6 +114,13 @@ impl Drop for Open<'_> {
 /// The sub-agents at work, by name, each with what stops it.
 pub type Helpers = Arc<Mutex<HashMap<String, Arc<Control>>>>;
 
+/// A model and the thinking effort chosen with it; no model: the one the service names.
+#[derive(Clone)]
+pub struct Choice {
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
 pub struct Turn {
     pub out: Out,
     /// The bot's own folder: its conversations, notes and skills.
@@ -121,6 +131,10 @@ pub struct Turn {
     /// The model chosen for the bot; without one, the service names it with the token.
     pub model: Option<String>,
     pub effort: Option<String>,
+    /// What takes the place of `model` and `effort` once the server said it has no such model.
+    pub instead: Option<Choice>,
+    /// Latched once it said so.
+    pub gone: AtomicBool,
     /// Backup model used for the rest of this turn if the primary model fails due to rate limits,
     /// quota, or server/network errors.
     pub fallback_model: Option<String>,
@@ -177,8 +191,12 @@ pub struct Turn {
     pub session_nonce: String,
     /// Tool rounds a turn may take.
     pub steps: u32,
-    /// Offer the provider's web search tool, where the provider has one.
-    pub web_search: bool,
+    /// Who searches the web in this turn.
+    pub search: Searcher,
+    /// What this turn and its sub-agents got from the web.
+    pub seen: Mutex<web_search::Seen>,
+    /// Who can make a picture in this turn.
+    pub pictures: Maker,
     /// Offer the `vault` tool, the person's notes.
     pub vault: bool,
     /// The answer of this turn is checked before the turn ends (the person started it, and the
@@ -628,10 +646,10 @@ const FAN_OUT_DEFAULT_STEPS: u32 = 6;
 const FAN_OUT_MAX_STEPS: u32 = 10;
 /// Maximum bytes returned by a single `fan_out` worker.
 const FAN_OUT_OUTPUT_CAP: usize = 8 * 1024;
-const FAN_OUT_SYSTEM: &str = "\n\nYou are a disposable read-only research worker. Only use read-only tools (`read`, `search`, `find_files`, `web_fetch`) to gather facts for your single assigned item, then return a concise factual summary.";
+const FAN_OUT_SYSTEM: &str = "\n\nYou are a disposable read-only research worker. Only use the read-only tools you have to gather facts for your single assigned item, then return a concise factual summary.";
 /// The tools of a `fan_out` worker. They read, and each call is over without a trace of itself,
 /// so calls of them in one reply also run side by side.
-const FAN_OUT_TOOLS: [&str; 4] = ["read", "search", "find_files", "web_fetch"];
+const FAN_OUT_TOOLS: [&str; 5] = ["read", "search", "find_files", "web_fetch", WEB_SEARCH];
 const FAN_OUT_BLOCKED: &str = "Blocked: a `fan_out` worker only reads.";
 /// Returned to the model when a disallowed tool is called during a read-only Plan-mode turn.
 const PLAN_MODE_BLOCKED: &str = "Blocked: this turn is in Plan mode (read-only). Ask the user before switching to Act mode to make changes.";
@@ -664,7 +682,10 @@ fn retain_reading(tools: &mut Value) {
 
 /// Whether `tool` is permitted during a read-only Plan-mode turn.
 fn is_plan_mode_tool(tool: &str) -> bool {
-    matches!(tool, "read" | "search" | "find_files" | "web_fetch" | PLAN)
+    matches!(
+        tool,
+        "read" | "search" | "find_files" | "web_fetch" | WEB_SEARCH | PLAN
+    )
 }
 
 /// The JSON definition of the built-in `plan` checklist tool.
@@ -1170,6 +1191,7 @@ fn wrap_untrusted(source: &str, nonce: &str, body: &str) -> String {
 /// Whether `tool` returns external/untrusted content that must be wrapped before reaching the model.
 fn is_untrusted_tool(mcp: &Servers, tool: &str) -> bool {
     tool == "web_fetch"
+        || tool == WEB_SEARCH
         || tool == BROWSER
         || tool == BROWSER_VAULT_FILL
         || tool == DESKTOP
@@ -1273,7 +1295,7 @@ fn extract_tool_rel_paths(work: &Path, tool: &str, args_json: &str, output: &str
             .and_then(Value::as_str)
     };
     match tool {
-        "read" | "edit" | "write" => {
+        "read" | "edit" | "write" | "write_document" => {
             if let Some(raw) = arg_str("path")
                 && let Some(rel) = normalize_rel_path(work, raw)
             {
@@ -1524,7 +1546,10 @@ fn event(d: Delta) -> Event {
     match d {
         Delta::Text(t) => Event::Text { delta: t.into() },
         Delta::Thinking(t) => Event::Thinking { delta: t.into() },
-        Delta::Search { .. } => unreachable!("shown as a tool call by `Turn::stream`"),
+        Delta::Search { .. } | Delta::Picture { .. } => {
+            unreachable!("shown as a tool call by `Turn::stream`")
+        }
+        Delta::Cited(_) => unreachable!("kept by `Turn::stream`"),
         Delta::Limit(_) => unreachable!("sent with its model's name by `Turn::stream`"),
         Delta::Retry {
             attempt,
@@ -1709,6 +1734,16 @@ fn compact_cut(
     cut
 }
 
+/// Whether `messages` holds what was said in an imported conversation, or a summary of it.
+fn holds_imported(messages: &[Value]) -> bool {
+    let marked = |v: &Value| (v.as_str()).is_some_and(|s| s.contains(proto::IMPORTED_RECORD));
+    messages.iter().any(|m| {
+        let content = &m["content"];
+        let mut parts = content.as_array().into_iter().flatten();
+        marked(content) || parts.any(|part| marked(&part["text"]))
+    })
+}
+
 /// Whether `messages` holds substantive non-empty turns worth durable note extraction
 /// (at least one non-empty user message and one non-empty assistant or tool message).
 fn has_substantive_turns(messages: &[Value]) -> bool {
@@ -1744,6 +1779,37 @@ impl Turn {
         breaker: Arc<Mutex<CircuitBreaker>>,
     ) {
         self.fallback = Some((policy, breaker));
+    }
+
+    fn model(&self) -> Option<&str> {
+        self.chosen().0
+    }
+
+    fn effort(&self) -> Option<&str> {
+        self.chosen().1
+    }
+
+    fn chosen(&self) -> (Option<&str>, Option<&str>) {
+        match &self.instead {
+            Some(instead) if self.gone.load(Ordering::Relaxed) => {
+                (instead.model.as_deref(), instead.effort.as_deref())
+            }
+            _ => (self.model.as_deref(), self.effort.as_deref()),
+        }
+    }
+
+    /// Whether `why`, the failure of a call of `model`, says that the model the turn was given is
+    /// gone, and there is another to go on with from here. The service is told once.
+    fn lost(&self, model: &str, why: &str) -> bool {
+        let lost = self.instead.is_some()
+            && self.model.as_deref() == Some(model)
+            && crate::model::no_such_model(why, model);
+        if lost && !self.gone.swap(true, Ordering::Relaxed) {
+            self.out.send(&Event::ModelGone {
+                model: model.to_owned(),
+            });
+        }
+        lost
     }
 
     /// The turn itself, as a piece of work.
@@ -1803,7 +1869,7 @@ impl Run<'_> {
             skills_off: &self.skills_off,
             blocked_tools: &self.blocked_tools,
             hydrated_tools: hydrated,
-            effort: self.effort.as_deref(),
+            effort: self.effort(),
             context_limit,
         };
         let report = inspect_context(&inputs, session, mcp);
@@ -1836,6 +1902,16 @@ impl Run<'_> {
         };
         if reason == TurnEnd::Error && self.plan_stopped.load(Ordering::Relaxed) {
             self.out.send(&Event::PlanStopped { resets_at: None });
+        }
+        // The turn's last message is the reply, unless it ended before there was one.
+        let reply = (session.messages.last())
+            .filter(|m| m["role"] == "assistant")
+            .and_then(|m| m["content"].as_str());
+        if let Some(reply) = reply.filter(|r| !r.trim().is_empty()) {
+            let sources = std::mem::take(&mut *lock(&self.seen)).sources(reply);
+            if !sources.is_empty() {
+                self.out.send(&Event::Sources { sources });
+            }
         }
         Event::TurnEnd { reason, error }
     }
@@ -1939,7 +2015,7 @@ impl Run<'_> {
             if holds.is_some() && holds != *lock(&self.last_context) {
                 self.refresh_context_snapshot(session, mcp, holds);
             }
-            let output_reserve = crate::model::output_reservation(self.effort.as_deref());
+            let output_reserve = crate::model::output_reservation(self.effort());
             let input_room = resolve_input_room(self.window(holds), output_reserve);
             // Auto-compaction triggers at 70% of output-aware input room (via Fast slot if set).
             if session.tokens() > input_room.saturating_mul(7) / 10 {
@@ -2005,6 +2081,7 @@ impl Run<'_> {
                 fast_ask.web_search = false;
                 fast_ask.prompt_cache = false;
                 fast_ask.cache_key = Some(&session.id);
+                fast_ask.pictures = self.may_make(Maker::Provider);
                 let mut buffered = Vec::new();
                 let attempt = self.stream_until(
                     self.control.aborted_flag(),
@@ -2020,11 +2097,14 @@ impl Run<'_> {
                 }
                 escalated = true;
                 match attempt {
+                    // One with a picture stays, whatever else is in it: the next model would make
+                    // the picture again.
                     Ok(reply)
                         if !reply.aborted
-                            && !reply.truncated
-                            && reply.calls.is_empty()
-                            && !reply.text.trim().is_empty() =>
+                            && (!reply.pictures.is_empty()
+                                || !reply.truncated
+                                    && reply.calls.is_empty()
+                                    && !reply.text.trim().is_empty()) =>
                     {
                         for ev in buffered {
                             self.out.send(&ev);
@@ -2051,6 +2131,7 @@ impl Run<'_> {
                     &tools,
                 );
                 ask.cache_key = Some(&session.id);
+                ask.pictures = self.may_make(Maker::Provider);
                 match self.stream(&url, key.as_deref(), api, &ask, |d| {
                     self.out.send(&event(d))
                 }) {
@@ -2076,13 +2157,22 @@ impl Run<'_> {
             let Reply {
                 text,
                 mut calls,
-                reasoning_items,
+                mut reasoning_items,
                 thinking_blocks,
                 model: reply_model,
                 aborted,
                 truncated,
                 usage,
+                pictures,
             } = reply;
+            if !pictures.is_empty() {
+                // The picture itself is not sent back, so the thoughts that led to it are not
+                // either. Said before the reply, which a call's result has to follow directly.
+                reasoning_items.clear();
+                session
+                    .push(json!({"role": "user", "content": pictures.join("\n")}))
+                    .map_err(saved)?;
+            }
             for call in calls.iter_mut().filter(|c| c.id.is_empty()) {
                 // Some local servers send no id; each call in the conversation still needs its own,
                 // and the message count would repeat after a compaction.
@@ -2103,7 +2193,12 @@ impl Run<'_> {
                 });
             }
             // Only thinking, or nothing: small models do this, and the turn would end with no answer.
-            if !aborted && calls.is_empty() && text.trim().is_empty() && empties < EMPTY_TRIES {
+            if !aborted
+                && calls.is_empty()
+                && text.trim().is_empty()
+                && pictures.is_empty()
+                && empties < EMPTY_TRIES
+            {
                 empties += 1;
                 continue;
             }
@@ -2307,12 +2402,12 @@ impl Run<'_> {
         until: Instant,
         by: &mut String,
     ) -> Result<(bool, String), String> {
-        let token = self.token(true)?;
+        let token = self.token(true, false)?;
         let (url, key, api, named, ..) = parse_token(&token);
         // The service names the model that checks, or leaves it to the bot's own.
-        let model = match (named.is_empty(), &self.model) {
+        let model = match (named.is_empty(), self.model()) {
             (false, _) => named.to_owned(),
-            (true, Some(own)) => own.clone(),
+            (true, Some(own)) => own.to_owned(),
             (true, None) => return Err("no model chosen".into()),
         };
         let (who, rules) = checker(&token);
@@ -2341,7 +2436,7 @@ impl Run<'_> {
         ask.web_search = false;
         ask.prompt_cache = false;
         // The bot's effort is for the bot's model: another one may refuse it.
-        if self.model.as_deref() != Some(&model) {
+        if self.model() != Some(&model) {
             ask.effort = None;
         }
         // A flag of its own: set by the person's abort and by the end of the time allowed.
@@ -2594,7 +2689,7 @@ impl Run<'_> {
             call: call.to_owned(),
             calls: helper.calls.clone(),
             task: task.to_owned(),
-            model: helper.model.clone().or_else(|| self.model.clone()),
+            model: (helper.model.clone()).or_else(|| self.model().map(str::to_owned)),
             read_only: helper.worker || self.mode != TurnMode::Act,
         });
         let answer = run.work_on(mcp, task, &helper);
@@ -2656,10 +2751,8 @@ impl Run<'_> {
                 *lock(&self.last_context) = Some(limit);
             }
             let window = self.window(holds);
-            let input_room = resolve_input_room(
-                window,
-                crate::model::output_reservation(self.effort.as_deref()),
-            );
+            let input_room =
+                resolve_input_room(window, crate::model::output_reservation(self.effort()));
             // As in the turn's own loop: a summary that fails does not end the work.
             if !shrunk && talk.tokens() > input_room.saturating_mul(7) / 10 {
                 shrunk = true;
@@ -2699,6 +2792,8 @@ impl Run<'_> {
                 aborted,
                 truncated,
                 usage,
+                // Not offered to a sub-agent.
+                pictures: _,
             } = reply;
             if aborted {
                 return Err("Aborted by the user".into());
@@ -2845,9 +2940,26 @@ impl Run<'_> {
         key: Option<&str>,
         api: Api,
         ask: &Ask,
-        on: impl FnMut(Delta),
+        mut on: impl FnMut(Delta),
     ) -> Result<Reply, String> {
-        self.stream_until(self.control.aborted_flag(), url, key, api, ask, true, on)
+        let abort = self.control.aborted_flag();
+        match self.stream_until(abort, url, key, api, ask, true, &mut on) {
+            // `ask` was for the model that is gone by now: once more, for the one in its place.
+            Err(_)
+                if self.gone.load(Ordering::Relaxed)
+                    && self.model.as_deref() == Some(ask.model)
+                    && self.model() != Some(ask.model) =>
+            {
+                let (url, key, api, model, _) = self.get_token()?;
+                let ask = Ask {
+                    model: &model,
+                    effort: ask.effort.and(self.effort()),
+                    ..*ask
+                };
+                self.stream_until(abort, &url, key.as_deref(), api, &ask, true, on)
+            }
+            reply => reply,
+        }
     }
 
     /// `stream` that gives up when `abort` is set. With `failover`, a configured cross-provider
@@ -2864,6 +2976,7 @@ impl Run<'_> {
         failover: bool,
         mut on: impl FnMut(Delta),
     ) -> Result<Reply, String> {
+        let made = std::cell::RefCell::new(Vec::new());
         let mut call_endpoint = |ep_url: &str,
                                  ep_key: Option<&str>,
                                  ep_api: Api,
@@ -2883,7 +2996,7 @@ impl Run<'_> {
                         args.insert("query".into(), query.into());
                         self.out.send(&Event::ToolStart {
                             call: id.into(),
-                            tool: "web_search".into(),
+                            tool: WEB_SEARCH.into(),
                             args,
                         });
                         self.out.send(&Event::ToolEnd {
@@ -2893,8 +3006,18 @@ impl Run<'_> {
                             undo: None,
                         });
                     }
+                    Delta::Cited(source) => lock(&self.seen).used(source),
+                    Delta::Picture { id, prompt, data } => {
+                        made.borrow_mut().push(self.provider_made(id, prompt, data))
+                    }
                     d => on(d),
                 });
+            // Of this server and of the model that was called: not what a fallback says of its own.
+            if ep_url == url
+                && let Err(fail) = &answer
+            {
+                self.lost(ep_ask.model, &fail.why);
+            }
             let refused = answer.as_ref().is_err_and(Fail::plan_limit);
             self.plan_stopped.store(refused, Ordering::Relaxed);
             answer
@@ -2916,6 +3039,8 @@ impl Run<'_> {
                     let backup = Ask {
                         model: &policy.target.model,
                         effort: None,
+                        // Its own search would be a service nobody named to the person.
+                        web_search: false,
                         ..*ask
                     };
                     call_endpoint(
@@ -2949,6 +3074,8 @@ impl Run<'_> {
                             let backup = Ask {
                                 model: &policy.target.model,
                                 effort: None,
+                                // Its own search would be a service nobody named to the person.
+                                web_search: false,
                                 ..*ask
                             };
                             call_endpoint(
@@ -3006,6 +3133,7 @@ impl Run<'_> {
                 Err(fail) => return Err(fail.why),
             }
         };
+        reply.pictures = made.into_inner();
         // A call given up on has no `usage` to wait for.
         if !reply.aborted {
             let tokens = reply.usage.unwrap_or_default();
@@ -3032,6 +3160,22 @@ impl Run<'_> {
     }
 
     fn tools(&self, mcp: &Servers) -> Value {
+        let mut tools = self.tools_of_mode(mcp);
+        if self.searches(Searcher::Bate)
+            && let Value::Array(list) = &mut tools
+        {
+            list.push(web_search::definition());
+        }
+        tools
+    }
+
+    /// Whether `searcher` searches the web in this turn. A query can carry what a run that only
+    /// reads has read.
+    fn searches(&self, searcher: Searcher) -> bool {
+        self.search == searcher && self.mode != TurnMode::ReadOnly
+    }
+
+    fn tools_of_mode(&self, mcp: &Servers) -> Value {
         if self.mode.is_plan() {
             return plan_mode_tool_list();
         }
@@ -3086,6 +3230,11 @@ impl Run<'_> {
         {
             list.push(function(tooldefs::vault()));
         }
+        if self.may_make(Maker::Server)
+            && let Value::Array(list) = &mut tools
+        {
+            list.push(function(tooldefs::make_picture()));
+        }
         tools
     }
 
@@ -3112,6 +3261,9 @@ impl Run<'_> {
             return base;
         }
         base.push_str(ROUTINE_SYSTEM);
+        if self.may_make(Maker::NoModel) {
+            base.push_str(crate::pictures::NO_MODEL_SYSTEM);
+        }
         base.push_str(&connector_instructions(mcp));
         base.push_str(&missing_connectors(mcp));
         base.push_str(&deferred_catalog_prompt(mcp, &self.blocked_tools));
@@ -3298,13 +3450,13 @@ impl Run<'_> {
         Ask {
             model,
             // The bot's effort is for the bot's model: another one may refuse it.
-            effort: (self.effort.as_deref())
-                .filter(|_| self.helper.is_none_or(|h| h.model.is_none())),
+            effort: (self.effort()).filter(|_| self.helper.is_none_or(|h| h.model.is_none())),
             system,
             messages,
             last,
             tools,
-            web_search: self.web_search && self.mode != TurnMode::ReadOnly,
+            web_search: self.searches(Searcher::Provider),
+            pictures: false,
             cache_key: None,
             prompt_cache: true,
         }
@@ -3375,6 +3527,7 @@ impl Run<'_> {
                             last: Some(&instruction),
                             tools: &none,
                             web_search: false,
+                            pictures: false,
                             cache_key: None,
                             prompt_cache: false,
                         };
@@ -3445,7 +3598,7 @@ impl Run<'_> {
         let mut messages = session
             .map_or(Ok(Vec::new()), |id| Session::peek(&self.dir, id))
             .map_err(|e| format!("cannot read the conversation: {e}"))?;
-        let (url, key, api, model, holds) = self.get_token()?;
+        let (url, key, api, mut model, holds) = self.get_token()?;
         // Near the model's size, older tool output goes, as in a turn.
         let guessed = crate::session::size(&messages) / 4;
         if guessed >= self.window(holds).saturating_mul(6) / 10 {
@@ -3460,21 +3613,22 @@ impl Run<'_> {
         );
         let last = json!({"role": "user", "content": question});
         let none = json!([]);
-        let mut ask = self.ask_model(&model, &system, &messages, Some(&last), &none);
-        ask.web_search = false;
-        ask.prompt_cache = false;
-        ask.cache_key = session;
-        let reply = self
-            .provider
-            .stream(
-                &url,
-                key.as_deref(),
-                api,
-                &ask,
-                self.control.aborted_flag(),
-                |_| {},
-            )
-            .map_err(|f| f.why)?;
+        let asked = |url: &str, key: Option<&str>, api: Api, model: &str| {
+            let mut ask = self.ask_model(model, &system, &messages, Some(&last), &none);
+            ask.web_search = false;
+            ask.prompt_cache = false;
+            ask.cache_key = session;
+            let abort = self.control.aborted_flag();
+            (self.provider.stream(url, key, api, &ask, abort, |_| {})).map_err(|f| f.why)
+        };
+        let reply = match asked(&url, key.as_deref(), api, &model) {
+            Err(why) if self.lost(&model, &why) => {
+                let token = self.get_token()?;
+                model = token.3;
+                asked(&token.0, token.1.as_deref(), token.2, &model)?
+            }
+            reply => reply?,
+        };
         if !reply.aborted {
             self.out.send(&Event::Usage {
                 reported: reply.usage.is_some(),
@@ -3538,10 +3692,13 @@ impl Run<'_> {
         } else {
             &messages[..cut]
         };
+        // What came in with an import is no reason for a note.
+        let imported = holds_imported(older);
         let extract_notes = !self.ephemeral
             // Notes are a write: Plan writes nothing, and nobody started a run that only reads.
             && self.mode == TurnMode::Act
             && has_substantive_turns(older)
+            && !imported
             && crate::memory::is_writable_memory_dir(&self.dir);
         let base_prompt = if session.starts_with_summary() {
             SUMMARISE_MERGE
@@ -3570,6 +3727,12 @@ impl Run<'_> {
         } else {
             stripped
         };
+        // The next summary is of this one, and makes no note either.
+        let marked = format!(
+            "This sums up {} too.\n\n{base_summary}",
+            proto::IMPORTED_RECORD
+        );
+        let base_summary = if imported { &marked } else { base_summary };
         let summary =
             match crate::outline::build_touched_outline(&self.work, &session.touched_files) {
                 Some(outline) => {
@@ -3683,7 +3846,11 @@ impl Run<'_> {
             return self.request_secret(args);
         }
         if tool == BROWSER {
-            return self.browse(args);
+            let done = self.browse(args)?;
+            if let Some(url) = args.get("url").and_then(Value::as_str) {
+                lock(&self.seen).browsed(url);
+            }
+            return Ok(done);
         }
         if tool == BROWSER_VAULT_FILL {
             let mut forwarded = args.clone();
@@ -3698,6 +3865,9 @@ impl Run<'_> {
         }
         if tool == VAULT {
             return self.vault(args);
+        }
+        if tool == proto::pictures::TOOL && self.may_make(Maker::Server) {
+            return self.make_picture(id, args);
         }
         // A patch is asked about file by file, each by its full path, once it is known to
         // apply: a folder's grant then covers only what is in it, and a bad patch asks nothing.
@@ -3744,7 +3914,7 @@ impl Run<'_> {
         }
         if self.ephemeral
             && connector.is_none()
-            && matches!(tool, "write" | "edit")
+            && tools::changes_file(tool)
             && let Some(path) = args.get("path").and_then(Value::as_str)
             && self.is_memory_write_target(path)
         {
@@ -3757,7 +3927,7 @@ impl Run<'_> {
         // A change is authorised for the file the path leads to now, and made only to that.
         let mut bound = None;
         if connector.is_none()
-            && matches!(tool, "write" | "edit")
+            && tools::changes_file(tool)
             && let Some(raw) = args.get("path").and_then(Value::as_str)
         {
             let binding = tools::bind_target(&self.work, raw);
@@ -3792,7 +3962,7 @@ impl Run<'_> {
                 let authorised = bound.as_ref().map(|b| (b, self as &dyn Journal));
                 let res = tools::run(tool, args, &self.work, &self.dir, &self.control, authorised);
                 if res.is_ok()
-                    && matches!(tool, "write" | "edit")
+                    && tools::changes_file(tool)
                     && let Some(raw) = args.get("path").and_then(Value::as_str)
                 {
                     lock(&self.control.touched).push(self.work.join(raw));
@@ -3804,6 +3974,14 @@ impl Run<'_> {
 
     /// Whether a call of one of `FAN_OUT_TOOLS` may run.
     fn may_read(&self, tool: &str, args: &Map<String, Value>) -> Result<(), String> {
+        // As for the provider's own search, the person's switch is the permission.
+        if tool == WEB_SEARCH {
+            let off = "Not searched: you have no web search.";
+            return self
+                .searches(Searcher::Bate)
+                .then_some(())
+                .ok_or(off.into());
+        }
         if let Some(schema) = tools::schema(tool) {
             validate_args(tool, schema, args)?;
         }
@@ -3815,11 +3993,19 @@ impl Run<'_> {
 
     /// Runs a call of one of `FAN_OUT_TOOLS` that `may_read` let through.
     fn look(&self, tool: &str, args: &Map<String, Value>) -> Result<String, String> {
+        if tool == WEB_SEARCH {
+            let hits = web_search::search(args, &self.control)?;
+            lock(&self.seen).found(&hits);
+            return Ok(web_search::told(&hits));
+        }
         let found = tools::run(tool, args, &self.work, &self.dir, &self.control, None)?;
         if tool == "read"
             && let Some(raw) = args.get("path").and_then(Value::as_str)
         {
             lock(&self.control.touched).push(self.work.join(raw));
+        }
+        if let Some(page) = lock(&self.control.page).take() {
+            lock(&self.seen).used(page);
         }
         Ok(found)
     }
@@ -4027,6 +4213,98 @@ impl Run<'_> {
             Some(result) => result,
             None => Err("Aborted by the user".into()),
         }
+    }
+
+    /// Whether `maker` is who makes pictures for this piece of work: for a turn that may act,
+    /// and not for its helpers, whose work the person is not shown.
+    fn may_make(&self, maker: Maker) -> bool {
+        self.pictures == maker && self.mode == TurnMode::Act && self.helper.is_none()
+    }
+
+    /// Shows a picture the provider made by itself like a call of ours, done at once. Gives
+    /// what the model is told of it: it is not sent the picture again.
+    fn provider_made(&self, id: &str, prompt: &str, data: Option<&str>) -> String {
+        let prompt = clip(prompt.trim(), 2000);
+        self.out.send(&Event::ToolStart {
+            call: id.into(),
+            tool: proto::pictures::TOOL.into(),
+            args: Map::from_iter([("prompt".to_owned(), prompt.into())]),
+        });
+        let kept = match data {
+            Some(data) => self.keep_picture(id, data),
+            None => Err("The provider made no picture.".to_owned()),
+        };
+        self.out.send(&Event::ToolEnd {
+            call: id.into(),
+            output: kept.as_ref().map_or_else(Clone::clone, |_| String::new()),
+            is_error: kept.is_err(),
+            undo: None,
+        });
+        match kept {
+            Ok(path) => format!(
+                "[From Bate, not the user: the picture you made for your next reply is kept as \
+                 `{path}` and shown to the user. You are not sent it again: before you change \
+                 it, `read` that file.]"
+            ),
+            Err(why) => format!(
+                "[From Bate, not the user: the picture you made for your next reply was not \
+                 kept, and the user does not see it. {why}]"
+            ),
+        }
+    }
+
+    /// Keeps the picture whose base64 is `data` and shows it with the call `call`; its path, as
+    /// the bot names it.
+    fn keep_picture(&self, call: &str, data: &str) -> Result<String, String> {
+        let kept = crate::pictures::keep(&self.dir, data)?;
+        let path = match self.work == self.dir {
+            true => kept.path.clone(),
+            false => self.dir.join(&kept.path).to_string_lossy().into_owned(),
+        };
+        self.out.send(&Event::Picture {
+            call: call.into(),
+            path: kept.path,
+            mime: kept.mime.into(),
+            width: kept.width,
+            height: kept.height,
+            bytes: kept.bytes,
+        });
+        Ok(path)
+    }
+
+    /// `make_picture`: the model server makes it, with the picture model the service names.
+    /// Nothing is asked: it goes to the server the conversation goes to, and into a new file of
+    /// the bot's own. A file to work from has to be one the bot may read.
+    fn make_picture(&self, id: &str, args: &Map<String, Value>) -> Result<String, String> {
+        let wish = crate::pictures::Wish::of(args)?;
+        let mut sources = Vec::new();
+        for path in &wish.from {
+            self.may_read(
+                "read",
+                &Map::from_iter([("path".to_owned(), path.as_str().into())]),
+            )?;
+            sources.push(crate::pictures::source(&self.work, path)?);
+        }
+        let token = self.token(false, true)?;
+        let (url, key, _, model, _) = parse_token(&token);
+        let answer = crate::pictures::ask(
+            url,
+            key.as_deref(),
+            model,
+            &wish,
+            &sources,
+            self.control.aborted_flag(),
+        )?;
+        self.out.send(&Event::Usage {
+            reported: answer.usage.is_some(),
+            model: Some(model.to_owned()),
+            side: false,
+            tokens: answer.usage.unwrap_or_default(),
+        });
+        let path = self.keep_picture(id, &answer.picture?)?;
+        Ok(format!(
+            "Made, kept as `{path}`, and shown to the user under your reply."
+        ))
     }
 
     /// Hydrates full JSON schemas for requested deferred MCP tools on demand.
@@ -4347,18 +4625,19 @@ impl Run<'_> {
     /// Asks the service for the model server and key of the coming model call. Its ids count
     /// apart from questions', so a turn's question ids stay what they were without it.
     fn get_token(&self) -> Result<Token, String> {
-        let token = self.token(false)?;
+        let token = self.token(false, false)?;
         let (url, key, api, named, context) = parse_token(&token);
         let model = (self.helper.and_then(|h| h.model.clone()))
-            .or_else(|| self.model.clone())
+            .or_else(|| self.model().map(str::to_owned))
             .or_else(|| (!named.is_empty()).then(|| named.to_owned()))
             .ok_or("no model chosen")?;
         Ok((url.to_owned(), key, api, model, context))
     }
 
     /// The service's answer to a `token` request, as the engine joined it: see `parse_token`.
-    /// `check`: the request is for a check, which the service may answer with another model.
-    fn token(&self, check: bool) -> Result<String, String> {
+    /// `check`: the request is for a check, which the service may answer with another model;
+    /// `picture`: it is for a picture, and the model named is the one that makes them.
+    fn token(&self, check: bool, picture: bool) -> Result<String, String> {
         let _one = lock(&self.asking);
         static TOK: AtomicU64 = AtomicU64::new(0);
         let id = format!("tok{}", TOK.fetch_add(1, Ordering::Relaxed) + 1);
@@ -4367,6 +4646,8 @@ impl Run<'_> {
             request: wait.id.clone(),
             check,
             side: self.side,
+            picture,
+            model: self.model().map(str::to_owned),
         });
         match self.reply_of(&wait) {
             Some(answer) => answer,

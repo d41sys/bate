@@ -24,11 +24,13 @@ use proto::permissions::{
     folder_target,
 };
 use proto::projects::{Peer, Project, ProjectConnector, Room};
+use proto::prompts::SavedPrompt;
 use proto::risk::{BrowserContext, DesktopContext, RiskSummary};
 use proto::routines::{
     After, AfterMiss, AfterOutcome, Backoff, CapWord, Check, ENDED_PAUSED, ENDED_STOPPED,
     Frequency, MissWhy, REASON_ROUTINE_LIMIT, Routine, RoutineRun, RunOutcome, TokenCap, Watch,
 };
+use proto::sources::Searcher;
 use proto::{
     ConnectorHealthState, Engine, EngineInput, Event, MAX_STEP_LIMIT, ModelLimit, Op, PROTOCOL,
     STEP_LIMIT, TurnMode, WINDOW_PROTOCOL, engine_program,
@@ -64,7 +66,7 @@ use crate::tokens;
 use crate::turn_files;
 use crate::{
     adapters, apple, botfile, browser, catalog, changes, claude_code, desktop, egress, filmstrip,
-    oauth, project_server, surfaces, workplaces,
+    from_claude, oauth, project_server, surfaces, workplaces,
 };
 use crate::{
     limit, listen, login_path, memory, paths, precheck, roles, schedule, skills, store, undo,
@@ -75,12 +77,16 @@ mod awake;
 mod brief_chat;
 mod chat_files;
 mod chat_later;
+mod chat_model;
 mod forget;
+mod imports;
 mod missed;
 use missed::often;
 mod notes;
+mod pictures;
 mod routine_cards;
 mod scans;
+mod search;
 mod spend;
 mod study;
 mod told;
@@ -108,6 +114,7 @@ pub struct PreparedRecipeInstall {
 type PlanList = Vec<(String, Option<usize>)>;
 
 pub enum Msg {
+    Import(imports::News),
     ClientConnected {
         id: u64,
         handle: ClientHandle,
@@ -336,6 +343,13 @@ pub enum Msg {
         bot: String,
         label: String,
         result: Result<(), String>,
+    },
+    /// The connector a window chose of Claude's settings, as they are now, for `bot`.
+    ClaudeConnector {
+        client: u64,
+        id: Value,
+        bot: String,
+        found: Result<Box<Connector>, Refusal>,
     },
     /// The answer to a request that waited for the network: the catalog read, or why not.
     Replied {
@@ -590,6 +604,7 @@ impl Msg {
             Msg::HandoffChecked { .. } => "HandoffChecked".into(),
             Msg::BotTrashed { .. } => "BotTrashed".into(),
             Msg::Replied { .. } => "Replied".into(),
+            Msg::ClaudeConnector { .. } => "ClaudeConnector".into(),
             Msg::Channel { .. } => "Channel".into(),
             Msg::Browsed { .. } => "Browsed".into(),
             Msg::BrowserFramesStaged { .. } => "BrowserFramesStaged".into(),
@@ -631,6 +646,7 @@ impl Msg {
             Msg::Drain(_) => "Drain".into(),
             Msg::RecoveryWaits(_) => "RecoveryWaits".into(),
             Msg::Shutdown => "Shutdown".into(),
+            Msg::Import(_) => "Import".into(),
         }
     }
 }
@@ -944,6 +960,10 @@ fn updates_off() -> Refusal {
         "updates_off",
         "this build has no update key, so it does not update itself".into(),
     )
+}
+
+fn no_such_prompt(name: &str) -> Refusal {
+    ("no_such_prompt", format!("no saved prompt `{name}`"))
 }
 
 fn switched_off(plugin: &str) -> Refusal {
@@ -1770,6 +1790,8 @@ struct Running {
     ready: bool,
     /// Requests held until the engine says `ready`.
     queued: Vec<(String, Op)>,
+    /// The model the engine was told last.
+    told: chat_model::Told,
     waiting: HashMap<String, Waiter>,
     /// Between `turn_start` and `turn_end`.
     busy: bool,
@@ -1856,6 +1878,8 @@ struct Running {
     telling: Vec<String>,
     /// The cancelled handovers the prompt of the current turn told of: told once it is done.
     telling_mail: Vec<i64>,
+    /// The nonce of that prompt when it carried what an imported conversation holds.
+    telling_imported: Option<String>,
     /// The browser action the running turn waits on: set when the turn ends, so that an
     /// action still waiting for the user's hand-back is not run.
     browsing: Option<Arc<AtomicBool>>,
@@ -2359,6 +2383,8 @@ pub struct Core {
     /// What each model a bot asked was found not to take (tools, pictures), by bot and model.
     /// Kept while the service runs and the bot has that provider.
     model_limits: HashMap<String, HashMap<String, BTreeSet<&'static str>>>,
+    /// By conversation that had a model of its own: what its agent is on without (`chat_model`).
+    agents_own: HashMap<String, (String, Option<String>)>,
     /// Brief approvals that wait for the page their action acts on to be read again.
     brief_looks: HashMap<String, BriefApproval>,
     /// Bots whose folder is on its way to the Trash: they take no command and start no engine.
@@ -2368,6 +2394,8 @@ pub struct Core {
     forgets: u64,
     /// Fresh bot ids currently being staged off `Core::run` by `import_bot`.
     importing: HashSet<String>,
+    /// The import of conversations that runs, or the last one.
+    imports: imports::Importing,
     /// Bots currently running an off-thread `undo_turn` or `undo_change`.
     undoing: HashSet<String>,
     /// The proxy that holds each limited bot's browser to its hosts. Chrome cannot send a key, so
@@ -2564,10 +2592,12 @@ impl Core {
             agent_messages: HashMap::new(),
             refused_calls: HashSet::new(),
             model_limits: HashMap::new(),
+            agents_own: HashMap::new(),
             brief_looks: HashMap::new(),
             deleting: HashSet::new(),
             forgets: 0,
             importing: HashSet::new(),
+            imports: imports::Importing::default(),
             undoing: HashSet::new(),
             browser_proxies: HashMap::new(),
             lan,
@@ -2682,14 +2712,7 @@ impl Core {
         if self.store.deleting().is_ok_and(|left| !left.is_empty()) {
             thread::spawn(|| _ = forget::remove_words(None));
         }
-        let mut bots = self.store.queued_bots().unwrap_or_default();
-        let inboxes = self.store.mail_in("waiting", None).unwrap_or_default();
-        bots.extend(inboxes.into_iter().map(|m| m.to));
-        bots.sort();
-        bots.dedup();
-        for bot in bots {
-            self.drain_queue(&bot);
-        }
+        self.drain_queues();
         loop {
             self.heartbeat.beat("housekeeping".into());
             self.install_if_idle();
@@ -3226,7 +3249,7 @@ impl Core {
                     return;
                 }
                 // A model the user chose meanwhile stands.
-                if let Some(chosen) = self.model_of(&bot) {
+                if let Some(chosen) = self.asked_model(&bot, &request) {
                     return self.send_plan_token(&bot, request, Ok(key), Some(chosen));
                 }
                 // Kept: the window shows which model answers, and the list is read once. Not
@@ -3254,6 +3277,7 @@ impl Core {
                 self.store.hydrate_log_secrets();
                 self.start_channels();
                 self.warm_secret_cache();
+                self.drain_queues();
                 // Asks Tailscale and may make a certificate: not on this thread.
                 let lan = self.lan.clone();
                 thread::spawn(move || lan.resume());
@@ -3271,6 +3295,15 @@ impl Core {
                 command,
                 result,
             } => self.reply(client, &id, command, result),
+            Msg::ClaudeConnector {
+                client,
+                id,
+                bot,
+                found,
+            } => {
+                let result = found.and_then(|c| self.add_claude_connector(client, &bot, &c));
+                self.reply(client, &id, "add_claude_connector", result);
+            }
             Msg::Recovered(found) => self.on_recovered(found),
             Msg::TurnUndone {
                 client,
@@ -3427,6 +3460,7 @@ impl Core {
                 set,
                 result,
             } => self.on_vault_checked(client, &id, set, result),
+            Msg::Import(news) => self.on_import(news),
             Msg::VaultAnswered { bot, asker, found } => self.on_vault_answered(&bot, asker, found),
             Msg::FileLooked {
                 bot,
@@ -3780,6 +3814,40 @@ impl Core {
                 }
             }
         }
+    }
+
+    /// Adds `c` to the bot, in the place of one of its name.
+    fn put_connector(&mut self, client: u64, bot: &str, c: &Connector) -> Result<(), Refusal> {
+        check_connector(c).map_err(|e| ("invalid_connector", e))?;
+        let replaced = self.whole_change(bot, |core| {
+            core.store.replace_connector(bot, c).map_err(internal)
+        })?;
+        self.connector_replaced(bot, &c.name, replaced, self.answerer(client));
+        Ok(())
+    }
+
+    /// Adds a connector of Claude's to the bot. One of its name that the bot has is never replaced:
+    /// the same one is there already, and another is the person's.
+    fn add_claude_connector(
+        &mut self,
+        client: u64,
+        bot: &str,
+        c: &Connector,
+    ) -> Result<Value, Refusal> {
+        // It may have been deleted while the files were read.
+        self.bot_of(&json!({"bot": bot}))?;
+        let has = self.store.connectors(bot).map_err(internal)?;
+        match has.iter().find(|has| has.name == c.name) {
+            Some(has) if has.transport == c.transport => {}
+            Some(_) => {
+                return Err((
+                    "taken",
+                    format!("it has another connector named {} already", c.name),
+                ));
+            }
+            None => self.put_connector(client, bot, c)?,
+        }
+        Ok(json!({"name": c.name}))
     }
 
     /// Answers a request with what `work` gives, which waits for the network: on a thread of its
@@ -4773,6 +4841,9 @@ impl Core {
                 };
                 if let Op::SetModel { model, effort } = &op {
                     self.check_chosen(&bot, model, effort.as_deref())?;
+                    if self.set_chat_model(f, &bot, (model, effort.as_deref()))? {
+                        return Ok(Some(json!({})));
+                    }
                 }
                 let settles = match &op {
                     Op::Rewind {
@@ -4788,6 +4859,13 @@ impl Core {
                     Op::SetModel { model, effort } => Some((model.clone(), effort.clone())),
                     _ => None,
                 };
+                if let Op::Rewind { entry, .. } = &op
+                    && entry.starts_with(crate::store::imported::NONCE)
+                {
+                    return Err(bad(
+                        "this message came in with an import: the conversation cannot go back to it",
+                    ));
+                }
                 if matches!(command, "rewind" | "compact") {
                     let conversation = self.conversation_of(f, &bot)?;
                     self.focus(&bot, &conversation)?;
@@ -4978,10 +5056,17 @@ impl Core {
                     .get(&bot)
                     .filter(|r| r.busy || r.compacting > 0)
                     .map(|r| r.conversation.clone());
+                let waiting = self.store.waiting_conversations().map_err(internal)?;
                 let mut list = Vec::new();
                 for c in self.store.conversations(&bot).map_err(internal)? {
+                    let waits = waiting.contains(&c.id);
+                    let lacks = self.chat_model_lacks(&c);
                     let mut c = serde_json::to_value(&c).expect("serializable");
+                    if let Some(lacks) = lacks {
+                        c["modelLacks"] = lacks;
+                    }
                     c["busy"] = json!(working.as_deref() == c["id"].as_str());
+                    c["waiting"] = json!(waits);
                     list.push(c);
                 }
                 let current = self.current_conversation(&bot)?;
@@ -5113,9 +5198,15 @@ impl Core {
                         .map(Some)
                         .ok_or_else(|| bad(format!("`{key}` must be true or false"))),
                 };
-                self.store
-                    .set_conversation(&conversation, name, flag("pinned")?, flag("archived")?)
-                    .map_err(internal)?;
+                let (pinned, archived) = (flag("pinned")?, flag("archived")?);
+                let was = (self.store.conversation(&conversation))
+                    .map_err(internal)?
+                    .is_some_and(|c| c.archived);
+                self.archive_keeping_current(&bot, false, |store| {
+                    store.set_conversation(&conversation, name, pinned, archived)?;
+                    let goes = archived == Some(true) && !was;
+                    Ok(goes.then(|| conversation.clone()).into_iter().collect())
+                })?;
                 self.broadcast(&json!({"type": "conversations_changed", "bot": bot}));
                 Ok(Some(json!({})))
             }
@@ -5127,6 +5218,34 @@ impl Core {
                 let conversation = self.conversation_of(f, &bot)?;
                 self.delete_conversation(client, id, &bot, &conversation)?;
                 Ok(None)
+            }
+            "archive_conversations" => {
+                let bot = self.bot_of(f)?;
+                let ids: Option<Vec<&str>> = f
+                    .get("conversations")
+                    .and_then(Value::as_array)
+                    .and_then(|a| a.iter().map(Value::as_str).collect());
+                let (Some(ids), Some(archived)) = (ids, f.get("archived").and_then(Value::as_bool))
+                else {
+                    return Err(bad(
+                        "`conversations` must be a list of ids and `archived` true or false",
+                    ));
+                };
+                let working = self
+                    .engines
+                    .get(&bot)
+                    .filter(|r| r.busy || r.compacting > 0)
+                    .map(|r| r.conversation.as_str());
+                let archive =
+                    |store: &Store| store.archive_conversations(&bot, &ids, archived, working);
+                let changed = match archived {
+                    true => self.archive_keeping_current(&bot, true, archive)?,
+                    false => archive(&self.store).map_err(internal)?,
+                };
+                if !changed.is_empty() {
+                    self.broadcast(&json!({"type": "conversations_changed", "bot": bot}));
+                }
+                Ok(Some(json!({"conversations": changed})))
             }
             "list_routines" => {
                 let bot = self.bot_of(f)?;
@@ -6272,6 +6391,23 @@ impl Core {
                 self.broadcast(&json!({"type": "about_you_changed"}));
                 Ok(Some(json!({"text": text})))
             }
+            "list_saved_prompts" => {
+                let prompts = self.store.saved_prompts().map_err(internal)?;
+                Ok(Some(json!({"prompts": prompts})))
+            }
+            "set_saved_prompt" => {
+                let prompt = self.saved_prompt(f)?;
+                self.broadcast(&json!({"type": "saved_prompts_changed"}));
+                Ok(Some(json!({"prompt": prompt})))
+            }
+            "delete_saved_prompt" => {
+                let name = str_field(f, "name")?;
+                if !self.store.delete_prompt(name).map_err(internal)? {
+                    return Err(no_such_prompt(name));
+                }
+                self.broadcast(&json!({"type": "saved_prompts_changed"}));
+                Ok(Some(json!({})))
+            }
             "get_quick_ask" => Ok(Some(json!(self.store.quick_ask().map_err(internal)?))),
             "set_quick_ask" => {
                 let mut quick = self.store.quick_ask().map_err(internal)?;
@@ -6457,13 +6593,17 @@ impl Core {
                         return Err(bad("`wholeDisk` is true, with a `command`, or left out"));
                     }
                 };
-                if self.store.agent(&bot).map_err(internal)? != command || give_disk {
+                let changes = self.store.agent(&bot).map_err(internal)? != command;
+                if changes || give_disk {
                     if self.checking(&bot) || self.engines.get(&bot).is_some_and(|r| r.busy) {
                         return Err(("busy", "the bot is in a turn; stop it first".into()));
                     }
                     self.store
                         .set_agent(&bot, command.as_deref(), give_disk)
                         .map_err(internal)?;
+                    if changes {
+                        self.drop_chat_models(&bot).map_err(internal)?;
+                    }
                     if command.is_some() {
                         // So that the engine's start does not wait for the shell.
                         thread::spawn(|| _ = login_path::get());
@@ -6994,6 +7134,26 @@ impl Core {
                 });
                 Ok(None)
             }
+            "preview_conversations" => {
+                let path = PathBuf::from(str_field(f, "path")?);
+                self.preview_conversations(client, id, path);
+                Ok(None)
+            }
+            "import_conversations" => {
+                let path = PathBuf::from(str_field(f, "path")?);
+                let shown = str_field(f, "sha256")?.to_owned();
+                let into = match f.get("newBot").filter(|v| !v.is_null()) {
+                    Some(_) => imports::Into::New(str_field(f, "newBot")?.trim().to_owned()),
+                    None => imports::Into::Bot(self.bot_of(f)?),
+                };
+                self.import_conversations(client, id, path, shown, into)?;
+                Ok(None)
+            }
+            "stop_import" => {
+                self.stop_import();
+                Ok(Some(json!({})))
+            }
+            "get_import" => Ok(Some(self.import_status())),
             "set_bot" => {
                 let bot = self.bot_of(f)?;
                 let steps = match f.get("stepLimit").filter(|v| !v.is_null()) {
@@ -7009,9 +7169,27 @@ impl Core {
                 };
                 let web_search = match f.get("webSearch").filter(|v| !v.is_null()) {
                     None => None,
+                    Some(v) => {
+                        let on = v
+                            .as_bool()
+                            .ok_or_else(|| bad("`webSearch` must be true or false"))?;
+                        Some((self.searcher(&bot).map_err(internal)?, on))
+                    }
+                };
+                // Bate's own sends what is looked for to a service the person was told of there.
+                if web_search == Some((Searcher::Bate, true))
+                    && f.get("device") == Some(&Value::Bool(true))
+                {
+                    return Err((
+                        "forbidden",
+                        "Bate's own web search can only be turned on on the Mac.".into(),
+                    ));
+                }
+                let make_pictures = match f.get("makePictures").filter(|v| !v.is_null()) {
+                    None => None,
                     Some(v) => Some(
                         v.as_bool()
-                            .ok_or_else(|| bad("`webSearch` must be true or false"))?,
+                            .ok_or_else(|| bad("`makePictures` must be true or false"))?,
                     ),
                 };
                 let fallback_model = match f.get("fallbackModel") {
@@ -7187,12 +7365,12 @@ impl Core {
                         self.send_op(&bot, Op::StepLimit { steps }, Waiter::Quiet)?;
                     }
                 }
-                if let Some(on) = web_search {
-                    self.store.set_web_search(&bot, on).map_err(internal)?;
-                    if self.engines.contains_key(&bot) {
-                        let on = self.web_search_on(&bot).map_err(internal)?;
-                        self.send_op(&bot, Op::WebSearch { on }, Waiter::Quiet)?;
-                    }
+                // Its engine is told who searches and who makes pictures with each prompt.
+                if let Some((searcher, on)) = web_search {
+                    (self.store.set_web_search(&bot, searcher, on)).map_err(internal)?;
+                }
+                if let Some(on) = make_pictures {
+                    self.store.set_make_pictures(&bot, on).map_err(internal)?;
                 }
                 if let Some(with) = check {
                     self.store.set_check(&bot, &with).map_err(internal)?;
@@ -7490,8 +7668,10 @@ impl Core {
             "get_provider" => {
                 let (url, key, from_env) = self.provider().map_err(internal)?;
                 let model = self.store.provider_model().map_err(internal)?;
+                let picture_model = self.store.provider_picture_model().map_err(internal)?;
                 Ok(Some(json!({
                     "url": url, "hasKey": key.is_some(), "fromEnv": from_env, "model": model,
+                    "pictureModel": picture_model,
                 })))
             }
             "set_provider" => {
@@ -7532,12 +7712,19 @@ impl Core {
                         Some(Value::String(_)) | None => old_key.flatten().filter(|_| same_host),
                         Some(_) => return Err(bad("`key` must be a string or null")),
                     };
+                    let picture_model = pictures::model_field(f)?;
                     self.store
                         .set_provider(url, key.as_deref())
                         .map_err(internal)?;
                     self.store
                         .set_provider_model(model.as_deref())
                         .map_err(internal)?;
+                    // Kept on the same host, like the model.
+                    if let Some(model) = picture_model.or((!same_host).then_some(None)) {
+                        self.store
+                            .set_provider_picture_model(model.as_deref())
+                            .map_err(internal)?;
+                    }
                 }
                 self.server_models = None;
                 self.follow_provider(url.is_empty());
@@ -7615,6 +7802,7 @@ impl Core {
                     Some(Value::String(s)) => Some(s.trim().to_owned()),
                     Some(_) => return Err(bad("`apiKey` must be a string or null")),
                 };
+                let picture_model = pictures::model_field(f)?;
                 self.store
                     .set_provider_profile(
                         id,
@@ -7625,11 +7813,18 @@ impl Core {
                         now_ms(),
                     )
                     .map_err(internal)?;
+                if let Some(model) = picture_model {
+                    self.store
+                        .set_profile_picture_model(id, model.as_deref())
+                        .map_err(internal)?;
+                }
                 let provider = self
                     .store
                     .provider_profile(id)
                     .map_err(internal)?
                     .ok_or_else(|| ("internal", "saved provider profile missing".into()))?;
+                // Its default model may be what a bot was in need of.
+                self.broadcast(&json!({"type": "bots_changed"}));
                 Ok(Some(json!({"provider": provider})))
             }
             "delete_provider_profile" => {
@@ -7651,6 +7846,7 @@ impl Core {
                     }
                     Some(_) => return Err(bad("`providerId` must be a string or null")),
                 };
+                let before = self.server_of(&bot).map_err(internal)?;
                 match provider_id {
                     None => self.store.clear_bot_provider(&bot).map_err(internal)?,
                     Some(pid) => {
@@ -7667,6 +7863,12 @@ impl Core {
                         }
                         self.store.set_bot_provider(&bot, pid).map_err(internal)?;
                     }
+                }
+                // An installed agent's models are its own, whatever the server.
+                if self.server_of(&bot).map_err(internal)? != before
+                    && self.store.agent(&bot).map_err(internal)?.is_none()
+                {
+                    self.drop_chat_models(&bot).map_err(internal)?;
                 }
                 self.broadcast(&json!({"type": "bots_changed"}));
                 Ok(Some(json!({})))
@@ -7791,6 +7993,8 @@ impl Core {
                 self.chatgpt_epoch += 1;
                 self.follow_provider(true);
                 self.broadcast(&json!({"type": "chatgpt_changed"}));
+                // Who searches for a bot is said with it.
+                self.broadcast(&json!({"type": "bots_changed"}));
                 Ok(Some(json!({})))
             }
             "list_models" => {
@@ -7959,12 +8163,37 @@ impl Core {
                         .map_err(|e| ("invalid_connector", e.to_string()))?;
                 let mut c = c;
                 c.signed_in = None;
-                check_connector(&c).map_err(|e| ("invalid_connector", e))?;
-                let replaced = self.whole_change(&bot, |core| {
-                    core.store.replace_connector(&bot, &c).map_err(internal)
-                })?;
-                self.connector_replaced(&bot, &c.name, replaced, self.answerer(client));
+                self.put_connector(client, &bot, &c)?;
                 Ok(Some(json!({"connector": c})))
+            }
+            "list_claude_connectors" => {
+                self.reply_later(client, id, "list_claude_connectors", || {
+                    let (found, problems) = claude_connectors()?;
+                    Ok(json!({"connectors": found, "problems": problems}))
+                });
+                Ok(None)
+            }
+            "add_claude_connector" => {
+                let bot = self.bot_of(f)?;
+                let chosen = str_field(f, "connector")?.to_owned();
+                let (tx, id) = (self.tx.clone(), id.clone());
+                thread::spawn(move || {
+                    let found = claude_connectors().and_then(|(found, _)| {
+                        (found.into_iter().find(|one| one.id == chosen))
+                            .and_then(|one| one.connector)
+                            .ok_or((
+                                "no_such_connector",
+                                "Claude's settings changed since they were read".to_owned(),
+                            ))
+                    });
+                    let _ = tx.send(Msg::ClaudeConnector {
+                        client,
+                        id,
+                        bot,
+                        found: found.map(Box::new),
+                    });
+                });
+                Ok(None)
             }
             "get_channels" => {
                 let bot = self.bot_of(f)?;
@@ -8750,6 +8979,10 @@ impl Core {
                 });
                 Ok(None)
             }
+            "get_picture" => {
+                self.get_picture(client, id, f)?;
+                Ok(None)
+            }
             "list_outbox" => {
                 let bot = match f.get("bot") {
                     None | Some(Value::Null) => None,
@@ -9043,7 +9276,10 @@ impl Core {
                 .flatten()
                 .unwrap_or(STEP_LIMIT)
         );
-        row["webSearch"] = json!(self.store.web_search(bot).unwrap_or(true));
+        let searcher = self.searcher(bot).unwrap_or_default();
+        row["searcher"] = json!(searcher);
+        row["webSearch"] = json!(self.store.web_search(bot, searcher).unwrap_or(false));
+        row["makePictures"] = json!(self.store.make_pictures(bot).unwrap_or(true));
         let with = self.store.check(bot).unwrap_or(CheckWith::Off);
         (row["check"], row["checkModel"], row["checkBot"]) = match &with {
             CheckWith::Off => (json!("off"), json!(""), json!("")),
@@ -9064,6 +9300,9 @@ impl Core {
         }
         if let Some(limits) = self.shown_limits(bot) {
             row["modelLacks"] = json!(limits);
+        }
+        if self.needs_model(bot) {
+            row["needsModel"] = json!(true);
         }
         if let Ok(Some(fallback)) = self.store.fallback_model(bot) {
             row["fallbackModel"] = json!(fallback);
@@ -9139,9 +9378,6 @@ impl Core {
             ));
         }
         let text_hash = prompt_text_hash(&prompt.text);
-        self.store
-            .set_ledger(bot, &nonce, Ledger::Sending, Some(&text_hash), now_ms())
-            .map_err(internal)?;
         // What the user put back since the last turn goes before the prompt, once; the
         // transcript keeps the prompt as the user wrote it.
         let told = self.store.untold(bot).unwrap_or_else(|e| {
@@ -9194,6 +9430,9 @@ impl Core {
         } else {
             format!("{notice}\n{original}")
         };
+        let imported = self.with_imported(bot, &conversation, &text)?;
+        let tells_imported = imported.is_some().then(|| nonce.clone());
+        let text = imported.unwrap_or(text);
         // The engine is told too, so that it has nothing that reaches the network.
         if mode == TurnMode::Act && self.waiter_reads_only(bot, &waiter) {
             mode = TurnMode::ReadOnly;
@@ -9202,7 +9441,6 @@ impl Core {
             // `omp` can be given only the tools that change nothing.
             Some(agents::Cli::Omp) if mode == TurnMode::Act => mode = TurnMode::ReadOnly,
             Some(agents::Cli::OpenCode) => {
-                let _ = self.store.forget_ledger(bot, &nonce);
                 return Err((
                     "not_supported",
                     "OpenCode run this way cannot ask before it writes a file or runs a command, \
@@ -9234,7 +9472,14 @@ impl Core {
             mode,
             ephemeral: is_ephemeral,
             output_schema,
+            pictures: self.maker(bot, mode).map_err(internal)?,
+            search: self.searcher_now(bot, mode).map_err(internal)?,
         };
+        // Last before it goes: with an entry here a waiting prompt is taken for one that was sent,
+        // and dropped. What is read above may fail, as the sign-in does while macOS asks about it.
+        self.store
+            .set_ledger(bot, &nonce, Ledger::Sending, Some(&text_hash), now_ms())
+            .map_err(internal)?;
         let sent = self
             .focus(bot, &conversation)
             .and_then(|()| self.send_op(bot, op, waiter));
@@ -9247,6 +9492,7 @@ impl Core {
                 if let Some(engine) = self.engines.get_mut(bot) {
                     engine.telling = told.into_iter().map(|(id, ..)| id).collect();
                     engine.telling_mail = cancelled.iter().map(|m| m.seq).collect();
+                    engine.telling_imported = tells_imported;
                 }
                 let ids: Vec<String> = settled.into_iter().map(|(id, _)| id).collect();
                 if let Err(e) = self.store.set_routine_cards_told(&ids) {
@@ -9394,6 +9640,9 @@ impl Core {
             return Err(("limit", why));
         }
         self.ensure_engine(bot, Some(conversation))?;
+        let question = self
+            .with_imported(bot, conversation, &question)?
+            .unwrap_or(question);
         let op = Op::SideAsk {
             text: question,
             session: self.store.session(conversation).map_err(internal)?,
@@ -9403,7 +9652,7 @@ impl Core {
             conversation: conversation.to_owned(),
             answer: None,
         };
-        self.send_op(bot, op, waiter)
+        self.send_aside(bot, conversation, op, waiter)
     }
 
     /// Ends the questions asked aside by whom `of` says; the engine then answers each `aborted`.
@@ -9509,6 +9758,7 @@ impl Core {
 
     fn send_op(&mut self, bot: &str, op: Op, waiter: Waiter) -> Result<(), Refusal> {
         self.ensure_engine(bot, None)?;
+        self.model_for(bot, &op, &waiter)?;
         if matches!(op, Op::Abort) {
             let r = self.engines.get_mut(bot).expect("engine just ensured");
             r.aborted = true;
@@ -9547,6 +9797,7 @@ impl Core {
             r.approved_once.clear();
         }
         r.waiting.insert(id.clone(), waiter);
+        r.told.note(&op);
         if matches!(op, Op::Open { .. } | Op::Start { .. } | Op::Renew { .. }) {
             r.opening += 1;
         }
@@ -9617,7 +9868,6 @@ impl Core {
         let (peers, leads) = self.peers_of(bot).map_err(internal)?;
         let instructions = self.instructions_of(bot).map_err(internal)?;
         let steps = self.store.step_limit(bot).map_err(internal)?;
-        let web_search = self.web_search_on(bot).map_err(internal)?;
         let model = self.store.model(bot).map_err(internal)?;
         let fallback_model = self.store.fallback_model(bot).map_err(internal)?;
         let fast_model = self.store.fast_model(bot).map_err(internal)?;
@@ -9830,6 +10080,7 @@ impl Core {
                 input,
                 ready: false,
                 queued: Vec::new(),
+                told: chat_model::Told::default(),
                 waiting: HashMap::new(),
                 busy: false,
                 mode: TurnMode::Act,
@@ -9867,6 +10118,7 @@ impl Core {
                 said: String::new(),
                 telling: Vec::new(),
                 telling_mail: Vec::new(),
+                telling_imported: None,
                 browsing: None,
                 browser_used: false,
                 typing: None,
@@ -9906,7 +10158,6 @@ impl Core {
         if let Some(steps) = steps {
             self.send_op(bot, Op::StepLimit { steps }, Waiter::Quiet)?;
         }
-        self.send_op(bot, Op::WebSearch { on: web_search }, Waiter::Quiet)?;
         if vault_tool {
             self.send_op(bot, Op::Vault { on: true }, Waiter::Quiet)?;
         }
@@ -10025,14 +10276,6 @@ impl Core {
         let key = sys::random_hex(16);
         self.net_keys.insert(owner, (key.clone(), hosts));
         Ok((port, key))
-    }
-
-    /// Whether the engine of `bot` is told to offer the provider's web search: the bot's switch,
-    /// and no network limit. The search runs at the provider, so it would go round the limit's
-    /// list; the switch itself is kept, and counts again once the limit is lifted. A change of the
-    /// limit stops the engine (see `set_network`), so the next one is told anew.
-    fn web_search_on(&self, bot: &str) -> rusqlite::Result<bool> {
-        Ok(self.store.web_search(bot)? && self.store.network(bot)?.is_none())
     }
 
     /// The hosts the commands of `bot` may reach: its own, its project's, and its model's
@@ -11826,6 +12069,18 @@ impl Core {
     fn release_shrunk(&mut self) {
         for bot in std::mem::take(&mut self.shrunk) {
             self.queue_shrunk(&bot);
+        }
+    }
+
+    /// `drain_queue` of every bot that has a prompt or a message waiting.
+    fn drain_queues(&mut self) {
+        let mut bots = self.store.queued_bots().unwrap_or_default();
+        let inboxes = self.store.mail_in("waiting", None).unwrap_or_default();
+        bots.extend(inboxes.into_iter().map(|m| m.to));
+        bots.sort();
+        bots.dedup();
+        for bot in bots {
+            self.drain_queue(&bot);
         }
     }
 
@@ -15255,6 +15510,53 @@ impl Core {
         self.reply(client, id, "act_brief", reply);
     }
 
+    /// Keeps the prompt that `f` (`set_saved_prompt`) gives. Its name has to be free among the
+    /// prompts and the skills, which are called up in the same list.
+    fn saved_prompt(&self, f: &Value) -> Result<SavedPrompt, Refusal> {
+        let name = proto::prompts::name(str_field(f, "name")?).map_err(bad)?;
+        let text = str_field(f, "text")?.trim();
+        if text.is_empty() {
+            return Err(bad("Write the prompt."));
+        }
+        if text.chars().count() > proto::prompts::TEXT {
+            return Err(bad(format!(
+                "A prompt has at most {} characters.",
+                proto::prompts::TEXT
+            )));
+        }
+        let was = f.get("was").and_then(Value::as_str);
+        let kept = self.store.saved_prompts().map_err(internal)?;
+        if let Some(was) = was
+            && !kept.iter().any(|p| p.name == was)
+        {
+            return Err(no_such_prompt(was));
+        }
+        if was != Some(name.as_str()) {
+            if kept.iter().any(|p| p.name == name) {
+                return Err(("taken", format!("There is a saved prompt /{name} already.")));
+            }
+            for bot in self.store.bots().map_err(internal)? {
+                let skills = skills::list(&bot.id).unwrap_or_default();
+                if skills.iter().any(|s| s.name == name) {
+                    let why = format!("{} has a skill with this name.", bot.name);
+                    return Err(("taken", why));
+                }
+            }
+        }
+        if was.is_none() && kept.len() >= proto::prompts::MOST {
+            return Err(bad(format!(
+                "At most {} prompts are kept: delete one first.",
+                proto::prompts::MOST
+            )));
+        }
+        let prompt = SavedPrompt {
+            name,
+            text: text.to_owned(),
+        };
+        self.store.save_prompt(&prompt, was).map_err(internal)?;
+        Ok(prompt)
+    }
+
     /// Takes a card an engine proposed: the service names it and owns everything an action
     /// claims about itself. The model gives the call; the rest is made here.
     fn own_brief(
@@ -18315,13 +18617,18 @@ impl Core {
         }) else {
             return;
         };
-        let authorized = proto::apple::permission_target(&tool, &args)
-            .and_then(|(kind, target, _title)| self.authorize_privileged(bot, kind, &target))
-            .and_then(|()| {
-                self.store
-                    .shortcuts_folder()
-                    .map_err(|e| format!("could not read the Shortcuts folder setting: {e}"))
-            });
+        // The engine may have asked just before it read that the turn is stopped.
+        let allowed = if self.engines[bot].aborted {
+            Err("the turn was stopped".into())
+        } else {
+            proto::apple::permission_target(&tool, &args)
+                .and_then(|(kind, target, _title)| self.authorize_privileged(bot, kind, &target))
+        };
+        let authorized = allowed.and_then(|()| {
+            self.store
+                .shortcuts_folder()
+                .map_err(|e| format!("could not read the Shortcuts folder setting: {e}"))
+        });
         let folder = match authorized {
             Ok(folder) => folder,
             Err(e) => {
@@ -18733,6 +19040,8 @@ impl Core {
         if let Err(e) = self.try_follow_provider(left) {
             log!("the models of the old provider were not dropped: {e}");
         }
+        // Their rows say whether the new one names a model (`needsModel`).
+        self.broadcast(&json!({"type": "bots_changed"}));
     }
 
     fn try_follow_provider(&mut self, left: bool) -> rusqlite::Result<()> {
@@ -18787,6 +19096,7 @@ impl Core {
             if self.store.bot_provider(id)?.is_some() || self.store.agent(id)?.is_some() {
                 continue;
             }
+            self.drop_chat_models(id)?;
             let chosen = self.store.model(id)?.is_some();
             let fallback = self.store.fallback_model(id)?.is_some();
             let fast = self.store.fast_model(id)?.is_some();
@@ -18859,7 +19169,7 @@ impl Core {
         request: String,
         saved: Result<&chatgpt::Saved, &str>,
     ) {
-        let model = self.model_of(bot);
+        let model = self.asked_model(bot, &request);
         if let (Ok(saved), true) = (saved, model.is_none() || self.plan_models.is_none()) {
             // No model chosen: the bot gets the first one the plan lists, OpenAI's default.
             // A chosen one: the list says how much it holds.
@@ -19014,6 +19324,7 @@ impl Core {
                     }
                 };
                 self.broadcast(&json!({"type": "chatgpt_changed", "error": error}));
+                self.broadcast(&json!({"type": "bots_changed"}));
             }
             ChatGptNews::Renewed(used, epoch, result) => {
                 let waiting = self.chatgpt_waiting.take().unwrap_or_default();
@@ -19051,6 +19362,7 @@ impl Core {
                         // With no server to go to, the choices are for the next sign-in.
                         self.follow_provider(false);
                         self.broadcast(&json!({"type": "chatgpt_changed"}));
+                        self.broadcast(&json!({"type": "bots_changed"}));
                         Err("the ChatGPT sign-in has ended: sign in again in Settings".into())
                     }
                     // Not renewed this time (the network, say): the token is good to its end.
@@ -19321,6 +19633,10 @@ impl Core {
             // Not for the transcript.
             return self.count_usage(bot, *reported, model.as_deref(), *side, *tokens);
         }
+        if let Event::ModelGone { model } = &ev {
+            // Not for the transcript: the notice says it.
+            return self.model_gone(bot, model);
+        }
         if let Event::AgentConfig {
             models,
             model,
@@ -19343,6 +19659,7 @@ impl Core {
                 fields.remove("refusedModel");
                 fields.remove("refusedEffort");
             }
+            self.keep_agents_own(bot, &mut choices);
             match self.store.set_agent_choices(bot, &choices) {
                 Ok(true) => self.broadcast(&json!({"type": "bots_changed"})),
                 Ok(false) => {}
@@ -19396,10 +19713,21 @@ impl Core {
         }
         if let Event::Token {
             request,
-            check,
-            side,
+            picture: true,
+            ..
         } = &ev
         {
+            return self.give_picture_token(bot, request);
+        }
+        if let Event::Token {
+            request,
+            check,
+            side,
+            model: told,
+            ..
+        } = &ev
+        {
+            let own = told.clone().or_else(|| self.model_of(bot));
             if let Some(r) = self.engines.get_mut(bot).filter(|_| !side) {
                 r.last_token_source = Some(token_source_for(r, *check));
             }
@@ -19434,7 +19762,7 @@ impl Core {
             // a global ChatGPT sign-in or global custom provider.
             match self.bot_provider_profile(bot) {
                 Ok(Some((profile, key))) => {
-                    let bot_model = self.model_of(bot);
+                    let bot_model = own;
                     let resolved_model = checking
                         .model
                         .clone()
@@ -19507,6 +19835,8 @@ impl Core {
             // A sign-in that cannot be read is no sign-in to pass over: the bot is told why.
             let unread = match self.store.chatgpt() {
                 Ok(Some(saved)) if saved.signed_in() => {
+                    let model = checking.model.or_else(|| told.clone());
+                    let checking = Checking { model, ..checking };
                     if let Some(r) = self.engines.get_mut(bot) {
                         r.checking.insert(request.clone(), checking);
                     }
@@ -19536,21 +19866,15 @@ impl Core {
                     ),
                 ),
                 // A model server lists in no order: the user chooses.
-                Ok(_)
-                    if self.model_of(bot).is_none()
-                        && checking.model.is_none()
-                        && chosen.is_none() =>
-                {
-                    (
-                        None,
-                        None,
-                        Some(
-                            "No model is chosen for this bot. Pick one in the Model field above \
+                Ok(_) if own.is_none() && checking.model.is_none() && chosen.is_none() => (
+                    None,
+                    None,
+                    Some(
+                        "No model is chosen for this bot. Pick one in the Model field above \
                          the chat, then click Use."
-                                .into(),
-                        ),
-                    )
-                }
+                            .into(),
+                    ),
+                ),
                 Ok((url, key, _)) => (url, key, None),
                 Err(e) => (None, None, Some(internal(e).1)),
             };
@@ -19558,8 +19882,8 @@ impl Core {
             // server has at this turn. Its engine was not told it, so every call is.
             let model = checking
                 .model
-                .or_else(|| chosen.filter(|_| error.is_none() && self.model_of(bot).is_none()));
-            let active_model = model.clone().or_else(|| self.model_of(bot));
+                .or_else(|| chosen.filter(|_| error.is_none() && own.is_none()));
+            let active_model = model.clone().or(own);
             if error.is_none()
                 && let Some(r) = self.engines.get_mut(bot)
             {
@@ -19984,6 +20308,16 @@ impl Core {
             self.broadcast(&json!({"type": "mail_changed"}));
         }
         let r = self.engines.get_mut(bot).expect("checked by generation");
+        // Bate's own engine has the prompt on disk before it asks the model, so what answers it
+        // says that the import need not go again, also when the turn never ends.
+        if matches!(ev, Event::Text { .. } | Event::ToolStart { .. })
+            && r.telling_imported.is_some()
+            && matches!(self.store.agent(bot), Ok(None))
+            && let Some(nonce) = r.telling_imported.take()
+            && let Err(e) = self.store.set_imported_told(&r.conversation, &nonce)
+        {
+            log!("bot {bot}: what was imported not marked as told: {e}");
+        }
         match (&ev, &mut r.call) {
             (Event::Text { delta }, Some(call)) => call.reply.push_str(delta),
             (Event::ToolStart { .. }, Some(call)) => call.reply.clear(),
@@ -20043,6 +20377,19 @@ impl Core {
                 if !r.busy {
                     let telling = std::mem::take(&mut r.telling);
                     let telling_mail = std::mem::take(&mut r.telling_mail);
+                    // Bate's own engine keeps a prompt however its turn ends.
+                    if let Some(nonce) = r.telling_imported.take()
+                        && (matches!(
+                            ev,
+                            Event::TurnEnd {
+                                reason: proto::TurnEnd::Done,
+                                ..
+                            }
+                        ) || matches!(self.store.agent(bot), Ok(None)))
+                        && let Err(e) = self.store.set_imported_told(&r.conversation, &nonce)
+                    {
+                        log!("bot {bot}: what was imported not marked as told: {e}");
+                    }
                     if matches!(
                         ev,
                         Event::TurnEnd {
@@ -20076,7 +20423,9 @@ impl Core {
                     r.aborted = false;
                 }
                 if r.busy {
-                    r.untrusted_turn = std::mem::take(&mut r.pending_untrusted_turn);
+                    // What came in with an import is from outside too.
+                    r.untrusted_turn = std::mem::take(&mut r.pending_untrusted_turn)
+                        || r.telling_imported.is_some();
                     r.limited = None;
                     r.plan_stopped = None;
                     r.silent = None;
@@ -20460,6 +20809,9 @@ impl Core {
                         .or_default()
                         .insert(mark);
                     self.broadcast(&json!({"type": "bots_changed"}));
+                    if self.on_own_model(bot).is_some() {
+                        self.broadcast(&json!({"type": "conversations_changed", "bot": bot}));
+                    }
                 }
                 self.record(bot, &conversation, json!({"type": "notice", "text": said}));
                 return;
@@ -20475,6 +20827,10 @@ impl Core {
             }
             Event::StructuredOutput { value } => {
                 r.structured_output = Some(value.clone());
+            }
+            Event::Picture { path, .. } if proto::pictures::name_of(path).is_none() => {
+                log!("bot {bot}: a picture outside its pictures folder was not taken");
+                return;
             }
             Event::Steered { text } => {
                 if let Some(i) = r.steered.iter().position(|(t, _)| t == text) {
@@ -21654,7 +22010,7 @@ impl Core {
                             r.routine_webhook = webhook;
                             r.depth = depth;
                             r.pending_untrusted_turn = untrusted;
-                            r.untrusted_turn = untrusted;
+                            r.untrusted_turn = untrusted || r.telling_imported.is_some();
                         }
                         if webhook
                             && let Some((kind, chat, routine_name)) =
@@ -23378,7 +23734,12 @@ impl Core {
         (model, effort): (&str, &str),
         name: &str,
     ) {
-        let Ok(Some((chosen, level))) = self.store.model(bot) else {
+        let own = self.on_own_model(bot);
+        let chosen = match &own {
+            Some(conversation) => self.store.conversation_model(conversation),
+            None => self.store.model(bot),
+        };
+        let Ok(Some((chosen, level))) = chosen else {
             return;
         };
         let (what, kept, level) = if chosen == refused_model {
@@ -23389,7 +23750,13 @@ impl Core {
         } else {
             return;
         };
-        if let Err(e) = self.store.set_model(bot, kept, level.as_deref()) {
+        let stored = match &own {
+            Some(conversation) => {
+                (self.store).set_conversation_model(conversation, kept, level.as_deref())
+            }
+            None => self.store.set_model(bot, kept, level.as_deref()),
+        };
+        if let Err(e) = stored {
             log!("bot {bot}: the agent's model not stored: {e}");
             return;
         }
@@ -23812,6 +24179,9 @@ impl Core {
         // The answer as the engine gives it is what is compared; only the copies kept and shown to
         // the bot are cut.
         let hash = answer_hash(&answer);
+        let whole = answer.len() <= KEPT_ANSWER;
+        // A connector may say a key back: what is stored and what the bot is told have none.
+        let answer = proto::safety::redact_tool_secrets(&self.scrub_str_for_bot(bot, &answer)).0;
         let kept = cap_utf8(&answer, KEPT_ANSWER);
         let history = r.dedupe_history.unwrap_or(1) as usize;
         let before = r.last_check.take().unwrap_or_default();
@@ -23829,6 +24199,7 @@ impl Core {
             changed,
             error: None,
             hash: hash.clone(),
+            whole: whole && kept.len() == answer.len(),
             last: kept.clone(),
         });
         if deduped {
@@ -23845,10 +24216,11 @@ impl Core {
             return self.store_routine(bot, &r);
         }
         // The start records its run with the routine as it is here, so the new answer is kept with it.
-        let mut shown = changed_lines(
-            (&before.last, answer_hash(&before.last) == before.hash),
-            (&kept, kept.len() == answer.len()),
-        );
+        let both = before.whole && r.last_check.as_ref().is_some_and(|now| now.whole);
+        let mut shown = match both {
+            true => changed_lines(&before.last, &kept),
+            false => "Which lines went and came is not known.\n\nThe answer now:\n".to_owned(),
+        };
         shown.push_str(&cap_utf8(&answer, MAX_WATCHED));
         if answer.len() > MAX_WATCHED {
             shown.push_str("\n[The answer is longer: it was cut here.]");
@@ -25475,10 +25847,9 @@ fn answer_hash(answer: &str) -> String {
 }
 
 /// The lines of a watch's answer that went and that came, in front of the answer: in a long one
-/// the bot would have to guess what changed, having never seen the one before. Each answer comes
-/// with whether it is whole. What is not in a cut one may have been behind the cut, so nothing is
-/// said to have gone from it or to be new beside it.
-fn changed_lines(before: (&str, bool), now: (&str, bool)) -> String {
+/// the bot would have to guess what changed, having never seen the one before. Both are whole: of
+/// a line that is not in a cut one nobody knows whether it went or stands behind the cut.
+fn changed_lines(before: &str, now: &str) -> String {
     const MOST: usize = 2048;
     fn lines(text: &str) -> std::collections::HashSet<&str> {
         text.lines().map(str::trim).collect()
@@ -25500,17 +25871,10 @@ fn changed_lines(before: (&str, bool), now: (&str, bool)) -> String {
         found
     };
     let mut text = String::new();
-    for (head, of, beside) in [
-        ("Lines that are gone", before, now),
-        ("Lines that are new", now, before),
+    for (head, found) in [
+        ("Lines that are gone", only(before, now)),
+        ("Lines that are new", only(now, before)),
     ] {
-        if !beside.1 {
-            text.push_str(&format!(
-                "{head}: not known, an answer was too long to be kept whole.\n\n"
-            ));
-            continue;
-        }
-        let found = only(of.0, beside.0);
         if !found.is_empty() {
             text.push_str(&format!("{head}:\n{found}\n"));
         }
@@ -25872,6 +26236,24 @@ fn spawn_oauth_revoke(tokens: oauth::Tokens) {
         return;
     }
     std::thread::spawn(move || oauth::revoke(&tokens));
+}
+
+/// What Claude's settings on this Mac hold (`from_claude`). A server of Bate's own list is known to
+/// sign its users in.
+fn claude_connectors() -> Result<(Vec<from_claude::Found>, Vec<from_claude::Problem>), Refusal> {
+    let home = std::env::var_os("HOME")
+        .filter(|home| !home.is_empty())
+        .ok_or((
+            "internal",
+            "this Mac does not say where your home folder is".to_owned(),
+        ))?;
+    let listed = catalog::connector_list()?;
+    let same = |a: &str, b: &str| a.trim_end_matches('/') == b.trim_end_matches('/');
+    Ok(from_claude::list(Path::new(&home), |address| {
+        listed.iter().any(|e| {
+            e.oauth && matches!(&e.transport, Transport::Http { url, .. } if same(url, address))
+        })
+    }))
 }
 
 pub fn check_connector(c: &Connector) -> Result<(), String> {

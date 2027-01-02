@@ -11,8 +11,9 @@ use crate::forms::{self, Kind};
 use crate::sheet::{self, Content, Item, Step, Who};
 use crate::state::Bot;
 use crate::tokens::*;
+use serde::Deserialize;
 use serde_json::{Value, json};
-use weft::{Align, Cx, El, MenuItem, col, rich, row, span, wrap_row};
+use weft::{Align, Cx, El, MenuItem, Role, col, rich, row, span, wrap_row};
 use weft_kit::{Check, Checkbox};
 
 type V = El<App>;
@@ -32,6 +33,8 @@ const OAUTH: &str = "addons:sheet:oauth";
 const CLIENT_ID: &str = "addons:sheet:client_id";
 const CHOOSE: &str = "addons:sheet:choose";
 const TOKEN: &str = "addons:sheet:token";
+/// What Claude's settings on this Mac hold, and, with an id after it, whether that one is ticked.
+const CLAUDE: &str = "addons:sheet:claude";
 
 #[derive(Debug, Default)]
 pub struct Page {
@@ -620,6 +623,8 @@ fn fill_form(app: &mut App, f: &Form) {
 pub enum Ask {
     /// A new connector, filled in from an entry of Bate's list when there is one.
     New { listed: Option<Value> },
+    /// The connectors of Claude's own settings on this Mac.
+    FromClaude,
     /// A connector one bot has, to add to more.
     Copy {
         connector: Box<Connector>,
@@ -713,12 +718,176 @@ fn put(c: &Connector) -> sheet::Steps {
         ids.iter()
             .map(|bot| Step {
                 who: bot.clone(),
+                what: None,
                 command: "set_connector",
                 fields: json!({"bot": bot, "connector": sent}),
                 then: vec![addons::list_key("connectors", bot)],
             })
             .collect()
     })
+}
+
+/// A connector of Claude's, as the service tells of it: the names of its keys, never a value.
+#[derive(Debug, Clone, Deserialize)]
+struct Found {
+    id: String,
+    name: String,
+    from: Vec<String>,
+    address: String,
+    keys: Vec<String>,
+    #[serde(default)]
+    oauth: bool,
+    note: Option<String>,
+    off: Option<String>,
+}
+
+impl Found {
+    fn tick(&self) -> String {
+        format!("{CLAUDE}:{}", self.id)
+    }
+
+    fn lines(&self, k: &Tokens) -> Vec<V> {
+        let mut lines = Vec::new();
+        if !self.address.is_empty() {
+            lines.push(addons::small(k, &self.address));
+        }
+        let mut said = format!("From {}.", self.from.join(" and "));
+        if !self.keys.is_empty() {
+            said.push_str(&format!(" The Keychain keeps {}.", self.keys.join(", ")));
+        }
+        if self.oauth {
+            said.push_str(" You sign in once per bot.");
+        }
+        lines.push(addons::small(k, &said));
+        lines.extend(self.note.iter().map(|note| addons::small(k, note)));
+        lines.extend(self.off.iter().map(|why| addons::small(k, why)));
+        lines
+    }
+}
+
+/// Claude's settings are read, and the sheet of what they hold opens with nothing ticked.
+fn open_from_claude(app: &mut App) {
+    app.forms.forget_prefix(CLAUDE);
+    app.read_now(CLAUDE, "list_claude_connectors", json!({}));
+    sheet::open(app, sheet::Ask::Connector(Ask::FromClaude));
+}
+
+fn from_claude(app: &App, k: &Tokens) -> Content {
+    let pages = &app.state.pages;
+    let said = pages.get(CLAUDE);
+    let found: Vec<Found> = (said.and_then(|v| v["connectors"].as_array()).into_iter())
+        .flatten()
+        .filter_map(|v| Found::deserialize(v).ok())
+        .collect();
+    let mut fields: Vec<(f32, f32, V)> = Vec::new();
+    let problems = said.and_then(|v| v["problems"].as_array());
+    for problem in problems.into_iter().flatten() {
+        let line = problem["why"].as_str().unwrap_or_default();
+        fields.push((SPACE_2, SPACE_2, addons::error_line(k, line)));
+    }
+    if !found.is_empty() {
+        // The sides are for the ring of a focused row, which the scrolling body would cut.
+        let mut list = col().gap(SPACE_1).pad_xy(SPACE_0, SPACE_2);
+        for one in &found {
+            let tick = one.tick();
+            let row = sheet::Row {
+                key: format!("sheet-claude-{}", one.name),
+                name: &one.name,
+                face: None,
+                lines: one.lines(k),
+                on: app.forms.is_open(&tick),
+                off: one.off.is_some(),
+            };
+            list = list.child(sheet::tick_row(k, row, move |app: &mut App| {
+                app.forms.toggle(&tick)
+            }));
+        }
+        let legend = "Found on this Mac";
+        fields.push((
+            SPACE_3,
+            SPACE_3,
+            col()
+                .role(Role::Group)
+                .label(legend)
+                .child(words(legend, SIZE_SMALL, LEADING_SMALL, k.fg_muted).role(Role::Heading))
+                .child(list),
+        ));
+    }
+    let ticked: Vec<Found> = found
+        .iter()
+        .filter(|one| one.off.is_none() && app.forms.is_open(&one.tick()))
+        .cloned()
+        .collect();
+    let bots = (app.state.bots.iter()).map(|b| {
+        let (has, new): (Vec<&Found>, Vec<&Found>) = ticked
+            .iter()
+            .partition(|one| has_name(app, &b.id, &one.name));
+        let names: Vec<&str> = has.iter().map(|one| one.name.as_str()).collect();
+        Item {
+            id: b.id.clone(),
+            bot: Some(b.clone()),
+            label: b.name.clone(),
+            note: (!has.is_empty())
+                .then(|| format!("Has {} already, and keeps its own", names.join(", "))),
+            off: new.is_empty() && !has.is_empty(),
+        }
+    });
+    let asked: Vec<(String, String)> = (ticked.iter())
+        .map(|one| (one.id.clone(), one.name.clone()))
+        .collect();
+    let taken: Vec<(String, String)> = (app.state.bots.iter())
+        .flat_map(|b| asked.iter().map(|(_, name)| (b.id.clone(), name.clone())))
+        .filter(|(bot, name)| has_name(app, bot, name))
+        .collect();
+    Content {
+        title: "Connectors from Claude".to_owned(),
+        about: Some("What the Claude app and Claude Code use on this Mac. Their settings are only read, and nothing starts before you add it.".to_owned()),
+        maker: None,
+        author: None,
+        facts: Vec::new(),
+        may: if ticked.is_empty() {
+            Vec::new()
+        } else {
+            vec![
+                "A command runs on this Mac, in the bot's folder, while the bot works. What the Keychain keeps goes to it, and can change what it does. What the bot sends a tool on the web goes to its address.".to_owned(),
+                "Every tool asks you first, until you answer Always for that tool.".to_owned(),
+            ]
+        },
+        agree: None,
+        fields,
+        who: found.iter().any(|one| one.off.is_none()).then(|| Who {
+            legend: "Add for",
+            items: bots.collect(),
+            ticked: Vec::new(),
+            optional: false,
+        }),
+        action: "Add".to_owned(),
+        danger: false,
+        status: match (said, &found[..], problems) {
+            (None, ..) if pages.error(CLAUDE).is_none() => Some("Reading…".to_owned()),
+            (Some(_), [], Some(problems)) if problems.is_empty() => {
+                Some("Claude has no connectors on this Mac.".to_owned())
+            }
+            _ => None,
+        },
+        blocked: pages.error(CLAUDE).map(str::to_owned),
+        ready: !asked.is_empty(),
+        steps: Box::new(move |bots, _| {
+            bots.iter()
+                .flat_map(|bot| asked.iter().map(move |one| (bot, one)))
+                .filter(|(bot, (_, name))| {
+                    !taken.iter().any(|(has, of)| has == *bot && of == name)
+                })
+                .map(|(bot, (id, name))| Step {
+                    who: bot.clone(),
+                    what: Some(name.clone()),
+                    command: "add_claude_connector",
+                    fields: json!({"bot": bot, "connector": id}),
+                    then: vec![addons::list_key("connectors", bot)],
+                })
+                .collect()
+        }),
+    }
 }
 
 /// What the sheet of `ask` shows.
@@ -763,6 +932,7 @@ pub fn sheet(app: &App, ui: &Cx, k: &Tokens, ask: &Ask) -> Option<Content> {
                 steps: put(&draft),
             }
         }
+        Ask::FromClaude => from_claude(app, k),
         Ask::Copy {
             connector,
             from,
@@ -823,6 +993,7 @@ pub fn sheet(app: &App, ui: &Cx, k: &Tokens, ask: &Ask) -> Option<Content> {
                     ids.iter()
                         .map(|bot| Step {
                             who: bot.clone(),
+                            what: None,
                             command: "delete_connector",
                             fields: json!({"bot": bot, "name": name}),
                             then: vec![addons::list_key("connectors", bot)],
@@ -1306,6 +1477,15 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
         k,
         "Installed",
         vec![
+            forms::action(
+                k,
+                "connectors-claude",
+                "From Claude…",
+                Kind::Fill,
+                true,
+                true,
+            )
+            .on_press(open_from_claude),
             forms::action(
                 k,
                 "connectors-new",

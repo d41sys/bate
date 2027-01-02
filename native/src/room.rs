@@ -13,6 +13,7 @@ use crate::projects::small_line;
 use crate::resource::Resource;
 use crate::routines::disclosure;
 use crate::state::{Bot, Project};
+use crate::text_size;
 use crate::times::Calendar;
 use crate::tokens::*;
 use crate::view::{
@@ -328,7 +329,7 @@ fn line(app: &App, cx: &Cx, k: &Tokens, l: &Line) -> V {
     if md.source() != l.text {
         md.set(&l.text);
     }
-    let body = md.view(cx);
+    let body = text_size::read(cx, |cx| md.view(cx));
     drop(all);
     column(inner.child(from_line(app, k, l)).child(body)).key(format!("room-line-{}", l.seq))
 }
@@ -474,8 +475,8 @@ fn composer(app: &App, k: &Tokens, project: &Project, members: &[&Bot]) -> V {
         .min_rows(1)
         .max_rows(8)
         .pad_xy(BOX_WORDS.0, BOX_WORDS.1)
-        .font_size(SIZE_CHAT)
-        .line_height(LEADING_CHAT)
+        .font_size(text_size::of(SIZE_CHAT))
+        .line_height(text_size::of(LEADING_CHAT))
         .color(k.fg)
         .focus_ring(weft::Color::TRANSPARENT);
     let send_button = crate::controls::icon_of(
