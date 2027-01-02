@@ -23,6 +23,12 @@ pub struct Importing {
     status: Option<Status>,
 }
 
+impl Importing {
+    pub fn runs(&self) -> bool {
+        self.stop.is_some()
+    }
+}
+
 #[derive(Clone, serde::Serialize)]
 pub struct Status {
     /// `running`, `done`, `stopped` or `failed`.

@@ -600,6 +600,9 @@ pub fn main(args: impl IntoIterator<Item = String>) -> Result<(), String> {
             }
             // The program's own service is started with the app, and what that says is shown.
             if real {
+                // Before the loop runs, so that a call that started Bate finds it.
+                #[cfg(target_os = "macos")]
+                crate::services::install(rt.state());
                 rt.update(|app, _| crate::shell::launch_service(app, None));
             }
         });

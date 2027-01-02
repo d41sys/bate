@@ -234,17 +234,11 @@ impl Core {
         (used >= limit).then_some(limit)
     }
 
-    fn routine_of(&self, of: &RunOf) -> Option<Routine> {
-        (self.store.routines_without_tokens(&of.bot).ok()?)
-            .into_iter()
-            .find(|r| r.id.as_deref() == Some(&*of.routine))
-    }
-
     /// Tells the person, once a day, when what was just counted put the routine at its limit:
     /// an installed agent reports once, at the end, and a run's last request asks for no other.
     pub(super) fn tell_if_routine_spent(&mut self, of: &RunOf) {
         let spent = self
-            .routine_of(of)
+            .routine_of(&of.bot, &of.routine)
             .and_then(|r| self.routine_limit_stop(&of.bot, &r));
         if let Some((limit, _)) = spent {
             self.tell_of_routine_limit(&of.bot, &of.routine, limit);
@@ -255,7 +249,7 @@ impl Core {
     /// limit. The run is marked, and the person told once a day.
     pub(super) fn refuse_for_routine_limit(&mut self, bot: &str) -> Option<String> {
         let of = self.routine_run_of(bot)?;
-        let r = self.routine_of(&of)?;
+        let r = self.routine_of(&of.bot, &of.routine)?;
         let (limit, why) = self.routine_limit_stop(&of.bot, &r)?;
         if let Ok(Some(mut run)) = self.store.run(&of.bot, &of.routine, &of.run)
             && run.in_flight()

@@ -1009,6 +1009,7 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> V {
             return s.child(crate::first_run::body(cx, app, k));
         }
         Screen::Today => return s.child(today::view(app, cx, k)),
+        Screen::Several => return s.child(crate::several::view(app, cx, k)),
         Screen::Settings => {
             let topic = app.settings.current.topic();
             return s
@@ -1799,11 +1800,11 @@ fn user_message(app: &App, cx: &Cx, said: &Said, ringed: bool, k: &Tokens) -> Ve
             (nonce, words),
         );
         actions = actions
-            .child(
+            .children((!said.only_reads).then(|| {
                 controls::tool(k, format!("retry-{id}"), "Retry", Glyph::Retry, busy)
                     .tip("Retry: send it again")
-                    .on_press(move |app: &mut App| app.retry(&retry.0, &retry.1)),
-            )
+                    .on_press(move |app: &mut App| app.retry(&retry.0, &retry.1))
+            }))
             .child(
                 controls::tool(k, format!("edit-{id}"), "Edit", Glyph::Pencil, busy)
                     .on_press_with(move |app: &mut App, act| app.edit(&edit.0, &edit.1, act)),
@@ -1923,6 +1924,8 @@ pub(crate) fn reply(app: &App, cx: &Cx, id: i64, words: &str) -> V {
             .reveal(true)
             .on_link(|app: &mut App, act, url| {
                 match (crate::pane::in_folder(url), app.bot().map(|b| b.id.clone())) {
+                    // Of another bot than the open one: its chat opens it.
+                    (Some(_), _) if app.screen == crate::app::Screen::Several => {}
                     (Some(path), Some(bot)) => crate::pane::open_file(app, &bot, &path),
                     _ => open_link(act, url),
                 }
@@ -2391,7 +2394,9 @@ fn line(cx: &Cx, app: &App, item: &Item, latest: bool, k: &Tokens) -> V {
     };
     // A turn that stopped: what stopped it, and Continue if it can go on.
     let stopped = |words: String, interrupted: Option<Interrupted>| {
-        let offered = latest && interrupted.as_ref().is_none_or(Interrupted::goes_on);
+        let offered = latest
+            && interrupted.as_ref().is_none_or(Interrupted::goes_on)
+            && !app.last_only_read();
         let end = item.id();
         let go_on = offered.then(|| {
             controls::small(k, "continue-turn".to_owned(), "Continue", "Continue", busy)
@@ -2683,7 +2688,8 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
     let words = text_area(COMPOSER)
         .value(&app.text)
         .placeholder(&placeholder)
-        .on_change(|app: &mut App, _, new| {
+        .on_change(|app: &mut App, act, new| {
+            crate::at_files::typed(app, act, new);
             app.type_composer(new);
             crate::slash::changed(app);
         })
@@ -2855,6 +2861,7 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
         .child(el().h(SPACE_2).shrink(0.0))
         .child(foot(boxed, !starters::fresh(app)))
         .children(crate::slash::view(app, k))
+        .children(crate::at_files::view(app, k))
 }
 
 /// The `+` of the message box: attach files or a picture of a window, teach the bot a task in its
@@ -2894,6 +2901,17 @@ fn add_menu(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> (V, Option<V>) {
                 .disabled(off.is_some())
                 .on_press(move |app: &mut App| crate::skills::teach(app, &id)),
         ];
+        if bot.agent.as_ref().is_none_or(Vec::is_empty) {
+            let refused = talk::aside_refused(app);
+            items.push(
+                weft::MenuItem::new(match refused {
+                    Some(why) => format!("Make a skill from this chat… ({why})"),
+                    None => "Make a skill from this chat…".to_owned(),
+                })
+                .disabled(refused.is_some())
+                .on_press(crate::skill_draft::begin),
+            );
+        }
         // An agent run by itself has its own way to plan.
         if bot.agent.as_ref().is_none_or(Vec::is_empty) {
             items.push(

@@ -152,7 +152,7 @@ One question about a conversation, answered by the bot's model from what the con
 _Avoid_: side chat, side question, btw (in the window)
 
 **Quick Ask**:
-A small floating window that a global shortcut, or the menu bar item, opens over any app, to ask one bot one question; the answer shows there, can take the place of the text selected in that app, and can go on in the bot's own window.
+A small floating window that a global shortcut, the menu bar item, or **Ask Bate** in the Services menu opens over any app, to ask one bot one question; the answer shows there, can take the place of the text selected in that app, and can go on in the bot's own window.
 _Avoid_: popup, launcher
 
 **Dictate into any app**:

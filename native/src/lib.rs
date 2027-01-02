@@ -38,6 +38,8 @@ pub mod archive;
 #[cfg(feature = "gui")]
 pub mod ask;
 #[cfg(feature = "gui")]
+pub mod at_files;
+#[cfg(feature = "gui")]
 pub mod bot_lists;
 #[cfg(feature = "gui")]
 pub mod bot_settings;
@@ -107,6 +109,8 @@ pub mod settings;
 #[cfg(feature = "gui")]
 pub mod settings_about;
 #[cfg(feature = "gui")]
+pub mod settings_backup;
+#[cfg(feature = "gui")]
 pub mod settings_devices;
 pub mod settings_general;
 #[cfg(feature = "gui")]
@@ -126,7 +130,13 @@ pub mod settings_vault;
 #[cfg(feature = "gui")]
 pub mod settings_voice;
 #[cfg(feature = "gui")]
+pub mod several;
+#[cfg(feature = "gui")]
 pub mod sheet;
+#[cfg(feature = "gui")]
+pub mod skill_draft;
+#[cfg(feature = "gui")]
+pub mod skill_link;
 #[cfg(feature = "gui")]
 pub mod skills;
 #[cfg(feature = "gui")]
@@ -219,6 +229,8 @@ pub mod rooms;
 #[cfg(feature = "gui")]
 pub mod routine_card;
 pub mod routines;
+#[cfg(all(feature = "gui", target_os = "macos"))]
+pub mod services;
 #[cfg(feature = "gui")]
 pub mod shell;
 #[cfg(feature = "gui")]

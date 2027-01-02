@@ -6,6 +6,7 @@ mod adapters;
 mod anthropic;
 mod apple;
 mod attach;
+mod backup;
 mod botfile;
 mod browser;
 mod catalog;
@@ -23,6 +24,7 @@ mod doctor;
 mod download;
 mod egress;
 mod filmstrip;
+mod find_files;
 mod from_claude;
 mod gate;
 mod heartbeat;
@@ -58,6 +60,8 @@ mod roles;
 mod run_diff;
 mod scan;
 mod schedule;
+mod skill_draft;
+mod skill_link;
 mod skills;
 mod store;
 mod surfaces;
@@ -198,6 +202,8 @@ fn serve() -> io::Result<()> {
     // Before anything reads a secret: the service never waits for a question of macOS.
     let ended = tx.clone();
     keychain::serve(move || drop(ended.send(core::Msg::KeychainAsked)));
+    // A backup that waits for its place takes it before the data is opened.
+    backup::finish(&fs::canonicalize(&home)?, sys::now_ms())?;
     let store = store::Store::open(&paths::db()).map_err(io::Error::other)?;
     let socket = paths::socket();
     // The lock is ours, so a socket file left here is stale.
