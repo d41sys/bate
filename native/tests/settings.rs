@@ -378,9 +378,8 @@ fn a_backup_needs_the_same_password_twice_and_a_restore_says_what_comes_back_fir
     assert!(shows(&mut w.rt, "At least 8 characters."));
     type_into(&mut w, "settings-backup-again", "orchard in June");
     assert!(shows(&mut w.rt, "The two passwords are not the same."));
-    press(&mut w, "settings-backup-go");
     assert!(
-        w.rt.pending_panels().is_empty(),
+        !w.rt.press_key("settings-backup-go"),
         "no folder is asked for yet"
     );
     type_into(&mut w, "settings-backup-password", " in June");
