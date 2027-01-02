@@ -576,7 +576,7 @@ fn an_attached_file_goes_up_in_parts_and_its_path_goes_with_the_message() {
     let prompt = w.service.wait_request(|r| r["type"] == "prompt");
     assert_eq!(
         prompt["text"],
-        "Please read this.\n\nAttached:\n- /attachments/notes.txt"
+        "Please read this.\n\nAttached:\n- attachments/notes.txt"
     );
     assert!(w.rt.state().state.files.is_empty());
 }
