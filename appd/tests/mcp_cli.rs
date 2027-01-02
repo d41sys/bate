@@ -624,16 +624,17 @@ fn live_cli_browser_routes_through_approval_gate() {
 
     let child = home
         .appd_cmd()
-        .args(["browser", "--bot", &bot, "--json", "click", "1"])
+        .args(["browser", "--bot", &bot, "--json", "press", "Enter"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
 
-    // Default BrowserAct level is Ask, so `appd browser click 1` must raise a real approval card.
+    // Default BrowserAct level is Ask, so `appd browser press Enter` must raise a real approval card. It
+    // names no element: a number on a page that was not read is refused before anyone is asked.
     let q = win.wait_question(&bot);
     assert_eq!(q["kind"], "browser_act");
-    assert_eq!(q["target"], "browser_act:click");
+    assert_eq!(q["target"], "browser_act:press");
     assert_eq!(q["mcpBridge"], true);
     let qid = q["question"].as_str().unwrap().to_owned();
     win.ok(

@@ -42459,7 +42459,9 @@ fn a_study_conversation_is_refused_every_kind_of_action_whatever_the_bot_was_giv
         assert!(
             said.contains("denied this action")
                 || said.contains("Study conversation cannot")
-                || said.contains("refused to give the secret"),
+                || said.contains("refused to give the secret")
+                // The click: the engine refuses a number on a page not read before it asks.
+                || id == "c5" && said.contains("has not read this page"),
             "{id}: {said}"
         );
     }
