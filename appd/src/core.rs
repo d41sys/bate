@@ -11778,9 +11778,9 @@ impl Core {
         self.broadcast(&json!({"type": "update_changed"}));
     }
 
-    /// With an install asked for, no bot replying and no table at work, swaps the programs and exits for launchd
-    /// to start the new ones. This thread is the only one that starts turns, so none begins
-    /// between the check and the exit.
+    /// With an install asked for, no bot replying and no table at work, swaps the programs and
+    /// exits for launchd to start the new ones. This thread is the only one that starts turns, so
+    /// none begins between the check and the exit.
     fn install_if_idle(&mut self) {
         if !self.update.install || self.update.ready.is_none() {
             return;
