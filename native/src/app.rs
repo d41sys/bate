@@ -247,6 +247,8 @@ pub struct App {
     pub(crate) land: bool,
     /// The local day Today asked about.
     pub today: crate::today::Page,
+    /// What was written and not sent, in every conversation.
+    pub unsent: crate::unsent::Page,
     /// The Brief actions whose editor is open.
     pub brief_editors: crate::brief::Editors,
     /// The Brief card of Today whose Start Study is open.
@@ -420,6 +422,7 @@ impl App {
             screen: Screen::Chat,
             land: want.is_none(),
             today: Default::default(),
+            unsent: Default::default(),
             brief_editors: Default::default(),
             study: None,
             editing: None,
@@ -637,6 +640,7 @@ impl App {
         crate::brief::after_lines(self);
         crate::study::after_lines(self);
         crate::today::after_lines(self);
+        crate::unsent::follow(self);
         self.land();
         crate::settings::after_lines(self);
         crate::addons::after_lines(self);
@@ -1359,6 +1363,24 @@ impl App {
                 self.text = one_after_other(&self.saved, &self.text);
             }
             self.save_soon();
+        }
+    }
+
+    /// The draft of `conversation` was thrown away from Today. The box holds it still if that is the
+    /// conversation left last, and would save it again; words written there since stay.
+    pub(crate) fn drop_draft(&mut self, bot: &str, conversation: &str) {
+        self.state.forget_draft(bot, conversation);
+        if self.open_conversation_id() != Some(conversation) {
+            return;
+        }
+        let held = match self.editing {
+            Some(_) => &mut self.aside,
+            None => &mut self.text,
+        };
+        if *held == self.saved {
+            held.clear();
+            self.saved.clear();
+            self.dropped = false;
         }
     }
 

@@ -69,6 +69,38 @@ pub fn filled_today() -> Value {
     })
 }
 
+/// Messages that were written and not sent: of several bots, one young enough that Today leaves it
+/// out, one more than Today shows, and a long one with lines.
+pub fn leave_unsent(data: &mut Data) {
+    const HOUR: i64 = 3_600_000;
+    for (id, age, text) in [
+        ("c-b6", HOUR / 2, "And what about the hedge?"),
+        (
+            "c-b1-plums",
+            3 * HOUR,
+            "Less sugar next time, and write down how long it boiled",
+        ),
+        (
+            "c-b2",
+            5 * HOUR,
+            "Before you go on with the letter:\n\n- say who it is from\n- leave out the prices, they \
+             change every week\n- and ask whether they still want the crates back, because the \
+             shed is full of them and nobody has come by since the spring",
+        ),
+        ("c-b1-pears", 26 * HOUR, "Which ones first?"),
+        (
+            "c-b5",
+            50 * HOUR,
+            "Could you compare the two offers for the water tank once more",
+        ),
+        ("c-b4", 75 * HOUR, "When is high tide on Saturday?"),
+        ("c-b3", 150 * HOUR, "Never mind the fence"),
+    ] {
+        data.drafts.insert(id.into(), text.into());
+        (data.draft_times).insert(id.into(), crate::app::picture_now() - age);
+    }
+}
+
 /// `n` things that did not reach a chat, as `list_today` lists them: the first is a routine's
 /// reply, and among the rest is one of each kind a line can show.
 pub fn undelivered(n: usize) -> Value {
@@ -122,6 +154,8 @@ pub struct Data {
     pub queue_paused: HashMap<String, bool>,
     /// Saved unsent drafts keyed by conversation id (`get_draft` / `set_draft`).
     pub drafts: HashMap<String, String>,
+    /// When a draft was written, by its conversation; one with none here was written just now.
+    pub draft_times: HashMap<String, i64>,
     /// The recorded meetings in the bots' folders (`list_recordings`).
     pub recordings: Vec<String>,
     /// Captured step filmstrip frames keyed by bot id (`list_step_frames`).
@@ -956,6 +990,47 @@ fn talks_of<'a>(data: &'a mut Data, bot: &str, at: i64) -> &'a mut Vec<Value> {
     })
 }
 
+/// A conversation with the start of its draft, as `list_conversations` says it.
+fn with_draft(data: &Data, mut conversation: Value) -> Value {
+    let id = conversation["id"].as_str().unwrap_or_default();
+    if let Some(text) = data.drafts.get(id)
+        && conversation["ephemeral"] != true
+    {
+        let at = data.draft_times.get(id).copied();
+        conversation["draftAt"] = json!(at.unwrap_or_else(crate::app::picture_now));
+        conversation["draft"] = json!(text.chars().take(80).collect::<String>());
+    }
+    conversation
+}
+
+/// The drafts of every bot, the newest first, as `list_drafts` says them.
+fn drafts_of_all(data: &Data) -> Vec<Value> {
+    let mut all: Vec<Value> = Vec::new();
+    for bot in data.bots.iter().filter_map(|b| b["id"].as_str()) {
+        let usual = || {
+            vec![
+                json!({"id": conversation_of(bot), "title": "Notes about the orchard", "name": ""}),
+            ]
+        };
+        let listed = data.talks.get(bot).cloned().unwrap_or_else(usual);
+        all.extend(
+            (listed.into_iter())
+                .map(|c| with_draft(data, c))
+                .filter(|c| c["draft"].is_string())
+                .map(|c| {
+                    let title = match c["name"].as_str() {
+                        Some(name) if !name.is_empty() => name,
+                        _ => c["title"].as_str().unwrap_or_default(),
+                    };
+                    json!({"bot": bot, "conversation": c["id"], "title": title,
+                        "draft": c["draft"], "draftAt": c["draftAt"]})
+                }),
+        );
+    }
+    all.sort_by_key(|d| std::cmp::Reverse(d["draftAt"].as_i64()));
+    all
+}
+
 /// Appends `entry` to `bot`'s transcript; the frame that tells a window about it.
 fn record(inner: &mut Inner, bot: &str, entry: Value) -> Value {
     inner.clock += 1_000;
@@ -1065,6 +1140,9 @@ fn answer(shared: &Shared, request: &Value) -> (String, Vec<Value>) {
                     "touchedAt": at, "title": "Notes about the orchard", "name": "", "pinned": false,
                     "archived": false, "busy": false})]
             });
+            let listed: Vec<Value> = (listed.into_iter())
+                .map(|c| with_draft(&inner.data, c))
+                .collect();
             let usual = conversation_of(bot_id);
             let there = listed.iter().any(|c| c["id"] == usual.as_str());
             let current = if there {
@@ -1206,6 +1284,7 @@ fn answer(shared: &Shared, request: &Value) -> (String, Vec<Value>) {
             let here = conversation_of(bot_id);
             let conv = request["conversation"].as_str().unwrap_or(&here).to_owned();
             let text = request["text"].as_str().unwrap_or_default().to_owned();
+            inner.data.draft_times.remove(&conv);
             if text.is_empty() {
                 inner.data.drafts.remove(&conv);
             } else {
@@ -1213,6 +1292,36 @@ fn answer(shared: &Shared, request: &Value) -> (String, Vec<Value>) {
             }
             frames.push(json!({"type": "draft_changed", "bot": bot_id, "conversation": conv}));
             json!({})
+        }
+        "list_drafts" => json!({"drafts": drafts_of_all(&inner.data)}),
+        "discard_draft" | "restore_draft" => {
+            let conv = request["conversation"].as_str().unwrap_or_default();
+            let data = &mut inner.data;
+            let now = crate::app::picture_now();
+            let there =
+                (data.drafts.get(conv)).map(|_| data.draft_times.get(conv).copied().unwrap_or(now));
+            let discards = command == "discard_draft";
+            if there != (request["draftAt"].as_i64()).filter(|_| discards) {
+                let why = if discards {
+                    "These words changed meanwhile. Nothing was discarded."
+                } else {
+                    "Not put back: there are newer words in that conversation."
+                };
+                let reply = json!({"id": request["id"], "type": "response", "command": command,
+                    "success": false, "error": why, "code": "changed"});
+                return (reply.to_string(), frames);
+            }
+            frames.push(json!({"type": "draft_changed", "bot": bot_id, "conversation": conv}));
+            if discards {
+                data.draft_times.remove(conv);
+                json!({"draft": data.drafts.remove(conv)})
+            } else {
+                let text = request["text"].as_str().unwrap_or_default();
+                let at = request["draftAt"].as_i64().unwrap_or(now);
+                data.drafts.insert(conv.to_owned(), text.to_owned());
+                data.draft_times.insert(conv.to_owned(), at);
+                json!({})
+            }
         }
         "resume_queue" => {
             inner.data.queue_paused.insert(bot_id.to_owned(), false);

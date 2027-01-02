@@ -742,6 +742,8 @@ const TICK: Duration = Duration::from_secs(30);
 /// Prompts that may wait for one bot.
 const QUEUE_MAX: usize = 20;
 const MAX_DRAFT_BYTES: usize = 64 * 1024;
+/// How many characters of a draft the lists give.
+const DRAFT_START: usize = 80;
 /// Messages from other bots that may wait for one bot.
 const MAIL_MAX: usize = 20;
 /// Maximum bot-to-bot delegation depth before refusing further hops.
@@ -1237,6 +1239,13 @@ fn str_field<'a>(f: &'a Value, key: &str) -> Result<&'a str, Refusal> {
     f.get(key)
         .and_then(Value::as_str)
         .ok_or_else(|| bad(format!("`{key}` must be a string")))
+}
+
+/// When the draft that a request is about was written, as `list_drafts` said it.
+fn draft_time(f: &Value) -> Result<i64, Refusal> {
+    f.get("draftAt")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| bad("`draftAt` must be a time in milliseconds"))
 }
 
 /// The `name` of a request about an adapter: the program of a known agent that Bate can install.
@@ -4021,14 +4030,23 @@ impl Core {
         proto::secrets::scrub(text, &pairs)
     }
 
+    /// The first [`DRAFT_START`] characters of the draft `text` of `bot`, without its secrets. They
+    /// are taken out of the whole text: of one that the cut goes through, the start would be left.
+    /// None for a draft of blanks alone, which says nothing.
+    fn draft_start(&self, bot: &str, text: &str) -> Option<String> {
+        let text = self.scrub_text(bot, text);
+        let start: String = text.trim_start().chars().take(DRAFT_START).collect();
+        (!start.is_empty()).then_some(start)
+    }
+
+    fn draft_changed(&mut self, bot: &str, conversation: &str) {
+        self.broadcast(&json!({"type": "draft_changed", "bot": bot, "conversation": conversation}));
+    }
+
     /// Removes any saved draft for `conversation` and announces `draft_changed` if one existed.
     fn clear_draft(&mut self, bot: &str, conversation: &str) {
         match self.store.delete_draft(conversation) {
-            Ok(true) => self.broadcast(&json!({
-                "type": "draft_changed",
-                "bot": bot,
-                "conversation": conversation,
-            })),
+            Ok(true) => self.draft_changed(bot, conversation),
             Ok(false) => {}
             Err(e) => log!("bot {bot}: draft not cleared: {e}"),
         }
@@ -5044,9 +5062,57 @@ impl Core {
                         .set_draft(&bot, &conversation, &scrubbed, at)
                         .map_err(internal)?;
                 }
-                self.broadcast(
-                    &json!({"type": "draft_changed", "bot": bot, "conversation": conversation}),
-                );
+                self.draft_changed(&bot, &conversation);
+                Ok(Some(json!({})))
+            }
+            "list_drafts" => {
+                let drafts: Vec<Value> = (self.store.drafts(None).map_err(internal)?.iter())
+                    .filter_map(|d| {
+                        Some(json!({
+                            "bot": d.bot, "conversation": d.conversation, "title": d.title,
+                            "draft": self.draft_start(&d.bot, &d.text)?, "draftAt": d.at,
+                        }))
+                    })
+                    .collect();
+                Ok(Some(json!({"drafts": drafts})))
+            }
+            "discard_draft" => {
+                let bot = self.bot_of(f)?;
+                let conversation = self.conversation_of(f, &bot)?;
+                let at = draft_time(f)?;
+                // Only what the person was shown: words written since are not thrown away.
+                let text = match self.store.draft(&conversation).map_err(internal)? {
+                    Some((text, written)) if written == at => text,
+                    _ => {
+                        return Err((
+                            "changed",
+                            "These words changed meanwhile. Nothing was discarded.".into(),
+                        ));
+                    }
+                };
+                self.store.delete_draft(&conversation).map_err(internal)?;
+                self.draft_changed(&bot, &conversation);
+                Ok(Some(json!({"draft": self.scrub_text(&bot, &text)})))
+            }
+            "restore_draft" => {
+                let bot = self.bot_of(f)?;
+                let conversation = self.conversation_of(f, &bot)?;
+                // No limit but a frame's: a draft can be longer than `set_draft` takes once the
+                // names of its secrets stand in their place.
+                let text = str_field(f, "text")?;
+                let now = i64::try_from(now_ms()).unwrap_or(i64::MAX);
+                let at = draft_time(f)?.min(now);
+                if (self.store.draft(&conversation).map_err(internal)?).is_some() {
+                    return Err((
+                        "changed",
+                        "Not put back: there are newer words in that conversation.".into(),
+                    ));
+                }
+                let scrubbed = self.scrub_text(&bot, text);
+                self.store
+                    .set_draft(&bot, &conversation, &scrubbed, at)
+                    .map_err(internal)?;
+                self.draft_changed(&bot, &conversation);
                 Ok(Some(json!({})))
             }
             "list_conversations" => {
@@ -5057,9 +5123,17 @@ impl Core {
                     .filter(|r| r.busy || r.compacting > 0)
                     .map(|r| r.conversation.clone());
                 let waiting = self.store.waiting_conversations().map_err(internal)?;
+                let mut drafts: HashMap<String, (String, i64)> =
+                    (self.store.drafts(Some(&bot)).map_err(internal)?.into_iter())
+                        .filter_map(|d| {
+                            let start = self.draft_start(&bot, &d.text)?;
+                            Some((d.conversation, (start, d.at)))
+                        })
+                        .collect();
                 let mut list = Vec::new();
                 for c in self.store.conversations(&bot).map_err(internal)? {
                     let waits = waiting.contains(&c.id);
+                    let draft = drafts.remove(&c.id);
                     let lacks = self.chat_model_lacks(&c);
                     let mut c = serde_json::to_value(&c).expect("serializable");
                     if let Some(lacks) = lacks {
@@ -5067,6 +5141,10 @@ impl Core {
                     }
                     c["busy"] = json!(working.as_deref() == c["id"].as_str());
                     c["waiting"] = json!(waits);
+                    if let Some((start, at)) = draft {
+                        c["draft"] = json!(start);
+                        c["draftAt"] = json!(at);
+                    }
                     list.push(c);
                 }
                 let current = self.current_conversation(&bot)?;

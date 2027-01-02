@@ -30564,6 +30564,100 @@ fn abort_pauses_non_empty_queue_and_resume_queue_or_edit_clears_it() {
 }
 
 #[test]
+fn unsent_messages_are_listed_without_secrets_and_undo_never_replaces_newer_words() {
+    let home = home("unsent");
+    let start = |home: &Path| {
+        Service::start_with(home, |c| {
+            c.env("APPD_ENGINE", home.join("fake-engine"));
+        })
+    };
+    let mut service = start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let usual = w.ok("open_bot", json!({"bot": bot}))["conversation"].clone();
+    let other = w.ok("new_conversation", json!({"bot": bot}))["conversation"].clone();
+    let hidden =
+        w.ok("new_conversation", json!({"bot": bot, "ephemeral": true}))["conversation"].clone();
+    let in_list = |w: &mut Window, id: &Value| {
+        let listed = w.ok("list_conversations", json!({"bot": bot}));
+        let all = listed["conversations"].as_array().unwrap();
+        all.iter().find(|c| c["id"] == *id).unwrap().clone()
+    };
+
+    // The secret is known to the service only after the draft was saved, and the cut is in it.
+    let secret = made_up("unsent");
+    let text = format!("{}{secret} and more", "x".repeat(74));
+    for (conversation, text) in [(&other, text.as_str()), (&hidden, "off the record")] {
+        w.ok(
+            "set_draft",
+            json!({"bot": bot, "conversation": conversation, "text": text}),
+        );
+    }
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "conversation": usual, "nonce": "s1", "text": "secret shop shop.example.com"}),
+    );
+    let question = w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question");
+    w.ok(
+        "answer_secret",
+        json!({"bot": bot, "question": question["entry"]["question"], "value": secret}),
+    );
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+
+    let whole = w.ok("get_draft", json!({"bot": bot, "conversation": other}));
+    let start_of_it: String = whole["draft"].as_str().unwrap().chars().take(80).collect();
+    assert_eq!(start_of_it, format!("{}[secre", "x".repeat(74)));
+    let check = |w: &mut Window| {
+        let listed = in_list(w, &other);
+        assert_eq!(listed["draft"], start_of_it.as_str());
+        assert_eq!(listed["draftAt"], whole["updatedAt"]);
+        assert!(in_list(w, &usual).get("draft").is_none());
+        assert!(in_list(w, &hidden).get("draft").is_none());
+        let all = w.ok("list_drafts", json!({}));
+        assert_eq!(all["drafts"].as_array().unwrap().len(), 1, "{all}");
+        assert_eq!(all["drafts"][0]["conversation"], other);
+        assert_eq!(all["drafts"][0]["draft"], start_of_it.as_str());
+    };
+    check(&mut w);
+    w.leave();
+    service.kill();
+    let _service = start(&home);
+    let mut w = Window::connect(&home);
+    check(&mut w);
+
+    // Only what was shown is discarded, and Undo gives it back as old as it was.
+    let old = json!({"bot": bot, "conversation": other, "draftAt": whole["updatedAt"]});
+    let mut stale = old.clone();
+    stale["draftAt"] = json!(whole["updatedAt"].as_i64().unwrap() - 1);
+    assert_eq!(refused(&mut w, "discard_draft", stale), "changed");
+    let gone = w.ok("discard_draft", old.clone());
+    assert_eq!(gone["draft"], whole["draft"]);
+    assert!(in_list(&mut w, &other).get("draft").is_none());
+    let mut back = old.clone();
+    back["text"] = gone["draft"].clone();
+    w.ok("restore_draft", back.clone());
+    assert_eq!(
+        w.ok("get_draft", json!({"bot": bot, "conversation": other})),
+        whole
+    );
+
+    w.ok("discard_draft", old);
+    w.ok(
+        "set_draft",
+        json!({"bot": bot, "conversation": other, "text": "newer words"}),
+    );
+    assert_eq!(refused(&mut w, "restore_draft", back), "changed");
+    assert_eq!(in_list(&mut w, &other)["draft"], "newer words");
+
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "conversation": other, "nonce": "s2", "text": "newer words"}),
+    );
+    assert!(in_list(&mut w, &other).get("draft").is_none());
+    assert_eq!(w.ok("list_drafts", json!({}))["drafts"], json!([]));
+}
+
+#[test]
 fn conversation_drafts_persist_scrub_secrets_clear_on_prompt_cascade_and_allow_lan() {
     let home = home("conversation-drafts");
     let trash = home.join("trash");

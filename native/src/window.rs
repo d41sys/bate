@@ -360,6 +360,8 @@ struct Asked {
     today: bool,
     /// Today, with this many things that did not reach a chat.
     undelivered: usize,
+    /// Today, with messages in several conversations that were written and not sent.
+    unsent: bool,
     /// A made-up world in which a bot asks for a secret.
     secret: bool,
     /// A made-up world in which the messages waiting behind Quill's turn are held.
@@ -398,6 +400,7 @@ fn ask(args: impl IntoIterator<Item = String>) -> Result<Asked, String> {
         fixture: false,
         today: false,
         undelivered: 0,
+        unsent: false,
         secret: false,
         pictures: false,
         queue_paused: false,
@@ -425,6 +428,7 @@ fn ask(args: impl IntoIterator<Item = String>) -> Result<Asked, String> {
                     (n.parse()).map_err(|_| format!("--undelivered wants a number, got `{n}`"))?;
                 asked.today = true;
             }
+            "--unsent" => (asked.today, asked.unsent) = (true, true),
             "--secret" => asked.secret = true,
             "--pictures" => asked.pictures = true,
             "--queue-paused" => asked.queue_paused = true,
@@ -491,6 +495,7 @@ fn default_snapshots(script: &Path) -> PathBuf {
 /// - `--today`: the made-up service has a Brief, runs and spend for Today, and no bot is asked for,
 ///   so the window is on its first screen.
 /// - `--undelivered N`: `--today` with N things that did not reach a chat.
+/// - `--unsent`: `--today` with messages that were written and not sent.
 /// - `--projects`: a project's room, bots, settings and surfaces are answered, and change;
 /// - `--colours zinc`: a set of colours of `palettes`, until one is read or chosen in Settings;
 /// - `--glass sidebar`: how much of the window lets the desktop through (`glass`), likewise.
@@ -514,6 +519,9 @@ pub fn main(args: impl IntoIterator<Item = String>) -> Result<(), String> {
         };
         if asked.first_run {
             data = Data::nobody();
+        }
+        if asked.unsent {
+            crate::fixture::leave_unsent(&mut data);
         }
         if asked.queue_paused {
             data.queue_paused.insert("b2".into(), true);

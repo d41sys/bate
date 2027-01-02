@@ -1068,12 +1068,10 @@ impl State {
             Some("hello") => self.service_hello(frame),
             Some("bots_changed") => vec![self.ask_bots()],
             Some("projects_changed") => vec![self.ask_bots(), self.ask_projects()],
-            Some("conversations_changed") => match bot {
-                Some(bot) if self.is_open(&bot) || self.unfolded.contains(&bot) => {
-                    vec![self.ask_conversations(&bot)]
-                }
-                _ => Vec::new(),
-            },
+            // A secret that was saved since is taken out of the drafts in the list.
+            Some("conversations_changed" | "secrets_changed") => {
+                self.ask_listed(bot.as_deref()).into_iter().collect()
+            }
             Some("history_changed") => {
                 // Only the conversation that is open: its entries were removed, so read it again.
                 let same = self.open.as_ref().is_some_and(|open| {
@@ -1135,11 +1133,13 @@ impl State {
                 }
             }
             Some("draft_changed") => {
+                let mut lines = Vec::new();
                 if self.of_open(frame) {
-                    self.ask_draft().into_iter().collect()
-                } else {
-                    Vec::new()
+                    lines.extend(self.ask_draft());
                 }
+                // The list says the start of it.
+                lines.extend(self.ask_listed(bot.as_deref()));
+                lines
             }
             Some("workplace_progress") => {
                 if let (Some(done), Some(total)) = (frame["done"].as_u64(), frame["total"].as_u64())
@@ -1594,6 +1594,13 @@ impl State {
         (self.open.clone())
             .and_then(|open| self.drafts.get(&(open.bot, open.conversation)))
             .map_or("", |draft| &draft.text)
+    }
+
+    /// The draft of a conversation was thrown away.
+    pub fn forget_draft(&mut self, bot: &str, conversation: &str) {
+        let place = (bot.to_owned(), Some(conversation.to_owned()));
+        self.unsaved.remove(&place);
+        self.drafts.remove(&place);
     }
 
     /// The box of the open conversation was emptied by sending what was in it.
@@ -2192,6 +2199,12 @@ impl State {
             bot: bot.to_owned(),
         };
         self.request(asked, "list_conversations", json!({"bot": bot}))
+    }
+
+    /// The conversations of `bot` again, where a list of them is kept.
+    fn ask_listed(&mut self, bot: Option<&str>) -> Option<String> {
+        let bot = bot.filter(|bot| self.is_open(bot) || self.unfolded.contains(*bot))?;
+        Some(self.ask_conversations(bot))
     }
 
     fn ask_attention(&mut self) -> String {
