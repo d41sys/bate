@@ -27059,11 +27059,16 @@ mod waits {
     ];
 
     /// The waits left on the core thread: the method, the call, and why it may stay.
-    const ALLOWED: [(&str, &str, &str); 3] = [
+    const ALLOWED: [(&str, &str, &str); 4] = [
         (
             "run",
             ".recv_timeout(",
             "the loop's own wait for the next message",
+        ),
+        (
+            "on_unpacked",
+            "thread::sleep(",
+            "the service restarts right after: the answer leaves the socket first",
         ),
         (
             "install_if_idle",
