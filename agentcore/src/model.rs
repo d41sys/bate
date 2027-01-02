@@ -308,11 +308,25 @@ pub struct Fail {
 
 /// How the reason of a call that the limit of the person's ChatGPT plan refused begins.
 const PLAN_LIMIT: &str = "the ChatGPT plan's usage limit is reached";
+/// The same for the limit of a workspace.
+const WORKSPACE_LIMIT: &str = "your ChatGPT workspace's usage limit is reached";
 
 impl Fail {
     /// Whether the limit of the person's own plan refused the call.
     pub fn plan_limit(&self) -> bool {
         self.why.starts_with(PLAN_LIMIT)
+    }
+
+    /// Whether any other request would fail now too, whatever it asks: a limit, a server or a
+    /// connection that is down, a key that is not taken or an account with nothing left.
+    pub fn meets_all(&self) -> bool {
+        self.reason.is_some()
+            || self.why.starts_with(PLAN_LIMIT)
+            || self.why.starts_with(WORKSPACE_LIMIT)
+            || ["401", "402"].iter().any(|status| {
+                (self.why.strip_prefix("the model server answered "))
+                    .is_some_and(|rest| rest.starts_with(status))
+            })
     }
 }
 
@@ -1359,7 +1373,7 @@ impl Provider {
                     {
                         // A ChatGPT Business plan: only the workspace's admin can raise it.
                         fail.why = format!(
-                            "your ChatGPT workspace's usage limit is reached: ask its admin to \
+                            "{WORKSPACE_LIMIT}: ask its admin to \
                              raise it at admin.openai.com, Workspace, Usage limits ({e})"
                         );
                     }

@@ -10,7 +10,7 @@ use crate::times::Calendar;
 use crate::tokens::*;
 use serde::Deserialize;
 use serde_json::json;
-use weft::{Cx, El, OpenOptions, Role, col, el, row};
+use weft::{Cx, El, OpenOptions, col};
 
 type V = El<App>;
 
@@ -275,23 +275,7 @@ fn running(app: &App, k: &Tokens, status: &Status) -> Vec<V> {
         total => format!("{} of {}", status.done, counted(total, "conversation")),
     };
     let share = status.done as f32 / status.total.max(1) as f32;
-    let track = row()
-        .key("settings-import-progress")
-        .role(Role::ProgressBar)
-        .label(far.as_str())
-        .w_full()
-        .h(SPACE_1)
-        .radius(RADIUS_PILL)
-        .fill(k.bg_soft_2)
-        .clip()
-        .children((share > 0.0).then(|| {
-            el().h(SPACE_1)
-                .w(0.0)
-                .grow(share)
-                .radius(RADIUS_PILL)
-                .fill(k.ink)
-        }))
-        .children((share < 1.0).then(|| el().h(SPACE_1).w(0.0).grow(1.0 - share)));
+    let track = controls::progress(k, "settings-import-progress", &far, share);
     let what = format!("Importing to {}", name_of(app, &status.bot));
     vec![
         told(k, &what, &[far]),

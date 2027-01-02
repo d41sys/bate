@@ -25,6 +25,7 @@ What the code does today:
 - **Limits:** each bot's engine runs in a sandbox, and its network access can be limited.
 - **Browser:** a bot drives a browser window with a profile of its own.
 - **Other apps:** a bot can use other apps on the Mac through Bate Helper, a separate program that holds the macOS permissions for it. Mail, Calendar and other Apple apps have tools of their own.
+- **Every row:** ask a bot the same thing for each row of a CSV or Excel file, and get a new file with the answers.
 - **Quick Ask:** a small panel, opened by a shortcut over any app, to ask a bot at once.
 - **Dictate into any app:** hold a key and speak; the words, recognized on this Mac, go where the cursor is. Off until you turn it on.
 - **Other ways in:** chat apps, and a page for other devices on the local network, which is off until you turn it on.

@@ -53,6 +53,7 @@ mod push;
 mod recipes;
 mod report;
 mod roles;
+mod rows;
 mod run_diff;
 mod scan;
 mod schedule;

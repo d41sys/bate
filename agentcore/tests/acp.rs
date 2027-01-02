@@ -833,6 +833,7 @@ fn what_the_agent_cannot_do_is_refused_or_ends_the_turn_with_the_reason() {
         bridge.request(Op::SideAsk {
             text: "hi".into(),
             session: None,
+            row: None,
         }),
         Some("Side questions (/btw) are only supported with Bate's built-in engine.".into())
     );

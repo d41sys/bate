@@ -74,6 +74,9 @@ pub enum Kind {
     Old,
     /// Sound, or a film with sound: the words that are said in it.
     Recording,
+    /// The first sheet of a workbook, or a file of cells apart by a sign, as rows (`table`).
+    Sheet,
+    Cells,
 }
 
 impl Kind {
@@ -87,6 +90,8 @@ impl Kind {
             Kind::Pptx => "pptx",
             Kind::Old => "old",
             Kind::Recording => "recording",
+            Kind::Sheet => "sheet",
+            Kind::Cells => "cells",
         }
     }
 
@@ -100,6 +105,8 @@ impl Kind {
             Kind::Pptx,
             Kind::Old,
             Kind::Recording,
+            Kind::Sheet,
+            Kind::Cells,
         ]
         .into_iter()
         .find(|k| k.arg() == arg)
@@ -123,7 +130,8 @@ impl Kind {
         match self {
             Kind::Pdf | Kind::Scan | Kind::Empty => "PDF",
             Kind::Docx => "Word document",
-            Kind::Xlsx => "Excel workbook",
+            Kind::Xlsx | Kind::Sheet => "Excel workbook",
+            Kind::Cells => "text file",
             Kind::Pptx => "PowerPoint presentation",
             Kind::Old => "old Office file",
             Kind::Recording => "recording",
@@ -419,6 +427,7 @@ pub fn child(arg: Option<&str>) -> i32 {
         (Ok(_), Ok(())) => {
             let done = match kind {
                 Kind::Empty => scan::empty(&bytes).map(|()| String::new()),
+                Kind::Sheet | Kind::Cells => crate::table::extract(kind, &bytes),
                 _ => extract(kind, &bytes),
             };
             match done {
@@ -458,6 +467,46 @@ pub fn listen(path: &str) -> i32 {
     }
 }
 
+/// Prints the rows of the table in the file at `path` as JSON, a `proto::rows::Table`; else why
+/// there are none, with another exit code. The person chose the file, so it may be any of theirs.
+pub fn table(path: &str) -> i32 {
+    leave_with_the_engine();
+    let path = Path::new(path);
+    let ending = (path.extension().and_then(|e| e.to_str()))
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let kind = match ending.as_str() {
+        "xlsx" => Kind::Sheet,
+        ending if proto::rows::KINDS.contains(&ending) => Kind::Cells,
+        "xls" | "ods" | "numbers" | "xlsm" | "xlsb" => {
+            let why = "Bate reads .xlsx and .csv files. Save the table as one of them, and choose \
+                that file.";
+            return printed(REFUSED, why);
+        }
+        _ => return printed(REFUSED, "This is no table: choose a .csv or an .xlsx file."),
+    };
+    let rows = open_file(path)
+        .map_err(|why| format!("Bate could not open the file: {why}"))
+        .and_then(|file| read_anew(file, kind, &Control::default()))
+        .map_err(|why| sentence(&why));
+    match rows {
+        Ok(rows) => printed(0, &rows),
+        Err(why) => printed(REFUSED, &why),
+    }
+}
+
+/// `why` with a capital and a full stop, for the person.
+fn sentence(why: &str) -> String {
+    let mut letters = why.trim().chars();
+    let first = letters.next().map(|c| c.to_uppercase().to_string());
+    let end = if why.trim().ends_with(['.', '!', '?']) {
+        ""
+    } else {
+        "."
+    };
+    format!("{}{}{end}", first.unwrap_or_default(), letters.as_str())
+}
+
 /// Prints the bytes of the PDF at `path`, which is held to the same paths; nothing for any other
 /// file, or for one that is too big.
 pub fn open(path: &str) -> i32 {
@@ -481,17 +530,21 @@ pub fn open(path: &str) -> i32 {
 /// The file at `path`, seen from the folder this program is in, if the `read` tool may open it.
 fn opened(path: &str) -> Result<(PathBuf, File), String> {
     let path = tools::checked_path(&crate::work_dir(), path, false)?;
-    let failed = |why: String| format!("{}: {why}", path.display());
+    let file = open_file(&path).map_err(|why| format!("{}: {why}", path.display()))?;
+    Ok((path, file))
+}
+
+fn open_file(path: &Path) -> Result<File, String> {
     // A pipe with no writer must not hold the call.
     let file = File::options()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)
-        .open(&path)
-        .map_err(|e| failed(e.to_string()))?;
+        .open(path)
+        .map_err(|e| e.to_string())?;
     if !file.metadata().is_ok_and(|m| m.is_file()) {
-        return Err(failed("not a file".to_owned()));
+        return Err("not a file".to_owned());
     }
-    Ok((path, file))
+    Ok(file)
 }
 
 /// The words of the recording on stdin, which is a file: its parts are read as they are needed.
@@ -602,7 +655,7 @@ pub fn extract(kind: Kind, bytes: &[u8]) -> Result<String, String> {
                 .to_owned(),
         );
     }
-    if matches!(kind, Kind::Recording | Kind::Scan | Kind::Empty) {
+    if !matches!(kind, Kind::Pdf | Kind::Docx | Kind::Xlsx | Kind::Pptx) {
         return Err("it is listened to or looked at, not read".to_owned());
     }
     if bytes.len() as u64 > MAX_FILE {
@@ -1053,7 +1106,16 @@ fn slides(parts: &mut Parts, out: &mut Text) -> Result<(), Stop> {
     Ok(())
 }
 
-fn sheets(parts: &mut Parts, out: &mut Text) -> Result<(), Stop> {
+/// A workbook's sheets, each with its name and the part its cells are in, and what is needed to
+/// read a cell.
+struct Workbook {
+    sheets: Vec<(String, String)>,
+    strings: Vec<String>,
+    formats: Vec<Format>,
+    from_1904: bool,
+}
+
+fn workbook(parts: &mut Parts) -> Result<Workbook, Stop> {
     let relations = parts.relations("xl/workbook.xml")?;
     let mut named = Vec::new();
     let mut from_1904 = false;
@@ -1074,19 +1136,27 @@ fn sheets(parts: &mut Parts, out: &mut Text) -> Result<(), Stop> {
         }
         Ok(())
     })?;
-    let strings = shared_strings(parts)?;
-    let dates = date_styles(parts)?;
+    let sheets = (named.into_iter())
+        .map(|(name, id)| {
+            let (_, _, part) = relations.iter().find(|r| r.0 == id).ok_or_else(broken)?;
+            Ok((unnumbered(&name).replace(['\n', '\r'], " "), part.clone()))
+        })
+        .collect::<Result<_, Stop>>()?;
+    Ok(Workbook {
+        sheets,
+        strings: shared_strings(parts)?,
+        formats: date_styles(parts)?,
+        from_1904,
+    })
+}
+
+fn sheets(parts: &mut Parts, out: &mut Text) -> Result<(), Stop> {
+    let book = workbook(parts)?;
     let mut any = false;
-    for (name, id) in &named {
-        let Some((_, _, sheet)) = relations.iter().find(|r| r.0 == *id) else {
-            return Err(broken());
-        };
-        out.push(&format!(
-            "[sheet: {}]\n",
-            unnumbered(name).replace(['\n', '\r'], " ")
-        ))?;
+    for (name, part) in &book.sheets {
+        out.push(&format!("[sheet: {name}]\n"))?;
         let start = out.0.len();
-        rows(parts, sheet, &strings, &dates, from_1904, out)?;
+        rows(parts, part, &book, out)?;
         if out.0.len() == start {
             out.push("(empty)\n")?;
         } else {
@@ -1099,6 +1169,19 @@ fn sheets(parts: &mut Parts, out: &mut Text) -> Result<(), Stop> {
         ));
     }
     Ok(())
+}
+
+/// The name of a workbook's first sheet and how many it has; `on` gets each cell of that sheet
+/// that shows something, and the end of each row.
+pub(crate) fn first_sheet(
+    bytes: &[u8],
+    on: impl FnMut(Cell) -> Result<(), Stop>,
+) -> Result<(String, usize), Stop> {
+    let mut parts = Parts::open(bytes)?;
+    let book = workbook(&mut parts)?;
+    let (name, part) = book.sheets.first().ok_or_else(broken)?;
+    cells(&mut parts, part, &book, on)?;
+    Ok((name.clone(), book.sheets.len()))
 }
 
 /// A workbook's text with the letters in it that are written by their number, as `_x000D_`.
@@ -1285,18 +1368,58 @@ fn column(reference: &str) -> Option<usize> {
     column.checked_sub(1)
 }
 
+/// What a walk over the cells of a sheet comes across.
+pub(crate) enum Cell {
+    /// The next row, by its number in the sheet.
+    Row(u64),
+    /// A cell that shows something: its column from 0, and what it shows.
+    Shows(usize, String),
+    End,
+}
+
 /// One line for each row that has content: `row 3: a<tab>b`, an empty column between kept.
-fn rows(
+fn rows(parts: &mut Parts, name: &str, book: &Workbook, out: &mut Text) -> Result<(), Stop> {
+    let (mut row, mut written) = (0u64, 0usize);
+    let mut line = String::new();
+    cells(parts, name, book, |cell| {
+        match cell {
+            Cell::Row(number) => {
+                row = number;
+                written = 0;
+                line.clear();
+            }
+            Cell::Shows(at, shown) => {
+                while written < at && line.len() < MAX_TEXT {
+                    line.push('\t');
+                    written += 1;
+                }
+                for c in shown.chars() {
+                    line.push(if c.is_control() { ' ' } else { c });
+                }
+                if line.len() > MAX_TEXT {
+                    out.push(&format!("row {row}: "))?;
+                    out.push(&line)?;
+                }
+            }
+            Cell::End if !line.is_empty() => {
+                out.push(&format!("row {row}: "))?;
+                out.push(&line)?;
+                out.push("\n")?;
+            }
+            Cell::End => {}
+        }
+        Ok(())
+    })
+}
+
+/// Walks over the cells of the sheet in the part `name`.
+fn cells(
     parts: &mut Parts,
     name: &str,
-    strings: &[String],
-    formats: &[Format],
-    from_1904: bool,
-    out: &mut Text,
+    book: &Workbook,
+    mut on: impl FnMut(Cell) -> Result<(), Stop>,
 ) -> Result<(), Stop> {
-    let mut row = 0u64;
-    let mut line = String::new();
-    let (mut next, mut written) = (0usize, 0usize);
+    let (mut row, mut next) = (0u64, 0usize);
     let (mut at, mut kind, mut style) = (0usize, String::new(), 0usize);
     let (mut value, mut formula, mut in_value, mut in_formula) =
         (String::new(), String::new(), false, false);
@@ -1306,8 +1429,8 @@ fn rows(
                 row = attribute(e, "r")
                     .and_then(|r| r.parse().ok())
                     .unwrap_or(row + 1);
-                line.clear();
-                (next, written) = (0, 0);
+                next = 0;
+                on(Cell::Row(row))?;
             }
             Node::Open("c", e) => {
                 at = attribute(e, "r").and_then(|r| column(&r)).unwrap_or(next);
@@ -1328,7 +1451,7 @@ fn rows(
                     "s" => value
                         .parse::<usize>()
                         .ok()
-                        .and_then(|i| strings.get(i))
+                        .and_then(|i| book.strings.get(i))
                         .cloned()
                         .ok_or_else(broken)?,
                     "b" => if value == "1" { "TRUE" } else { "FALSE" }.to_owned(),
@@ -1339,8 +1462,8 @@ fn rows(
                     "" | "n" => value
                         .parse()
                         .ok()
-                        .and_then(|n| match formats.get(style) {
-                            Some(Format::Date) => date(n, from_1904),
+                        .and_then(|n| match book.formats.get(style) {
+                            Some(Format::Date) => date(n, book.from_1904),
                             Some(Format::Duration) => duration(n),
                             _ => None,
                         })
@@ -1348,24 +1471,10 @@ fn rows(
                     _ => unnumbered(&value),
                 };
                 if !shown.is_empty() {
-                    while written < at && line.len() < MAX_TEXT {
-                        line.push('\t');
-                        written += 1;
-                    }
-                    for c in shown.chars() {
-                        line.push(if c.is_control() { ' ' } else { c });
-                    }
-                    if line.len() > MAX_TEXT {
-                        out.push(&format!("row {row}: "))?;
-                        out.push(&line)?;
-                    }
+                    on(Cell::Shows(at, shown))?;
                 }
             }
-            Node::Close("row") if !line.is_empty() => {
-                out.push(&format!("row {row}: "))?;
-                out.push(&line)?;
-                out.push("\n")?;
-            }
+            Node::Close("row") => on(Cell::End)?,
             _ => {}
         }
         Ok(())

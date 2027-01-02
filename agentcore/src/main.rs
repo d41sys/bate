@@ -30,6 +30,7 @@ mod safety;
 mod scan;
 mod session;
 mod skills;
+mod table;
 mod tools;
 mod turn;
 mod web_search;
@@ -209,6 +210,11 @@ fn main() {
         // The words of one recording, for the service (its `read_recording` tool).
         #[allow(clippy::disallowed_methods)]
         std::process::exit(document::listen(args.get(1).map_or("", String::as_str)));
+    }
+    if args.first().is_some_and(|arg| arg == proto::rows::ARG) {
+        // The rows of one table, for the service, which has a bot asked about each.
+        #[allow(clippy::disallowed_methods)]
+        std::process::exit(document::table(args.get(1).map_or("", String::as_str)));
     }
     if args.first().is_some_and(|arg| arg == document::OPEN_ARG) {
         // The bytes of one PDF, for the service, which has its pages looked at with the next one.
@@ -610,7 +616,7 @@ impl Engine {
                 Err(e) => self.respond(id, Err(e)),
             },
             // Beside a turn, never in its place: it takes nothing the turn has.
-            Op::SideAsk { text, session } => {
+            Op::SideAsk { text, session, row } => {
                 let context = match Self::env_context() {
                     Ok(context) => context,
                     Err(e) => return self.respond(id, Err(e)),
@@ -623,7 +629,8 @@ impl Engine {
                 self.asides.insert(id.clone(), Aside { control, waits });
                 let inputs = self.inputs.clone();
                 thread::spawn(move || {
-                    let answer = turn.whole().side_ask(session.as_deref(), &text);
+                    let answer =
+                        (turn.whole()).side_ask(&id, session.as_deref(), row.as_deref(), &text);
                     let _ = inputs.send(Input::Aside(id, answer));
                 });
             }

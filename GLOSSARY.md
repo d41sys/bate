@@ -135,6 +135,10 @@ _Avoid_: hook, guard
 A routine trigger: every few minutes Bate calls one tool of a connector, with no model, and starts the routine when the answer is not the one before. Only a tool the bot may use without asking can be watched.
 _Avoid_: poll, monitor
 
+**Every row**:
+The same request asked of a bot for each row of a table in a file of the person's, each on its own and with no tools. The answers are a new column in a new file; the file itself is never changed.
+_Avoid_: batch, bulk run, mail merge
+
 ### The app
 
 **Channel**:

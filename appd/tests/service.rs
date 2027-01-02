@@ -11,6 +11,8 @@ mod chat_model;
 mod delete_conversation;
 #[path = "support/import_chats.rs"]
 mod import_chats;
+#[path = "support/rows.rs"]
+mod rows;
 #[path = "support/scans.rs"]
 mod scans;
 #[path = "support/stand_ins.rs"]
@@ -21114,6 +21116,11 @@ const NOT_WALKED: &[(&str, &str)] = &[(
 /// The walk holds their frames to "answered at last", and to the order of answers only for
 /// what the service refuses at once.
 const ANSWERS_LATER: &[&str] = &[
+    "read_table",
+    "try_rows",
+    "list_rows",
+    "open_rows",
+    "save_rows",
     "list_claude_connectors",
     "add_claude_connector",
     "delete_conversation",

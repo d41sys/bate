@@ -1007,6 +1007,7 @@ fn run_turn_thread(p: TurnParams, tx: Sender<Input>) {
             reported: true,
             model: None,
             side: false,
+            request: None,
             tokens,
         });
     }

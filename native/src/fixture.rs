@@ -1559,6 +1559,12 @@ fn answer(shared: &Shared, request: &Value) -> (String, Vec<Value>) {
             items.extend(inner.data.more_attention.iter().cloned());
             json!({"items": items})
         }
+        "read_table" | "try_rows" | "act_rows" | "list_rows" | "open_rows" | "save_rows" => {
+            crate::every_row::made_up(request).unwrap_or_else(|why| {
+                failure = Some(why);
+                json!({})
+            })
+        }
         "list_today" => json!({"briefs": [], "runs": [], "spend": [], "missed": []}),
         "get_awake" => json!({"enabled": false, "onBattery": false, "holding": false}),
         "list_proposals" => json!({"vault": null, "proposals": []}),

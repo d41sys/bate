@@ -2151,6 +2151,7 @@ impl Bridge {
                 reported: true,
                 model: None,
                 side: false,
+                request: None,
                 tokens: Tokens {
                     input: self.used,
                     ..Tokens::default()
@@ -2273,6 +2274,7 @@ impl Bridge {
                     reported: !zeros && tokens.is_some(),
                     model: None,
                     side: false,
+                    request: None,
                     tokens: tokens.unwrap_or_default(),
                 });
             }

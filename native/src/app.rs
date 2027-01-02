@@ -88,6 +88,8 @@ pub enum Screen {
     ProjectSettings,
     /// The day at a glance: the first screen when bots exist.
     Today,
+    /// The same request for each row of a table.
+    EveryRow,
 }
 
 impl Screen {
@@ -97,6 +99,7 @@ impl Screen {
         match self {
             Screen::Chat => None,
             Screen::Today => Some("today:"),
+            Screen::EveryRow => Some(crate::every_row::PREFIX),
             Screen::Settings => Some("settings:"),
             Screen::BotSettings => Some("bot:"),
             Screen::Addons => Some("addons:"),
@@ -247,6 +250,7 @@ pub struct App {
     pub(crate) land: bool,
     /// The local day Today asked about.
     pub today: crate::today::Page,
+    pub every_row: crate::every_row::Page,
     /// The Brief actions whose editor is open.
     pub brief_editors: crate::brief::Editors,
     /// The Brief card of Today whose Start Study is open.
@@ -420,6 +424,7 @@ impl App {
             screen: Screen::Chat,
             land: want.is_none(),
             today: Default::default(),
+            every_row: Default::default(),
             brief_editors: Default::default(),
             study: None,
             editing: None,
@@ -639,6 +644,7 @@ impl App {
         crate::today::after_lines(self);
         self.land();
         crate::settings::after_lines(self);
+        crate::every_row::after_lines(self);
         crate::addons::after_lines(self);
         crate::projects::after_lines(self);
         crate::later::follow(self);
@@ -1059,6 +1065,7 @@ impl App {
                 Vec::new()
             }
             Screen::Today => crate::today::enter(self),
+            Screen::EveryRow => crate::every_row::enter(self),
         };
         self.send_all(requests);
         crate::pane::sync(self);
@@ -1695,6 +1702,7 @@ impl App {
             crate::newbot::IMPORT_PANEL => crate::newbot::chosen(self, &paths[0]),
             crate::settings_vault::PANEL => crate::settings_vault::chosen(self, &paths[0]),
             crate::settings_import::PANEL => crate::settings_import::chosen(self, &paths[0]),
+            crate::every_row::PANEL => crate::every_row::chosen(self, &paths[0]),
             crate::bot_settings::EXTRA_FOLDER_PANEL => {
                 crate::bot_settings::chosen_extra_folder(self, &paths[0])
             }
