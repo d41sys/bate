@@ -10,9 +10,11 @@ quick-xml = "0.41"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ureq = "3"
-# An Office file is a zip; only stored and deflated parts are read.
+# An Office file is a zip; only stored and deflated parts are read, and deflated ones written.
 zip = { version = "9.10", default-features = false, features = ["deflate-flate2"] }
 flate2 = "1"
+# The Markdown a Word file is made from.
+pulldown-cmark = { version = "0.13", default-features = false }
 
 # A PDF's text comes from the system's PDFKit, the words in a picture of a page from its Vision.
 [target.'cfg(target_os = "macos")'.dependencies]
