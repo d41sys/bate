@@ -39,6 +39,14 @@ pub fn kit_cx_lit<R>(k: &Tokens, size: f32, line: f32, f: impl FnOnce(&Cx) -> R)
     kit_cx_of(t, size, line, f)
 }
 
+/// [`kit_cx`] for a field of the kit's own (a date): the fill of the app's fields, and no line.
+pub fn kit_cx_field<R>(scheme: Scheme, f: impl FnOnce(&Cx) -> R) -> R {
+    let mut t = theme(scheme);
+    t.colors.raised = Tokens::of(scheme).bg_field;
+    t.colors.line_strong = Color::TRANSPARENT;
+    kit_cx_of(t, SIZE_UI, LEADING, f)
+}
+
 /// [`kit_cx`] for a checkbox: its edge is the one of the ticks in a list (`sheet::checkbox`), to be
 /// seen while nothing is in it.
 pub fn kit_cx_check<R>(k: &Tokens, f: impl FnOnce(&Cx) -> R) -> R {

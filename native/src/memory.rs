@@ -217,10 +217,10 @@ pub struct SearchHit {
     pub snippet: String,
 }
 
-#[derive(Deserialize)]
-struct SearchResults {
+#[derive(Default, Deserialize)]
+pub(crate) struct SearchResults {
     #[serde(default)]
-    hits: Vec<SearchHit>,
+    pub(crate) hits: Vec<SearchHit>,
 }
 
 /// Validates and constructs the `search_memory` request payload.
@@ -636,6 +636,27 @@ fn read(app: &mut App, which: &Which, name: &str) {
     app.read_now(&key, "read_memory", which.about(name, &[]));
 }
 
+/// The note a search found opens on the page of whose it is. Text that is typed there and not
+/// saved stays instead.
+pub(crate) fn open_hit(app: &mut App, hit: &SearchHit) {
+    let which = match (&hit.bot, &hit.project) {
+        (Some(bot), _) => {
+            app.open(bot);
+            app.go(Screen::Memory);
+            Which::Bot(bot.clone())
+        }
+        (None, Some(project)) => {
+            app.open_project(project);
+            app.go(Screen::ProjectMemory);
+            Which::Project(project.clone())
+        }
+        (None, None) => return,
+    };
+    if !is_unsaved(app, &which.id()) {
+        read(app, &which, &hit.name);
+    }
+}
+
 /// The lists and any legacy first lines are asked for again (Reload).
 fn reload(app: &mut App, which: &Which) {
     let id = which.id();
@@ -934,7 +955,7 @@ fn clear_search(app: &mut App) {
     app.state.unwatch(SEARCH_RES);
 }
 
-fn hit_owner_label(app: &App, hit: &SearchHit) -> String {
+pub(crate) fn hit_owner_label(app: &App, hit: &SearchHit) -> String {
     if let Some(bot_id) = &hit.bot {
         app.state
             .bots

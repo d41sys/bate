@@ -1,0 +1,145 @@
+# The search page (⇧⌘F): what was found, a choice open, a line pointed at and one chosen with the
+# keys, nothing found, the notes, a failure; light, then dark, wide and narrow. And what must hold:
+# the palette's last line opens it with the words, a choice leaves hits out, the way back.
+# Run it with `--search --scale 1`.
+size 1180 760
+settle
+expect-menu "Edit/Search Everything…" enabled
+key k cmd
+settle
+type orchard
+wait
+settle
+scroll palette-list 2000
+hover palette-21
+settle
+expect palette-21 label contains See All Results
+snapshot search-palette-light
+press palette-21
+wait
+settle
+expect-missing palette-panel
+expect search:words value = orchard
+expect search:status text contains results so far
+snapshot search-results-light
+dark on
+settle
+snapshot search-results-dark
+dark off
+key ArrowDown
+key ArrowDown
+settle
+snapshot search-chosen-light
+hover search-hit-c-b2-sensors-1
+move 600 420
+move 604 424
+settle
+snapshot search-hovered-light
+press search:time
+settle
+snapshot search-choice-light
+dark on
+settle
+snapshot search-choice-dark
+dark off
+press search:time:list:4
+wait
+settle
+snapshot search-days-light
+press search:from:trigger
+settle
+snapshot search-calendar-light
+dark on
+settle
+snapshot search-calendar-dark
+dark off
+key Escape
+settle
+press search:who
+settle
+press search:who:list:2
+wait
+settle
+press search:archived
+wait
+settle
+focus search:words
+select-all
+type zzzz
+wait
+settle
+expect search:widen w > 10
+snapshot search-nothing-light
+dark on
+settle
+snapshot search-nothing-dark
+dark off
+press search:widen
+wait
+settle
+expect-missing search:widen
+focus search:words
+select-all
+type ca phe
+wait
+settle
+expect search-of-c-b1-coffee w > 10
+snapshot search-marks-light
+select-all
+type last year
+wait
+settle
+snapshot search-archived-light
+select-all
+type offline
+wait
+settle
+expect search:again w > 10
+snapshot search-failed-light
+dark on
+settle
+snapshot search-failed-dark
+dark off
+select-all
+type orchard
+wait
+settle
+press search-rest-c-b1-graft
+settle
+press search-hit-c-b1-graft-7
+wait
+settle
+expect search-back w > 10
+snapshot search-opened-light
+press search-back
+wait
+settle
+expect-missing search-back
+expect search:words value = orchard
+press search-tab:1
+wait
+settle
+snapshot search-notes-light
+press search-note-0
+wait
+settle
+expect search-back w > 10
+snapshot search-note-opened-light
+press search-back
+wait
+settle
+expect search-note-0 w > 10
+dark on
+settle
+snapshot search-notes-dark
+size 480 640
+settle
+snapshot search-notes-narrow-dark
+dark off
+press search-tab:0
+wait
+settle
+snapshot search-results-narrow-light
+dark on
+settle
+snapshot search-results-narrow-dark

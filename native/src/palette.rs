@@ -2,7 +2,8 @@
 //! Until something is typed it lists the five lines picked last (`recent.ts`; with none, the
 //! commands); typing lists every command, bot, project and page that matches and, from two
 //! characters, the words found in the conversations of every bot (`search`). Arrows choose, Enter
-//! runs, Esc closes.
+//! runs, Esc closes. Under the words found, the last line opens the page that has all of them
+//! (`search_page`).
 //!
 //! The lines and the rules for them are in [`nav`]; this module is what the window keeps (what is
 //! typed, which line is chosen, what the search found), what a line does, and how it is drawn.
@@ -233,7 +234,7 @@ pub fn lines(app: &App) -> Vec<Choice> {
         project: app.screen.of_project().then(|| app.project()).flatten(),
     };
     let all = nav::choices(&state.bots, &state.projects, front);
-    let hits = app
+    let mut hits: Vec<Choice> = app
         .palette
         .hits
         .iter()
@@ -242,6 +243,9 @@ pub fn lines(app: &App) -> Vec<Choice> {
             nav::hit_choice(h, &state.bots, &when)
         })
         .collect();
+    if let Some(words) = nav::search_words(&app.palette.query).filter(|_| !hits.is_empty()) {
+        hits.push(nav::all_results(words));
+    }
     nav::shown(&all, &app.palette.recent, &app.palette.query, hits)
 }
 
@@ -324,6 +328,8 @@ pub fn run_it(app: &mut App, act: &mut Act, run: Do) {
         Do::Find => {
             crate::talk::open_find(app, act);
         }
+        Do::Search(Some(words)) => crate::search_page::open_with(app, act, words),
+        Do::Search(None) => crate::search_page::show(app, act),
         Do::Aside => {
             // With nothing said yet there is nothing to ask beside: it is asked in the chat.
             if !crate::talk::open_aside(app, act) {

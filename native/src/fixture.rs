@@ -682,6 +682,13 @@ impl From<Value> for Reply {
     }
 }
 
+impl Reply {
+    /// The request is refused with `code` and `why`.
+    pub fn refused(code: &str, why: &str) -> Reply {
+        json!({"refused": {"code": code, "error": why}}).into()
+    }
+}
+
 type Handler = Arc<dyn Fn(&mut Data, &Value) -> Reply + Send + Sync>;
 
 struct Inner {
@@ -946,7 +953,7 @@ fn conversation_of(bot: &str) -> String {
 
 /// The conversations of `bot`, as `list_conversations` says them; a bot with none listed has the
 /// one its transcript is of, which is made here when one is to be changed.
-fn talks_of<'a>(data: &'a mut Data, bot: &str, at: i64) -> &'a mut Vec<Value> {
+pub(crate) fn talks_of<'a>(data: &'a mut Data, bot: &str, at: i64) -> &'a mut Vec<Value> {
     data.talks.entry(bot.to_owned()).or_insert_with(|| {
         vec![
             json!({"id": conversation_of(bot), "bot": bot, "createdAt": day_start(),
@@ -1049,6 +1056,11 @@ fn answer(shared: &Shared, request: &Value) -> (String, Vec<Value>) {
     }
     if let Some(handler) = inner.handlers.get(command).cloned() {
         let Reply { data, then } = handler(&mut inner.data, request);
+        if let Some(no) = data.get("refused").filter(|no| no.is_object()) {
+            let reply = json!({"id": request["id"], "type": "response", "command": command,
+                "success": false, "error": no["error"], "code": no["code"]});
+            return (reply.to_string(), then);
+        }
         let reply = json!({"id": request["id"], "type": "response", "command": command,
             "success": true, "data": data});
         return (reply.to_string(), then);
