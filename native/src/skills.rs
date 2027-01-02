@@ -23,6 +23,7 @@ const RECORDED: &str = "Recorded: the pages you open in that browser tab (only t
 const NOT_RECORDED: &str = "Not recorded: what you type, which option you choose, your screen, your voice, other tabs and other apps. Text is kept only of buttons, links, tabs, menu commands and names of fields: at most 40 characters, and none with four digits in a row or a word over 24 characters.";
 
 /// Form field keys for browser skill recording and review.
+const RECORD_BOT: &str = "skills:record:bot";
 const RECORD_URL: &str = "skills:record:url";
 const REVIEW_MD: &str = "skills:review:markdown";
 /// What the panel that picks a folder with a skill in it is asked for (`App::file_chosen`).
@@ -101,6 +102,8 @@ pub struct Preview {
     pub author: Option<String>,
     pub entries: u64,
     pub bytes: u64,
+    /// What to look at in its files before it is installed.
+    pub warnings: Vec<String>,
     /// `preview_skill_catalog` adds the entry of the list it came from.
     pub sha256: Option<String>,
     pub entry_author: Option<String>,
@@ -117,6 +120,7 @@ impl Preview {
             author: v["skill"]["author"].as_str().map(str::to_owned),
             entries: v["entries"].as_u64().unwrap_or(0),
             bytes: v["bytes"].as_u64().unwrap_or(0),
+            warnings: skill_link::strings(&v["safetyWarnings"]),
             sha256: v["entry"]["sha256"].as_str().map(str::to_owned),
             entry_author: v["entry"]["author"].as_str().map(str::to_owned),
         })
@@ -393,9 +397,18 @@ pub fn sheet(cx: &Cx, app: &App, k: &Tokens, ask: &Ask) -> Option<Content> {
                 ],
                 may,
                 agree: None,
-                fields: (copied.iter())
-                    .flat_map(|(source, _)| skill_link::whence(k, source, &[]))
+                fields: match &copied {
+                    Some((from, _)) => skill_link::whence(k, from, &preview.warnings),
+                    None => skill_link::cautions(
+                        k,
+                        "skill-warnings",
+                        "Read these parts first",
+                        &preview.warnings,
+                    )
+                    .map(|said| (SPACE_3, SPACE_3, said))
+                    .into_iter()
                     .collect(),
+                },
                 who: Some(Who {
                     legend: "Install for",
                     items: bots_for(app, &preview.name),
@@ -491,12 +504,32 @@ pub fn sheet(cx: &Cx, app: &App, k: &Tokens, ask: &Ask) -> Option<Content> {
             let mut sheet = recording(app, cx, k, bot);
             sheet.title = "Teach a bot a task".to_owned();
             sheet.about = Some(about);
-            sheet.who = Some(Who {
-                legend: "Bot browser",
-                items: bots(app),
-                ticked: vec![bot.clone()],
-                optional: false,
-            });
+            let bots: Vec<(&str, &str)> = (app.state.bots.iter())
+                .map(|b| (b.id.as_str(), b.name.as_str()))
+                .collect();
+            let choice = forms::select(
+                app,
+                cx,
+                RECORD_BOT,
+                "Bot browser",
+                &bots,
+                bot,
+                |app: &mut App, id| {
+                    if let Some(open) = &mut app.addons.sheet {
+                        open.ask = sheet::Ask::Skill(Ask::Record { bot: id.to_owned() });
+                    }
+                },
+            );
+            let choice = weft::col()
+                .gap(SPACE_1)
+                .child(crate::controls::words(
+                    "Bot browser",
+                    SIZE_SMALL,
+                    LEADING,
+                    k.fg_muted,
+                ))
+                .child(choice);
+            sheet.fields.insert(0, (SPACE_3, SPACE_3, choice));
             sheet
         }
         Ask::Teach { bot } => {
@@ -628,15 +661,13 @@ fn recording(app: &App, cx: &Cx, k: &Tokens, bot: &str) -> Content {
         status: None,
         blocked: None,
         ready: true,
-        // The bot ticked where the sheet lists them, else the one it was opened for.
-        steps: Box::new(move |ids, _| {
-            let who = ids.first().unwrap_or(&bot).clone();
-            let mut fields = json!({"bot": who});
+        steps: Box::new(move |_, _| {
+            let mut fields = json!({"bot": bot});
             if !url.is_empty() {
                 fields["url"] = json!(url);
             }
             vec![Step {
-                who,
+                who: bot.clone(),
                 what: None,
                 command: "start_recording",
                 fields,
@@ -817,10 +848,11 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
                 lines.push(addons::small(k, &d.from));
             }
             let path = d.path.clone();
-            let key = format!("discovered-skill-{}", d.name);
+            // Two folders may hold skills of one name.
+            let key = format!("discovered-skill-{}", d.path);
             let btn = forms::action(
                 k,
-                format!("install-discovered-{}", d.name),
+                format!("install-discovered-{}", d.path),
                 "Install…",
                 Kind::Fill,
                 true,

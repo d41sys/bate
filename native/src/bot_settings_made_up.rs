@@ -175,6 +175,7 @@ pub fn install(service: &Fixture) {
             .and_then(|b| b["name"].as_str().map(str::to_lowercase))
             .unwrap_or_default();
         json!({"path": format!("/exports/bate-bot-{name}.batebot"),
+            "warnings": ["Redacted API key in instructions"],
             "check": [{"name": "tracker", "command": "tracker-mcp --stdio"}]})
     });
 

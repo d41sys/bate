@@ -14,11 +14,12 @@ use weft::{Align, El, rich, row, span};
 
 type V = El<App>;
 
-/// What `export_bot` answers: where the file is, and the commands in it to look at before sharing.
+/// What `export_bot` answers: where the file is, and what to look at in it before sharing.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 struct Exported {
     path: String,
+    warnings: Vec<String>,
     check: Vec<Checked>,
 }
 
@@ -261,6 +262,13 @@ pub fn export(cx: Ctx<'_>) -> V {
                 .color(k.fg_muted)
                 .pad_xy(0.0, SPACE_2),
         );
+        let said = crate::skill_link::cautions(
+            k,
+            &cx.key("export-warnings"),
+            "Read this before you share it",
+            &exported.warnings,
+        );
+        rows.extend(said.map(|said| weft::col().pad_xy(0.0, SPACE_2).child(said)));
         if !exported.check.is_empty() {
             rows.push(forms::note(
                 k,

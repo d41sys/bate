@@ -485,6 +485,7 @@ fn an_export_names_where_the_file_is_and_what_to_look_at_before_sharing_it() {
     saved(&mut w, &k("b1", "export"));
     assert!(shows(&mut w.rt, "Saved to "));
     assert!(shows(&mut w.rt, "/exports/bate-bot-maple.batebot"));
+    assert!(shows(&mut w.rt, "Redacted API key in instructions"));
     assert!(shows(
         &mut w.rt,
         "Before you share it, check these commands for keys:"

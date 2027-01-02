@@ -1,5 +1,5 @@
-# The page for a new bot (⌘N): empty, and with a card pressed. Light, then dark. Run it with
-# `--scale 1`.
+# The page for a new bot (⌘N): empty, with a card pressed, and the sheet of a bot file with parts to
+# look at. Light, then dark. Run it with `--scale 1`.
 size 1180 760
 settle
 key n cmd
@@ -15,3 +15,12 @@ snapshot native-newbot-card-light
 dark on
 settle
 snapshot native-newbot-card-dark
+dark off
+press newbot-choose
+panel-pick /made-up/pip-check.bate-bot
+wait
+settle
+snapshot native-newbot-import-light
+dark on
+settle
+snapshot native-newbot-import-dark

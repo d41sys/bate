@@ -1,5 +1,6 @@
 # Add-ons, Skills: the list, a row opened, the catalog, and the sheets (install
-# from the list, add to bots, remove). Each picture in light, then dark. Run it with `--scale 1`.
+# from the list, add to bots, remove, a folder with parts to look at, teach a task). Each picture in
+# light, then dark. Run it with `--scale 1`.
 size 1000 760
 press addons
 press addons-pages:1
@@ -53,4 +54,26 @@ snapshot native-addons-skills-remove-light
 dark on
 settle
 snapshot native-addons-skills-remove-dark
+dark off
+press sheet-cancel
+scroll addons-page-body -4000
+settle
+press skills-choose
+panel-pick /made-up/storm-watch
+wait
+settle
+settle
+snapshot native-addons-skills-warned-light
+dark on
+settle
+snapshot native-addons-skills-warned-dark
+dark off
+press sheet-cancel
+press skills-record
+settle
+settle
+snapshot native-addons-skills-record-light
+dark on
+settle
+snapshot native-addons-skills-record-dark
 dark off

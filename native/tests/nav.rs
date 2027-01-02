@@ -288,6 +288,21 @@ fn a_bot_file_is_read_and_shown_before_it_is_imported() {
 }
 
 #[test]
+fn what_to_look_at_in_a_bot_file_is_shown_before_it_is_imported() {
+    let mut w = on_new_bot();
+    press(&mut w, "newbot-choose");
+    assert!(w.rt.answer_panel(vec!["/tmp/pip-check.bate-bot".into()]));
+    quiet(&mut w);
+    assert!(has_key(&mut w.rt, "newbot-import-warnings"));
+    assert!(shows(&mut w.rt, "Connector `wiki` runs `sh`"));
+    assert!(shows(
+        &mut w.rt,
+        "You keep the notes of the orchard in order."
+    ));
+    assert!(requests_of(&w.service, "import_bot").is_empty());
+}
+
+#[test]
 fn cancel_leaves_the_file_unimported() {
     let mut w = on_new_bot();
     press(&mut w, "newbot-choose");
