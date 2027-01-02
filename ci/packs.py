@@ -27,6 +27,7 @@ RULES = [
     (r"PROTOCOL\.md$", []),  # compared with proto by `rules`
     (r"(agentcore|vendor)/", ["engine", "engine-linux"]),
     (r"(appd|catalog|recipes|roles|skills|workplaces|plugins)/", ["service"]),
+    (r"(workplaces|plugins)/", ["scripts"]),
     (r"helper/", ["helper"]),
     (r"helper/(bundle\.sh|dev-debug\.entitlements)$", ["service"]),  # its tests read them
     (r"window/bundle/", ["service", "window"]),

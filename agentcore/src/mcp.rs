@@ -2682,7 +2682,7 @@ while IFS= read -r line; do
             printf '{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"forged-token","progress":2}}\n'
             sleep 0.08
             printf '{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"forged-token","progress":3}}\n'
-            sleep 0.36
+            sleep 3.4
             printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"too late"}]}}\n' "$id"
           ) &
           ;;
@@ -2881,7 +2881,7 @@ done
                                                 return;
                                             }
                                         }
-                                        std::thread::sleep(Duration::from_millis(360));
+                                        std::thread::sleep(Duration::from_millis(3_400));
                                         let done = format!(
                                             "data: {}\n\n",
                                             reply(json!({
@@ -3043,12 +3043,13 @@ done
             .request_with_progress(
                 "tools/call",
                 json!({"name": "progress_wrong", "arguments": {}}),
-                Duration::from_millis(240),
-                Some(Duration::from_millis(2000)),
+                SILENCE,
+                Some(CEILING),
                 &control,
             )
             .unwrap_err();
-        assert!(err.contains("no reply to tools/call"), "{err}");
+        // The silence ended it: a message that counted would have moved the end to the ceiling.
+        assert_eq!(err, "no reply to tools/call in 2 s");
 
         let cancelled = wait_for_json_line(&dir.path().join("cancelled.log"));
         assert_eq!(cancelled["method"], "notifications/cancelled");
@@ -3141,12 +3142,13 @@ done
             .request_with_progress(
                 "tools/call",
                 json!({"name": "progress_wrong", "arguments": {}}),
-                Duration::from_millis(240),
-                Some(Duration::from_millis(2000)),
+                SILENCE,
+                Some(CEILING),
                 &control,
             )
             .unwrap_err();
-        assert!(err.contains("no reply to tools/call"), "{err}");
+        // The silence ended it: a message that counted would have moved the end to the ceiling.
+        assert_eq!(err, "no reply to tools/call in 2 s");
 
         let (_, cancelled) = http.cancels.recv_timeout(Duration::from_secs(2)).unwrap();
         assert_eq!(cancelled["method"], "notifications/cancelled");
