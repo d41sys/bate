@@ -286,7 +286,7 @@ pub fn screen(app: &App, ui: &Cx, k: &Tokens, bot: &Bot) -> V {
 const PAGE: &str = "bot-settings";
 
 /// The page is long: its main groups, each a choice of the list at its top.
-const PARTS: [(&str, &str); 9] = [
+const PARTS: [(&str, &str); 10] = [
     ("bot", "The bot"),
     ("may", "What it may do"),
     ("tokens", "Tokens"),
