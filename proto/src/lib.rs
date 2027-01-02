@@ -47,6 +47,7 @@ pub mod surfaces;
 pub mod tooldefs;
 pub mod undo;
 pub mod vault;
+pub mod words;
 
 /// Engine protocol version this build speaks; an engine announces it in `ready`.
 pub const PROTOCOL: u32 = 1;
@@ -238,6 +239,8 @@ pub enum Op {
     SkillsOff { names: Vec<String> },
     /// Connector tools the user blocked for this bot, by the model's name (`<connector>__<tool>`): left out of what the model is offered, and refused if called. The whole list each time, empty for none.
     BlockedTools { names: Vec<String> },
+    /// The person's own words, put right in the text of a recording that is read: the whole list each time, empty for none.
+    Words { words: Vec<words::Word> },
     /// Tool rounds a turn may take before it ends with `limit`, 1 or more; without it, `STEP_LIMIT`.
     StepLimit { steps: u32 },
     /// Whether this bot is offered the `vault` tool (the person's notes); off until told otherwise.

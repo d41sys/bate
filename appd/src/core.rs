@@ -31,11 +31,13 @@ use proto::routines::{
     Frequency, MissWhy, REASON_ROUTINE_LIMIT, Routine, RoutineRun, RunOutcome, TokenCap, Watch,
 };
 use proto::sources::Searcher;
+use proto::words::Word;
 use proto::{
     ConnectorHealthState, Engine, EngineInput, Event, MAX_STEP_LIMIT, ModelLimit, Op, PROTOCOL,
     STEP_LIMIT, TurnMode, WINDOW_PROTOCOL, engine_program,
 };
 use ring::digest;
+use serde::Deserialize as _;
 use serde_json::{Value, json};
 
 use crate::anthropic;
@@ -964,6 +966,10 @@ fn updates_off() -> Refusal {
 
 fn no_such_prompt(name: &str) -> Refusal {
     ("no_such_prompt", format!("no saved prompt `{name}`"))
+}
+
+fn no_such_word(word: &str) -> Refusal {
+    ("no_such_word", format!("“{word}” is not on the list"))
 }
 
 fn switched_off(plugin: &str) -> Refusal {
@@ -6408,6 +6414,23 @@ impl Core {
                 self.broadcast(&json!({"type": "saved_prompts_changed"}));
                 Ok(Some(json!({})))
             }
+            "list_words" => {
+                let words = self.store.words().map_err(internal)?;
+                Ok(Some(json!({"words": words})))
+            }
+            "set_word" => {
+                let word = self.kept_word(f)?;
+                self.words_changed()?;
+                Ok(Some(json!({"word": word})))
+            }
+            "delete_word" => {
+                let word = Word::deserialize(f).map_err(|e| bad(e.to_string()))?;
+                if !self.store.delete_word(&word).map_err(internal)? {
+                    return Err(no_such_word(&word.word));
+                }
+                self.words_changed()?;
+                Ok(Some(json!({})))
+            }
             "get_quick_ask" => Ok(Some(json!(self.store.quick_ask().map_err(internal)?))),
             "set_quick_ask" => {
                 let mut quick = self.store.quick_ask().map_err(internal)?;
@@ -9863,6 +9886,7 @@ impl Core {
         let skill_folders = self.skill_folders_of(bot).map_err(internal)?;
         let skills_off = self.store.skills_off(bot).map_err(internal)?;
         let blocked = self.store.blocked_tools(bot).map_err(internal)?;
+        let words = self.store.words().map_err(internal)?;
         let connectors = self.engine_connectors(bot).map_err(internal)?;
         let (peers, leads) = self.peers_of(bot).map_err(internal)?;
         let instructions = self.instructions_of(bot).map_err(internal)?;
@@ -10190,6 +10214,9 @@ impl Core {
         }
         if !blocked.is_empty() {
             self.send_op(bot, Op::BlockedTools { names: blocked }, Waiter::Quiet)?;
+        }
+        if !words.is_empty() {
+            self.send_op(bot, Op::Words { words }, Waiter::Quiet)?;
         }
         self.send_op(bot, Op::Peers { peers, leads }, Waiter::Quiet)
     }
@@ -15556,6 +15583,41 @@ impl Core {
         Ok(prompt)
     }
 
+    /// Keeps the word that `f` (`set_word`) gives, in the place of its `was`.
+    fn kept_word(&self, f: &Value) -> Result<Word, Refusal> {
+        let kept = self.store.words().map_err(internal)?;
+        let was = match f.get("was") {
+            None | Some(Value::Null) => None,
+            Some(was) => Some(Word::deserialize(was).map_err(|e| bad(e.to_string()))?),
+        };
+        if let Some(was) = &was
+            && !kept.contains(was)
+        {
+            return Err(no_such_word(&was.word));
+        }
+        let heard = f.get("heard").and_then(Value::as_str).unwrap_or_default();
+        let word = proto::words::checked(str_field(f, "word")?, heard, &kept, was.as_ref())
+            .map_err(bad)?;
+        self.store
+            .save_word(&word, was.as_ref())
+            .map_err(internal)?;
+        Ok(word)
+    }
+
+    /// The person's words changed: every running bot has them for the next recording it reads.
+    fn words_changed(&mut self) -> Result<(), Refusal> {
+        let words = self.store.words().map_err(internal)?;
+        let running: Vec<String> = self.engines.keys().cloned().collect();
+        for bot in running {
+            let words = words.clone();
+            if let Err((_, e)) = self.send_op(&bot, Op::Words { words }, Waiter::Quiet) {
+                log!("bot {bot}: the person's words not sent: {e}");
+            }
+        }
+        self.broadcast(&json!({"type": "words_changed"}));
+        Ok(())
+    }
+
     /// Takes a card an engine proposed: the service names it and owns everything an action
     /// claims about itself. The model gives the call; the rest is made here.
     fn own_brief(
@@ -16910,6 +16972,10 @@ impl Core {
                 let path = arguments.get("path").and_then(Value::as_str);
                 let path = path.unwrap_or("").trim().to_owned();
                 let offset = arguments.get("offset").and_then(Value::as_u64);
+                let words = self.store.words().unwrap_or_else(|e| {
+                    log!("bot {bot}: a recording is read without the person's words: {e}");
+                    Vec::new()
+                });
                 let command = match self.limited_command(bot, "listen", &engine_program()) {
                     Ok(mut command) => {
                         command.arg(listen::ARG).arg(&path);
@@ -16929,7 +16995,7 @@ impl Core {
                     (bot.to_owned(), conversation.to_owned(), self.tx.clone());
                 thread::spawn(move || {
                     let offset = offset.unwrap_or(1) as usize;
-                    let result = listen::part(command, &bot, &path, offset, &state.gone);
+                    let result = listen::part(command, &bot, &path, offset, &words, &state.gone);
                     let _ = tx.send(Msg::McpBridgeDone {
                         bot,
                         conversation,

@@ -102,6 +102,7 @@ pub enum Section {
     Helper,
     Quick,
     Voice,
+    Words,
     Shortcuts,
     Vault,
     Import,
@@ -200,7 +201,7 @@ impl Topic {
                 Section::Model,
             ],
             Topic::Notifications => &[Section::Notifications],
-            Topic::Quick => &[Section::Quick, Section::Voice],
+            Topic::Quick => &[Section::Quick, Section::Voice, Section::Words],
             Topic::Apps => &[Section::Shortcuts, Section::Vault, Section::Import],
             Topic::Devices => &[Section::Devices, Section::Helper],
             Topic::Help => &[Section::Updates, Section::Report],
@@ -214,7 +215,7 @@ impl Topic {
 
 impl Section {
     /// Every section, as the pages list them.
-    pub const ALL: [Section; 18] = [
+    pub const ALL: [Section; 19] = [
         Section::Appearance,
         Section::About,
         Section::Prompts,
@@ -226,6 +227,7 @@ impl Section {
         Section::Notifications,
         Section::Quick,
         Section::Voice,
+        Section::Words,
         Section::Shortcuts,
         Section::Vault,
         Section::Import,
@@ -245,7 +247,7 @@ impl Section {
                 Topic::Models
             }
             Section::Notifications => Topic::Notifications,
-            Section::Quick | Section::Voice => Topic::Quick,
+            Section::Quick | Section::Voice | Section::Words => Topic::Quick,
             Section::Shortcuts | Section::Vault | Section::Import => Topic::Apps,
             Section::Devices | Section::Helper => Topic::Devices,
             Section::Updates | Section::Report => Topic::Help,
@@ -267,6 +269,7 @@ impl Section {
             Section::Helper => "helper",
             Section::Quick => "quick",
             Section::Voice => "voice",
+            Section::Words => "words",
             Section::Shortcuts => "shortcuts",
             Section::Vault => "vault",
             Section::Import => "import",
@@ -290,6 +293,7 @@ impl Section {
             Section::Helper => "Bate Helper",
             Section::Quick => "Quick Ask",
             Section::Voice => "Voice",
+            Section::Words => "Words",
             Section::Shortcuts => "Shortcuts app",
             Section::Vault => "Notes vault",
             Section::Import => "Import conversations",
@@ -378,6 +382,8 @@ pub struct Page {
     pub profile_form: Option<ProfileForm>,
     /// What is open of the saved prompts.
     pub prompts: crate::settings_prompts::Page,
+    /// What is open of the words.
+    pub words: crate::settings_words::Page,
     /// Masked API key buffer for the inline profile form; wiped on submit, cancel, leave, and drop.
     pub profile_api_key: String,
     /// How often the other devices are asked again while the screen is shown; none for a window
@@ -400,6 +406,7 @@ impl Default for Page {
             pairing: 0,
             profile_form: None,
             prompts: Default::default(),
+            words: Default::default(),
             profile_api_key: String::new(),
             every: None,
         }
@@ -491,6 +498,7 @@ pub fn enter(app: &mut App) -> Vec<String> {
     app.settings.current = Section::Appearance;
     app.settings.profile_form = None;
     app.settings.prompts = Default::default();
+    app.settings.words = Default::default();
     forms::wipe_string(&mut app.settings.profile_api_key);
     watch(
         app,
@@ -516,6 +524,7 @@ pub fn enter(app: &mut App) -> Vec<String> {
         "list_saved_prompts",
         &["saved_prompts_changed"],
     );
+    crate::settings_words::watch(app);
     watch(
         app,
         crate::settings_general::AWAKE,
@@ -597,6 +606,7 @@ pub fn after_lines(app: &mut App) {
     shortcuts::forget_when_saved(app);
     crate::settings_about::forget_when_saved(app);
     crate::settings_prompts::close_when_saved(app);
+    crate::settings_words::close_when_saved(app);
     vault::forget_when_saved(app);
     import::forget_when_saved(app);
     let saves = &app.state.pages.saves;
@@ -742,6 +752,7 @@ fn section(app: &App, cx: &Cx, k: &Tokens, section: Section) -> V {
         Section::Helper => helper::group(app, k),
         Section::Quick => quick::group(app, cx, k),
         Section::Voice => voice::group(app, cx, k),
+        Section::Words => crate::settings_words::group(cx, app, k),
         Section::Shortcuts => shortcuts::group(cx, app, k),
         Section::Vault => vault::group(app, k),
         Section::Import => import::group(app, cx, k),

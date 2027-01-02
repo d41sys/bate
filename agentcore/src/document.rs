@@ -11,7 +11,9 @@
 
 use crate::scan;
 use crate::tools::{self, Control, LINE, lock};
+use proto::words::Word;
 use quick_xml::events::{BytesStart, Event};
+use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::fs::File;
 use std::io::{self, BufReader, Cursor, Read, Write};
@@ -158,6 +160,24 @@ const OLE: [u8; 8] = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
 /// text starts with a line that begins with [`HEAD`]. `Err` is a sentence about the file, without
 /// its path.
 pub fn read(file: File, path: &Path, kind: Kind, control: &Control) -> Result<String, String> {
+    let text = read_kept(file, path, kind, control)?;
+    // Put right after it is kept, so that a change of the words counts from the next read on.
+    if kind == Kind::Recording
+        && let Cow::Owned(right) = proto::words::replaced_in_recording(&lock(&WORDS), &text)
+    {
+        return Ok(right);
+    }
+    Ok(text)
+}
+
+/// The person's own words, for what is said in a recording.
+static WORDS: Mutex<Vec<Word>> = Mutex::new(Vec::new());
+
+pub fn set_words(words: Vec<Word>) {
+    *lock(&WORDS) = words;
+}
+
+fn read_kept(file: File, path: &Path, kind: Kind, control: &Control) -> Result<String, String> {
     // Listening to a recording and looking at a scan take a while, and their words are read in
     // parts: those of the last one are kept. The lock is held meanwhile, so that two parts asked
     // for at once are one piece of work.

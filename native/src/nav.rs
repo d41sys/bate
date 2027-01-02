@@ -440,6 +440,7 @@ pub fn choices(bots: &[Bot], projects: &[Project], front: Front<'_>) -> Vec<Choi
         "Saved prompts",
         Do::Section("prompts"),
     ));
+    all.push(Choice::new("Pages", "Words", Do::Section("words")));
     all.push(Choice::new("Pages", "Devices", Do::Section("devices")));
     all.push(Choice::new("Pages", "Updates", Do::Section("updates")));
     all

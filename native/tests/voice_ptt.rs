@@ -94,6 +94,39 @@ fn completed_mock_transcription_populates_composer_visibly_and_resets_to_idle() 
 }
 
 #[test]
+fn the_persons_words_are_expected_and_put_right_until_they_are_taken_off_the_list() {
+    let mut w = opened("b1");
+    w.service.answer(
+        "list_words",
+        serde_json::json!({"words": [{"word": "Mai"}, {"word": "Thảo", "heard": "tao"}]}),
+    );
+    let mock = MockVoiceBackend::default();
+    w.rt.update(|app, _| app.set_voice_backend(Arc::new(mock.clone())));
+    settle(&mut w.rt, |a| a.state.idle());
+    mock.set_heard("ask tao");
+    mock.set_on_finish(Some(VoiceEvent::Transcript("Ask Tao now.".to_owned())));
+    press(&mut w, shell::DICTATE);
+    settle(&mut w.rt, |a| !a.voice_partial().is_empty());
+    assert_eq!(mock.words(), ["Mai", "Thảo"]);
+    // What is still coming in is not touched: it changes once, when it is finished.
+    assert_eq!(w.rt.state().voice_partial(), "ask tao");
+    press(&mut w, shell::DICTATE);
+    settle(&mut w.rt, |a| *a.voice_state() == VoiceState::Idle);
+    assert_eq!(w.rt.state().text, "Ask Thảo now.");
+
+    w.service
+        .answer("list_words", serde_json::json!({"words": []}));
+    w.service.send(serde_json::json!({"type": "words_changed"}));
+    settle(&mut w.rt, |a| {
+        a.state.idle() && native::settings_words::kept(a).is_empty()
+    });
+    press(&mut w, shell::DICTATE);
+    press(&mut w, shell::DICTATE);
+    settle(&mut w.rt, |a| *a.voice_state() == VoiceState::Idle);
+    assert_eq!(w.rt.state().text, "Ask Thảo now. Ask Tao now.");
+}
+
+#[test]
 fn dictated_words_are_saved_with_the_draft_they_were_added_to() {
     // Read, not typed: no save of it is on its way that would take the dictated words along.
     let mut w = opened("b1");

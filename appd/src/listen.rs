@@ -3,6 +3,7 @@
 //! limits of the bot's own commands; see "Recordings" in `PROTOCOL.md`.
 
 use crate::precheck::{self, Checked};
+use proto::words::{Word, replaced_in_recording};
 use std::os::unix::fs::MetadataExt;
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
@@ -22,15 +23,19 @@ const PART: usize = 24_000;
 type Heard = (String, String, (u64, u64, u64, i64, i64));
 
 /// The lines from `offset` (from 1) of what is said in `path`, which `listen` listens to, as many
-/// as one part holds. The words of the last recording are kept: they are read in parts, and
-/// listening takes a while.
+/// as one part holds, with the person's own `right` words in them. What was heard in the last
+/// recording is kept as it was heard: it is read in parts, and listening takes a while.
 pub fn part(
     listen: Command,
     bot: &str,
     path: &str,
     offset: usize,
+    right: &[Word],
     cancel: &AtomicBool,
 ) -> Result<String, String> {
+    let from = |words: &str| {
+        from(words, offset).map(|part| replaced_in_recording(right, &part).into_owned())
+    };
     static LAST: Mutex<Option<(Heard, String)>> = Mutex::new(None);
     let last = || LAST.lock().unwrap_or_else(PoisonError::into_inner);
     // A file that cannot be asked about is left to the engine program, which says why.
@@ -42,7 +47,7 @@ pub fn part(
     if let Some((of, words)) = last().as_ref()
         && Some(of) == heard.as_ref()
     {
-        return from(words, offset);
+        return from(words);
     }
     let words = match precheck::run(listen, cancel, WAIT, MOST) {
         Ok(Checked::Passed(words)) => words,
@@ -56,7 +61,7 @@ pub fn part(
         }
         Err(e) => return Err(format!("the recording could not be listened to: {e}")),
     };
-    let said = from(&words, offset);
+    let said = from(&words);
     if let Some(heard) = heard {
         *last() = Some((heard, words));
     }
@@ -84,4 +89,37 @@ fn from(words: &str, offset: usize) -> Result<String, String> {
         out.push_str(line);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn a_word_taken_off_the_list_is_heard_as_before_and_the_recording_is_not_touched() {
+        let dir = std::env::temp_dir().join(format!("bate-listen-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("meeting.aac"), "sound of tao").unwrap();
+        let read = |heard: &str, words: &[Word]| {
+            let mut listen = Command::new("/bin/echo");
+            listen.arg(heard).current_dir(&dir);
+            part(
+                listen,
+                "b",
+                "meeting.aac",
+                1,
+                words,
+                &AtomicBool::new(false),
+            )
+            .unwrap()
+        };
+        let words = [proto::words::checked("Thảo", "tao", &[], None).unwrap()];
+        let first = read("[Text of tao]\n[0:04] Tao said so", &words);
+        assert_eq!(first, "[Text of tao]\n[0:04] Thảo said so");
+        // Nothing listens again: what was heard the first time is what was kept.
+        assert_eq!(read("", &[]), "[Text of tao]\n[0:04] Tao said so");
+        assert_eq!(fs::read(dir.join("meeting.aac")).unwrap(), b"sound of tao");
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }

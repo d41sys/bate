@@ -360,6 +360,8 @@ struct Asked {
     today: bool,
     /// Today, with this many things that did not reach a chat.
     undelivered: usize,
+    /// How many words the person has (`settings_words`), when not the few of the sample.
+    words: Option<usize>,
     /// A made-up world in which a bot asks for a secret.
     secret: bool,
     /// A made-up world in which the messages waiting behind Quill's turn are held.
@@ -398,6 +400,7 @@ fn ask(args: impl IntoIterator<Item = String>) -> Result<Asked, String> {
         fixture: false,
         today: false,
         undelivered: 0,
+        words: None,
         secret: false,
         pictures: false,
         queue_paused: false,
@@ -424,6 +427,13 @@ fn ask(args: impl IntoIterator<Item = String>) -> Result<Asked, String> {
                 asked.undelivered =
                     (n.parse()).map_err(|_| format!("--undelivered wants a number, got `{n}`"))?;
                 asked.today = true;
+            }
+            "--words" => {
+                let n = args.next().ok_or("--words needs a number")?;
+                asked.words = Some(
+                    n.parse()
+                        .map_err(|_| format!("--words wants a number, got `{n}`"))?,
+                );
             }
             "--secret" => asked.secret = true,
             "--pictures" => asked.pictures = true,
@@ -491,6 +501,7 @@ fn default_snapshots(script: &Path) -> PathBuf {
 /// - `--today`: the made-up service has a Brief, runs and spend for Today, and no bot is asked for,
 ///   so the window is on its first screen.
 /// - `--undelivered N`: `--today` with N things that did not reach a chat.
+/// - `--words N`: the person has N words of their own under Settings;
 /// - `--projects`: a project's room, bots, settings and surfaces are answered, and change;
 /// - `--colours zinc`: a set of colours of `palettes`, until one is read or chosen in Settings;
 /// - `--glass sidebar`: how much of the window lets the desktop through (`glass`), likewise.
@@ -526,6 +537,11 @@ pub fn main(args: impl IntoIterator<Item = String>) -> Result<(), String> {
             let mut today = crate::fixture::filled_today();
             today["undelivered"] = crate::fixture::undelivered(asked.undelivered);
             service.answer("list_today", today);
+        }
+        if let Some(n) = asked.words {
+            let words = (1..=n).map(|n| serde_json::json!({"word": format!("Orchard {n:03}")}));
+            let words: Vec<_> = words.collect();
+            service.answer("list_words", serde_json::json!({"words": words}));
         }
         if asked.pictures {
             crate::made_pictures_made_up::install(&service);

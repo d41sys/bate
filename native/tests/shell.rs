@@ -945,6 +945,33 @@ fn words_said_while_another_app_is_in_front_go_to_the_field_the_key_went_down_in
 }
 
 #[test]
+fn words_for_another_app_are_put_right_also_when_listening_fails_halfway() {
+    let mut s = shell();
+    s.w.service.answer("dictation_field", json!({"field": 3}));
+    s.w.service.answer("dictation_put", json!({}));
+    s.w.service.answer(
+        "list_words",
+        json!({"words": [{"word": "Blue Plums Ltd", "heard": "blue plums"}]}),
+    );
+    // A window that can hear has the words before the key goes down.
+    s.w.rt.update(|app, _| native::settings_words::watch(app));
+    idle(&mut s.w);
+    let mic = dictating(&mut s);
+    let_go(&mut s);
+    let sent = s.w.service.wait_request(|r| r["type"] == "dictation_put");
+    assert_eq!(sent["text"], "Blue Plums Ltd");
+    settle(&mut s.w.rt, |a| a.shell.anywhere.sign().is_none());
+
+    mic.set_heard("two blue plums");
+    s.keys.edge(DICTATE, Edge::Down, 4_000);
+    s.w.rt.run_proxied();
+    mic.deliver(VoiceEvent::Error("It stopped.".to_owned()));
+    s.w.rt.run_proxied();
+    let (said, _) = sign_of(&s).expect("the sign");
+    assert!(said.contains(&"two Blue Plums Ltd".to_owned()), "{said:?}");
+}
+
+#[test]
 fn escape_drops_what_is_heard_and_is_held_only_while_bate_listens() {
     let mut s = shell();
     s.w.service.answer("dictation_field", json!({"field": 3}));

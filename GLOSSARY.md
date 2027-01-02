@@ -159,6 +159,10 @@ _Avoid_: popup, launcher
 Speaking, while a key is held, into the field at the cursor of whichever app is in front; the words are recognized on this Mac and go nowhere else. While Bate is in front it is **Hold to talk**, which writes in the message box. Not a prompt: no bot and no model hears it.
 _Avoid_: system dictation, voice typing
 
+**Words**:
+The names and terms a person tells Bate to know when it listens, each with what is heard in its place when they say so; the finished text of a dictation or a recording then has the right word. No bot reads the list.
+_Avoid_: dictionary, vocabulary, custom words
+
 **Secret**:
 A value, such as a password, that a person types into Bate for one site and a bot's browser may type there for it. The model is never shown it.
 _Avoid_: credential, key, token (a token is a channel's or a sign-in's)

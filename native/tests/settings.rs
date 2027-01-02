@@ -380,6 +380,59 @@ fn again(w: &mut World, key: &str) {
 }
 
 #[test]
+fn a_word_is_added_changed_and_removed_and_one_that_cannot_be_kept_says_why() {
+    use native::settings_words::{HEARD, NEW, SAVE, WORD};
+    let kept = Arc::new(Mutex::new(
+        json!({"words": [{"word": "Thảo", "heard": "Tao"}]}),
+    ));
+    let mut w = world();
+    keeps(&w, "list_words", &kept);
+    w.service.answer("set_word", json!({}));
+    w.service.answer("delete_word", json!({}));
+    open(&mut w);
+    press(&mut w, "settings-nav-quick");
+    press(&mut w, NEW);
+    rest(&mut w.rt);
+    type_into(&mut w, WORD, "Dao");
+    type_into(&mut w, HEARD, "tao");
+    press(&mut w, SAVE);
+    idle(&mut w);
+    assert!(shows(&mut w.rt, "“tao” is replaced by “Thảo” already."));
+    assert!(requests_of(&w.service, "set_word").is_empty());
+    again(&mut w, HEARD);
+    type_into(&mut w, HEARD, "Dow");
+    press(&mut w, SAVE);
+    idle(&mut w);
+    rest(&mut w.rt);
+    assert!(!has_key(&mut w.rt, SAVE), "the form is shut");
+    assert_eq!(
+        fields_of(&only(&w, "set_word")),
+        json!({"word": "Dao", "heard": "Dow"})
+    );
+
+    press(&mut w, "settings-word-edit-Thảo:Tao");
+    rest(&mut w.rt);
+    again(&mut w, WORD);
+    type_into(&mut w, WORD, "Thao");
+    press(&mut w, SAVE);
+    sent(&w, |r| {
+        r["type"] == "set_word"
+            && r["word"] == "Thao"
+            && r["was"] == json!({"word": "Thảo", "heard": "Tao"})
+    });
+    idle(&mut w);
+    rest(&mut w.rt);
+
+    press(&mut w, "settings-word-remove-Thảo:Tao");
+    rest(&mut w.rt);
+    assert!(requests_of(&w.service, "delete_word").is_empty());
+    press(&mut w, "settings-word-gone-Thảo:Tao");
+    sent(&w, |r| {
+        r["type"] == "delete_word" && r["word"] == "Thảo" && r["heard"] == "Tao"
+    });
+}
+
+#[test]
 fn a_saved_prompt_is_written_changed_and_deleted_and_no_command_gives_up_its_name() {
     use native::settings_prompts::{NAME, NEW, SAVE, TEXT};
     let kept = Arc::new(Mutex::new(json!({"prompts": []})));

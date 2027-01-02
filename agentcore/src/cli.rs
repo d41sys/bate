@@ -1243,6 +1243,7 @@ pub fn run(args: &[String]) -> i32 {
                 | Op::SkillFolders { .. }
                 | Op::SkillsOff { .. }
                 | Op::BlockedTools { .. }
+                | Op::Words { .. }
                 | Op::RetryConnector { .. }
                 | Op::Peers { .. }
                 | Op::Answer { .. }

@@ -13,6 +13,8 @@
 // The microphone opens first. Audio heard before a recognizer is ready is kept and handed to it
 // when it is, so the first words are not lost. On macOS 26 the newer on-device transcriber is used
 // when the language asset is installed; otherwise the on-device speech recognizer.
+// `BATE_VOICE_WORDS` in the environment, a JSON list, has the person's own words: the recognizer is
+// told to expect them. A list that cannot be read, or that it does not take, stops nothing.
 
 @preconcurrency import AVFoundation
 import Foundation
@@ -112,6 +114,11 @@ final class Heard {
     }
 }
 
+func expectedWords() -> [String] {
+    let list = ProcessInfo.processInfo.environment["BATE_VOICE_WORDS"] ?? "[]"
+    return (try? JSONDecoder().decode([String].self, from: Data(list.utf8))) ?? []
+}
+
 func say(_ line: String) {
     FileHandle.standardError.write(Data((line + "\n").utf8))
 }
@@ -156,6 +163,8 @@ func listenWithRecognizer(_ sink: Sink, _ heard: Heard) -> Bool {
     let request = SFSpeechAudioBufferRecognitionRequest()
     request.requiresOnDeviceRecognition = true
     request.shouldReportPartialResults = true
+    // Apple's limit for one request.
+    request.contextualStrings = Array(expectedWords().prefix(100))
     _ = recognizer.recognitionTask(with: request) { result, error in
         if let result {
             heard.set(result.bestTranscription.formattedString)
@@ -201,6 +210,9 @@ func listenWithTranscriber(_ sink: Sink, _ heard: Heard, micFormat: AVAudioForma
     let converter = micFormat == format ? nil : AVAudioConverter(from: micFormat, to: format)
     if micFormat != format && converter == nil { return false }
     let analyzer = SpeechAnalyzer(modules: [transcriber])
+    let context = AnalysisContext()
+    context.contextualStrings[.general] = expectedWords()
+    try? await analyzer.setContext(context)
     let (stream, input) = AsyncStream<AnalyzerInput>.makeStream()
     do {
         try await analyzer.prepareToAnalyze(in: format)

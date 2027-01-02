@@ -20,6 +20,7 @@ use proto::routines::RoutineCard;
 use proto::routines::{ENDED_RESTART, Miss, Routine, RoutineRun};
 use proto::sources::Searcher;
 use proto::vault::ProposalStatus;
+use proto::words::Word;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -775,6 +776,7 @@ CREATE TABLE IF NOT EXISTS bot_providers(bot TEXT PRIMARY KEY REFERENCES bots(id
 CREATE TABLE IF NOT EXISTS shortcuts_folder(id INTEGER PRIMARY KEY CHECK (id = 1), folder TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS about_you(id INTEGER PRIMARY KEY CHECK (id = 1), text TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS saved_prompts(name TEXT PRIMARY KEY, text TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS saved_words(word TEXT NOT NULL, heard TEXT NOT NULL DEFAULT '', PRIMARY KEY(word, heard));
 CREATE TABLE IF NOT EXISTS quick_ask(id INTEGER PRIMARY KEY CHECK (id = 1), shortcut TEXT NOT NULL, selection INTEGER NOT NULL, screenshot INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS chatgpt(id INTEGER PRIMARY KEY CHECK (id = 1), host_id TEXT NOT NULL, client_id TEXT NOT NULL, access_token TEXT NOT NULL, refresh_token TEXT NOT NULL, expires_ms INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS chatgpt_suspect(id INTEGER PRIMARY KEY CHECK (id = 1), client_id TEXT NOT NULL);
@@ -4678,6 +4680,42 @@ impl Store {
     /// Whether there was one of that name.
     pub fn delete_prompt(&self, name: &str) -> Result<bool> {
         let gone = (self.0).execute("DELETE FROM saved_prompts WHERE name = ?1", [name])?;
+        Ok(gone > 0)
+    }
+
+    /// The person's own words, in the order they are listed in.
+    pub fn words(&self) -> Result<Vec<Word>> {
+        let mut query = (self.0).prepare("SELECT word, NULLIF(heard, '') FROM saved_words")?;
+        let rows = query.query_map([], |r| {
+            Ok(Word {
+                word: r.get(0)?,
+                heard: r.get(1)?,
+            })
+        })?;
+        let mut words = rows.collect::<Result<Vec<_>>>()?;
+        proto::words::sort(&mut words);
+        Ok(words)
+    }
+
+    /// Keeps `word`, in the place of `was`.
+    pub fn save_word(&self, word: &Word, was: Option<&Word>) -> Result<()> {
+        let tx = self.0.unchecked_transaction()?;
+        if let Some(was) = was {
+            self.delete_word(was)?;
+        }
+        tx.execute(
+            "INSERT INTO saved_words(word, heard) VALUES (?1, ?2)",
+            [&word.word, word.heard.as_deref().unwrap_or_default()],
+        )?;
+        tx.commit()
+    }
+
+    /// Whether it was there.
+    pub fn delete_word(&self, word: &Word) -> Result<bool> {
+        let gone = self.0.execute(
+            "DELETE FROM saved_words WHERE word = ?1 AND heard = ?2",
+            [&word.word, word.heard.as_deref().unwrap_or_default()],
+        )?;
         Ok(gone > 0)
     }
 
