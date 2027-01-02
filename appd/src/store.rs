@@ -393,6 +393,25 @@ pub struct Queued {
     pub own: bool,
 }
 
+/// A message of the person's own that goes into the queue of its bot at `due_ms`.
+pub struct Timed {
+    pub id: i64,
+    pub bot: String,
+    pub conversation: String,
+    pub nonce: String,
+    pub text: String,
+    pub mode: proto::TurnMode,
+    pub due_ms: u64,
+    /// The time the person chose on their clock (`2027-01-02T22:00:00`), which `due_ms` follows
+    /// to another time zone. None for an instant.
+    pub wall: Option<String>,
+    /// It was too late to send it unasked: it waits for the person.
+    pub asks: bool,
+    /// The folder of the copies of `files`.
+    pub hold: String,
+    pub files: Vec<crate::attach::KeptFile>,
+}
+
 /// A later turn a bot set itself with `check_back`: one more turn in `conversation` that starts
 /// with `note`, from `due_ms` on. `chain` counts the later turns in a row it follows from. With
 /// `resume` Bate set it: it goes on, in that mode, with a turn that a plan's limit stopped.
@@ -729,6 +748,7 @@ CREATE TABLE IF NOT EXISTS ledger(bot TEXT NOT NULL REFERENCES bots(id) ON DELET
 CREATE TABLE IF NOT EXISTS queue(seq INTEGER PRIMARY KEY, conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, nonce TEXT NOT NULL, text TEXT NOT NULL, mode TEXT NOT NULL DEFAULT 'act', own INTEGER NOT NULL DEFAULT 0, UNIQUE(conversation, nonce));
 CREATE TABLE IF NOT EXISTS later(id INTEGER PRIMARY KEY AUTOINCREMENT, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, due_ms INTEGER NOT NULL, note TEXT NOT NULL, chain INTEGER NOT NULL, resume TEXT, chat_kind TEXT, chat TEXT, reply_to TEXT);
 CREATE INDEX IF NOT EXISTS later_due ON later(due_ms);
+CREATE TABLE IF NOT EXISTS timed(id INTEGER PRIMARY KEY AUTOINCREMENT, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, nonce TEXT NOT NULL, text TEXT NOT NULL, mode TEXT NOT NULL, due_ms INTEGER NOT NULL, wall TEXT, asks INTEGER NOT NULL DEFAULT 0, hold TEXT NOT NULL, files TEXT NOT NULL, UNIQUE(bot, nonce));
 CREATE TABLE IF NOT EXISTS questions(conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, question TEXT NOT NULL, entry TEXT NOT NULL, PRIMARY KEY(conversation, question));
 CREATE TABLE IF NOT EXISTS access(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, whole_disk INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS bot_extra_folders(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, path TEXT NOT NULL, read_only INTEGER NOT NULL DEFAULT 1, position INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(bot, path));
@@ -917,6 +937,7 @@ const BOT_TABLES: &[&str] = &[
     "token_limits",
     "secrets",
     "later",
+    "timed",
     "bot_providers",
     "step_frames",
     "routine_usage",
@@ -5149,10 +5170,11 @@ impl Store {
             .map(drop)
     }
 
-    /// The conversations in which a question is open or a prompt waits.
+    /// The conversations in which a question is open, or a prompt waits for the bot or its time.
     pub fn waiting_conversations(&self) -> Result<HashSet<String>> {
         let mut stmt = self.0.prepare_cached(
-            "SELECT conversation FROM questions UNION SELECT conversation FROM queue",
+            "SELECT conversation FROM questions UNION SELECT conversation FROM queue \
+             UNION SELECT conversation FROM timed",
         )?;
         stmt.query_map([], |r| r.get(0))?.collect()
     }
@@ -5173,7 +5195,8 @@ impl Store {
                 "UPDATE conversations SET archived = ?3 \
                  WHERE id = ?1 AND bot = ?2 AND archived != ?3 AND (NOT ?3 OR (pinned = 0 \
                  AND id NOT IN (SELECT conversation FROM questions) \
-                 AND id NOT IN (SELECT conversation FROM queue)))",
+                 AND id NOT IN (SELECT conversation FROM queue) \
+                 AND id NOT IN (SELECT conversation FROM timed)))",
             )?;
             for &id in ids {
                 if !(archived && working == Some(id))
@@ -6373,6 +6396,95 @@ impl Store {
             [conversation],
         )?;
         Ok(removed > 0)
+    }
+
+    /// Stores a message that goes later (its `id` is not read); its id.
+    pub fn add_timed(&self, t: &Timed) -> Result<i64> {
+        self.0.execute(
+            "INSERT INTO timed(bot, conversation, nonce, text, mode, due_ms, wall, hold, files) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                t.bot,
+                t.conversation,
+                t.nonce,
+                t.text,
+                t.mode.as_str(),
+                t.due_ms,
+                t.wall,
+                t.hold,
+                serde_json::to_string(&t.files).expect("serializable")
+            ],
+        )?;
+        Ok(self.0.last_insert_rowid())
+    }
+
+    /// The messages that go later, of `bot` or of every bot, in the order they go.
+    pub fn timed(&self, bot: Option<&str>) -> Result<Vec<Timed>> {
+        let mut stmt = self.0.prepare_cached(
+            "SELECT id, bot, conversation, nonce, text, mode, due_ms, wall, asks, hold, files FROM timed \
+             WHERE ?1 IS NULL OR bot = ?1 ORDER BY due_ms, id",
+        )?;
+        stmt.query_map([bot], |r| {
+            let (mode, files): (String, String) = (r.get(5)?, r.get(10)?);
+            Ok(Timed {
+                id: r.get(0)?,
+                bot: r.get(1)?,
+                conversation: r.get(2)?,
+                nonce: r.get(3)?,
+                text: r.get(4)?,
+                mode: proto::TurnMode::parse(&mode).unwrap_or_default(),
+                due_ms: r.get(6)?,
+                wall: r.get(7)?,
+                asks: r.get(8)?,
+                hold: r.get(9)?,
+                files: serde_json::from_str(&files).map_err(|e| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        10,
+                        rusqlite::types::Type::Text,
+                        e.into(),
+                    )
+                })?,
+            })
+        })?
+        .collect()
+    }
+
+    /// The texts of the messages that wait for `bot`: in its queue, or for their time.
+    pub fn waiting_texts(&self, bot: &str) -> Result<Vec<String>> {
+        let queued = self.queue(bot)?.into_iter().map(|q| q.text);
+        let timed = self.timed(Some(bot))?.into_iter().map(|t| t.text);
+        Ok(queued.chain(timed).collect())
+    }
+
+    /// A message that goes later goes at another time.
+    pub fn move_timed(&self, id: i64, due_ms: u64, wall: Option<&str>) -> Result<()> {
+        self.0
+            .execute(
+                "UPDATE timed SET due_ms = ?2, wall = ?3, asks = 0 WHERE id = ?1",
+                params![id, due_ms, wall],
+            )
+            .map(drop)
+    }
+
+    /// A message that was not sent in time waits for the person.
+    pub fn ask_timed(&self, id: i64) -> Result<()> {
+        self.0
+            .execute("UPDATE timed SET asks = 1 WHERE id = ?1", [id])
+            .map(drop)
+    }
+
+    /// The message goes: into the queue with `text`, and out of those that wait for their time, at
+    /// once, so that a stop in between neither loses it nor sends it again.
+    pub fn queue_timed(&self, t: &Timed, text: &str) -> Result<()> {
+        let tx = self.0.unchecked_transaction()?;
+        self.delete_timed(t.id)?;
+        self.enqueue(&t.conversation, &t.nonce, text, t.mode, false, true)?;
+        tx.commit()
+    }
+
+    pub fn delete_timed(&self, id: i64) -> Result<()> {
+        self.0
+            .execute("DELETE FROM timed WHERE id = ?1", [id])
+            .map(drop)
     }
 
     /// Stores a later turn; its id.
@@ -10188,6 +10300,38 @@ mod tests {
         assert_eq!(store.later("a", None).unwrap().len(), 1);
     }
 
+    fn a_timed(bot: &str, conversation: &str, nonce: &str) -> Timed {
+        Timed {
+            id: 0,
+            bot: bot.into(),
+            conversation: conversation.into(),
+            nonce: nonce.into(),
+            text: "text".into(),
+            mode: proto::TurnMode::Act,
+            due_ms: 5,
+            wall: None,
+            asks: false,
+            hold: "h".into(),
+            files: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_timed_message_that_cannot_be_queued_still_waits() {
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        store.create_bot("a", "a", 1).unwrap();
+        let c = store.current_conversation("a").unwrap();
+        store.add_timed(&a_timed("a", &c, "n")).unwrap();
+        (store.enqueue(&c, "n", "text", proto::TurnMode::Act, false, true)).unwrap();
+        let waiting = store.timed(None).unwrap();
+        assert!(store.queue_timed(&waiting[0], "text").is_err());
+        assert_eq!(store.timed(None).unwrap().len(), 1);
+        store.dequeue("a", "n").unwrap();
+        store.queue_timed(&waiting[0], "text").unwrap();
+        assert!(store.timed(None).unwrap().is_empty());
+        assert_eq!(store.queue("a").unwrap().len(), 1);
+    }
+
     #[test]
     fn deleting_a_bot_or_a_project_leaves_no_row_that_points_at_it() {
         let dir = std::env::temp_dir().join(format!("appd-store-delete-{}", std::process::id()));
@@ -10210,6 +10354,7 @@ mod tests {
                 .unwrap();
             store.set_draft(id, &c, "draft", 1).unwrap();
             store.add_later(id, &c, 5, "note", 1, None).unwrap();
+            store.add_timed(&a_timed(id, &c, "timed")).unwrap();
             conversation.insert(id, c);
             store
                 .set_ledger(id, "n", Ledger::Sent, Some(&prompt_text_hash("text")), 1)

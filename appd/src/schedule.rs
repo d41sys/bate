@@ -8,7 +8,7 @@
 //! first instant after the gap; one that happens twice (clocks go back) runs
 //! at the earlier instant.
 
-use jiff::civil::{Date, Time};
+use jiff::civil::{Date, DateTime, Time};
 use jiff::tz::{AmbiguousOffset, TimeZone};
 use jiff::{SignedDuration, Span, Timestamp, Unit};
 use proto::routines::{
@@ -546,23 +546,27 @@ impl<'a> Slots<'a> {
 
     /// The instant the schedule's time on `date` runs at.
     fn instant(&self, date: Date) -> Option<Timestamp> {
-        let local = self
-            .zone
-            .to_ambiguous_timestamp(date.to_datetime(self.time));
-        match local.offset() {
-            AmbiguousOffset::Fold { .. } => local.earlier().ok(),
-            AmbiguousOffset::Gap { .. } => {
-                // `compatible` lands past the gap by the time's distance into it; the
-                // transition that ends the gap is the last one at or before that.
-                let shifted = local
-                    .compatible()
-                    .ok()?
-                    .checked_add(SignedDuration::from_nanos(1))
-                    .ok()?;
-                self.zone.preceding(shifted).next().map(|t| t.timestamp())
-            }
-            AmbiguousOffset::Unambiguous { .. } => local.compatible().ok(),
+        instant(&self.zone, date.to_datetime(self.time))
+    }
+}
+
+/// When the clock of `zone` shows `local`: the first time where it shows it twice, and the end of
+/// the gap where the clock skips it.
+pub fn instant(zone: &TimeZone, local: DateTime) -> Option<Timestamp> {
+    let local = zone.to_ambiguous_timestamp(local);
+    match local.offset() {
+        AmbiguousOffset::Fold { .. } => local.earlier().ok(),
+        AmbiguousOffset::Gap { .. } => {
+            // `compatible` lands past the gap by the time's distance into it; the
+            // transition that ends the gap is the last one at or before that.
+            let shifted = local
+                .compatible()
+                .ok()?
+                .checked_add(SignedDuration::from_nanos(1))
+                .ok()?;
+            zone.preceding(shifted).next().map(|t| t.timestamp())
         }
+        AmbiguousOffset::Unambiguous { .. } => local.compatible().ok(),
     }
 }
 

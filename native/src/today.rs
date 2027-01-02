@@ -77,6 +77,8 @@ struct Listed {
     missed: Vec<Missed>,
     #[serde(default)]
     undelivered: Vec<Undelivered>,
+    #[serde(default)]
+    unsent: Vec<crate::send_later::Unsent>,
 }
 
 impl Listed {
@@ -84,6 +86,7 @@ impl Listed {
         self.briefs.iter().filter(|c| undecided(c)).count()
             + self.missed.len()
             + undelivered::cards(&self.undelivered).len()
+            + self.unsent.len()
     }
 }
 
@@ -145,6 +148,7 @@ fn resource(day: Day) -> Resource {
             "routines_changed",
             "bots_changed",
             "outbox_changed",
+            "timed_changed",
         ],
     )
 }
@@ -478,8 +482,9 @@ pub(crate) fn whose(app: &App, k: &Tokens, id: &str, says: &str) -> V {
 }
 
 /// What waits for the person, in one list: the approvals turns wait for, the cards with a decision
-/// to make, the changes of notes, what did not reach a chat, and the runs that did not happen. Only the first thing to decide
-/// has the main button, so that the page says what is next.
+/// to make, the changes of notes, the messages that were too late to send, what did not reach a
+/// chat, and the runs that did not happen. Only the first thing to decide has the main button, so
+/// that the page says what is next.
 fn needs_you(cx: &Cx, app: &App, k: &Tokens, listed: Option<&Listed>) -> Vec<V> {
     let mut out = Vec::new();
     let mut main = true;
@@ -498,6 +503,8 @@ fn needs_you(cx: &Cx, app: &App, k: &Tokens, listed: Option<&Listed>) -> Vec<V> 
             .map(|c| study::offer(cx, app, k, c, std::mem::take(&mut main))),
     );
     out.extend(notes::waiting(app, k, app.today.day.day_start, &mut main));
+    let unsent = &listed.unsent;
+    out.extend(crate::send_later::cards(app, k, unsent, &mut main));
     out.extend(undelivered::view(app, k, &listed.undelivered, &mut main));
     out.extend(missed(app, k, listed, &mut main));
     out

@@ -119,6 +119,10 @@ _Avoid_: template, workflow
 A turn a bot sets for itself with `check_back`, in the conversation it is in, to run once at a time it names, from one minute to 90 days away. It starts with the bot's own note, under the bot's usual permissions. One set from a paired chat answers in that chat.
 _Avoid_: reminder, timer, scheduled message
 
+**Timed message**:
+The person's own message that waits until a time they chose, and then goes into the conversation it was written in. More than 12 hours late, it is not sent until they say so.
+_Avoid_: scheduled message, delayed message, later turn (the bot sets that one)
+
 **Continuation**:
 A later turn that finishes what the limit of the person's plan stopped, once that limit starts over. Bate sets it when the provider says when that is; otherwise the person picks the time.
 _Avoid_: resume, auto-retry

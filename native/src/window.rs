@@ -535,6 +535,9 @@ pub fn main(args: impl IntoIterator<Item = String>) -> Result<(), String> {
         if asked.today {
             let mut today = crate::fixture::filled_today();
             today["undelivered"] = crate::fixture::undelivered(asked.undelivered);
+            if asked.undelivered > 0 {
+                today["unsent"] = crate::fixture::unsent();
+            }
             service.answer("list_today", today);
         }
         if asked.pictures {

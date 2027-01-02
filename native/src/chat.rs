@@ -1485,6 +1485,31 @@ pub fn attached(text: &str) -> (&str, Vec<&str>) {
     }
 }
 
+/// [`attached`], also for the message of a bot in a project, whose files are listed by their full
+/// paths.
+pub fn listed_files(text: &str) -> (&str, Vec<&str>) {
+    let (words, files) = attached(text);
+    if !files.is_empty() {
+        return (words, files);
+    }
+    let (words, list) = match text.strip_prefix("Attached:\n") {
+        Some(list) => ("", list),
+        None => match text.rsplit_once("\n\nAttached:\n") {
+            Some(parts) => parts,
+            None => return (text, Vec::new()),
+        },
+    };
+    let files: Option<Vec<&str>> = list
+        .lines()
+        .map(|line| {
+            let path = line.strip_prefix("- ")?;
+            let (folder, _) = path.rsplit_once('/')?;
+            (folder.starts_with('/') && folder.ends_with("/attachments")).then_some(path)
+        })
+        .collect();
+    files.map_or((text, Vec::new()), |files| (words, files))
+}
+
 /// Whether a message of the person's is cut until asked for: a pasted log would push the bot's answer out of sight.
 pub fn is_long(text: &str) -> bool {
     text.encode_utf16().count() > 600 || text.split('\n').count() > 8

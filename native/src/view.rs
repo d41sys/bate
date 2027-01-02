@@ -107,6 +107,7 @@ pub fn view(app: &App, cx: &Cx) -> V {
     window
         .children(crate::rooms::dialog(app, cx, &k))
         .children(crate::conversation_delete::dialog(app, cx, &k))
+        .children(crate::send_later::dialog(app, cx, &k))
         .children(crate::meeting::dialog(app, cx, &k))
         .children(lists::open_list(app, cx, &k))
         .children(crate::call_pictures::large(app, cx, &k))
@@ -1179,6 +1180,9 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> V {
     }
     if let Some(later) = later::chips(app, k, lane) {
         waiting = waiting.child(column_in(lane, later));
+    }
+    if let Some(timed) = crate::send_later::chips(app, cx, k) {
+        waiting = waiting.child(column_in(lane, timed));
     }
     if let Some(strip) = live_strip::view(app, cx, bot, k) {
         waiting = waiting.child(
@@ -2735,6 +2739,7 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
                     }
                 })
         });
+        let queue_send = queue_send.map(|send| crate::send_later::beside(app, cx, k, send));
         // The stop is never the lit one: it is there for when the person wants it.
         let stop = controls::icon_of(
             k,
@@ -2768,7 +2773,7 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
                 talk::to_end(app, act);
             }
         });
-        (None, send)
+        (None, crate::send_later::beside(app, cx, k, send))
     };
     let (attach, add_list) = add_menu(app, cx, k, bot);
     let tip_hold;

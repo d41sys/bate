@@ -343,6 +343,36 @@ impl Dir {
         self.file(name, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL, 0o600)
     }
 
+    /// A new file `name` here with what `from`, an open file, holds and the time it was last
+    /// changed; fails if anything has that name. The disk keeps one copy until either changes,
+    /// where it can.
+    pub fn copy_in(&self, from: &File, name: &str) -> io::Result<()> {
+        #[cfg(target_os = "macos")]
+        {
+            // SAFETY: two open descriptors and a valid C string for the call.
+            let cloned = done(unsafe {
+                libc::fclonefileat(
+                    from.as_raw_fd(),
+                    self.0.as_raw_fd(),
+                    c_name(name.as_ref())?.as_ptr(),
+                    0,
+                )
+            });
+            match cloned {
+                Err(e) if matches!(e.raw_os_error(), Some(libc::ENOTSUP | libc::EXDEV)) => {}
+                cloned => return cloned,
+            }
+        }
+        let mut to = self.create(name)?;
+        let written = io::copy(&mut &*from, &mut to)
+            .and_then(|_| to.set_modified(from.metadata()?.modified()?));
+        if written.is_err() {
+            // A part of the file must not keep the name.
+            let _ = self.remove(name);
+        }
+        written
+    }
+
     /// Makes the file `name` here with `bytes` and `mode` (0600 without one): a new file that
     /// takes the name's place whole, so a link under that name is replaced, not followed. On
     /// return the file and the folder have reached the disk.

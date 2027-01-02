@@ -3430,7 +3430,16 @@ fn a_recording_that_a_waiting_message_has_is_not_deleted() {
     let found = listed(&mut w, told).unwrap();
     assert_eq!(found["waits"], false);
     assert_eq!(found["conversation"], one);
-    w.ok("delete_recording", json!({"bot": bot, "name": told}));
+    // Nor is one that waits for its time: its copy would bring the recording back.
+    let text = format!("Once more.\n\nAttached:\n- {first}");
+    let later = json!({"bot": bot, "conversation": one, "nonce": "n3", "text": text,
+        "atMs": now_ms() + 3_600_000});
+    let timed = w.ok("send_later", later)["timed"].clone();
+    assert_eq!(listed(&mut w, told).unwrap()["waits"], true);
+    let fields = json!({"bot": bot, "name": told});
+    assert_eq!(refusal(&mut w, "delete_recording", fields.clone()), "busy");
+    w.ok("take_back_timed", json!({"bot": bot, "timed": timed}));
+    w.ok("delete_recording", fields);
     assert!(!there(&first) && there(&second));
 }
 
@@ -4097,6 +4106,11 @@ fn another_device_pairs_with_a_code_and_then_works_as_a_window() {
         "delete_saved_prompt",
         // Work that starts by itself later is set in the window on this Mac.
         "continue_later",
+        "send_later",
+        "list_timed",
+        "move_timed",
+        "send_timed",
+        "take_back_timed",
         // The Shortcuts folder limit is set in the window on this Mac, never from the network.
         "get_shortcuts_folder",
         "set_shortcuts_folder",
@@ -48123,4 +48137,276 @@ fn who_makes_a_bots_pictures_follows_its_server_its_switch_and_its_network_limit
     w.ok("set_network", json!({"bot": bot, "hosts": ["example.com"]}));
     wait_for_stop(&mut w);
     assert_eq!(maker(&mut w), Value::Null);
+}
+
+fn timed_rows(w: &mut Window, bot: &str) -> Vec<Value> {
+    w.ok("list_timed", json!({"bot": bot}))["timed"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+/// Adds the fields that every message sent later has.
+fn timed_message(bot: &str, conversation: &Value, nonce: &str, when: Value) -> Value {
+    let mut fields = json!({"bot": bot, "conversation": conversation, "nonce": nonce,
+        "text": format!("say {nonce}")});
+    (fields.as_object_mut().unwrap()).extend(when.as_object().unwrap().clone());
+    fields
+}
+
+fn start_in(home: &Path, zone: &str) -> (Service, Window) {
+    let service = Service::start_with(home, |c| {
+        c.env("TZ", zone);
+    });
+    (service, Window::connect(home))
+}
+
+#[test]
+fn messages_sent_later_go_once_at_their_time_in_order_also_after_a_restart() {
+    let home = home("timed");
+    set_clock(&home, BEFORE_DST + 20 * HOUR);
+    let (mut service, mut w) = start_in(&home, "UTC");
+    let bot = w.create_bot();
+    let c = w.ok("open_bot", json!({"bot": bot}))["conversation"].clone();
+    let at_ten = json!({"at": "2026-03-27T22:00"});
+    for nonce in ["first", "second"] {
+        w.ok("send_later", timed_message(&bot, &c, nonce, at_ten.clone()));
+    }
+    // The same one again, after an answer that was lost, is not one more.
+    let again = timed_message(&bot, &c, "second", at_ten.clone());
+    assert_eq!(w.ok("send_later", again)["duplicate"], true);
+    let early = json!({"atMs": BEFORE_DST + 21 * HOUR});
+    w.ok("send_later", timed_message(&bot, &c, "early", early));
+
+    // A restart before any of them is due, and one between the time and the sending.
+    service.kill();
+    set_clock(&home, BEFORE_DST + 21 * HOUR - 1000);
+    (service, w) = start_in(&home, "UTC");
+    let due: Vec<u64> = (timed_rows(&mut w, &bot).iter())
+        .map(|t| t["dueMs"].as_u64().unwrap())
+        .collect();
+    let ten = BEFORE_DST + 22 * HOUR;
+    assert_eq!(due, [BEFORE_DST + 21 * HOUR, ten, ten]);
+    assert_eq!(prompt_count(&home, &bot), 0);
+    set_clock(&home, BEFORE_DST + 21 * HOUR + 1000);
+    eventually("the early one", || {
+        timed_rows(&mut w, &bot).len() == 2 && prompts_received(&home, &bot, "early") == 1
+    });
+    turns_ended(&mut w, &bot, "done", 1);
+    service.kill();
+    // The Mac slept for eleven hours after their time.
+    set_clock(&home, ten + 11 * HOUR);
+    (service, w) = start_in(&home, "UTC");
+    turns_ended(&mut w, &bot, "done", 3);
+    assert!(timed_rows(&mut w, &bot).is_empty());
+    service.kill();
+    let (_service, mut w) = start_in(&home, "UTC");
+    let said: Vec<Value> = (transcript_of(&mut w, &bot).into_iter())
+        .filter(|e| e["type"] == "prompt")
+        .collect();
+    let said: Vec<(&str, &Value)> = (said.iter())
+        .map(|e| (e["text"].as_str().unwrap(), &e["own"]))
+        .collect();
+    let own = &json!(true);
+    assert_eq!(
+        said,
+        [("say early", own), ("say first", own), ("say second", own)]
+    );
+    assert_eq!(prompt_count(&home, &bot), 3);
+}
+
+#[test]
+fn a_message_sent_later_keeps_its_hour_in_another_time_zone() {
+    let home = home("timed-zone");
+    set_clock(&home, BEFORE_DST + 12 * HOUR);
+    let (mut service, mut w) = start_in(&home, "Europe/Berlin");
+    let bot = w.create_bot();
+    let c = w.ok("open_bot", json!({"bot": bot}))["conversation"].clone();
+    let hour = json!({"at": "2026-03-29T08:00"});
+    w.ok("send_later", timed_message(&bot, &c, "hour", hour));
+    let instant = json!({"atMs": BEFORE_DST + 13 * HOUR + 1});
+    w.ok("send_later", timed_message(&bot, &c, "instant", instant));
+    let due = |w: &mut Window| -> Vec<u64> {
+        (timed_rows(w, &bot).iter())
+            .map(|t| t["dueMs"].as_u64().unwrap())
+            .collect()
+    };
+    let instant = BEFORE_DST + 13 * HOUR + 1;
+    // Summer time has begun in Berlin by then, and long before in New York.
+    assert_eq!(due(&mut w), [instant, BEFORE_DST + 2 * DAY + 6 * HOUR]);
+    service.kill();
+    let (_service, mut w) = start_in(&home, "America/New_York");
+    eventually("08:00 in New York", || {
+        due(&mut w) == [instant, BEFORE_DST + 2 * DAY + 12 * HOUR]
+    });
+}
+
+#[test]
+fn a_message_more_than_twelve_hours_late_asks_and_a_paused_bot_keeps_its_own() {
+    let home = home("timed-late");
+    set_clock(&home, BEFORE_DST);
+    let (_service, mut w) = start_in(&home, "UTC");
+    let (bot, paused) = (w.create_bot(), w.create_bot());
+    for (bot, nonce) in [(&bot, "late"), (&paused, "kept")] {
+        let c = w.ok("open_bot", json!({"bot": bot}))["conversation"].clone();
+        let when = json!({"atMs": BEFORE_DST + HOUR});
+        w.ok("send_later", timed_message(bot, &c, nonce, when));
+    }
+    w.ok("set_paused", json!({"bot": paused, "paused": true}));
+    w.ok("set_paused", json!({"bot": bot, "paused": true}));
+    set_clock(&home, BEFORE_DST + 10 * HOUR);
+    assert_eq!(timed_rows(&mut w, &paused).len(), 1);
+    let id = timed_rows(&mut w, &paused)[0]["id"].clone();
+    let now = json!({"bot": paused, "timed": id});
+    assert_eq!(refusal(&mut w, "send_timed", now), "paused");
+    w.ok("set_paused", json!({"bot": paused, "paused": false}));
+    turns_ended(&mut w, &paused, "done", 1);
+    assert_eq!(prompts_received(&home, &paused, "kept"), 1);
+
+    set_clock(&home, BEFORE_DST + 13 * HOUR + 1000);
+    w.ok("set_paused", json!({"bot": bot, "paused": false}));
+    eventually("that it asks", || {
+        timed_rows(&mut w, &bot)[0]["asks"] == true
+    });
+    let today = w.ok("list_today", json!({"sinceMs": 0, "dayStartMs": 0}));
+    assert_eq!(today["unsent"][0]["text"], "say late", "{today}");
+    assert_eq!(prompt_count(&home, &bot), 0);
+    // At another time it goes by itself again.
+    let id = timed_rows(&mut w, &bot)[0]["id"].clone();
+    let at = json!({"bot": bot, "timed": id, "at": "2026-03-27T15:00"});
+    w.ok("move_timed", at);
+    assert_eq!(timed_rows(&mut w, &bot)[0]["asks"], false);
+    set_clock(&home, BEFORE_DST + 15 * HOUR);
+    eventually("it goes", || {
+        timed_rows(&mut w, &bot).is_empty() && prompts_received(&home, &bot, "late") == 1
+    });
+}
+
+#[test]
+fn messages_sent_later_are_bounded_and_only_for_a_chat_that_stays() {
+    let home = home("timed-bounds");
+    set_clock(&home, BEFORE_DST);
+    let (_service, mut w) = start_in(&home, "UTC");
+    let bot = w.create_bot();
+    let c = w.ok("open_bot", json!({"bot": bot}))["conversation"].clone();
+    for when in [
+        json!({"atMs": BEFORE_DST - 1}),
+        json!({"at": "2026-03-26T23:59"}),
+        json!({"atMs": BEFORE_DST + 31 * DAY}),
+        json!({"at": "tonight"}),
+        json!({}),
+    ] {
+        let fields = timed_message(&bot, &c, "n", when);
+        assert_eq!(refusal(&mut w, "send_later", fields), "bad_request");
+    }
+    let when = json!({"atMs": BEFORE_DST + DAY});
+    let apart = w.ok("new_conversation", json!({"bot": bot, "ephemeral": true}));
+    let fields = timed_message(&bot, &apart["conversation"], "n", when.clone());
+    assert_eq!(refusal(&mut w, "send_later", fields), "off_the_record");
+    for n in 0..20 {
+        let fields = timed_message(&bot, &c, &format!("n{n}"), when.clone());
+        w.ok("send_later", fields);
+    }
+    let fields = timed_message(&bot, &c, "n20", when.clone());
+    assert_eq!(refusal(&mut w, "send_later", fields), "timed_full");
+    // Its conversation waits for them: archiving every one leaves it.
+    let all = json!({"bot": bot, "conversations": [c], "archived": true});
+    assert_eq!(
+        w.ok("archive_conversations", all)["conversations"],
+        json!([])
+    );
+    w.ok(
+        "delete_conversation",
+        json!({"bot": bot, "conversation": c}),
+    );
+    assert!(timed_rows(&mut w, &bot).is_empty());
+}
+
+#[test]
+fn a_message_sent_later_waits_for_a_bot_at_work_and_send_now_sends_it() {
+    let home = home("timed-busy");
+    set_clock(&home, BEFORE_DST);
+    let (_service, mut w) = start_in(&home, "UTC");
+    let bot = w.create_bot();
+    let c = w.ok("open_bot", json!({"bot": bot}))["conversation"].clone();
+    w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": "ask"}));
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question");
+    let when = json!({"atMs": BEFORE_DST + HOUR});
+    w.ok("send_later", timed_message(&bot, &c, "due", when));
+    let when = json!({"atMs": BEFORE_DST + DAY});
+    w.ok("send_later", timed_message(&bot, &c, "now", when));
+    set_clock(&home, BEFORE_DST + HOUR + 1);
+    eventually("it is queued", || timed_rows(&mut w, &bot).len() == 1);
+    let id = timed_rows(&mut w, &bot)[0]["id"].clone();
+    w.ok("send_timed", json!({"bot": bot, "timed": id}));
+    let queue = w.ok("list_queue", json!({"bot": bot}))["queue"].clone();
+    assert_eq!(
+        (&queue[0]["nonce"], &queue[1]["nonce"]),
+        (&json!("due"), &json!("now"))
+    );
+    assert_eq!(prompt_count(&home, &bot), 1);
+    let answer = json!({"bot": bot, "question": "q1", "choice": "Approve"});
+    w.ok("answer", answer);
+    turns_ended(&mut w, &bot, "done", 3);
+    assert_eq!(prompts_received(&home, &bot, "due"), 1);
+    assert_eq!(prompts_received(&home, &bot, "now"), 1);
+}
+
+#[test]
+fn a_message_sent_later_has_its_files_and_taken_back_leaves_nothing() {
+    let home = home("timed-files");
+    set_clock(&home, BEFORE_DST);
+    let (_service, mut w) = start_in(&home, "UTC");
+    let bot = w.create_bot();
+    let c = w.ok("open_bot", json!({"bot": bot}))["conversation"].clone();
+    let attached = home.join("bots").join(&bot).join("attachments");
+    for name in ["same.txt", "gone.txt", "other.txt"] {
+        w.ok(
+            "attach",
+            json!({"bot": bot, "name": name, "data": "aGVsbG8=", "last": true}),
+        );
+    }
+    let text = "say files\n\nAttached:\n- attachments/same.txt\n- attachments/gone.txt\n- attachments/other.txt";
+    let mut fields = timed_message(&bot, &c, "files", json!({"atMs": BEFORE_DST + HOUR}));
+    fields["text"] = json!(text);
+    w.ok("send_later", fields.clone());
+    fields["nonce"] = json!("back");
+    w.ok("send_later", fields);
+    let kept = || fs::read_dir(home.join("timed")).unwrap().count();
+    assert_eq!(kept(), 2);
+
+    // The bot deletes one and writes another anew before the message goes.
+    fs::remove_file(attached.join("gone.txt")).unwrap();
+    fs::write(attached.join("other.txt"), "the bot's").unwrap();
+    let id = timed_rows(&mut w, &bot)[1]["id"].clone();
+    let back = w.ok("take_back_timed", json!({"bot": bot, "timed": id}));
+    let now = text.replace("other.txt", "1-other.txt");
+    assert_eq!(back["text"], now.as_str());
+    let read = |name: &str| fs::read_to_string(attached.join(name)).unwrap();
+    assert_eq!(read("gone.txt"), "hello");
+    assert_eq!(read("1-other.txt"), "hello");
+    assert_eq!(read("other.txt"), "the bot's");
+    assert_eq!((timed_rows(&mut w, &bot).len(), kept()), (1, 1));
+    let again = json!({"bot": bot, "timed": id});
+    assert_eq!(refusal(&mut w, "take_back_timed", again), "no_such_timed");
+
+    fs::remove_file(attached.join("gone.txt")).unwrap();
+    set_clock(&home, BEFORE_DST + HOUR + 1);
+    eventually("it goes", || timed_rows(&mut w, &bot).is_empty());
+    turns_ended(&mut w, &bot, "done", 1);
+    assert_eq!(prompts_received(&home, &bot, "back"), 0);
+    assert_eq!(read("gone.txt"), "hello");
+    assert_eq!(kept(), 0);
+    let said = transcript_of(&mut w, &bot);
+    let said = said.iter().find(|e| e["type"] == "prompt").unwrap();
+    assert_eq!(said["text"], text.replace("other.txt", "2-other.txt"));
+
+    // With its bot, the copies go too.
+    let text = "say x\n\nAttached:\n- attachments/same.txt";
+    let mut fields = timed_message(&bot, &c, "bot", json!({"atMs": BEFORE_DST + DAY}));
+    fields["text"] = json!(text);
+    w.ok("send_later", fields);
+    assert_eq!(kept(), 1);
+    w.ok("delete_bot", json!({"bot": bot}));
+    assert_eq!(kept(), 0);
 }

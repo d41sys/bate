@@ -45,11 +45,12 @@ impl Core {
             .delete_conversation(bot, conversation, &self.note_folders(bot))
             .map_err(internal)?;
         self.forgotten(bot, conversation);
+        self.sweep_kept_files();
         if gone.undelivered {
             self.undelivered_changed();
         }
         self.broadcast(&json!({"type": "notes_changed"}));
-        for changed in ["later_changed", "queue_changed"] {
+        for changed in ["later_changed", "queue_changed", "timed_changed"] {
             self.broadcast(&json!({"type": changed, "bot": bot, "conversation": conversation}));
         }
         self.broadcast(&json!({"type": "conversations_changed", "bot": bot}));

@@ -131,7 +131,11 @@ pub fn enter(app: &mut App) -> Vec<String> {
     // A turn that ended has counted.
     app.watch(of_bot("usage", "get_usage", &["bots_changed"]));
     // A message that has one goes, and a conversation is made or ends, with a turn.
-    app.watch(of_bot("recordings", "list_recordings", &["bots_changed"]));
+    app.watch(of_bot(
+        "recordings",
+        "list_recordings",
+        &["bots_changed", "timed_changed"],
+    ));
     app.watch(of_bot("secrets", "list_secrets", &["secrets_changed"]));
     if app.bot().is_some_and(|b| b.browser_profile.is_some()) {
         app.watch(of_bot(

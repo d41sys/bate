@@ -89,6 +89,7 @@ mod scans;
 mod search;
 mod spend;
 mod study;
+mod timed;
 mod told;
 mod undelivered;
 
@@ -1107,6 +1108,23 @@ fn link_work_bot(store: &Store, bot: &str) {
 
 fn bad(msg: impl Into<String>) -> Refusal {
     ("bad_request", msg.into())
+}
+
+/// What names a prompt, so that it is sent once.
+fn nonce_field(f: &Value) -> Result<&str, Refusal> {
+    let nonce = str_field(f, "nonce")?;
+    if nonce.is_empty() || nonce.len() > 128 || !nonce.bytes().all(|b| (0x20..0x7f).contains(&b)) {
+        return Err(bad("`nonce` must be 1 to 128 printable ASCII characters"));
+    }
+    Ok(nonce)
+}
+
+fn turn_mode(f: &Value) -> Result<TurnMode, Refusal> {
+    match f.get("mode") {
+        None | Some(Value::Null) => Ok(TurnMode::Act),
+        Some(mode) => (mode.as_str().and_then(TurnMode::parse))
+            .ok_or_else(|| bad("`mode` must be `act` or `plan`")),
+    }
 }
 
 fn parse_grant_scope(f: &Value) -> Result<(GrantScope, Option<&str>), Refusal> {
@@ -2491,6 +2509,8 @@ pub struct Core {
     signed_out_seen: HashSet<String>,
     /// Earliest due time of any waiting later turn; 0 forces a recheck.
     later_due: u64,
+    /// When the messages that go later are looked at again; 0 forces a recheck.
+    timed_due: u64,
     /// Earliest expiry of any off-the-record conversation; 0 forces a recheck.
     next_ephemeral_due: u64,
     /// Earliest `next_retry_ms` of any non-inflight `delivery_outbox` row; 0 forces a recheck.
@@ -2649,6 +2669,7 @@ impl Core {
             counter: 0,
             next_due: 0,
             later_due: 0,
+            timed_due: 0,
             next_ephemeral_due: 0,
             outbox_due: 0,
             held_due: 0,
@@ -2717,6 +2738,7 @@ impl Core {
         self.tell_of_lost_runs();
         // Sweep expired off-the-record conversations once on startup before draining queues.
         let _ = self.sweep_expired_ephemeral();
+        self.sweep_kept_files();
         // A delete that a stop of the service cut off.
         if self.store.deleting().is_ok_and(|left| !left.is_empty()) {
             thread::spawn(|| _ = forget::remove_words(None));
@@ -2734,6 +2756,7 @@ impl Core {
             let wait = routines
                 .min(self.keep_awake())
                 .min(self.run_due_later())
+                .min(self.run_due_timed())
                 .min(self.sweep_expired_ephemeral())
                 .min(self.flush_due_coalesced())
                 .min(self.run_due_outbox())
@@ -4151,21 +4174,9 @@ impl Core {
             "prompt" => {
                 let bot = self.bot_of(f)?;
                 let conversation = self.conversation_of(f, &bot)?;
-                let nonce = str_field(f, "nonce")?;
-                if nonce.is_empty()
-                    || nonce.len() > 128
-                    || !nonce.bytes().all(|b| (0x20..0x7f).contains(&b))
-                {
-                    return Err(bad("`nonce` must be 1 to 128 printable ASCII characters"));
-                }
+                let nonce = nonce_field(f)?;
                 let text = str_field(f, "text")?;
-                let mode = match f.get("mode") {
-                    None | Some(Value::Null) => TurnMode::Act,
-                    Some(Value::String(s)) => {
-                        TurnMode::parse(s).ok_or_else(|| bad("`mode` must be `act` or `plan`"))?
-                    }
-                    Some(_) => return Err(bad("`mode` must be `act` or `plan`")),
-                };
+                let mode = turn_mode(f)?;
                 match self.store.ledger(&bot, nonce).map_err(internal)? {
                     Some(entry) if entry.conflicts_with(text) => Err((
                         "nonce_conflict",
@@ -4686,6 +4697,8 @@ impl Core {
                     }
                 };
                 self.broadcast(&json!({"type": "bots_changed"}));
+                // What waited past its time while its bot was paused goes now.
+                self.timed_due = 0;
                 Ok(Some(done))
             }
             "get_usage" => {
@@ -4961,11 +4974,7 @@ impl Core {
                 let bot = self.bot_of(f)?;
                 str_field(f, "conversation")?;
                 let conversation = self.conversation_of(f, &bot)?;
-                let mode = match f.get("mode") {
-                    None | Some(Value::Null) => TurnMode::Act,
-                    Some(mode) => (mode.as_str().and_then(TurnMode::parse))
-                        .ok_or_else(|| bad("`mode` must be `act` or `plan`"))?,
-                };
+                let mode = turn_mode(f)?;
                 self.refuse_plan(&bot, mode)?;
                 let now = now_ms();
                 let due = (f.get("atMs").and_then(Value::as_u64))
@@ -4987,6 +4996,11 @@ impl Core {
                 }
                 Ok(Some(json!({})))
             }
+            "send_later" => self.send_later(f).map(Some),
+            "list_timed" => self.list_timed(f).map(Some),
+            "move_timed" => self.move_timed(f).map(Some),
+            "send_timed" => self.send_timed(f).map(Some),
+            "take_back_timed" => self.take_back_timed(f).map(Some),
             "list_queue" => {
                 let bot = self.bot_of(f)?;
                 let conversation = self.conversation_of(f, &bot)?;
@@ -7022,7 +7036,7 @@ impl Core {
                         return Ok(json!({"recordings": []}));
                     }
                     let store = Store::open_readonly(&db_path).map_err(internal)?;
-                    let queue = store.queue(&bot).map_err(internal)?;
+                    let waiting = store.waiting_texts(&bot).map_err(internal)?;
                     let mut all = Vec::new();
                     for of in found {
                         let meeting = proto::recording::meeting_of(&of.name).unwrap_or(&of.name);
@@ -7031,7 +7045,7 @@ impl Core {
                             "bytes": of.bytes,
                             "conversation": (store.conversation_with(&bot, &of.name, of.copied_ms))
                                 .map_err(internal)?,
-                            "waits": queue.iter().any(|q| attach::has_meeting(&q.text, meeting)),
+                            "waits": waiting.iter().any(|text| attach::has_meeting(text, meeting)),
                             "inTurn": turn.iter().any(|text| attach::has_meeting(text, meeting)),
                         }));
                     }
@@ -7044,8 +7058,8 @@ impl Core {
                 let name = proto::recording::meeting_of(str_field(f, "name")?)
                     .ok_or_else(|| bad("`name` is not a meeting that Bate recorded"))?
                     .to_owned();
-                let queue = self.store.queue(&bot).map_err(internal)?;
-                if queue.iter().any(|q| attach::has_meeting(&q.text, &name)) {
+                let waiting = self.store.waiting_texts(&bot).map_err(internal)?;
+                if waiting.iter().any(|text| attach::has_meeting(text, &name)) {
                     return Err((
                         "busy",
                         "a message that waits for the bot has this recording".into(),
@@ -9252,6 +9266,8 @@ impl Core {
         let project = self.project_of(bot).map_err(internal)?;
         // The database clears its place in the project, and the project's lead if it was.
         self.store.delete_bot(bot).map_err(internal)?;
+        self.sweep_kept_files();
+        self.broadcast(&json!({"type": "timed_changed", "bot": bot}));
         filmstrip::remove_all(&paths::bot_dir(bot));
         for kind in channels::KINDS {
             self.stop_channel(&(bot.to_owned(), kind));
@@ -11975,9 +11991,10 @@ impl Core {
             }
         }
         let undelivered = self.undelivered(&routines)?;
+        let unsent = self.unsent()?;
         Ok(
             json!({"briefs": briefs, "runs": runs, "spend": spend, "missed": told,
-            "undelivered": undelivered}),
+            "undelivered": undelivered, "unsent": unsent}),
         )
     }
 
