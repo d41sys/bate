@@ -18,7 +18,8 @@ use weft::KeyEvent;
 
 const ROUTINES: usize = 1;
 const MEMORY: usize = 2;
-const CHANNELS: usize = 3;
+const FILES: usize = 3;
+const CHANNELS: usize = 4;
 
 /// The window on the made-up world, with `bot` opened and its conversation in.
 fn open(bot: &str) -> World {
@@ -118,6 +119,51 @@ fn last(w: &World, command: &str) -> Value {
 
 fn count(w: &World, command: &str) -> usize {
     requests_of(&w.service, command).len()
+}
+
+// ---- Files ----
+
+#[test]
+fn a_file_is_opened_by_its_own_turn_one_that_is_gone_is_not_and_its_chat_is_gone_to() {
+    let mut w = on_page("b1", FILES);
+    let row = |name: &str| format!("files:/Users/sam/orchard/{name}");
+    press(&mut w, &format!("{}-open", row("notes/plum-jam.md")));
+    quiet(&mut w);
+    let asked = last(&w, "turn_file");
+    assert_eq!(asked["path"], "/Users/sam/orchard/notes/plum-jam.md");
+    assert_eq!(
+        (asked["turnId"].as_str(), asked["action"].as_str()),
+        (Some("turn-1560"), Some("open"))
+    );
+
+    let gone = row("old/frost.csv");
+    assert!(said(&mut w, "It was moved or removed."));
+    assert!(!has_key(&mut w.rt, &format!("{gone}-open")));
+    assert!(!has_key(&mut w.rt, &format!("{gone}-reveal")));
+    // Gone by the time it is opened: then it says so too, and cannot be opened again.
+    let report = row("reports/harvest.pdf");
+    w.service.refuse(
+        "turn_file",
+        "refused",
+        "It was changed since the last version Bate has on record.",
+    );
+    press(&mut w, &format!("{report}-open"));
+    quiet(&mut w);
+    assert!(said(
+        &mut w,
+        "It was changed since the last version Bate has on record."
+    ));
+    assert!(!has_key(&mut w.rt, &format!("{report}-open")));
+
+    let jam = row("notes/plum-jam.md");
+    press(&mut w, &format!("{jam}-more"));
+    press(&mut w, &format!("{jam}-menu:2"));
+    quiet(&mut w);
+    let open = w.rt.state().state.open.clone().unwrap();
+    assert_eq!(
+        (open.bot.as_str(), open.conversation.as_deref()),
+        ("b1", Some("c-b1-plums"))
+    );
 }
 
 // ---- Routines ----

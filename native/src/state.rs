@@ -219,6 +219,9 @@ pub struct State {
     pub context: Option<chat::Fullness>,
     /// The open bot's conversations, as `list_conversations` gave them.
     pub conversations: Vec<Conversation>,
+    /// Counts what may have left the open bot's files otherwise, in any of its conversations: a
+    /// turn that ended, a change that was undone.
+    pub settled: u64,
     /// What was archived last, for Undo.
     pub put_away: Option<PutAway>,
     /// The open conversation has a turn that runs.
@@ -920,6 +923,7 @@ impl State {
             revision: 0,
             context: None,
             conversations: Vec::new(),
+            settled: 0,
             running: false,
             more: false,
             oldest: None,
@@ -2969,6 +2973,9 @@ impl State {
         };
         if frame["bot"].as_str() != Some(&open.bot) {
             return;
+        }
+        if matches!(frame["entry"]["type"].as_str(), Some("turn_end" | "undone")) {
+            self.settled += 1;
         }
         let Some(of) = frame["conversation"].as_str().map(str::to_owned) else {
             return;

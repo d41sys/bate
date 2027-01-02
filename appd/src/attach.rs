@@ -3,7 +3,7 @@
 
 use crate::{memory, paths, pdf, sys};
 use proto::dir::Dir;
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::io::{self, Write};
 
 /// Most bytes of one attached file.
@@ -77,8 +77,16 @@ pub fn save(bot: &str, name: &str, bytes: &[u8], full: bool) -> io::Result<Strin
     Err(io::Error::other(format!("too many files named {name}")))
 }
 
-/// The meetings Bate recorded that are in the bot's folder: their names and sizes.
-pub fn recordings(bot: &str) -> io::Result<Vec<Value>> {
+/// A file in the bot's folder that is a copy of a meeting Bate recorded.
+pub struct Recording {
+    pub name: String,
+    pub bytes: u64,
+    /// When the copy was made: no message from before then has it.
+    pub copied_ms: u64,
+}
+
+/// The meetings Bate recorded that are in the bot's folder.
+pub fn recordings(bot: &str) -> io::Result<Vec<Recording>> {
     let Some(dir) = memory::folder(bot, DIR)? else {
         return Ok(Vec::new());
     };
@@ -87,10 +95,24 @@ pub fn recordings(bot: &str) -> io::Result<Vec<Value>> {
         if proto::recording::is_meeting(&name)
             && let Some(file) = dir.regular(&name)?
         {
-            found.push(json!({"name": name, "bytes": file.metadata()?.len()}));
+            let meta = file.metadata()?;
+            let copied = meta.modified()?.duration_since(std::time::UNIX_EPOCH);
+            found.push(Recording {
+                name,
+                bytes: meta.len(),
+                copied_ms: copied.map_or(0, |t| t.as_millis() as u64),
+            });
         }
     }
     Ok(found)
+}
+
+/// Whether a message with these words has a copy of the recorded meeting `meeting`.
+pub fn has_meeting(text: &str, meeting: &str) -> bool {
+    text.split(&format!("{DIR}/")).skip(1).any(|after| {
+        let name = after.lines().next().unwrap_or_default().trim_end();
+        proto::recording::meeting_of(name) == Some(meeting)
+    })
 }
 
 /// Deletes the recorded meeting `meeting` ([`proto::recording::meeting_of`]) from the bot's folder,

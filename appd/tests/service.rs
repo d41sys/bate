@@ -3383,6 +3383,98 @@ fn now_ms() -> i64 {
 }
 
 #[test]
+fn a_recording_that_a_waiting_message_has_is_not_deleted() {
+    let home = home("recordings-wait");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let (told, waits) = (
+        "meeting-2026-11-30-101500.aac",
+        "meeting-2026-11-30-214509.aac",
+    );
+    let attach = |w: &mut Window, name: &str| {
+        let fields = json!({"bot": bot, "name": name, "data": "eA==", "last": true});
+        w.ok("attach", fields)["path"].as_str().unwrap().to_owned()
+    };
+    let (first, second) = (attach(&mut w, told), attach(&mut w, waits));
+    let one = conversations(&mut w, &bot)[0]["id"].clone();
+    let text = format!("say notes\n\nAttached:\n- {first}");
+    w.ok("prompt", json!({"bot": bot, "nonce": "n0", "text": text}));
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+    // The bot stays in this turn: the next message waits for it.
+    w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": "ask"}));
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "question");
+    let two = w.ok("new_conversation", json!({"bot": bot}))["conversation"].clone();
+    let text = format!("Notes, please.\n\nAttached:\n- {second}");
+    let sent = w.ok(
+        "prompt",
+        json!({"bot": bot, "nonce": "n2", "conversation": two, "text": text}),
+    );
+    assert_eq!(sent, json!({"queued": true}));
+    let listed = |w: &mut Window, name: &str| {
+        let found = w.ok("list_recordings", json!({"bot": bot}));
+        let all = found["recordings"].as_array().unwrap();
+        all.iter().find(|r| r["name"] == name).cloned()
+    };
+    let found = listed(&mut w, waits).unwrap();
+    assert_eq!(found["waits"], true);
+    assert_eq!(found["conversation"], Value::Null);
+    let id = w.send("delete_recording", json!({"bot": bot, "name": waits}));
+    let refused = w.wait_for(|f| f["type"] == "response" && f["id"] == id.as_str());
+    assert_eq!(refused["code"], "busy");
+    // A bot in no project gets the path inside its folder.
+    let there = |path: &str| home.join("bots").join(&bot).join(path).exists();
+    assert!(there(&second));
+
+    // The other one is in no waiting message.
+    let found = listed(&mut w, told).unwrap();
+    assert_eq!(found["waits"], false);
+    assert_eq!(found["conversation"], one);
+    w.ok("delete_recording", json!({"bot": bot, "name": told}));
+    assert!(!there(&first) && there(&second));
+}
+
+#[test]
+fn a_recording_is_not_deleted_while_the_bot_works_with_it() {
+    let home = home("recordings-turn");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let name = "meeting-2026-11-30-101500.aac";
+    let given = |w: &mut Window, does: &str| {
+        let bot = w.create_bot();
+        let fields = json!({"bot": bot, "name": name, "data": "eA==", "last": true});
+        let path = w.ok("attach", fields)["path"].as_str().unwrap().to_owned();
+        let text = format!("Attached:\n- {path}{does}");
+        w.send("prompt", json!({"bot": bot, "nonce": "n1", "text": text}));
+        (bot, path)
+    };
+    // The engine has the message and has not taken it yet.
+    let (bot, _) = given(&mut w, "\nhang");
+    eventually("the engine to receive n1", || {
+        prompts_received(&home, &bot, "n1") == 1
+    });
+    let id = w.send("delete_recording", json!({"bot": bot, "name": name}));
+    let refused = w.wait_for(|f| f["type"] == "response" && f["id"] == id.as_str());
+    assert_eq!(refused["code"], "busy");
+
+    let (bot, path) = given(&mut w, "\n\nwork");
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_start");
+    let found = w.ok("list_recordings", json!({"bot": bot}))["recordings"][0].clone();
+    assert_eq!(
+        (&found["waits"], &found["inTurn"]),
+        (&json!(false), &json!(true))
+    );
+    let id = w.send("delete_recording", json!({"bot": bot, "name": name}));
+    let refused = w.wait_for(|f| f["type"] == "response" && f["id"] == id.as_str());
+    assert_eq!(refused["code"], "busy");
+    assert!(home.join("bots").join(&bot).join(&path).exists());
+
+    w.ok("abort", json!({"bot": bot}));
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+    w.ok("delete_recording", json!({"bot": bot, "name": name}));
+}
+
+#[test]
 fn only_a_meeting_bate_recorded_is_deleted_and_never_through_a_link() {
     let home = home("recordings");
     let _service = Service::start(&home);
@@ -21150,6 +21242,7 @@ const ANSWERS_LATER: &[&str] = &[
     "list_changes",
     "read_change",
     "turn_files",
+    "bot_files",
     "turn_file",
     "quick_context",
     "quick_shot",
@@ -42721,6 +42814,48 @@ fn a_turns_files_are_listed_and_opened_only_while_they_are_what_the_bot_left() {
     );
     fs::write(&opener, works).unwrap();
 
+    // All of the bot's: a file two turns changed is there once, as the later one left it.
+    let all = |w: &mut Window, more: Value| {
+        let mut ask = json!({"bot": bot});
+        ask.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        let said = w.ok("bot_files", ask);
+        let files = said["files"].as_array().unwrap().clone();
+        (files, said["more"] == true)
+    };
+    let names = |files: &[Value]| -> Vec<String> {
+        (files.iter())
+            .map(|f| f["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let (every, more) = all(&mut w, json!({}));
+    assert_eq!(
+        names(&every),
+        [
+            "report.md",
+            "chart.pdf",
+            "deep.txt",
+            "edited.txt",
+            "gone.txt",
+            "linked.txt",
+            "run.sh"
+        ]
+    );
+    assert!(!more);
+    assert_eq!(every[0]["turnId"], "turn-2", "{}", every[0]);
+    assert!(every[0]["atMs"].as_i64() >= every[1]["atMs"].as_i64());
+    let current = w.ok("list_conversations", json!({"bot": bot}))["current"].clone();
+    assert_eq!(every[0]["conversation"], current);
+    let (found, _) = all(&mut w, json!({"text": "PORT"}));
+    assert_eq!(names(&found), ["report.md"]);
+    let (first, more) = all(&mut w, json!({"limit": 1}));
+    assert_eq!((names(&first), more), (vec!["report.md".to_owned()], true));
+    // Another bot is told of none of them.
+    let other = w.create_bot();
+    let theirs = w.ok("bot_files", json!({"bot": other}));
+    assert_eq!(theirs["files"], json!([]));
+
     // Only what that turn changed, named as it was given.
     for other in [
         "/etc/passwd".to_owned(),
@@ -42753,6 +42888,9 @@ fn a_turns_files_are_listed_and_opened_only_while_they_are_what_the_bot_left() {
     assert!(why(&mut w, "edited.txt").contains("changed"));
     assert!(why(&mut w, "sub/deep.txt").contains("folder"));
     assert_eq!(listed(&mut w)[2]["opens"], false);
+    let gone = &all(&mut w, json!({"text": "gone"})).0[0];
+    assert_eq!(gone["opens"], false, "{gone}");
+    assert_eq!(gone["refused"], "It was moved or removed.", "{gone}");
 
     // The bot is out of the folder's project: the folder is not its to open from any more.
     w.ok("delete_project", json!({"projectId": project}));
@@ -42766,6 +42904,20 @@ fn a_turns_files_are_listed_and_opened_only_while_they_are_what_the_bot_left() {
     );
     assert!(why(&mut w, "report.md").contains("vault"));
     assert_eq!(text_of(&opened), log, "nothing refused was opened");
+
+    // What a deleted conversation made is told no more, also where a record of it is kept.
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    db.execute(
+        "UPDATE file_copies SET path = '/Applications/Plum.app/run.sh' WHERE path LIKE '%/run.sh'",
+        [],
+    )
+    .unwrap();
+    drop(db);
+    w.ok(
+        "delete_conversation",
+        json!({"bot": bot, "conversation": current}),
+    );
+    assert_eq!(all(&mut w, json!({})).0, [] as [Value; 0]);
 }
 
 // ---- A routine a bot proposes: the person's card ----

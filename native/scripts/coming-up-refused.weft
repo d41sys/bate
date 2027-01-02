@@ -1,0 +1,15 @@
+# Coming up on Today when macOS refuses, wide and narrow, light and dark. Run it with
+# `--scale 1 --calendar refused`.
+size 1180 2200
+wait
+settle
+snapshot native-coming-up-refused-light
+dark on
+settle
+snapshot native-coming-up-refused-dark
+size 480 3000
+settle
+snapshot native-coming-up-refused-narrow-dark
+press coming-up-off
+settle
+snapshot native-coming-up-off-narrow-dark
