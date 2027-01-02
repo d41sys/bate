@@ -346,6 +346,7 @@ fn switching(app: &App, name: &str, ids: &[String]) -> Vec<Step> {
             let p = project(app, id)?;
             Some(Step {
                 who: id.clone(),
+                what: None,
                 command: "set_project",
                 fields: json!({"project": project_json(p, Some(name))}),
                 then: vec![LIST.to_owned()],
@@ -368,6 +369,7 @@ fn installing(app: &App, name: &str, install: (&'static str, Value)) -> sheet::S
         if !done {
             steps.push(Step {
                 who: String::new(),
+                what: None,
                 command: install.0,
                 fields: install.1.clone(),
                 then: vec![LIST.to_owned()],
@@ -377,6 +379,7 @@ fn installing(app: &App, name: &str, install: (&'static str, Value)) -> sheet::S
             if let Some((_, p)) = projects.iter().find(|(pid, _)| pid == id) {
                 steps.push(Step {
                     who: id.clone(),
+                    what: None,
                     command: "set_project",
                     fields: json!({"project": p}),
                     then: vec![LIST.to_owned()],
@@ -521,6 +524,7 @@ pub fn sheet(app: &App, _k: &Tokens, ask: &Ask) -> Option<Content> {
                         .iter()
                         .map(|s| Step {
                             who: String::new(),
+                            what: None,
                             command: s.command,
                             fields: s.fields.clone(),
                             then: s.then.clone(),
@@ -550,6 +554,7 @@ pub fn sheet(app: &App, _k: &Tokens, ask: &Ask) -> Option<Content> {
                 Box::new(move |_, _| {
                     vec![Step {
                         who: String::new(),
+                        what: None,
                         command: "remove_workplace",
                         fields: json!({"name": remove, "force": force}),
                         then: vec![LIST.to_owned()],

@@ -1241,6 +1241,120 @@ fn a_due_routine_is_sent_once_across_restarts_and_connectors_round_trip() {
 }
 
 #[test]
+fn claudes_connectors_are_listed_without_a_value_and_added_for_the_bots_that_are_chosen() {
+    let home = home("from-claude");
+    let person = Home(home.with_extension("person"));
+    let _ = fs::remove_dir_all(&person.0);
+    let of_app = person.join("Library/Application Support/Claude/claude_desktop_config.json");
+    fs::create_dir_all(of_app.parent().unwrap()).unwrap();
+    let files =
+        json!({"command": "npx", "args": ["-y", "files-mcp"], "env": {"FILES_KEY": "quince-41"}});
+    fs::write(
+        &of_app,
+        json!({"mcpServers": {"My Files": files}, "theme": "dark"}).to_string(),
+    )
+    .unwrap();
+    let of_code = person.join(".claude.json");
+    let says = |db: &str| {
+        json!({
+            "history": ["medlar-77"],
+            "mcpServers": {
+                "My Files": {"type": "stdio", "command": "npx", "args": ["-y", "files-mcp"], "env": {"FILES_KEY": "quince-41"}},
+                "web": {"type": "http", "url": "https://web.example/mcp", "headers": {"X-Key": "medlar-77"}},
+            },
+            "projects": {person.join("shop").to_str().unwrap(): {"mcpServers": {"web": {"command": "web-mcp", "args": [db]}}}},
+        })
+        .to_string()
+    };
+    fs::write(&of_code, says("one")).unwrap();
+    let before = (
+        fs::read(&of_app).unwrap(),
+        fs::metadata(&of_app).unwrap().modified().unwrap(),
+    );
+    let _service = Service::start_with(&home, |c| {
+        c.env("HOME", &person.0)
+            .env("APPD_ENGINE", home.join("fake-engine"));
+    });
+    let mut w = Window::connect(&home);
+    let (a, b) = (w.create_bot(), w.create_bot());
+
+    let listed = w.ok("list_claude_connectors", json!({}));
+    assert!(!listed.to_string().contains("quince-41"), "{listed}");
+    assert!(!listed.to_string().contains("medlar-77"), "{listed}");
+    assert_eq!(listed["problems"], json!([]));
+    let found = listed["connectors"].as_array().unwrap().clone();
+    let said: Vec<(&str, &Value, &Value)> = (found.iter())
+        .map(|f| (f["name"].as_str().unwrap(), &f["from"], &f["keys"]))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            (
+                "my-files",
+                &json!(["the Claude app", "Claude Code"]),
+                &json!(["FILES_KEY"])
+            ),
+            ("web", &json!(["Claude Code"]), &json!(["X-Key"])),
+            ("web-2", &json!(["Claude Code, for ~/shop"]), &json!([])),
+        ]
+    );
+    let has = |w: &mut Window, bot: &str| {
+        w.ok("list_connectors", json!({"bot": bot}))["connectors"].clone()
+    };
+    assert_eq!(has(&mut w, &a), json!([]), "nothing is added by looking");
+
+    // For two bots; a second time is the same.
+    let add = |bot: &str, nth: usize| json!({"bot": bot, "connector": found[nth]["id"]});
+    for bot in [&a, &b, &a] {
+        assert_eq!(
+            w.ok("add_claude_connector", add(bot, 0))["name"],
+            "my-files"
+        );
+    }
+    for bot in [&a, &b] {
+        let has = has(&mut w, bot);
+        assert_eq!(has.as_array().unwrap().len(), 1, "{has}");
+        assert_eq!(has[0]["enabled"], true);
+        assert_eq!(has[0]["transport"]["env"]["FILES_KEY"], "quince-41");
+    }
+    w.ok("add_claude_connector", add(&a, 1));
+    let db = fs::read(home.join("app.db")).unwrap();
+    assert!(
+        !db.windows(9).any(|at| at == b"quince-41"),
+        "it is in the Keychain"
+    );
+
+    // One of that name which is the person's own stays.
+    let own = json!({"name": "web", "enabled": true, "transport": {"type": "stdio", "command": "mine", "args": [], "env": {}}});
+    w.ok("set_connector", json!({"bot": b, "connector": own}));
+    assert_eq!(w.err("add_claude_connector", add(&b, 1))["code"], "taken");
+    assert!(has(&mut w, &b).as_array().unwrap().contains(&own));
+
+    // What changed in the file since the person saw it is not added.
+    fs::write(&of_code, says("two")).unwrap();
+    assert_eq!(
+        w.err("add_claude_connector", add(&a, 2))["code"],
+        "no_such_connector"
+    );
+
+    // A file that cannot be read is said, in no word of its own.
+    fs::write(&of_code, "{\"mcpServers\": medlar-77").unwrap();
+    let listed = w.ok("list_claude_connectors", json!({}));
+    let why = listed["problems"][0]["why"].as_str().unwrap();
+    assert!(
+        why.starts_with("The settings of Claude Code could not"),
+        "{why}"
+    );
+    assert_eq!(listed["connectors"].as_array().unwrap().len(), 1);
+    assert!(!listed.to_string().contains("medlar-77"), "{listed}");
+    let after = (
+        fs::read(&of_app).unwrap(),
+        fs::metadata(&of_app).unwrap().modified().unwrap(),
+    );
+    assert_eq!(after, before, "Claude's file is only read");
+}
+
+#[test]
 fn a_service_signed_with_a_certificate_refuses_a_window_signed_otherwise() {
     // The overrides this test relies on exist only in debug builds; without them it would reach
     // the real launchd.
@@ -2330,6 +2444,75 @@ fn secrets_given_to_the_service_are_kept_in_the_keychain_and_never_in_app_db() {
     );
     let channels = w.ok("get_channels", json!({"bot": bot}));
     assert_eq!(channel(&channels, "telegram")["hasToken"], false);
+}
+
+#[test]
+fn saved_prompts_are_kept_for_every_window_under_a_name_that_nothing_else_has() {
+    let home = home("saved-prompts");
+    let mut service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let source = home.join("picked/pdf-forms");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(
+        source.join("SKILL.md"),
+        "---\nname: pdf-forms\ndescription: Fill in PDF forms.\n---\nHow to.\n",
+    )
+    .unwrap();
+    w.ok("install_skill", json!({"bot": bot, "path": &source}));
+    let refused = |w: &mut Window, command: &str, fields: Value| {
+        let id = w.send(command, fields);
+        w.wait_for(|f| f["type"] == "response" && f["id"] == id.as_str())["code"].clone()
+    };
+
+    let text = "Viết lại cho khách:\n$(date) {cursor} `ls`";
+    let mut other = Window::connect(&home);
+    let kept = w.ok(
+        "set_saved_prompt",
+        json!({"name": " For  Customers", "text": format!("\n{text}\n")}),
+    );
+    assert_eq!(
+        kept["prompt"],
+        json!({"name": "for-customers", "text": text})
+    );
+    other.wait_for(|f| f["type"] == "saved_prompts_changed");
+
+    for (name, text, code) in [
+        ("for customers", "x", "taken"),
+        ("PDF forms", "x", "taken"),
+        ("a/b", "x", "bad_request"),
+        (" ", "x", "bad_request"),
+        ("empty", " \n", "bad_request"),
+    ] {
+        let fields = json!({"name": name, "text": text});
+        assert_eq!(refused(&mut w, "set_saved_prompt", fields), code, "{name}");
+    }
+    let gone = json!({"name": "new-name", "text": "x", "was": "never"});
+    assert_eq!(refused(&mut w, "set_saved_prompt", gone), "no_such_prompt");
+
+    // Its own name is no hindrance to a change, and a new one leaves nothing of the old.
+    w.ok(
+        "set_saved_prompt",
+        json!({"name": "for-customers", "text": "one", "was": "for-customers"}),
+    );
+    w.ok(
+        "set_saved_prompt",
+        json!({"name": "letters", "text": text, "was": "for-customers"}),
+    );
+    service.kill();
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    assert_eq!(
+        w.ok("list_saved_prompts", json!({}))["prompts"],
+        json!([{"name": "letters", "text": text}])
+    );
+    w.ok("delete_saved_prompt", json!({"name": "letters"}));
+    let again = json!({"name": "letters"});
+    assert_eq!(
+        refused(&mut w, "delete_saved_prompt", again),
+        "no_such_prompt"
+    );
+    assert_eq!(w.ok("list_saved_prompts", json!({}))["prompts"], json!([]));
 }
 
 #[test]
@@ -3815,6 +3998,11 @@ fn another_device_pairs_with_a_code_and_then_works_as_a_window() {
         // What the person wrote about themselves is read and changed in the window on this Mac.
         "get_about_you",
         "set_about_you",
+        "list_claude_connectors",
+        "add_claude_connector",
+        "list_saved_prompts",
+        "set_saved_prompt",
+        "delete_saved_prompt",
         // Work that starts by itself later is set in the window on this Mac.
         "continue_later",
         // The Shortcuts folder limit is set in the window on this Mac, never from the network.
@@ -18195,17 +18383,30 @@ fn nothing_is_said_to_be_gone_from_a_long_answer_that_only_grew() {
     );
 
     // Longer than what is kept: what may have been behind the cut is not guessed at.
-    let said = told(issues(1400, 102), 3);
+    for (nth, from) in [(3, 1400), (4, 1401)] {
+        fs::write(folder.join("answer"), issues(from, 102)).unwrap();
+        look_again(&home, &mut service, &mut w, &bot, &id, 0);
+        eventually("the prompt", || prompt_count(&home, &bot) == nth);
+        turns_ended(&mut w, &bot, "done", nth);
+        let sent = prompts_log(&home, &bot);
+        let last = sent.lines().last().unwrap();
+        assert!(last.contains("came is not known."), "{last}");
+        assert!(!last.contains("Lines that are"), "{last}");
+    }
+
+    // A key the connector says back is neither kept nor told.
+    let key = format!("sk-ant-api03-{}", "Ab1".repeat(31));
+    fs::write(folder.join("answer"), format!("key {key}")).unwrap();
+    let row = look_again(&home, &mut service, &mut w, &bot, &id, 0);
     assert!(
-        said.contains("gone: not known") && said.contains("new:\\n#1400 "),
-        "{said}"
+        row["lastCheck"]["last"]
+            .as_str()
+            .unwrap()
+            .starts_with("key ")
     );
-    let said = told(issues(1401, 102), 4);
-    assert!(
-        said.contains("gone: not known") && said.contains("new: not known"),
-        "{said}"
-    );
-    assert!(!said.contains('#'), "{said}");
+    eventually("the prompt", || prompt_count(&home, &bot) == 5);
+    assert!(!row.to_string().contains(&key));
+    assert!(!prompts_log(&home, &bot).contains(&key));
 }
 
 /// A new Mac has no add-on, and the ready-made jobs are offered on it.
@@ -20913,6 +21114,8 @@ const NOT_WALKED: &[(&str, &str)] = &[(
 /// The walk holds their frames to "answered at last", and to the order of answers only for
 /// what the service refuses at once.
 const ANSWERS_LATER: &[&str] = &[
+    "list_claude_connectors",
+    "add_claude_connector",
     "delete_conversation",
     "preview_conversations",
     "import_conversations",
