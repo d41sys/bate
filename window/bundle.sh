@@ -28,7 +28,8 @@ set -eu
 
 tmp_icon=
 tmp_zip=
-trap 'rm -rf -- "${tmp_icon:-}" "${tmp_zip:-}"' EXIT INT TERM
+trap 'rm -rf -- "${tmp_icon:-}" "${tmp_zip:-}"' EXIT
+trap 'exit 1' HUP INT TERM
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
@@ -90,7 +91,8 @@ sign_options="--options runtime"
 [ -z "${BATE_NOTARIZE_PROFILE:-}" ] || sign_options="--options runtime --timestamp"
 
 # The page is built first: appd embeds it to serve other devices on the local network.
-(cd window/ui && { [ -d node_modules ] || npm ci; } && npm run build)
+# A release takes the packages of the lock file, whatever is there from before.
+(cd window/ui && { [ -z "${BATE_SIGNING:-}" ] && [ -d node_modules ] || npm ci; } && npm run build)
 if [ -n "$trial" ]; then
     set -- -p bate-helper --config profile.release.package.appd.debug-assertions=true \
         --config profile.release.package.bate-helper.debug-assertions=true
@@ -140,8 +142,12 @@ cp -R recipes "$app/Contents/Resources/recipes"
 window/speech-models.sh "$target/Resources/speech"
 cp -R "$target/Resources/speech" "$app/Contents/Resources/speech"
 cp LICENSE NOTICE "$app/Contents/Resources/"
+# Both helpers say the version and the build of the app they are in.
+export BATE_BUILD_VERSION="$build"
 window/voice-helper/build.sh "$app/Contents/MacOS/bate-voice"
-sed -e "s/__VERSION__/$version/g" -e "s/__BUILD__/$build/g" window/bundle/Info.plist > "$app/Contents/Info.plist"
+# The commit says which source the app is of: `window/release.sh publish` compares the tag with it.
+commit=$(git rev-parse HEAD 2>/dev/null || echo unknown)
+sed -e "s/__VERSION__/$version/g" -e "s/__BUILD__/$build/g" -e "s/__COMMIT__/$commit/g" window/bundle/Info.plist > "$app/Contents/Info.plist"
 if [ -n "$trial" ]; then
     plutil -replace CFBundleIdentifier -string "$trial_id" "$app/Contents/Info.plist"
     plutil -replace CFBundleName -string "Bate Trial" "$app/Contents/Info.plist"

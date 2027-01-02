@@ -1,7 +1,7 @@
 # The checks, in packs. CI runs `pack-rules` for every change, and of the others only those
 # `ci/packs.py` picks for the files that changed (docs/agents/contract.md). There is no target
 # that runs them all. The toolchains are pinned in rust-toolchain.toml and .nvmrc.
-.PHONY: page-build pack-rules pack-page pack-proto pack-build pack-engine pack-engine-linux \
+.PHONY: page-build catalog-links pack-rules pack-page pack-proto pack-build pack-engine pack-engine-linux \
 	pack-service pack-helper pack-window
 .NOTPARALLEL:
 
@@ -10,6 +10,10 @@ pack-rules:
 	python3 ci/packs.py --check
 	cargo fmt --all --check
 	cargo test -p proto --locked --test architecture --test protocol_doc_sync
+
+# Every archive the catalog points at can be downloaded. Not a pack: it asks the network.
+catalog-links:
+	python3 ci/catalog_links.py
 
 page-build:
 	cd window/ui && npm ci && npm run build
@@ -41,6 +45,8 @@ pack-engine-linux:
 # The page is built first: appd embeds it at compile time for other devices.
 pack-service: page-build
 	cargo clippy -p appd --all-targets --locked -- -D warnings
+	# What only a release has is compiled nowhere else.
+	cargo check -p appd --release --locked
 	cargo test -p appd --locked
 
 pack-helper:

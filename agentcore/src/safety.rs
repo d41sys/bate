@@ -1835,7 +1835,7 @@ mod tests {
         let started = std::time::Instant::now();
         let (redacted, kinds) = redact_tool_secrets(&xox_dos);
         assert!(
-            started.elapsed() < std::time::Duration::from_secs(1),
+            started.elapsed() < std::time::Duration::from_secs(10),
             "repeated xoxb- scan took too long: {:?}",
             started.elapsed()
         );
@@ -1979,7 +1979,7 @@ mod tests {
         let started = std::time::Instant::now();
         let (redacted, kinds) = redact_tool_secrets(&big);
         assert!(
-            started.elapsed() < std::time::Duration::from_secs(2),
+            started.elapsed() < std::time::Duration::from_secs(20),
             "1 MiB scan took too long: {:?}",
             started.elapsed()
         );

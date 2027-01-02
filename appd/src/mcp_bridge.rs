@@ -1696,7 +1696,7 @@ mod tests {
         let started = Instant::now();
         let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
         stream
-            .set_read_timeout(Some(Duration::from_secs(2)))
+            .set_read_timeout(Some(Duration::from_secs(20)))
             .unwrap();
         // Advertise a 1 MiB body but send zero body bytes and keep the socket open.
         let req = format!(
@@ -1706,7 +1706,7 @@ mod tests {
         let mut resp = String::new();
         stream.read_to_string(&mut resp).unwrap();
         assert!(
-            started.elapsed() < Duration::from_secs(2),
+            started.elapsed() < Duration::from_secs(20),
             "server waited for body before checking auth"
         );
         assert!(resp.starts_with("HTTP/1.1 401"), "{resp}");

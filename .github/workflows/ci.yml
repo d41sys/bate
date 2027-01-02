@@ -71,6 +71,18 @@ jobs:
         env:
           PACK: ${{ matrix.pack }}
 
+  # A merge that names a new workplace archive turns this red until its `wp-` tag is pushed: the
+  # archive is published after the merge, and until then nobody can install it.
+  catalog:
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: make catalog-links
+
   # The one result to wait for: the rules passed, and so did every pack that was picked.
   check:
     needs: [rules, pack]
@@ -98,6 +110,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+          fetch-depth: 0 # the tag is compared with the commit the accepted app was built from
       - run: window/release.sh publish "$GITHUB_REF_NAME"
         env:
           GH_TOKEN: ${{ github.token }}

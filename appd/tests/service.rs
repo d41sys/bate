@@ -11815,6 +11815,15 @@ fn a_release_that_fails_a_check_is_refused_with_its_reason() {
     let url = "http://127.0.0.1:9/release.tar.gz";
     let sign = |key: &str, version: &str| signed_feed(key, &archive, version, url);
 
+    // No feed is made with a key the app does not take updates from.
+    let out = stand_ins::appd(&scratch)
+        .args(["update", "sign", archive.to_str().unwrap(), "9.9.9", url])
+        .env("BATE_UPDATE_KEY", &other_key)
+        .env("BATE_UPDATE_PUBKEY", &pubkey)
+        .output()
+        .unwrap();
+    assert!(!out.status.success() && out.stdout.is_empty());
+
     let mut wrong_version = sign(&key, "9.9.9");
     wrong_version["version"] = json!("9.9.10");
     // (what is wrong, the feed, the archive served, what the reason says)

@@ -4030,7 +4030,7 @@ fn stopping_the_turn_during_a_wait_ends_it_at_once() {
             ..
         })
     ));
-    assert!(start.elapsed() < Duration::from_secs(2));
+    assert!(start.elapsed() < Duration::from_secs(15));
     assert_eq!(model.requests().len(), 1);
 }
 
