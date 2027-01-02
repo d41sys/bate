@@ -25,7 +25,7 @@ const SKILLS: &str = "slash:skills";
 /// What the saved prompts are kept under while a chat is open.
 const PROMPTS: &str = "slash:prompts";
 /// The words of the commands: no saved prompt may have one of them for its name.
-pub const WORDS: [&str; 14] = [
+pub const WORDS: [&str; 15] = [
     "new",
     "temp",
     "compact",
@@ -40,6 +40,7 @@ pub const WORDS: [&str; 14] = [
     "meeting",
     "teach",
     "stop",
+    "skill",
 ];
 /// The most lines seen at once: the half of one says that there are more under it.
 const SEEN: f32 = 8.5;
@@ -86,6 +87,7 @@ enum Run {
     Recording,
     Meeting,
     Teach,
+    MakeSkill,
     Stop,
     /// The text of the saved prompt goes into the box.
     Prompt,
@@ -214,6 +216,14 @@ fn commands(app: &App) -> Vec<Line> {
         view::teach_refused(app, bot),
         Run::Teach,
     );
+    if own {
+        add(
+            "skill",
+            "Make a skill from this chat…".into(),
+            talk::aside_refused(app),
+            Run::MakeSkill,
+        );
+    }
     // The last: a `/` and a stray Enter must not stop it.
     if app.working() {
         add("stop", format!("Stop {}", bot.name), None, Run::Stop);
@@ -396,6 +406,7 @@ fn pick(app: &mut App, act: &mut Act, word: &str, run: Run) {
                 crate::skills::teach(app, &bot);
             }
         }
+        Run::MakeSkill => as_palette(app, act, Do::SkillFromChat),
         Run::Stop => app.stop(),
         Run::Prompt | Run::Skill => {}
     }

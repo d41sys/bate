@@ -63,6 +63,13 @@ pub fn sync_file(file: &File) -> io::Result<()> {
     or_fsync(file.sync_all(), file)
 }
 
+/// Hands what is in `file` to the drive. A later `sync_file` of any file on it takes this past the
+/// drive's cache too: one for many files, each of which would be slow alone.
+pub fn to_drive(file: &File) -> io::Result<()> {
+    // SAFETY: `file` is open for as long as it is borrowed.
+    done(unsafe { libc::fsync(file.as_raw_fd()) })
+}
+
 /// What `full`, the flush past the drive's cache, comes to: `fsync` when it is not supported.
 fn or_fsync(full: io::Result<()>, file: &File) -> io::Result<()> {
     match full {
@@ -584,6 +591,15 @@ impl Dir {
     // shortcut: a folder with more entries is listed in part, in no order; page the listing
     // if a bot's memory or skills ever need that many.
     pub fn names(&self) -> io::Result<Vec<String>> {
+        self.some_names(MAX_NAMES)
+    }
+
+    /// Every name in this folder, however many: for work on a thread of its own.
+    pub fn all_names(&self) -> io::Result<Vec<String>> {
+        self.some_names(usize::MAX)
+    }
+
+    fn some_names(&self, most: usize) -> io::Result<Vec<String>> {
         // SAFETY: `dup` gives a descriptor of our own, which `fdopendir` takes over and
         // `closedir` closes; `readdir`'s entry is read before the next call.
         unsafe {
@@ -601,7 +617,7 @@ impl Dir {
             libc::rewinddir(stream);
             let mut names = Vec::new();
             let mut failed = None;
-            while names.len() < MAX_NAMES {
+            while names.len() < most {
                 clear_errno();
                 let entry = libc::readdir(stream);
                 if entry.is_null() {

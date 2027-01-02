@@ -367,6 +367,61 @@ fn a_release_that_is_ready_is_installed_when_the_person_says() {
     assert_eq!(fields_of(&only(&w, "install_update")), json!({}));
 }
 
+// ---- Backup ----
+
+#[test]
+fn a_backup_needs_the_same_password_twice_and_a_restore_says_what_comes_back_first() {
+    let mut w = shown();
+    category(&mut w, "backup");
+    press(&mut w, "settings-backup");
+    type_into(&mut w, "settings-backup-password", "orchard");
+    assert!(shows(&mut w.rt, "At least 8 characters."));
+    type_into(&mut w, "settings-backup-again", "orchard in June");
+    assert!(shows(&mut w.rt, "The two passwords are not the same."));
+    assert!(
+        !w.rt.press_key("settings-backup-go"),
+        "no folder is asked for yet"
+    );
+    type_into(&mut w, "settings-backup-password", " in June");
+    press(&mut w, "settings-backup-go");
+    assert!(w.rt.answer_panel(vec!["/Volumes/Orchard".into()]));
+    idle(&mut w);
+    assert_eq!(
+        fields_of(&only(&w, "make_backup")),
+        json!({"folder": "/Volumes/Orchard", "password": "orchard in June"})
+    );
+    rest(&mut w.rt);
+    assert!(!has_key(&mut w.rt, "settings-backup-sheet"));
+    assert!(shows(
+        &mut w.rt,
+        "Saved to /Volumes/Orchard/Bate 2026-07-01 at 09.30.05.batebackup: 3 bots and 12 chats, 46.1 MiB."
+    ));
+
+    press(&mut w, "settings-restore");
+    assert!(w.rt.answer_panel(vec!["/Volumes/Orchard/one.batebackup".into()]));
+    idle(&mut w);
+    type_into(&mut w, "settings-backup-password", "orchard in June");
+    press(&mut w, "settings-restore-go");
+    idle(&mut w);
+    let fields = json!({"path": "/Volumes/Orchard/one.batebackup", "password": "orchard in June"});
+    assert_eq!(fields_of(&only(&w, "check_backup")), fields);
+    assert!(requests_of(&w.service, "restore_backup").is_empty());
+    press(&mut w, "settings-restore-go");
+    idle(&mut w);
+    let mut fields = fields;
+    fields["backup"] = json!("b1");
+    assert_eq!(fields_of(&only(&w, "restore_backup")), fields);
+    rest(&mut w.rt);
+    assert!(!has_key(&mut w.rt, "settings-restore-sheet"));
+
+    press(&mut w, "settings-go-back");
+    rest(&mut w.rt);
+    assert!(requests_of(&w.service, "undo_restore").is_empty());
+    press(&mut w, "settings-go-back-go");
+    idle(&mut w);
+    assert_eq!(fields_of(&only(&w, "undo_restore")), json!({}));
+}
+
 // ---- Notifications ----
 
 // ---- Bug report ----

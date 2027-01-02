@@ -1,7 +1,9 @@
 //! Files for the bot (`upload.ts`): a file goes to the service in parts of base64 (PROTOCOL.md,
 //! `attach`), one request at a time, each answered before the next is sent.
 
+use crate::reveal;
 use serde_json::{Value, json};
+use std::path::Path;
 
 /// Bytes per part: as base64 they stay well under the service's 1 MiB line.
 pub const PART: usize = 512 * 1024;
@@ -15,6 +17,55 @@ pub fn most(name: &str) -> u64 {
     } else {
         MAX
     }
+}
+
+/// The most bytes the service takes of a file's name.
+const MAX_NAME: usize = 100;
+/// The most bytes of a name that are its extension, which a shortened name keeps.
+const MAX_EXTENSION: usize = 20;
+
+/// The name the file at `path` is attached under: its own, or the nearest one the service takes,
+/// with no dot first, no control character and no more than [`MAX_NAME`] bytes.
+pub fn name_of(path: &Path) -> String {
+    let own = path.file_name().unwrap_or_default().to_string_lossy();
+    let name = own.trim_start_matches('.').replace(char::is_control, " ");
+    if name.is_empty() {
+        return "file".to_owned();
+    }
+    if name.len() <= MAX_NAME {
+        return name;
+    }
+    let at = name
+        .rfind('.')
+        .filter(|at| name.len() - at <= MAX_EXTENSION);
+    let (stem, extension) = name.split_at(at.unwrap_or(name.len()));
+    let mut end = MAX_NAME - extension.len();
+    while !stem.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{extension}", &stem[..end])
+}
+
+/// Whether the file at `path` can be attached under `name`, or why not. Nothing of it is read.
+pub fn check(path: &Path, name: &str) -> Result<(), String> {
+    let about = std::fs::metadata(path).map_err(|e| e.to_string())?;
+    if about.is_dir() {
+        return Err("a folder cannot be attached, only files".to_owned());
+    }
+    if !about.is_file() {
+        return Err("this is not a file".to_owned());
+    }
+    if about.len() > most(name) {
+        return Err(format!("a file may be at most {} MiB", most(name) >> 20));
+    }
+    Ok(())
+}
+
+/// The name of a file as it is shown: on one line, with the characters marked that cannot be seen
+/// or change the reading order.
+pub fn shown(name: &str) -> String {
+    let line = name.replace(['\n', '\r', '\t'], " ");
+    reveal::mark_unseen(&line).unwrap_or(line)
 }
 
 /// Standard base64, padded.
@@ -119,6 +170,32 @@ impl Transfer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_the_service_refuses_is_made_one_it_takes() {
+        let named = |name: &str| name_of(&Path::new("/tmp").join(name));
+        assert_eq!(named("Blue plums 🫐.txt"), "Blue plums 🫐.txt");
+        assert_eq!(named(".env"), "env");
+        assert_eq!(named("blue\nplums.txt"), "blue plums.txt");
+        assert_eq!(name_of(Path::new("/")), "file");
+        let most = format!("{}.pdf", "a".repeat(96));
+        assert_eq!(named(&most), most);
+        assert_eq!(named(&format!("{}.pdf", "a".repeat(97))), most);
+        // Three bytes a letter: the cut is between two of them.
+        assert_eq!(
+            named(&format!("{}.pdf", "梅".repeat(34))),
+            format!("{}.pdf", "梅".repeat(32))
+        );
+        // Each vowel with its marks apart, as Finder writes them.
+        let report = named(&format!(
+            "{}.docx",
+            "Ba\u{301}o ca\u{301}o nhie\u{302}\u{323}m vu\u{323} ".repeat(4)
+        ));
+        assert!(report.starts_with("Ba\u{301}o ca\u{301}o") && report.ends_with(".docx"));
+        assert!(report.len() <= 100);
+        // What follows the last dot is no extension here.
+        assert_eq!(named(&format!("v1.{}", "b".repeat(200))).len(), 100);
+    }
 
     #[test]
     fn base64_is_the_standard_padded_one() {

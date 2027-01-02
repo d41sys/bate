@@ -165,7 +165,12 @@ pub fn open(app: &mut App, ask: Ask) {
 /// The sheet is closed (Cancel, Esc, a press on the scrim, or it is done). True when there was one.
 pub fn close(app: &mut App) -> bool {
     crate::forms::wipe_string(&mut app.connectors.token);
-    app.addons.sheet.take().is_some()
+    crate::skill_link::forget(app);
+    let was = app.addons.sheet.take();
+    if let Some(Ask::Skill(skills::Ask::Draft { .. })) = was.as_ref().map(|open| &open.ask) {
+        crate::skill_draft::closed(app);
+    }
+    was.is_some()
 }
 
 /// Whether a try is on its way.
@@ -220,6 +225,9 @@ fn select_all(app: &mut App) {
 
 /// The action is pressed: the steps for the ticked ids begin.
 pub fn go(app: &mut App) {
+    if crate::skill_link::go(app) {
+        return;
+    }
     let Some(open) = &app.addons.sheet else {
         return;
     };
@@ -359,7 +367,7 @@ fn finish(app: &mut App, failed: Vec<(String, String)>) {
 // ---- Drawing ----
 
 /// The width of a sheet's panel at most, and what its title and its text are set in.
-fn h3(k: &Tokens, s: &str) -> V {
+pub(crate) fn h3(k: &Tokens, s: &str) -> V {
     words(s, SIZE_UI, LEADING, k.fg)
         .weight(WEIGHT_STRONG)
         .role(Role::Heading)
@@ -589,13 +597,15 @@ pub fn view(app: &App, cx: &Cx, k: &Tokens) -> Vec<V> {
         focus: None,
     };
     crate::dialog::dialog(k, cx, ask, |app| {
-        // A recorded draft cannot be had again: only Cancel throws it away.
-        let recorded = app
-            .addons
-            .sheet
-            .as_ref()
-            .is_some_and(|o| matches!(o.ask, Ask::Skill(skills::Ask::Review { .. })));
-        if !recorded {
+        // A recorded draft cannot be had again, and one of a chat costs: only Cancel throws it away.
+        let kept = match app.addons.sheet.as_ref().map(|open| &open.ask) {
+            Some(Ask::Skill(skills::Ask::Review { .. })) => true,
+            Some(Ask::Skill(skills::Ask::Draft { .. })) => {
+                matches!(app.skill_draft, crate::skill_draft::Draft::Here)
+            }
+            _ => false,
+        };
+        if !kept {
             close(app);
         }
     })

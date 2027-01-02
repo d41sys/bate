@@ -592,6 +592,8 @@ fn names_its_value(all: &str) -> bool {
     // A `=` or `:` gave the value that is awaited, or a flag did that is in no quotes itself: what
     // is in quotes after it is the value, also when it begins as a flag does.
     let mut signed = false;
+    // The value is a list (`"tokens": ["", "hunter2"]`): each word up to its end is the name's.
+    let mut in_list = false;
     let mut read = 0;
     for piece in all.split_inclusive(parts) {
         read += piece.len();
@@ -642,6 +644,18 @@ fn names_its_value(all: &str) -> bool {
                 signed = true;
             }
             Some(';' | '&' | '}') => name = Name::None,
+            _ => {}
+        }
+        match end {
+            Some('[') if name == Name::Given => in_list = true,
+            Some(']' | '}' | ';') if in_list => {
+                in_list = false;
+                name = Name::None;
+            }
+            _ if in_list => {
+                name = Name::Given;
+                signed = true;
+            }
             _ => {}
         }
         before = end;
@@ -778,6 +792,11 @@ mod tests {
             json!(["--config", "{\"tokens\":[\"\",\"hunter2\"]}"]),
             json!(["--config={\"value\":\"hunter2\",\"name\":\"API_KEY\"}"]),
             json!(["-c", "serve --password \"-hunter2\""]),
+            json!(["-c", "serve --config '{\"tokens\":[\"\",\"hunter2\"]}'"]),
+            json!([
+                "-c",
+                "serve --config '{\"tokens\":[\"$TOKEN\",\"hunter2\"]}'"
+            ]),
         ] {
             let found = one("a", json!({"command": "npx", "args": args}));
             assert!(

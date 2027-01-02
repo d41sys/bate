@@ -90,6 +90,8 @@ pub enum Screen {
     ProjectSettings,
     /// The day at a glance: the first screen when bots exist.
     Today,
+    /// One question to several bots.
+    Several,
 }
 
 impl Screen {
@@ -97,7 +99,8 @@ impl Screen {
     /// resources of `State::watch`, the fields of `Forms`).
     pub fn prefix(self) -> Option<&'static str> {
         match self {
-            Screen::Chat => None,
+            // A question that is half written waits for the person.
+            Screen::Chat | Screen::Several => None,
             Screen::Today => Some("today:"),
             Screen::Settings => Some("settings:"),
             Screen::BotSettings => Some("bot:"),
@@ -221,6 +224,7 @@ pub struct App {
     pub rewind_keep_lesson: bool,
     /// Options chosen in the Export popover (`format`, `includeTools`, `includeThinking`).
     pub export_options: ExportOptions,
+    pub several: crate::several::Form,
     /// What the service has as the draft of the open conversation, as far as the box knows. Whatever
     /// else is in the box, however it came there, is unsaved: no draft that is read replaces it.
     saved: String,
@@ -284,6 +288,7 @@ pub struct App {
     pub addons: crate::addons::Page,
     pub connectors: crate::connectors::Page,
     pub skills: crate::skills::Page,
+    pub skill_draft: crate::skill_draft::Draft,
     pub workplaces: crate::workplaces::Page,
     pub plugins: crate::plugins::Page,
     pub changes: crate::changes::Page,
@@ -295,6 +300,8 @@ pub struct App {
     pub call_pictures: crate::call_pictures::Pictures,
     /// The list a `/` in the message box calls up.
     pub slash: crate::slash::Page,
+    /// The list an `@` in the message box calls up.
+    pub at_files: crate::at_files::Page,
     /// What goes on now, as it is said.
     pub names: crate::steady::Names,
     pub projects: crate::projects::Page,
@@ -412,6 +419,7 @@ impl App {
             plan_mode: false,
             rewind_keep_lesson: false,
             export_options: ExportOptions::default(),
+            several: Default::default(),
             saved: String::new(),
             dropped: false,
             saved_in: None,
@@ -446,6 +454,7 @@ impl App {
             addons: Default::default(),
             connectors: Default::default(),
             skills: Default::default(),
+            skill_draft: Default::default(),
             workplaces: Default::default(),
             plugins: Default::default(),
             changes: Default::default(),
@@ -455,6 +464,7 @@ impl App {
             filmstrip: Default::default(),
             call_pictures: Default::default(),
             slash: Default::default(),
+            at_files: Default::default(),
             names: Default::default(),
             projects: Default::default(),
             side: Default::default(),
@@ -650,6 +660,7 @@ impl App {
         self.land();
         crate::settings::after_lines(self);
         crate::addons::after_lines(self);
+        crate::skill_draft::took_in(self, act);
         crate::projects::after_lines(self);
         crate::later::follow(self);
         crate::routines::sync(self);
@@ -1067,7 +1078,7 @@ impl App {
             Screen::Memory => crate::memory::enter(self),
             Screen::Files => crate::files::enter(self),
             Screen::Channels => crate::channels::enter(self),
-            Screen::Room => Vec::new(),
+            Screen::Room | Screen::Several => Vec::new(),
             Screen::ProjectBots => crate::project_bots::enter(self),
             Screen::Surfaces => crate::surfaces::enter(self),
             Screen::ProjectMemory => crate::memory::enter(self),
@@ -1117,6 +1128,7 @@ impl App {
         if shown == Screen::Settings {
             crate::claude_key::end(self);
             crate::forms::wipe_string(&mut self.settings.profile_api_key);
+            self.settings.backup.shut();
         } else if shown == Screen::BotSettings {
             crate::forms::wipe_string(&mut self.bot_settings.secret_value);
         }
@@ -1150,6 +1162,8 @@ impl App {
         self.plan_mode = false;
         self.secrets.clear();
         self.close_popover();
+        // The files of this bot are no answer to an `@` in the next one's chat.
+        self.state.unwatch(crate::at_files::FOUND);
         crate::talk::forget(self);
         crate::changes::forget(self);
         crate::turn_files::leave(self);
@@ -1157,6 +1171,7 @@ impl App {
         crate::filmstrip::forget(self);
         crate::call_pictures::forget(self);
         crate::slash::forget(self);
+        self.at_files = Default::default();
         crate::later::leave(self);
         crate::later::follow(self);
         crate::mail::follow(self);
@@ -1429,6 +1444,7 @@ impl App {
             .state
             .files
             .iter()
+            .filter(|f| f.error.is_none())
             .filter_map(|f| f.path.as_deref().map(|p| format!("- {p}")))
             .collect();
         let words = self.text.trim();
@@ -1489,11 +1505,20 @@ impl App {
         }
         self.state.items.iter().rev().find_map(|item| match item {
             Item::User(said) => Some(
-                (!said.past && crate::handover::carried(&said.nonce).is_none())
+                (!said.past && !said.only_reads && crate::handover::carried(&said.nonce).is_none())
                     .then(|| (said.nonce.clone(), said.text.clone())),
             ),
             _ => None,
         })?
+    }
+
+    /// Whether the newest turn is a run that only reads: no turn that may act goes on with it.
+    pub fn last_only_read(&self) -> bool {
+        let said = self.state.items.iter().rev().find_map(|item| match item {
+            Item::User(said) => Some(said.only_reads),
+            _ => None,
+        });
+        said == Some(true)
     }
 
     /// Continue, after a turn that stopped at its step limit, or that was `interrupted`: that one
@@ -1724,6 +1749,9 @@ impl App {
             crate::workplaces::FOLDER_PANEL => crate::workplaces::chosen(self, &paths[0]),
             crate::connectors::PROGRAM_PANEL => crate::connectors::chose_program(self, &paths[0]),
             crate::newbot::IMPORT_PANEL => crate::newbot::chosen(self, &paths[0]),
+            crate::settings_backup::FOLDER_PANEL | crate::settings_backup::FILE_PANEL => {
+                crate::settings_backup::chosen(self, &choice.tag, &paths[0])
+            }
             crate::settings_vault::PANEL => crate::settings_vault::chosen(self, &paths[0]),
             crate::settings_import::PANEL => crate::settings_import::chosen(self, &paths[0]),
             crate::bot_settings::EXTRA_FOLDER_PANEL => {
@@ -1746,37 +1774,39 @@ impl App {
     /// Files are attached to the next message: each is read off this thread, then sent one at a
     /// time. One that is too big, or is not a file, says so in the list.
     pub fn attach(&mut self, paths: Vec<PathBuf>) {
-        let Some(proxy) = self.proxy.get().cloned() else {
-            return;
-        };
-        if self.state.open.is_none() {
+        if self.proxy.get().is_none() || self.state.open.is_none() {
             return;
         }
-        // Read one after the other on a thread of their own, so that they go up in the order they
-        // were attached in.
-        let mut reading = Vec::new();
+        let good = self.list_files(paths);
+        self.read_files(good);
+    }
+
+    /// Puts each file in the list of what is attached. Gives those that can go; the others say in
+    /// the list why not.
+    pub(crate) fn list_files(&mut self, paths: Vec<PathBuf>) -> Vec<(u64, PathBuf)> {
+        let mut good = Vec::new();
         for path in paths {
-            let name = path
-                .file_name()
-                .map_or_else(|| "file".to_owned(), |n| n.to_string_lossy().into_owned());
+            let name = attach::name_of(&path);
             let id = self.state.add_file(&name);
-            match std::fs::metadata(&path) {
-                Ok(m) if !m.is_file() => self.state.fail_file(id, "this is not a file"),
-                Ok(m) if m.len() > attach::most(&name) => {
-                    let most = attach::most(&name) >> 20;
-                    self.state
-                        .fail_file(id, &format!("a file may be at most {most} MiB"));
-                }
-                Err(e) => self.state.fail_file(id, &e.to_string()),
-                Ok(_) => reading.push((id, path)),
+            match attach::check(&path, &name) {
+                Ok(()) => good.push((id, path)),
+                Err(why) => self.state.fail_file(id, &why),
             }
         }
-        if reading.is_empty() {
+        good
+    }
+
+    /// Reads the files one after the other on a thread of their own, so that they go up in the
+    /// order they were attached in.
+    pub(crate) fn read_files(&self, files: Vec<(u64, PathBuf)>) {
+        let Some(proxy) = self.proxy.get().cloned().filter(|_| !files.is_empty()) else {
             return;
-        }
+        };
         std::thread::spawn(move || {
-            for (id, path) in reading {
-                let bytes = std::fs::read(&path).map_err(|e| e.to_string());
+            for (id, path) in files {
+                // Since it was listed it may have grown, or gone.
+                let bytes = attach::check(&path, &attach::name_of(&path))
+                    .and_then(|()| std::fs::read(&path).map_err(|e| e.to_string()));
                 proxy.send(move |app: &mut App, _| app.file_read(id, bytes));
             }
         });
@@ -1790,6 +1820,7 @@ impl App {
             }
             Err(e) => self.state.fail_file(id, &e),
         }
+        crate::quick_ask::go_on(self);
     }
 
     // ---- Read aloud ----
@@ -2033,6 +2064,9 @@ impl App {
     /// do that", and the bot reads it as a steer. After a message that replaces another (Edit) the
     /// box holds again what it held before. True when it went.
     pub fn submit(&mut self, steer: bool) -> bool {
+        if self.state.lost_files() {
+            return false;
+        }
         let message = self.message();
         let Some(bot) = self.bot() else {
             return false;
@@ -2205,7 +2239,7 @@ impl App {
     /// that choose in it, ⌘Enter allows the question that waits (else the box's own ⌘Enter sends),
     /// ⌥Enter puts the message into the turn that runs.
     pub fn composer_key(&mut self, act: &mut Act, ev: &KeyEvent) -> bool {
-        if crate::slash::key(self, act, ev) {
+        if crate::slash::key(self, act, ev) || crate::at_files::key(self, act, ev) {
             return true;
         }
         if ev.key != "Enter" {

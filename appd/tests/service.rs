@@ -3,6 +3,8 @@
 
 #[path = "support/ai_tools.rs"]
 mod ai_tools;
+#[path = "support/backup.rs"]
+mod backup;
 #[path = "support/chat_files.rs"]
 mod chat_files;
 #[path = "support/chat_model.rs"]
@@ -13,6 +15,10 @@ mod delete_conversation;
 mod import_chats;
 #[path = "support/scans.rs"]
 mod scans;
+#[path = "support/skill_draft.rs"]
+mod skill_draft;
+#[path = "support/skill_link.rs"]
+mod skill_link;
 #[path = "support/stand_ins.rs"]
 mod stand_ins;
 
@@ -417,7 +423,8 @@ while IFS= read -r line; do
       # One that says `hold` is answered only by its stop.
       case "$line" in *'"text":"hold"'*) continue ;; esac
       text=$(printf '%s' "$line" | sed 's/.*"text":"\([^"]*\)".*/\1/')
-      echo "{\"type\":\"side_answer\",\"request\":\"$id\",\"text\":\"side-reply: $text\"}"
+      reply="side-reply: $text"; [ -e side-answer ] && reply=$(cat side-answer)
+      printf '%s\n' "{\"type\":\"side_answer\",\"request\":\"$id\",\"text\":\"$reply\"}"
       echo '{"type":"usage","reported":true,"input":30,"cached":0,"output":12}'
       echo "$ok" ;;
     *'"type":"stop_side_ask"'*)
@@ -4065,6 +4072,13 @@ fn another_device_pairs_with_a_code_and_then_works_as_a_window() {
         // So are the files a bot is made from.
         "preview_bot_file",
         "import_bot",
+        "make_backup",
+        "check_backup",
+        "restore_backup",
+        "undo_restore",
+        "get_restored",
+        "copy_bot",
+        "find_files",
         "preview_conversations",
         "import_conversations",
         "stop_import",
@@ -4075,6 +4089,8 @@ fn another_device_pairs_with_a_code_and_then_works_as_a_window() {
         "install_catalog",
         "preview_skill_catalog",
         "install_skill_catalog",
+        "preview_skill_link",
+        "install_skill_link",
         // An adapter is a program from the network, run as the user.
         "preview_agent",
         "install_agent",
@@ -16966,6 +16982,134 @@ fn a_bad_bot_file_makes_nothing_and_says_why_and_a_changed_one_is_not_imported()
 }
 
 #[test]
+fn a_copy_of_a_bot_has_its_instructions_model_and_limits_and_no_permission_key_or_running_routine()
+{
+    let home = home("copy-bot");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    w.ok(
+        "set_bot",
+        json!({"bot": bot, "name": "Ada", "instructions": "Be brief.", "avatar": "🌼",
+            "about": "Writes briefs", "stepLimit": 7, "makePictures": false}),
+    );
+    // A skill that is not all text stays behind, and is said.
+    let skills = home.join("bots").join(&bot).join("skills");
+    for name in ["words", "drawn"] {
+        fs::create_dir_all(skills.join(name)).unwrap();
+        let file = format!("---\nname: {name}\ndescription: x\n---\nLook.\n");
+        fs::write(skills.join(name).join("SKILL.md"), file).unwrap();
+    }
+    fs::write(skills.join("drawn/a.png"), [0x89, 0xff]).unwrap();
+    // Both as if they came from a link.
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    for name in ["words", "drawn"] {
+        db.execute(
+            "INSERT INTO skill_sources(bot, name, repository, folder, commit_id, unverified) VALUES (?1, ?2, 'ada/skills', ?2, 'c0ffee', 1)",
+            [bot.as_str(), name],
+        )
+        .unwrap();
+    }
+    w.ok(
+        "set_skill_enabled",
+        json!({"bot": bot, "name": "words", "enabled": false}),
+    );
+    w.ok("set_model", json!({"bot": bot, "model": "deep-1"}));
+    for (kind, level) in [("run", "never"), ("write", "always")] {
+        w.ok(
+            "set_permission",
+            json!({"bot": bot, "kind": kind, "level": level}),
+        );
+    }
+    for (name, transport) in [
+        ("plain", json!({"type": "stdio", "command": "my-server"})),
+        (
+            "keyed",
+            json!({"type": "http", "url": "https://docs.example.com/mcp",
+                "headers": {"Authorization": "Bearer HEADER-SECRET"}}),
+        ),
+    ] {
+        w.ok(
+            "set_connector",
+            json!({"bot": bot, "connector": {"name": name, "enabled": true,
+                "transport": transport}}),
+        );
+    }
+    new_routine(&mut w, &bot, "Brief", daily_at_nine(), None);
+
+    let made = w.ok(
+        "copy_bot",
+        json!({"bot": bot, "name": "Ada for work", "routines": true}),
+    );
+    assert_eq!(made["missing"], json!(["keyed"]));
+    let warnings = made["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 1, "{made}");
+    assert!(warnings[0].as_str().unwrap().contains("drawn"), "{made}");
+    let copy = &made["bot"];
+    let new = copy["id"].as_str().unwrap().to_owned();
+    assert_ne!(new, bot);
+    let kept = w.ok("list_skills", json!({"bot": new}))["skills"].clone();
+    assert_eq!(kept.as_array().unwrap().len(), 1, "{kept}");
+    assert_eq!(kept[0]["enabled"], false);
+    assert_eq!(kept[0]["source"]["repository"], "ada/skills", "{kept}");
+    assert_eq!(kept[0]["source"]["unverified"], true, "{kept}");
+    // A skill that stayed behind leaves no word of a link for another of its name.
+    let of_copy = "SELECT count(*) FROM skill_sources WHERE bot = ?1";
+    let rows: i64 = db.query_row(of_copy, [&new], |r| r.get(0)).unwrap();
+    assert_eq!(rows, 1);
+    for (key, value) in [
+        ("name", json!("Ada for work")),
+        ("instructions", json!("Be brief.")),
+        ("avatar", json!("🌼")),
+        ("about", json!("Writes briefs")),
+        ("stepLimit", json!(7)),
+        ("model", json!("deep-1")),
+        ("makePictures", json!(false)),
+    ] {
+        assert_eq!(copy[key], value, "{key}: {copy}");
+    }
+    let levels = w.ok("get_permissions", json!({"bot": new}))["levels"].clone();
+    assert_eq!(levels["run"], "never", "{levels}");
+    assert_ne!(levels["write"], "always", "{levels}");
+    let all = w.ok("list_connectors", json!({"bot": new}));
+    let on: Vec<(&str, bool)> = (all["connectors"].as_array().unwrap().iter())
+        .map(|c| (c["name"].as_str().unwrap(), c["enabled"] == true))
+        .collect();
+    assert_eq!(on, [("keyed", false), ("plain", true)]);
+    assert!(!all.to_string().contains("HEADER-SECRET"));
+    let routines = w.ok("list_routines", json!({"bot": new}))["routines"].clone();
+    assert_eq!(routines[0]["name"], "Brief");
+    assert_eq!(routines[0]["enabled"], false);
+
+    // A change of the copy leaves the first as it is.
+    w.ok(
+        "set_bot",
+        json!({"bot": new, "instructions": "Be long.", "stepLimit": 9}),
+    );
+    let first = w.ok("list_bots", json!({}))["bots"][0].clone();
+    assert_eq!(
+        (&first["instructions"], &first["stepLimit"]),
+        (&json!("Be brief."), &json!(7))
+    );
+
+    // With nothing ticked only its words and its look come along.
+    let bare = w.ok(
+        "copy_bot",
+        json!({"bot": bot, "name": "Bare", "settings": false, "skills": false,
+            "connectors": false}),
+    );
+    assert_eq!(bare["bot"]["instructions"], "Be brief.");
+    assert_ne!(bare["bot"]["stepLimit"], 7);
+    let none = bare["bot"]["id"].clone();
+    for (command, list) in [
+        ("list_connectors", "connectors"),
+        ("list_routines", "routines"),
+    ] {
+        assert_eq!(w.ok(command, json!({"bot": none}))[list], json!([]));
+    }
+}
+
+#[test]
 fn export_bot_scrubs_cached_secrets_and_preview_flags_risky_bot_files() {
     let home = home("bot-file-security");
     let _service = Service::start(&home);
@@ -21212,6 +21356,7 @@ const ANSWERS_LATER: &[&str] = &[
     "preview_conversations",
     "import_conversations",
     "ask_aside",
+    "draft_skill",
     "prompt",
     "take_over_browser",
     "show_browser",
@@ -21234,6 +21379,8 @@ const ANSWERS_LATER: &[&str] = &[
     "start_recording",
     "preview_skill_catalog",
     "install_skill_catalog",
+    "preview_skill_link",
+    "install_skill_link",
     "preview_catalog",
     "install_catalog",
     "list_surfaces",
@@ -21268,6 +21415,12 @@ const ANSWERS_LATER: &[&str] = &[
     "preview_skill",
     "preview_bot_file",
     "import_bot",
+    "make_backup",
+    "check_backup",
+    "restore_backup",
+    "undo_restore",
+    "copy_bot",
+    "find_files",
     "export_bot",
     "export_chat",
     "attach",
@@ -21927,6 +22080,7 @@ fn no_command_stops_the_service_whatever_its_frames_hold() {
             .env("HOME", &*home)
             .current_dir(&*home)
             .env("BATE_CATALOG", format!("{nowhere}/"))
+            .env("BATE_GITHUB", nowhere)
             .env("BATE_CHATGPT_AUTH", nowhere)
             .env("BATE_CHATGPT_API", nowhere)
             .env("BATE_TELEGRAM_API", nowhere)
@@ -37652,6 +37806,27 @@ fn a_sign_in_left_in_the_keychain_is_not_the_next_connectors() {
 }
 
 #[test]
+fn a_connector_that_is_off_does_not_forget_a_sign_in_of_its_name() {
+    let home = home("off-keeps-sign-in");
+    let service = brief_service(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let (_service, mut w) = earlier_connector(&home, service, w, &bot);
+    let before = notes_secrets(&home, &bot);
+    // As a restore leaves one whose sign-in is of what was there before it.
+    rusqlite::Connection::open(home.join("app.db"))
+        .unwrap()
+        .execute_batch(
+            "DELETE FROM oauth; \
+             UPDATE connectors SET connector = json_set(connector, '$.enabled', json('false'));",
+        )
+        .unwrap();
+    work_turn(&mut w, &bot, "n1");
+    assert_eq!(signed_in_rows(&home, &bot), 0);
+    assert_eq!(notes_secrets(&home, &bot), before);
+}
+
+#[test]
 fn a_routine_that_only_reads_is_refused_what_acts_without_a_card_when_nobody_started_it() {
     let home = home("recipe-engine-unattended");
     let _service = brief_service(&home);
@@ -38251,6 +38426,67 @@ fn a_run_from_a_chat_of_a_read_only_routine_asks_nobody_and_acts_on_nothing() {
     let answers = complete_lines(&home.join("bots").join(&bot).join("answers.log"));
     let last = answers.last().expect("the question was answered");
     assert!(last.contains(r#""choice":"Deny""#), "{last}");
+}
+
+#[test]
+fn a_job_that_reads_apple_apps_does_not_run_alone_after_its_bot_moves_to_an_installed_agent() {
+    let home = home("recipe-moved");
+    let _service = brief_service(&home);
+    let mut w = Window::connect(&home);
+    let recipe = reading_recipe("say hello", &[]);
+    // In the second job the person picked none of the apps.
+    let picking = recipe.replace("readOnly: true", "readOnly: true\npick: true");
+    for (recipe, grant) in [
+        (&recipe, json!(["mail", "calendar"])),
+        (&picking, json!([])),
+    ] {
+        let bot = w.create_bot();
+        let routine = w.ok(
+            "install_recipe",
+            json!({"bot": bot, "markdown": recipe, "grant": grant}),
+        )["routine"]
+            .clone();
+        let id = routine["id"].as_str().unwrap();
+        // Saving it in the editor does not change what it is.
+        let url = hook_of(&mut w, &bot, &routine);
+        // With the whole disk, so that nothing else keeps the agent from starting.
+        w.ok(
+            "set_agent",
+            json!({"bot": bot, "command": ["some-agent"], "wholeDisk": true}),
+        );
+        assert_eq!(post(&url), 503, "{grant}");
+        let run = runs_of(&mut w, &bot, id)[0].clone();
+        assert_eq!(run["outcome"], "failed", "{run}");
+        let why = run["error"].as_str().unwrap();
+        assert!(why.contains("may only read while nobody is there"), "{run}");
+
+        // On Bate's own engine it runs again.
+        w.ok("set_agent", json!({"bot": bot, "command": null}));
+        assert_eq!(post(&url), 202, "{grant}");
+        eventually("the run to end", || {
+            runs_of(&mut w, &bot, id)
+                .iter()
+                .any(|run| run["outcome"] == "done")
+        });
+    }
+
+    // A check-in with only folders, installed before the routine itself said what it is from.
+    let bot = w.create_bot();
+    let routine = w.ok(
+        "install_recipe",
+        json!({"bot": bot, "recipeId": "daily-check-in", "grant": [], "answer": "What is new in ~/Notes?"}),
+    )["routine"]
+        .clone();
+    let url = hook_of(&mut w, &bot, &routine);
+    w.ok(
+        "set_agent",
+        json!({"bot": bot, "command": ["some-agent"], "wholeDisk": true}),
+    );
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    let older = "UPDATE routines SET routine = json_remove(routine, '$.readsApps')
+         WHERE bot = ?1 AND json_extract(routine, '$.readsApps')";
+    assert_eq!(db.execute(older, [&bot]).unwrap(), 1);
+    assert_eq!(post(&url), 503);
 }
 
 #[test]
@@ -40206,6 +40442,8 @@ fn a_vault_that_reaches_bates_folders_for_bots_is_refused_and_says_why() {
         ("create_bot", json!({"name": "Bo"})),
         ("add_roles", json!({"projectId": project, "paths": [role]})),
         ("import_bot", json!({"path": role, "sha256": "0"})),
+        ("copy_bot", json!({"bot": bot, "name": "Bo"})),
+        ("find_files", json!({"bot": bot, "query": ""})),
     ] {
         let said = w.err(command, fields);
         assert_eq!(said["code"], "vault_conflict", "{command}: {said}");

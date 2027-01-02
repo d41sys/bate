@@ -302,9 +302,8 @@ impl Link {
 
     /// The text selected in the app in front, and the number `put_in` takes while that text can
     /// be replaced. Blocks: not for the core's thread.
-    pub fn selection(&self) -> Result<(String, Option<u64>), String> {
+    pub fn selection(&self) -> Result<Answer, String> {
         self.exchange(Call::Selection, None)
-            .map(|answer| (answer.text, answer.reading))
     }
 
     /// The number `put_in` takes for the field at whose cursor the person is in the app `pid`, if
@@ -392,6 +391,8 @@ impl Link {
                 ..
             }) => {
                 let selected = matches!(reply_kind, ReplyKind::Selection).then(|| output.clone());
+                let full = (selected.as_ref())
+                    .is_some_and(|whole| whole.chars().count() >= proto::desktop::MAX_TEXT);
                 let text = sanitize_reply(reply_kind, output, &denylist)?;
                 // A secret was taken out of what is shown: to replace it all would lose the secret.
                 let reading = reading.filter(|_| selected.is_none_or(|whole| whole == text));
@@ -403,7 +404,12 @@ impl Link {
                             .ok_or("Bate Helper sent a picture that is not usable.")?,
                     ),
                 };
-                Ok(Answer { text, png, reading })
+                Ok(Answer {
+                    text,
+                    png,
+                    reading,
+                    full,
+                })
             }
             Ok(_) => Err("Bate Helper answered with nothing.".into()),
             Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -457,6 +463,8 @@ pub struct Answer {
     pub png: Option<Vec<u8>>,
     /// The number of the reading a `look` made, or of a field that text can be put into.
     pub reading: Option<u64>,
+    /// The selected text is as long as the helper gives: there may be more of it.
+    pub full: bool,
 }
 
 /// What a bot can read of a picture (`IMAGE_CAP` of `agentcore`): one of a large screen is more.
