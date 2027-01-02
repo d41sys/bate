@@ -65,6 +65,9 @@ export const watchText = ({ connector, tool, every }: Watch) =>
 /** When a new file in a folder starts a routine, in words, the folder by its own name. */
 export const folderText = ({ path, ending }: Folder) => `When a ${ending ? `.${ending} ` : ""}file is added to ${path.split("/").filter(Boolean).at(-1) ?? path}`;
 
+/** The files that came while a routine worked; what to do with them is said in Bate's own window. */
+export const heldFilesText = (count: number) => `${count === 1 ? "1 file" : `${count} files`} came while it worked.`;
+
 /** The last check of a watch, in words. */
 export const checkText = ({ atMs, changed, error }: Check, now = Date.now()) => `Last check ${dayTime(atMs, now)}: ${error ?? (changed ? "the answer changed" : "no change")}`;
 

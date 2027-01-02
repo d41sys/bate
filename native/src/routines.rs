@@ -615,6 +615,8 @@ pub struct Routine {
     pub after_miss: Option<String>,
     /// The runs that did not happen and are not yet answered.
     pub miss: Option<proto::routines::Miss>,
+    /// The files that came into its folder while it worked and wait for an answer.
+    pub held_files: Option<usize>,
     /// Given when the Mac will probably be asleep at the next run.
     pub sleeps_after_min: Option<u32>,
     /// A number or `"none"`; missing for the default.
@@ -1655,6 +1657,17 @@ fn row_of(app: &App, k: &Tokens, cx: &Cx, bot: &Bot, r: &Routine) -> V {
             ran_since,
             false,
             &key(&bot.id, "missed"),
+            &list_key(&bot.id),
+        ));
+    }
+    if let Some(count) = r.held_files {
+        alerts.push(crate::missed::held_files(
+            app,
+            k,
+            &format!("routine-{}-held", r.id),
+            (&bot.id, &r.id),
+            count,
+            &key(&bot.id, "held"),
             &list_key(&bot.id),
         ));
     }

@@ -39,13 +39,13 @@ press routines-cancel
 settle
 size 1180 1500
 settle
-snapshot native-botpages-routine-folder-rows-dark
+snapshot native-botpages-routine-folder-held-dark
 size 560 1500
 settle
-snapshot native-botpages-routine-folder-rows-narrow-dark
+snapshot native-botpages-routine-folder-held-narrow-dark
 dark off
 settle
-snapshot native-botpages-routine-folder-rows-narrow-light
+snapshot native-botpages-routine-folder-held-narrow-light
 size 1180 1500
 settle
-snapshot native-botpages-routine-folder-rows-light
+snapshot native-botpages-routine-folder-held-light

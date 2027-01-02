@@ -206,7 +206,7 @@ export const answers = (now) => {
       },
       {
         id: "r4", name: "Read the scans", prompt: "Say what each new scan is and what it asks of me.", enabled: true, webhook: false, chat: false,
-        folder: { path: "/Users/sam/Documents/Scans", ending: "pdf" }, lastCheck: { atMs: ago(45), changed: true, hash: "", last: "" }, lastRun: { atMs: ago(45), outcome: "done", by: "folder" },
+        folder: { path: "/Users/sam/Documents/Scans", ending: "pdf" }, lastCheck: { atMs: ago(45), changed: true, hash: "", last: "" }, lastRun: { atMs: ago(45), outcome: "done", by: "folder" }, heldFiles: 2,
       },
       {
         id: "r5", name: "File the invoices", prompt: "Put each new invoice in the list of this month.", enabled: true, webhook: false, chat: false,

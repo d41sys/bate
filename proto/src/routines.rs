@@ -606,6 +606,10 @@ pub struct Routine {
     /// Output only: the times it did not run that wait for the person.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub miss: Option<Miss>,
+    /// Output only: how many files came into `folder` while a run of this routine was at work.
+    /// Who made them cannot be told, so they wait for the person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_files: Option<usize>,
     /// Output only: set when the Mac will probably be asleep at the next run: it sleeps after
     /// this many minutes with nobody at it.
     #[serde(default, skip_serializing_if = "Option::is_none")]

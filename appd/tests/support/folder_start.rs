@@ -100,6 +100,22 @@ impl Desk {
         }
     }
 
+    /// How many files the routine's row says wait for the person.
+    fn held(&mut self, id: &str, count: Value) {
+        let (w, bot) = (&mut self.w, &self.bot);
+        eventually("the files that wait", || {
+            routine_row(w, bot, id)["heldFiles"] == count
+        });
+    }
+
+    /// Lets a `slow_turn` at work end, and has the next one wait again.
+    fn end_turn(&mut self, id: &str, count: usize) {
+        let folder = self.home.join("bots").join(&self.bot);
+        fs::write(folder.join("go"), "").unwrap();
+        self.ran(id, count);
+        fs::remove_file(folder.join("go")).unwrap();
+    }
+
     /// How many names of the folder start nothing any more.
     fn seen(&self, id: &str) -> usize {
         let db = rusqlite::Connection::open(self.home.join("app.db")).unwrap();
@@ -171,20 +187,84 @@ fn a_file_the_bot_wrote_starts_nothing() {
     let first = desk.ran(&id, 1);
     let mine = desk.scans.join("mine.txt");
     assert_eq!(data(&first[0]), ["A new file:", mine.to_str().unwrap()]);
+}
 
-    // Made by a command while the routine's own run is at work: no copy, but taken as its own.
+#[test]
+fn files_that_come_while_it_works_are_kept_for_the_person() {
+    let mut desk = desk("held");
+    let id = desk.follow("slow_turn");
+    let bot = desk.bot.clone();
+    let which = json!({"bot": bot, "routineId": id});
+    assert_eq!(
+        desk.w.err("run_held_files", which.clone())["code"],
+        "no_held_files"
+    );
+    desk.put("first.txt");
+    let (home, of) = (desk.home.to_path_buf(), bot.clone());
+    eventually("the run", || prompts(&home, &of).len() == 1);
+    for name in ["second.txt", "third.txt", "gone.txt"] {
+        desk.put(name);
+    }
+    desk.held(&id, json!(3));
+    assert_eq!(desk.w.err("run_held_files", which.clone())["code"], "busy");
+    desk.end_turn(&id, 1);
+    fs::remove_file(desk.scans.join("gone.txt")).unwrap();
+    desk.held(&id, json!(2));
+
+    // Neither a pause nor a restart loses them, and they start nothing by themselves.
+    desk.w.ok("set_paused", json!({"bot": bot, "paused": true}));
+    assert_eq!(
+        desk.w.err("run_held_files", which.clone())["code"],
+        "paused"
+    );
+    desk.service.kill();
+    desk.service = service(&desk.home);
+    desk.w = Window::connect(&desk.home);
+    desk.w
+        .ok("set_paused", json!({"bot": bot, "paused": false}));
     desk.rested(&id);
-    desk.put("start.txt");
-    eventually("the second run", || prompts(&desk.home, &bot).len() == 2);
-    let seen = desk.seen(&id);
-    desk.put("made.txt");
-    eventually("the made file to be seen", || desk.seen(&id) == seen + 1);
-    desk.ran(&id, 2);
+    desk.held(&id, json!(2));
+    assert_eq!(prompts(&desk.home, &bot).len(), 1);
+
+    let ran = desk.w.ok("run_held_files", which.clone());
+    assert_eq!(ran["skipped"], Value::Null);
+    eventually("the run on them", || prompts(&home, &of).len() == 2);
+    let run = prompts(&home, &of).pop().unwrap();
+    let (second, third) = (desk.scans.join("second.txt"), desk.scans.join("third.txt"));
+    let (second, third) = (second.to_str().unwrap(), third.to_str().unwrap());
+    assert_eq!(data(&run), ["2 new files:", second, third]);
+    assert_eq!(runs_of(&mut desk.w, &bot, &id)[0]["by"], "folder");
+    desk.held(&id, Value::Null);
+
+    // Given up: only what comes later starts the routine.
+    desk.put("fourth.txt");
+    desk.held(&id, json!(1));
+    desk.end_turn(&id, 2);
+    let mut device = device_on(&mut desk.w);
+    let refused = device("dismiss_held_files", which.clone());
+    assert_eq!(refused["code"], "forbidden", "{refused}");
+    desk.w.ok("dismiss_held_files", which);
+    desk.held(&id, Value::Null);
     desk.rested(&id);
     desk.put("later.txt");
-    let third = desk.ran(&id, 3);
+    eventually("the last run", || prompts(&home, &of).len() == 3);
     let later = desk.scans.join("later.txt");
-    assert_eq!(data(&third[2]), ["A new file:", later.to_str().unwrap()]);
+    let run = prompts(&home, &of).pop().unwrap();
+    assert_eq!(data(&run), ["A new file:", later.to_str().unwrap()]);
+}
+
+#[test]
+fn a_file_that_comes_before_a_paused_bot_goes_on_is_new() {
+    let mut desk = desk("paused");
+    let bot = desk.bot.clone();
+    desk.w.ok("set_paused", json!({"bot": bot, "paused": true}));
+    let id = desk.follow("look");
+    desk.put("new.txt");
+    desk.w
+        .ok("set_paused", json!({"bot": bot, "paused": false}));
+    let first = desk.ran(&id, 1);
+    let new = desk.scans.join("new.txt");
+    assert_eq!(data(&first[0]), ["A new file:", new.to_str().unwrap()]);
 }
 
 #[test]
@@ -237,11 +317,24 @@ fn a_folder_that_is_gone_says_so_and_goes_on_when_it_is_back() {
     desk.looked(&id, json!("The folder is not there."));
     fs::write(away.join("meanwhile.txt"), "a page").unwrap();
     fs::rename(&away, &desk.scans).unwrap();
+    let first = desk.ran(&id, 1);
+    let new = desk.scans.join("meanwhile.txt");
+    assert_eq!(data(&first[0]), ["A new file:", new.to_str().unwrap()]);
+    desk.looked(&id, Value::Null);
+
+    // Another folder in its place is looked at anew.
+    desk.rested(&id);
+    fs::rename(&desk.scans, &away).unwrap();
+    desk.looked(&id, json!("The folder is not there."));
+    let other = desk.disk.join("other");
+    fs::create_dir(&other).unwrap();
+    fs::write(other.join("theirs.txt"), "a page").unwrap();
+    fs::rename(&other, &desk.scans).unwrap();
     desk.looked(&id, Value::Null);
     desk.put("new.txt");
-    let first = desk.ran(&id, 1);
+    let second = desk.ran(&id, 2);
     let new = desk.scans.join("new.txt");
-    assert_eq!(data(&first[0]), ["A new file:", new.to_str().unwrap()]);
+    assert_eq!(data(&second[1]), ["A new file:", new.to_str().unwrap()]);
 }
 
 #[test]

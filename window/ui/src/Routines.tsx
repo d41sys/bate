@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { RowMenu } from "./RowMenu.tsx";
 import { Sheet } from "./Sheet.tsx";
 import { dayTime, EVERY, when } from "./times.ts";
-import { afterText, checkText, folderText, heldText, reasonClass, runNote, runWord, skipWhy, watchArguments, watchText, watchTools } from "./routines.ts";
+import { afterText, checkText, folderText, heldFilesText, heldText, reasonClass, runNote, runWord, skipWhy, watchArguments, watchText, watchTools } from "./routines.ts";
 import { estimateText, limitText, runUsed } from "./usage.ts";
 import { inShell, listen, openInBrowser, request } from "./service.ts";
 import type { After, Bot, Connector, Frequency, Permissions, Routine, RoutineRun } from "./types.ts";
@@ -151,6 +151,7 @@ export function Routines({ bot }: { bot: string }) {
                   {r.backoff && <span className="badge quiet">{heldText(r.backoff)}</span>}
                   <small>{r.watch ? watchText(r.watch) : r.folder ? folderText(r.folder) : r.after ? afterText(r.after, bots.find((b) => b.id === r.after!.bot)?.name) : when(r)}</small>
                   {r.folder && r.lastCheck?.error && <small className="error">{r.lastCheck.error}</small>}
+                  {r.heldFiles && <small>{heldFilesText(r.heldFiles)}</small>}
                   {!r.folder && r.lastCheck && <small className={r.lastCheck.error ? "error" : undefined}>{checkText(r.lastCheck)}</small>}
                   <small>
                     {r.enabled && (r.backoff?.nextRunMs ?? r.nextRunMs) !== undefined && `${r.watch ? "Next check" : "Next"}: ${dayTime((r.backoff?.nextRunMs ?? r.nextRunMs)!)}`}

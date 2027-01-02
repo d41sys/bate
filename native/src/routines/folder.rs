@@ -118,6 +118,6 @@ pub(super) fn fields(flow: &mut Flow, app: &App, cx: &Cx, k: &Tokens, d: &Dialog
     );
     flow.p(note(
         k,
-        "Only files added after you save count, not those already in the folder.",
+        "Only files added after you save count, not those already in the folder. Files that come while it works may wait until you say so.",
     ));
 }

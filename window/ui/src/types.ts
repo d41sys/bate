@@ -118,6 +118,8 @@ export type Routine = {
   lastRun?: RoutineRun;
   backoff?: Backoff;
   lastCheck?: Check;
+  /** The files that came into `folder` while it worked and wait for the person (output only). */
+  heldFiles?: number;
   /** The tokens a day this routine may use; missing is the default. */
   tokenLimit?: number | "default" | "none";
   cost?: RoutineCost;

@@ -970,6 +970,7 @@ const ALLOWED_OVER_LAN: &[&str] = &[
     "preview_schedule",
     "set_routine",
     "run_routine",
+    "run_held_files",
     "list_routine_runs",
     "delete_routine",
     "list_projects",
@@ -1735,6 +1736,7 @@ mod tests {
         "dismiss_proposed_routine",
         // Today's notices and the Mac's power are the person's at this Mac.
         "dismiss_missed_run",
+        "dismiss_held_files",
         "get_awake",
         "set_awake",
         "get_routine_notepad",

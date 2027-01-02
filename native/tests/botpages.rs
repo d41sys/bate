@@ -189,6 +189,29 @@ fn a_folder_is_picked_for_a_routine_and_sent_with_its_ending_and_the_rows_say_it
 }
 
 #[test]
+fn files_that_came_while_a_routine_worked_are_run_on_or_ignored() {
+    let mut w = routines();
+    for (said_first, button, command) in [
+        (
+            "2 files came while it worked.",
+            "r4-held-run",
+            "run_held_files",
+        ),
+        (
+            "1 file came while it worked.",
+            "r5-held-dismiss",
+            "dismiss_held_files",
+        ),
+    ] {
+        assert!(said(&mut w, said_first));
+        press(&mut w, &format!("routine-{button}"));
+        quiet(&mut w);
+        assert_eq!(last(&w, command)["routineId"], button[..2]);
+        assert!(!said(&mut w, said_first));
+    }
+}
+
+#[test]
 fn routine_delivery_selects_a_paired_channel_chat_and_sends_it() {
     let mut w = routines();
     press(&mut w, "routines-new");

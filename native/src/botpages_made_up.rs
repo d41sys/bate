@@ -98,13 +98,15 @@ fn world() -> Held {
                 "folder": {"path": "/Users/sam/Documents/Office/Paper that came in the post/2026/Scans",
                     "ending": "pdf"},
                 "lastCheck": {"atMs": ago(45), "changed": true},
-                "lastRun": {"atMs": ago(45), "outcome": "done", "by": "folder"}}),
+                "lastRun": {"atMs": ago(45), "outcome": "done", "by": "folder"},
+                "heldFiles": 2}),
             json!({"id": "r5", "name": "File the invoices",
                 "prompt": "Put each new invoice in the list of this month.",
                 "enabled": true, "webhook": false, "chat": false,
                 "folder": {"path": "/Volumes/Office/Invoices"},
                 "lastCheck": {"atMs": ago(90), "changed": false,
-                    "error": "The folder is not there."}}),
+                    "error": "The folder is not there."},
+                "heldFiles": 1}),
         ],
     );
     h.routines.insert("b2".into(), Vec::new());
@@ -258,7 +260,7 @@ fn routines(service: &Fixture, held: &Arc<Mutex<Held>>) {
         let id = id.unwrap_or_else(|| format!("r-made-{}", list.len() + 1));
         routine["id"] = json!(id);
         // What the service works out is not the window's to say.
-        for kept in ["nextRunMs", "lastRun", "backoff", "lastCheck"] {
+        for kept in ["nextRunMs", "lastRun", "backoff", "lastCheck", "heldFiles"] {
             if let Some(at) = at
                 && !list[at][kept].is_null()
             {
@@ -299,6 +301,22 @@ fn routines(service: &Fixture, held: &Arc<Mutex<Held>>) {
             then: vec![frame(&bot)],
         }
     });
+    for command in ["run_held_files", "dismiss_held_files"] {
+        let h = Arc::clone(held);
+        service.answer_with(command, move |_, request| {
+            let bot = text(request, "bot").to_owned();
+            let mut h = h.lock().expect("lock");
+            for r in h.routines.entry(bot.clone()).or_default() {
+                if r["id"] == request["routineId"] {
+                    r["heldFiles"] = Value::Null;
+                }
+            }
+            Reply {
+                data: json!({"skipped": null}),
+                then: vec![frame(&bot)],
+            }
+        });
+    }
     let h = Arc::clone(held);
     service.answer_with("delete_routine", move |_, request| {
         let mut h = h.lock().expect("lock");

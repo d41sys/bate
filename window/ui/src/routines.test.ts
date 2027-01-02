@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { afterText, checkText, folderText, heldText, pauseReport, reasonClass, runNote, runWord, skipWhy, watchArguments, watchText, watchTools } from "./routines.ts";
+import { afterText, checkText, folderText, heldFilesText, heldText, pauseReport, reasonClass, runNote, runWord, skipWhy, watchArguments, watchText, watchTools } from "./routines.ts";
 import { dayTime } from "./times.ts";
 
 test("a skipped run says why, and names the connector or the precheck's line", () => {
@@ -75,6 +75,8 @@ test("a watch and its last check are said in words, an error in place of the ver
 test("a routine that a new file starts names the folder, not where it is", () => {
   assert.equal(folderText({ path: "/Users/sam/Documents/Scans" }), "When a file is added to Scans");
   assert.equal(folderText({ path: "/Users/sam/Documents/Scans", ending: "pdf" }), "When a .pdf file is added to Scans");
+  assert.equal(heldFilesText(1), "1 file came while it worked.");
+  assert.equal(heldFilesText(2), "2 files came while it worked.");
 });
 
 test("the arguments of a watch are a JSON object, or empty for none", () => {

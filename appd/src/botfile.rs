@@ -1130,6 +1130,7 @@ fn check(file: BotFile, now: u64) -> Result<Checked, String> {
             last_check: None,
             after_miss: r.after_miss,
             miss: None,
+            held_files: None,
             sleeps_after_min: None,
             token_limit: None,
             cost: None,

@@ -5392,6 +5392,19 @@ impl Core {
                 // The answer is sent when the start is settled.
                 Ok(None)
             }
+            "run_held_files" => {
+                let bot = self.bot_of(f)?;
+                let rid = str_field(f, "routineId")?;
+                self.run_held_files(client, id, &bot, rid)?;
+                // The answer is sent when the files were looked at.
+                Ok(None)
+            }
+            "dismiss_held_files" => {
+                let bot = self.bot_of(f)?;
+                let id = str_field(f, "routineId")?;
+                self.dismiss_held_files(&bot, id).map_err(internal)?;
+                Ok(Some(json!({})))
+            }
             "dismiss_missed_run" => {
                 let bot = self.bot_of(f)?;
                 let id = str_field(f, "routineId")?;
@@ -22749,6 +22762,7 @@ impl Core {
             r.after_miss = r.after_miss.or_else(|| r.default_after_miss());
         }
         r.miss = None;
+        r.held_files = None;
         r.sleeps_after_min = None;
         r.cost = None;
         // Missing keeps the limit the routine has.
@@ -22925,6 +22939,9 @@ impl Core {
             log!("bot {bot}: routine {id}: {e}");
             None
         });
+        r.held_files = (r.folder.as_ref())
+            .and_then(|_| self.store.held_in_folder(bot, id).ok())
+            .filter(|count| *count > 0);
         let next = (r.backoff.as_ref())
             .and_then(|b| b.next_run_ms)
             .or(r.next_run_ms);

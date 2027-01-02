@@ -819,7 +819,7 @@ CREATE TABLE IF NOT EXISTS vaults(id TEXT PRIMARY KEY, path TEXT NOT NULL, ino I
 CREATE TABLE IF NOT EXISTS vault_bots(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS note_proposals(id TEXT PRIMARY KEY, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, conversation TEXT NOT NULL, vault TEXT NOT NULL REFERENCES vaults(id), path TEXT NOT NULL, base BLOB, content BLOB NOT NULL, folder INTEGER, made TEXT NOT NULL, status TEXT NOT NULL, reason TEXT NOT NULL, unreadable INTEGER NOT NULL, revision INTEGER NOT NULL, at INTEGER NOT NULL, changed_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS note_proposals_bot ON note_proposals(bot, status);
-CREATE TABLE IF NOT EXISTS routine_folder(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, routine TEXT NOT NULL, folder INTEGER NOT NULL, names BLOB NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(bot, routine));
+CREATE TABLE IF NOT EXISTS routine_folder(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, routine TEXT NOT NULL, folder INTEGER NOT NULL, born INTEGER NOT NULL, names BLOB NOT NULL, held BLOB NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(bot, routine));
 CREATE TABLE IF NOT EXISTS study_bot(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS study_handoffs(conversation TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, source TEXT NOT NULL, card TEXT NOT NULL, source_name TEXT NOT NULL, card_at INTEGER NOT NULL, topic TEXT NOT NULL, path TEXT NOT NULL, at INTEGER NOT NULL);
 ";
@@ -830,6 +830,18 @@ CREATE TABLE IF NOT EXISTS study_handoffs(conversation TEXT PRIMARY KEY REFERENC
 /// once Brief actions have outcomes and revisions, 5 once the search indexes hold text without
 /// its marks.
 const SCHEMA_VERSION: i64 = 5;
+
+/// What a routine knows of the folder that starts it.
+pub struct SeenInFolder {
+    /// Which folder it is, and when that was made.
+    pub folder: i64,
+    pub born: i64,
+    /// The names that start nothing any more, 8 bytes each.
+    pub names: Vec<u8>,
+    /// Those that wait for the person, the same.
+    pub held: Vec<u8>,
+    pub at: u64,
+}
 
 /// What the search indexes hold is the text `proto::fold` makes of a row, which SQL alone cannot
 /// make. So the triggers that fill them are each connection's own: one stored in the database
@@ -7213,30 +7225,42 @@ impl Store {
             > 0)
     }
 
-    /// Which folder the routine last looked at, the names it has seen there, and when that was
-    /// stored: see `core::folder_start`.
-    pub fn seen_in_folder(&self, bot: &str, routine: &str) -> Result<Option<(i64, Vec<u8>, u64)>> {
+    /// What the routine knows of its folder: see `core::folder_start`.
+    pub fn seen_in_folder(&self, bot: &str, routine: &str) -> Result<Option<SeenInFolder>> {
         self.0
             .query_row(
-                "SELECT folder, names, at FROM routine_folder WHERE bot = ?1 AND routine = ?2",
+                "SELECT folder, born, names, held, at FROM routine_folder WHERE bot = ?1 AND routine = ?2",
                 [bot, routine],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| {
+                    Ok(SeenInFolder {
+                        folder: r.get(0)?,
+                        born: r.get(1)?,
+                        names: r.get(2)?,
+                        held: r.get(3)?,
+                        at: r.get(4)?,
+                    })
+                },
             )
             .optional()
     }
 
-    pub fn keep_seen_in_folder(
-        &self,
-        bot: &str,
-        routine: &str,
-        folder: i64,
-        names: &[u8],
-        at: u64,
-    ) -> Result<()> {
+    /// How many files of the routine's folder wait for the person.
+    pub fn held_in_folder(&self, bot: &str, routine: &str) -> Result<usize> {
+        self.0
+            .query_row(
+                "SELECT length(held) / 8 FROM routine_folder WHERE bot = ?1 AND routine = ?2",
+                [bot, routine],
+                |r| r.get(0),
+            )
+            .optional()
+            .map(Option::unwrap_or_default)
+    }
+
+    pub fn keep_seen_in_folder(&self, bot: &str, routine: &str, seen: &SeenInFolder) -> Result<()> {
         self.0
             .execute(
-                "INSERT OR REPLACE INTO routine_folder(bot, routine, folder, names, at) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![bot, routine, folder, names, at],
+                "INSERT OR REPLACE INTO routine_folder(bot, routine, folder, born, names, held, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![bot, routine, seen.folder, seen.born, seen.names, seen.held, seen.at],
             )
             .map(drop)
     }
