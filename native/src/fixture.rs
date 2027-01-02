@@ -1366,8 +1366,14 @@ fn answer(shared: &Shared, request: &Value) -> (String, Vec<Value>) {
             let text: String = rows
                 .filter_map(|row| row["entry"]["delta"].as_str())
                 .collect();
+            // The first words of it on one line, as the service shows them.
+            let words = proto::readable::readable(&text).replace('\n', " ");
+            let snippet = match words.char_indices().nth(79) {
+                Some((cut, _)) => format!("{}…", &words[..cut]),
+                None => words,
+            };
             let row = json!({"bot": bot_id, "conversation": conversation, "seq": seq,
-                "title": "Notes about the orchard", "atMs": inner.clock, "snippet": text});
+                "title": "Notes about the orchard", "atMs": inner.clock, "snippet": snippet});
             inner
                 .data
                 .kept

@@ -295,7 +295,7 @@ pub fn follow(app: &mut App, act: &mut Act) {
     match reply {
         // The person stopped it.
         _ if stopped => {}
-        Some((id, text)) if !crate::system::readable(&text).is_empty() => {
+        Some((id, text)) if !proto::readable::readable(&text).is_empty() => {
             app.read_aloud(id, &text);
             if app.reading == Some(id) {
                 app.talk_back.says = Some(Says::Reply(id));

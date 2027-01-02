@@ -14,7 +14,7 @@ use crate::models;
 use crate::nav;
 use crate::resource::Resource;
 use crate::state::{Bot, Change, Connection, ExportOptions, State};
-use crate::system::{SystemVoice, Voice, readable};
+use crate::system::{SystemVoice, Voice};
 use crate::times::{Calendar, Fixed};
 use crate::zone::Zone;
 use std::cell::{OnceCell, RefCell};
@@ -1809,7 +1809,7 @@ impl App {
 
     /// The reply `id`, whose Markdown is `markdown`, is read aloud; what was being read stops.
     pub fn read_aloud(&mut self, id: i64, markdown: &str) {
-        let words = readable(markdown);
+        let words = proto::readable::readable(markdown);
         let Some(proxy) = self.proxy.get().cloned() else {
             return;
         };

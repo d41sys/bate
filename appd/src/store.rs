@@ -6649,14 +6649,20 @@ impl Store {
         let mut kept = Vec::new();
         while let Some(row) = rows.next()? {
             let text: String = row.get(5)?;
+            // The words, not their marks; all of it when there is nothing but code.
+            let plain = || match proto::readable::readable(&text) {
+                words if words.is_empty() => text.clone(),
+                words => words,
+            };
             let snippet = match wanted.first() {
-                None => fallback_snippet(&text, false),
+                None => fallback_snippet(&plain(), false),
                 Some(first) => {
                     let folded = proto::fold::fold(&text);
                     if !wanted.iter().all(|word| folded.contains(word)) {
                         continue;
                     }
-                    snippet(&text, first).unwrap_or_else(|| fallback_snippet(&text, false))
+                    let plain = plain();
+                    snippet(&plain, first).unwrap_or_else(|| fallback_snippet(&plain, false))
                 }
             };
             if kept.len() == limit {
@@ -12009,7 +12015,7 @@ mod tests {
         let call = json!({"type": "tool_start", "call": "c", "tool": "x", "args": {}});
         let call = store.append(&chat, 7, &call).unwrap();
         store.append(&chat, 8, &prompt("n2")).unwrap();
-        let second = said(&chat, "Another answer");
+        let second = said(&chat, "## Another\n\n**answer**");
 
         // By any part of it, twice as once; what is no reply is refused.
         assert!(store.keep_reply(&chat, middle, true, 10).unwrap());
@@ -12032,6 +12038,8 @@ mod tests {
         };
         assert_eq!(seqs("", 200), (vec![second, first], false));
         assert_eq!(seqs("", 1), (vec![second], true));
+        let shown = &store.kept_replies("", 1).unwrap().0[0].snippet;
+        assert_eq!(shown, "Another answer");
         assert_eq!(seqs("price ca phe", 200), (vec![first], false));
         assert_eq!(seqs("price tea", 200), (vec![], false));
 

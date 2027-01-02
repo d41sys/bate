@@ -8,13 +8,14 @@ use crate::forms::{self, Kind};
 use crate::icons::{Glyph, sign};
 use crate::pages;
 use crate::resource::Resource;
+use crate::text_size;
 use crate::times;
 use crate::tokens::*;
 use crate::view::avatar;
 use serde::Deserialize;
 use serde_json::json;
 use weft::motion::Motion;
-use weft::{Align, Cursor, Cx, El, Role, col, row};
+use weft::{Align, Cursor, Cx, Edges, El, Role, col, el, row};
 
 type V = El<App>;
 
@@ -89,7 +90,8 @@ pub fn ribbon(app: &App, id: i64, k: &Tokens) -> Option<V> {
             .role(Role::Image)
             .label("Kept")
             .absolute()
-            .top(SPACE_0)
+            // Beside the first line: under the room over it, and in the middle of it.
+            .top(SPACE_2 + (text_size::of(LEADING_CHAT) - ICON) / 2.0)
             .right(-(ICON + SPACE_1))
             .child(sign(Glyph::BookmarkFull, ICON, k.accent))
     })
@@ -216,12 +218,20 @@ fn line(app: &App, k: &Tokens, reply: &Reply) -> V {
         let fields = json!({"bot": of, "conversation": conversation, "seq": seq, "on": false});
         app.run(LET_GO, "keep_reply", fields, &[]);
     });
+    // In the middle of the line with the name.
+    let down = SPACE_2 + (LEADING - CONTROL_H_SMALL) / 2.0;
     row()
         .key(format!("kept-row-{seq}"))
         .gap(SPACE_1)
         .align(Align::Start)
         .child(open.w(0.0).grow(1.0))
-        .child(let_go)
+        .child(
+            el().pad_edges(Edges {
+                top: down,
+                ..Edges::default()
+            })
+            .child(let_go),
+        )
 }
 
 const LET_GO: &str = "kept:let-go";

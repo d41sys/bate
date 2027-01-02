@@ -72,10 +72,8 @@ pub fn sheet_of(cx: Ctx<'_>) -> Option<[V; 2]> {
             "None yet. When you change the instructions, the text from before is kept here.",
         )),
         Some(listed) => {
-            flow.p(forms::note(
-                k,
-                "Each shows what changed from it to the instructions the bot has now.",
-            ));
+            let says = "Each shows what changed from it to the instructions the bot has now.";
+            flow.p(words(says, SIZE_SMALL, LEADING_SMALL, k.fg_muted));
             flow.p(col()
                 .gap(SPACE_5)
                 .children(listed.versions.iter().map(|v| version(cx, v))));
@@ -99,7 +97,7 @@ pub fn sheet_of(cx: Ctx<'_>) -> Option<[V; 2]> {
         cx,
         cx.key("versions-sheet"),
         "Earlier versions of the instructions",
-        flow,
+        flow.flush(),
         why.map(|why| forms::error(k, &why)),
         forms::actions(vec![done]),
         None,
@@ -150,7 +148,7 @@ fn version(cx: Ctx<'_>, v: &Version) -> V {
             col()
                 .radius(RADIUS_L)
                 .clip()
-                .fill(k.bg_card)
+                .fill(k.bg_soft)
                 .pad_xy(0.0, SPACE_2)
                 .child(crate::notes::difference(
                     k,

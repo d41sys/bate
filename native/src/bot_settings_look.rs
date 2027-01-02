@@ -10,7 +10,7 @@ use crate::state::Bot;
 use crate::tokens::*;
 use crate::view::parse_color;
 use serde_json::{Value, json};
-use weft::{El, el, row};
+use weft::{Edges, El, el, row};
 
 type V = El<App>;
 
@@ -241,7 +241,12 @@ pub fn the_bot(cx: Ctx<'_>) -> V {
         row_of(cx, "Instructions")
             .place(Place::Under)
             .control(instructions),
-        row().child(crate::bot_versions::open(cx)),
+        row()
+            .child(crate::bot_versions::open(cx))
+            .pad_edges(Edges {
+                bottom: SPACE_2,
+                ..Edges::default()
+            }),
         row_of(cx, "What this bot does, shown to other bots")
             .hint("One line. Bots that may ask it read this to pick the right one; left empty, they are told only its name.")
             .place(Place::Under)

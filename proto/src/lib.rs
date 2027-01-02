@@ -32,6 +32,7 @@ pub mod projects;
 pub mod prompts;
 pub mod qr;
 pub mod quick;
+pub mod readable;
 pub mod recording;
 pub mod reveal;
 pub mod risk;
