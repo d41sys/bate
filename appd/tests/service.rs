@@ -9857,6 +9857,19 @@ impl Telegram {
         }
     }
 
+    /// What the buttons of the card sent last carry: `Allow once`, then `Deny`.
+    fn buttons(&self) -> [String; 2] {
+        let sent = self.sent_raw.lock().unwrap();
+        let row = &sent.last().unwrap()["reply_markup"]["inline_keyboard"][0];
+        [0, 1].map(|i| row[i]["callback_data"].as_str().unwrap().to_owned())
+    }
+
+    /// Whether the press `callback_id` was answered with words that hold `text`.
+    fn answered(&self, callback_id: &str, text: &str) -> bool {
+        let all = self.callbacks_answered.lock().unwrap();
+        (all.iter()).any(|(id, said)| id == callback_id && said.contains(text))
+    }
+
     fn callback(&self, chat: i64, callback_id: &str, data: &str) {
         let id = self.next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let update = json!({
@@ -22641,16 +22654,17 @@ fn channel_upgrades_routine_delivery_inline_approvals_typing_and_attachments() {
         .unwrap();
     assert_eq!(buttons.len(), 2, "{card_raw}");
     assert_eq!(buttons[0]["text"], "Allow once");
-    assert_eq!(buttons[0]["callback_data"], "approve:q-hid");
+    let [approve, deny] = telegram.buttons();
+    assert!(approve.starts_with("approve:") && deny.starts_with("deny:"));
+    assert!(!card_raw.to_string().contains("q-hid"), "{card_raw}");
     assert_eq!(buttons[1]["text"], "Deny");
-    assert_eq!(buttons[1]["callback_data"], "deny:q-hid");
     assert!(!card_raw.to_string().contains("Always"), "{card_raw}");
     eventually("typing indicator sent", || {
         telegram.typing.lock().unwrap().contains(&7)
     });
 
     // Tapping Allow once answers the question via callback query and completes the turn.
-    telegram.callback(7, "cb-1", "approve:q-hid");
+    telegram.callback(7, "cb-1", &approve);
     assert_eq!(telegram.heard(7, 4), "chose Approve");
     eventually("callback acknowledged", || {
         telegram
@@ -22664,7 +22678,8 @@ fn channel_upgrades_routine_delivery_inline_approvals_typing_and_attachments() {
     // Tapping Deny rejects the action cleanly.
     telegram.say(7, "ask");
     let _ = telegram.heard(7, 5);
-    telegram.callback(7, "cb-2", "deny:q1");
+    let [old_approve, deny] = telegram.buttons();
+    telegram.callback(7, "cb-2", &deny);
     assert_eq!(telegram.heard(7, 6), "chose Deny");
     eventually("deny callback acknowledged", || {
         telegram
@@ -22700,7 +22715,7 @@ fn channel_upgrades_routine_delivery_inline_approvals_typing_and_attachments() {
             .lock()
             .unwrap()
             .iter()
-            .any(|(id, text)| id == "cb-secret" && text.contains("Secrets can only"))
+            .any(|(id, text)| id == "cb-secret" && text.contains("no longer open"))
     });
     // Deny the open secret question in the window so the bot is free for attachments.
     w.ok(
@@ -22764,6 +22779,19 @@ fn channel_upgrades_routine_delivery_inline_approvals_typing_and_attachments() {
     );
     let skipped = telegram.heard(7, 11);
     assert!(skipped.contains("over 10 MB"), "{skipped}");
+
+    // The engine gives a later question the id of an earlier one: the earlier card's button does
+    // not answer it, and its own does.
+    telegram.say(7, "ask");
+    let _ = telegram.heard(7, 12);
+    telegram.callback(7, "cb-old", &old_approve);
+    eventually("the old button refused", || {
+        telegram.answered("cb-old", "no longer open")
+    });
+    let open = w.ok("open_bot", json!({"bot": bot}))["questions"].clone();
+    assert_eq!(open[0]["question"], "q1", "{open}");
+    telegram.callback(7, "cb-new", &telegram.buttons()[0]);
+    assert_eq!(telegram.heard(7, 13), "chose Approve");
 }
 
 #[test]
@@ -32091,7 +32119,7 @@ done
     assert!(!handoff_raw.to_string().contains("Always"), "{handoff_raw}");
 
     // Approve once via callback -> final reply arrives in-thread and scrubbed of secrets.
-    telegram.callback(7, "cb-deploy", "approve:q-deploy");
+    telegram.callback(7, "cb-deploy", &telegram.buttons()[0]);
     let chat_done = telegram.heard(7, 5);
     assert!(chat_done.contains("[secret deploy-key]"), "{chat_done}");
     assert!(
