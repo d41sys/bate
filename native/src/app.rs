@@ -238,6 +238,8 @@ pub struct App {
     draft_seen_sync: u64,
     /// What the box held before the message in `editing` was put in it.
     aside: String,
+    /// What was written and not sent, in every conversation.
+    pub unsent: crate::unsent::Page,
     /// Last `(bot, conversation, revision)` for which `mark_seen` was sent.
     seen_sent: Option<(String, String, u64)>,
     nonce_prefix: String,
@@ -419,6 +421,7 @@ impl App {
             anew: false,
             draft_seen_sync: 0,
             aside: String::new(),
+            unsent: Default::default(),
             seen_sent: None,
             nonce_prefix: format!("w{}-{started:x}", std::process::id()),
             sent: 0,
@@ -647,6 +650,7 @@ impl App {
         crate::brief::after_lines(self);
         crate::study::after_lines(self);
         crate::today::after_lines(self);
+        crate::unsent::follow(self);
         self.land();
         crate::settings::after_lines(self);
         crate::addons::after_lines(self);
@@ -1390,6 +1394,24 @@ impl App {
                 self.text = one_after_other(&self.saved, &self.text);
             }
             self.save_soon();
+        }
+    }
+
+    /// The draft of `conversation` was thrown away from Today. The box holds it still if that is the
+    /// conversation left last, and would save it again; words written there since stay.
+    pub(crate) fn drop_draft(&mut self, bot: &str, conversation: &str) {
+        self.state.forget_draft(bot, conversation);
+        if self.open_conversation_id() != Some(conversation) {
+            return;
+        }
+        let held = match self.editing {
+            Some(_) => &mut self.aside,
+            None => &mut self.text,
+        };
+        if *held == self.saved {
+            held.clear();
+            self.saved.clear();
+            self.dropped = false;
         }
     }
 

@@ -324,6 +324,12 @@ fn bot_row(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, order: &Reorder<App>, inde
         RowState::Unread => format!("{}, new reply", bot.name),
         RowState::Idle => bot.name.clone(),
     };
+    let unsent = crate::unsent::with_bot(app, &bot.id);
+    let says = if unsent {
+        format!("{says}, a message is not sent")
+    } else {
+        says
+    };
     let filled = current && !listed;
     let own = app.pointed.as_deref() == Some(bot.id.as_str());
     let mut r = side_line(k, row_key.clone(), &says)
@@ -352,6 +358,18 @@ fn bot_row(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, order: &Reorder<App>, inde
         RowState::Idle => None,
     };
     let after = reached && !(pointed && says.is_some());
+    // What was written to it and not sent: a pen before its news. Like them it makes way for the
+    // row's buttons, and keeps its room where they do.
+    if unsent && (says.is_some() || !reached) {
+        let pen = sign(Glyph::Pencil, SIZE_SMALL, k.fg_muted)
+            .key(format!("bot-unsent-{}", bot.id))
+            .shrink(0.0);
+        r = r.child(if pointed {
+            pen.opacity(0.0)
+        } else {
+            pen.animate(Motion::ease(FAST))
+        });
+    }
     // What goes is gone at once and what comes fades in, so that the two never lie on each other.
     r = r.children(says.map(|s| {
         if pointed {
@@ -605,12 +623,15 @@ fn talks(app: &App, k: &Tokens, of: &Bot) -> Option<V> {
     for c in conversations::recent(all, LISTED) {
         let current = open == Some(c.id.as_str());
         let (bot, id) = (of.id.clone(), c.id.clone());
+        let draft = crate::unsent::words_of(app, k, c);
         list = list.child(
             side_row(
                 k,
                 format!("talk-{}", c.id),
                 &if c.busy {
                     format!("{}, working", conversations::label(c))
+                } else if draft.is_some() {
+                    format!("{}, draft", conversations::label(c))
                 } else {
                     conversations::label(c).to_owned()
                 },
@@ -628,7 +649,8 @@ fn talks(app: &App, k: &Tokens, of: &Bot) -> Option<V> {
                     k.fg_muted
                 }),
             )
-            .children(c.busy.then(|| controls::stands(k, "Working…", false))),
+            .children(c.busy.then(|| controls::stands(k, "Working…", false)))
+            .children(draft),
         );
     }
     let live = all.iter().filter(|c| !c.archived).count();

@@ -361,6 +361,7 @@ fn sections(cx: &Cx, app: &App, k: &Tokens) -> V {
     {
         nothing.push(quiet(k, "No bot is working."));
     }
+    page = page.children(crate::unsent::section(app, k));
     let Some(listed) = &read else {
         return page.children(forms::loading(app, k, LISTED));
     };
