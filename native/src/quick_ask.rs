@@ -1491,7 +1491,9 @@ fn step(app: &mut App) {
             let Some(open) = app.state.open.clone() else {
                 return;
             };
-            let Some(conversation) = open.conversation else {
+            // Only the one the service made: after a lost connection the bot's own chat is read,
+            // and it may be here before the panel looks.
+            let Some(conversation) = open.conversation.filter(|_| app.state.made) else {
                 // The service went away, and will know nothing of the request.
                 if !app.state.making() {
                     let panel = panel_mut(app);

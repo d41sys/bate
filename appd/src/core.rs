@@ -1255,6 +1255,7 @@ fn clean_hosts(hosts: Vec<String>) -> Result<Vec<String>, String> {
 
 const LOST_CHAT_MESSAGES: &str = "Bate restarted before the bot could answer the messages you sent while it was busy. Send them again.";
 
+/// The channel a request names.
 fn kind_of(f: &Value) -> Result<&'static str, Refusal> {
     let kind = str_field(f, "kind")?;
     let known = channels::KINDS.into_iter().find(|k| *k == kind);
