@@ -5,6 +5,7 @@ Provides SSRF-safe readable Markdown extraction (`fetch_markdown`) and clean web
 (`web_search`), strictly bounded to 64 KiB and fenced as untrusted web data.
 """
 
+import html
 import html.parser
 import ipaddress
 import json
@@ -141,6 +142,12 @@ def safe_urlopen(url: str, headers: dict, timeout: int = 15):
     return opener.open(req, timeout=timeout)
 
 
+def fenced(text: str) -> str:
+    """`text`, which a page wrote, between marks it cannot write itself."""
+    safe = re.sub("UNTRUSTED_WEB_DATA", "UNTRUSTED WEB DATA", text, flags=re.IGNORECASE)
+    return f"<<<UNTRUSTED_WEB_DATA>>>\n{safe}\n<<<END_UNTRUSTED_WEB_DATA>>>"
+
+
 def fetch_markdown(url: str) -> str:
     clean = check_url(url)
     with safe_urlopen(clean, headers={"User-Agent": "Bate-WebFetch/1.0"}, timeout=15) as resp:
@@ -148,7 +155,16 @@ def fetch_markdown(url: str) -> str:
     parser = MarkdownExtractor()
     parser.feed(data.decode("utf-8", errors="replace"))
     md = parser.markdown()
-    return f"<<<UNTRUSTED_WEB_DATA url={clean}>>>\n{md}\n<<<END_UNTRUSTED_WEB_DATA>>>"
+    return fenced(f"URL: {clean}\n\n{md}")
+
+
+def result_url(href: str) -> str:
+    """The address a result leads to: the search page links to it through one of its own."""
+    link = urllib.parse.urljoin("https://duckduckgo.com/", html.unescape(href))
+    parsed = urllib.parse.urlparse(link)
+    if parsed.path == "/l/":
+        return urllib.parse.parse_qs(parsed.query).get("uddg", [link])[0]
+    return link
 
 
 def web_search(query: str, limit: int = 5) -> str:
@@ -162,10 +178,10 @@ def web_search(query: str, limit: int = 5) -> str:
     matches = re.findall(r'class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)</a>', html_text, re.S)
     results = []
     for href, title_html in matches[: max(1, min(limit, 10))]:
-        title = re.sub(r"<[^>]+>", "", title_html).strip()
-        results.append({"title": title, "url": href})
+        title = html.unescape(re.sub(r"<[^>]+>", "", title_html)).strip()
+        results.append({"title": title, "url": result_url(href)})
     body = json.dumps({"query": q, "results": results}, indent=2)
-    return f"<<<UNTRUSTED_WEB_DATA>>>\n{body}\n<<<END_UNTRUSTED_WEB_DATA>>>"
+    return fenced(body)
 
 
 TOOLS = [
@@ -208,7 +224,7 @@ def handle(msg: dict):
             "result": {
                 "protocolVersion": "2025-06-18",
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "bate-plugin-web-search-fetch", "version": "1.0.0"},
+                "serverInfo": {"name": "bate-plugin-web-search-fetch", "version": "1.0.1"},
             },
         }
     if method == "ping":

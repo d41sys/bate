@@ -543,7 +543,6 @@ class TestLiveTransportAndSecretSafety(unittest.TestCase):
                 "surface_doc": surface_doc,
                 "transport_attrs": repr(transport.__dict__),
                 "state_channels": state.channels,
-                "outbound_queue": state.outbound_queue,
             }
         )
         self.assertNotIn(synthetic_secret, combined)
@@ -799,10 +798,9 @@ class TestLiveUnixSocketMCPServer(unittest.TestCase):
                 )
                 self.assertEqual(status, 200)
                 assert resp is not None
-                post_out = json.loads(resp["result"]["content"][0]["text"])
-                self.assertTrue(post_out["ok"])
-                self.assertEqual(post_out["mode"], "queued")
-                self.assertEqual(post_out["channel"], "C01ABC")
+                # The program has no connection to Slack: it says so, and counts nothing as sent.
+                self.assertTrue(resp["result"]["isError"])
+                self.assertIn("nothing was sent", resp["result"]["content"][0]["text"])
 
                 # Reject invalid channel, oversized text, and control characters
                 for bad_args in (
@@ -847,9 +845,8 @@ class TestLiveUnixSocketMCPServer(unittest.TestCase):
                 )
                 self.assertEqual(status, 200)
                 assert resp is not None
-                reply_out = json.loads(resp["result"]["content"][0]["text"])
-                self.assertTrue(reply_out["ok"])
-                self.assertEqual(reply_out["thread_ts"], "1700000000.000123")
+                self.assertTrue(resp["result"]["isError"])
+                self.assertIn("nothing was sent", resp["result"]["content"][0]["text"])
 
                 _, bad_thread = _rpc_post(
                     sock_path,
@@ -883,8 +880,7 @@ class TestLiveUnixSocketMCPServer(unittest.TestCase):
                 self.assertEqual(status, 200)
                 assert resp is not None
                 ch_out = json.loads(resp["result"]["content"][0]["text"])
-                self.assertEqual(ch_out["total"], 1)
-                self.assertEqual(ch_out["channels"][0]["id"], "C01ABC")
+                self.assertEqual(ch_out["total"], 0)
 
                 # 6. tools/call: slack_channel_status
                 status, resp = _rpc_post(

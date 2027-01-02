@@ -674,6 +674,20 @@ class TestGhidraServer(unittest.TestCase):
         self.assertEqual(self.mod.cache, {})
         self.assertFalse(q.empty())
 
+    def test_ghidra_analyses_the_next_binary_after_an_error_of_the_system(self):
+        for name in ("a.bin", "b.bin"):
+            self.mod.binaries[name] = {"state": "analysing", "error": ""}
+            self.mod.jobs.put((f"/made/up/{name}", name))
+        answers = [OSError(28, "No space left on device"), {"program": "b.bin"}]
+        with mock.patch.object(self.mod.ghidra, "ask", side_effect=answers):
+            threading.Thread(target=self.mod.analyse, daemon=True).start()
+            deadline = time.monotonic() + 20
+            while self.mod.binaries["b.bin"]["state"] == "analysing" and time.monotonic() < deadline:
+                time.sleep(0.01)
+        self.assertEqual(self.mod.binaries["a.bin"]["state"], "failed")
+        self.assertIn("No space left", self.mod.binaries["a.bin"]["error"])
+        self.assertEqual(self.mod.binaries["b.bin"]["state"], "ready")
+
 
 class TestBateServerJavaHardening(unittest.TestCase):
     def test_java_hardening_invariants(self):
