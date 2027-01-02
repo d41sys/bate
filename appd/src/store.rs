@@ -2925,6 +2925,9 @@ struct StoredRoutine {
     routine: Routine,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     hook_token_hash: Option<String>,
+    /// How a start that waits for its precheck is recorded if the service stops before it ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    starting: Option<RoutineRun>,
 }
 
 fn parse_stored_routine(
@@ -3094,6 +3097,7 @@ fn move_secrets(db: &Connection) -> Result<()> {
         let replacement = json(&StoredRoutine {
             routine: stored.routine,
             hook_token_hash: Some(hash),
+            starting: stored.starting,
         });
         let blank = "UPDATE routines SET routine = ?1 WHERE bot = ?2 AND id = ?3";
         found.push((
@@ -6965,6 +6969,7 @@ impl Store {
         let replacement = StoredRoutine {
             routine: scrubbed,
             hook_token_hash: Some(hash.clone()),
+            starting: stored.starting.clone(),
         };
         if self
             .0
@@ -7201,6 +7206,7 @@ impl Store {
         let stored = StoredRoutine {
             routine: stored_routine,
             hook_token_hash,
+            starting: old.and_then(|o| o.starting),
         };
         self.0
             .execute(
@@ -7387,6 +7393,30 @@ impl Store {
         }
         self.put_routine(bot, routine)?;
         tx.commit()
+    }
+
+    /// Keeps `run` beside the routine while its precheck runs, for `lost_starts` to find if the
+    /// service stops meanwhile; `None` once that start is settled.
+    pub fn set_starting(&self, bot: &str, routine: &str, run: Option<&RoutineRun>) -> Result<()> {
+        self.0
+            .execute(
+                "UPDATE routines SET routine = CASE WHEN ?3 IS NULL \
+                 THEN json_remove(routine, '$.starting') \
+                 ELSE json_set(routine, '$.starting', json(?3)) END \
+                 WHERE bot = ?1 AND id = ?2",
+                params![bot, routine, run.map(json)],
+            )
+            .map(drop)
+    }
+
+    /// The starts that waited for their precheck when the service stopped, by bot and routine.
+    pub fn lost_starts(&self) -> Result<Vec<(String, String, RoutineRun)>> {
+        let mut stmt = self.0.prepare(
+            "SELECT bot, id, json_extract(routine, '$.starting') FROM routines \
+             WHERE json_extract(routine, '$.starting') IS NOT NULL",
+        )?;
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, parse(r.get(2)?)?)))?
+            .collect()
     }
 
     /// The run of a routine that has `run_id`.
@@ -9825,6 +9855,7 @@ mod tests {
         let stored_r = json(&StoredRoutine {
             routine,
             hook_token_hash: Some(hash_a.clone()),
+            starting: None,
         });
         assert!(!stored_r.contains(&tok_a));
         assert!(!stored_r.contains("hookToken\""));

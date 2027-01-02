@@ -397,9 +397,9 @@ pub enum Wrote {
     Unsure(String),
 }
 
-/// In a debug build, a test holds the writer between two steps, or ends the service there, by
-/// files in the folder `BATE_VAULT_GATE` names.
-fn gate(undo: bool, step: &str) {
+/// In a debug build, a test holds the writer between two steps, or a proposal before its note is
+/// read, or ends the service there, by files in the folder `BATE_VAULT_GATE` names.
+pub fn gate(undo: bool, step: &str) {
     if cfg!(debug_assertions)
         && let Some(gates) = std::env::var_os("BATE_VAULT_GATE")
     {

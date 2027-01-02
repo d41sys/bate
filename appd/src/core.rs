@@ -27,8 +27,9 @@ use proto::projects::{Peer, Project, ProjectConnector, Room};
 use proto::prompts::SavedPrompt;
 use proto::risk::{BrowserContext, DesktopContext, RiskSummary};
 use proto::routines::{
-    After, AfterMiss, AfterOutcome, Backoff, CapWord, Check, ENDED_PAUSED, ENDED_STOPPED,
-    Frequency, MissWhy, REASON_ROUTINE_LIMIT, Routine, RoutineRun, RunOutcome, TokenCap, Watch,
+    After, AfterMiss, AfterOutcome, Backoff, CapWord, Check, ENDED_PAUSED, ENDED_RESTART,
+    ENDED_STOPPED, Frequency, MissWhy, REASON_ROUTINE_LIMIT, Routine, RoutineRun, RunOutcome,
+    TokenCap, Watch,
 };
 use proto::sources::Searcher;
 use proto::{
@@ -1282,6 +1283,40 @@ fn trash(from: &std::path::Path, name: &str) -> io::Result<()> {
     moved
 }
 
+/// A bot's folder has the name it gets in the Trash before it is moved there. One that a stop
+/// of the service left so, while its bot is still there, gets its own name back.
+fn restore_bot_folders(store: &Store) {
+    let bots = store.bots().unwrap_or_else(|e| {
+        log!("bots not read: {e}");
+        Vec::new()
+    });
+    let lost: Vec<String> = bots
+        .into_iter()
+        .map(|b| b.id)
+        .filter(|id| fs::symlink_metadata(paths::bot_dir(id)).is_err())
+        .collect();
+    if lost.is_empty() {
+        return;
+    }
+    let Ok(there) = fs::read_dir(paths::home().join("bots")) else {
+        return;
+    };
+    for entry in there.flatten() {
+        let name = entry.file_name();
+        let Some(bot) = (lost.iter()).find(|id| {
+            name.to_str()
+                .and_then(|name| name.strip_suffix(id.as_str()))
+                .is_some_and(|label| label.ends_with(' '))
+        }) else {
+            continue;
+        };
+        match fs::rename(entry.path(), paths::bot_dir(bot)) {
+            Ok(()) => log!("bot {bot}: its folder has its name again"),
+            Err(e) => log!("bot {bot}: its folder not renamed back: {e}"),
+        }
+    }
+}
+
 /// Thinking efforts a model server takes (`reasoning_effort` / `reasoning.effort` / Anthropic budget).
 const EFFORTS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
@@ -1734,8 +1769,9 @@ fn is_page_tool_question(asked: &Value) -> bool {
 /// What a window's request changes in the store once the engine has accepted it.
 enum Settles {
     Nothing,
-    /// The prompt enters the transcript and the ledger entry becomes `sent`.
-    Prompt(Outgoing),
+    /// The prompt enters the transcript and the ledger entry becomes `sent`. The conversation's
+    /// draft as it was when the prompt was handed over is removed, unless it changed since.
+    Prompt(Outgoing, Option<(String, i64)>),
     /// The answered question is closed, and an "Always" answer is remembered as this grant; with
     /// `true`, an "Allow in this conversation" answer, which is kept for that conversation only.
     /// The third field carries any one-shot `(kind, target)` approval recorded on send so an
@@ -2559,6 +2595,7 @@ impl Core {
         heartbeat: Arc<Heartbeat>,
     ) -> Core {
         store.hydrate_log_secrets();
+        restore_bot_folders(&store);
         if hook_port.is_none() {
             // Whoever holds the port instead is handed the token of every request meant for
             // us. New tokens make those worthless.
@@ -2724,6 +2761,7 @@ impl Core {
         self.follow_provider(false);
         self.look_at_sleep_settings();
         self.tell_of_lost_runs();
+        self.tell_of_lost_starts();
         // Sweep expired off-the-record conversations once on startup before draining queues.
         let _ = self.sweep_expired_ephemeral();
         // A delete that a stop of the service cut off.
@@ -3381,10 +3419,12 @@ impl Core {
                 label,
                 result,
             } => {
-                self.deleting.remove(&bot);
+                // Until nothing of it is left, nothing may start its engine, which would make
+                // its folder again.
                 let gone = result
                     .map_err(|e| ("trash_failed", e))
                     .and_then(|()| self.forget_bot(&bot));
+                self.deleting.remove(&bot);
                 match gone {
                     // Close its Chrome instances off `Core::run`, then move all of its browser
                     // profiles to the Trash before replying.
@@ -3410,7 +3450,10 @@ impl Core {
                             Ok(json!({}))
                         });
                     }
-                    Err(refusal) => self.reply(client, &id, "delete_bot", Err(refusal)),
+                    Err(refusal) => {
+                        self.reply(client, &id, "delete_bot", Err(refusal));
+                        self.drain_queue(&bot);
+                    }
                 }
             }
             Msg::AdapterBuilt { client, id, result } => {
@@ -3539,7 +3582,7 @@ impl Core {
                 self.undo_ended(&bot, &copies);
                 self.say_not_kept(&bot, &conversation, &outcome.not_kept);
                 if let Err(undo::Failure::Partial { error, files }) = outcome.result {
-                    return self.undo_stopped(
+                    self.undo_stopped(
                         client,
                         &id,
                         "undo_change",
@@ -3547,6 +3590,7 @@ impl Core {
                         &copies,
                         (&error, &files, &outcome.not_kept),
                     );
+                    return self.drain_queue(&bot);
                 }
                 let reply = match outcome.result {
                     Ok(()) => {
@@ -3577,6 +3621,7 @@ impl Core {
                     Err(undo::Failure::Partial { .. }) => unreachable!("answered above"),
                 };
                 self.reply(client, &id, "undo_change", reply);
+                self.drain_queue(&bot);
             }
             Msg::MemorySearchSynced {
                 client,
@@ -4101,8 +4146,7 @@ impl Core {
                     .store
                     .create_bot(&sys::random_hex(4), name, now_ms())
                     .map_err(internal)?;
-                sys::create_private_dir(&paths::bot_dir(&bot.id))
-                    .map_err(|e| ("internal", e.to_string()))?;
+                self.make_folder(&bot.id)?;
                 self.broadcast(&json!({"type": "bots_changed"}));
                 Ok(Some(
                     json!({"bot": self.bot_info(&bot.id, serde_json::to_value(&bot).expect("serializable"))}),
@@ -4215,16 +4259,16 @@ impl Core {
                             text: text.into(),
                             mode,
                         };
+                        let draft = self.store.draft(&conversation).map_err(internal)?;
                         self.send_prompt_to(&bot, Some(&conversation), prompt, |p| {
                             Waiter::Window {
                                 client,
                                 id: id.clone(),
                                 command: command.into(),
-                                settles: Settles::Prompt(p),
+                                settles: Settles::Prompt(p, draft),
                             }
                         })?;
                         self.queue_paused.remove(&bot);
-                        self.clear_draft(&bot, &conversation);
                         Ok(None)
                     }
                 }
@@ -4646,7 +4690,7 @@ impl Core {
                     .map(|r| r.mode);
                 let Some(mode) = active_mode else {
                     // No turn to steer: the message is the conversation's next prompt.
-                    self.requeue(&bot, &conversation, vec![(text.to_owned(), TurnMode::Act)]);
+                    self.requeue(&bot, &conversation, text, TurnMode::Act)?;
                     self.queue_paused.remove(&bot);
                     self.drain_queue(&bot);
                     return Ok(Some(json!({"queued": true})));
@@ -9912,6 +9956,14 @@ impl Core {
         // answer: stopping it is the only way to stop that.
         if matches!(op, Op::Abort) && r.acp && (!r.ready || r.opening > 0) {
             write_op(bot, r, &id, &Op::Stop);
+            let cancelled = r.cancel_stop;
+            let later = r.waiting.values().find_map(|w| match w {
+                Waiter::Later { id, caller, .. } => Some((*id, caller.clone())),
+                _ => None,
+            });
+            if !cancelled && !self.is_paused(bot) {
+                self.hold_stopped(bot, later);
+            }
             self.on_response(bot, waiter, None);
             return Ok(());
         }
@@ -9929,6 +9981,29 @@ impl Core {
             r.queued.push((id, op));
         }
         Ok(())
+    }
+
+    /// The person stopped an agent that had not begun a turn yet. As after any Stop, what waits
+    /// in the queue is held, and the later turn it was to start (`later`) is over.
+    fn hold_stopped(&mut self, bot: &str, later: Option<(i64, Option<Caller>)>) {
+        match later {
+            Some((_, Some(caller))) => {
+                self.answer_caller(bot, caller, Err("its user stopped it".into()));
+            }
+            Some((id, None)) => {
+                if let Err((_, e)) = self.drop_later(bot, id) {
+                    log!("bot {bot}: later turn {id} not removed: {e}");
+                }
+            }
+            None => {}
+        }
+        let waits = self.store.queue(bot).unwrap_or_default();
+        if let Some(first) = waits.first() {
+            self.queue_paused.insert(bot.to_owned());
+            self.broadcast(
+                &json!({"type": "queue_changed", "bot": bot, "conversation": first.conversation}),
+            );
+        }
     }
 
     /// Has the installed agent of `bot` ended, with all it started, and started again with a
@@ -11063,7 +11138,7 @@ impl Core {
         };
         said.extend(r.waiting.values().filter_map(|waiter| match waiter {
             Waiter::Window {
-                settles: Settles::Prompt(p),
+                settles: Settles::Prompt(p, _),
                 ..
             }
             | Waiter::Routine { prompt: p, .. }
@@ -11674,6 +11749,14 @@ impl Core {
         Ok(())
     }
 
+    /// Makes the folder of `bot`, which was just made; without one the bot is taken back.
+    fn make_folder(&mut self, bot: &str) -> Result<(), Refusal> {
+        sys::create_private_dir(&paths::bot_dir(bot)).map_err(|e| {
+            self.unmake(&[bot.to_owned()]);
+            ("internal", e.to_string())
+        })
+    }
+
     /// Takes back bots `add_roles` made: nothing in them is the user's yet.
     fn unmake(&mut self, bots: &[String]) {
         for bot in bots {
@@ -11820,7 +11903,9 @@ impl Core {
         if changed {
             self.stop_server(&id);
             // A running bot needs it now; the others when their engines start.
-            if p.bots.iter().any(|bot| self.engines.contains_key(bot)) {
+            if (p.connector.is_some() || p.workplace.is_some())
+                && p.bots.iter().any(|bot| self.engines.contains_key(bot))
+            {
                 self.ensure_server(&p);
             } else {
                 self.server_changed(&id);
@@ -11960,7 +12045,7 @@ impl Core {
                                 | Waiter::Queued { .. }
                                 | Waiter::Later { .. }
                                 | Waiter::Window {
-                                    settles: Settles::Prompt(_) | Settles::Rewind(..),
+                                    settles: Settles::Prompt(..) | Settles::Rewind(..),
                                     ..
                                 }
                         )
@@ -12121,22 +12206,32 @@ impl Core {
             .collect())
     }
 
-    /// Puts steers that never reached a turn first in the conversation's queue, in the order
-    /// they were sent, preserving each steer's turn mode.
-    fn requeue(&mut self, bot: &str, conversation: &str, entries: Vec<(String, TurnMode)>) {
-        for (text, mode) in entries.iter().rev() {
-            let nonce = format!("steer-{}", sys::random_hex(4));
-            if let Err(e) = self
-                .store
-                .enqueue(conversation, &nonce, text, *mode, true, true)
-            {
-                log!("bot {bot}: steer not queued: {e}");
+    /// Puts a steer that never reached a turn first in the conversation's queue, in the turn
+    /// mode it was sent with.
+    fn requeue(
+        &mut self,
+        bot: &str,
+        conversation: &str,
+        text: &str,
+        mode: TurnMode,
+    ) -> Result<(), Refusal> {
+        let nonce = format!("steer-{}", sys::random_hex(4));
+        self.store
+            .enqueue(conversation, &nonce, text, mode, true, true)
+            .map_err(internal)?;
+        self.broadcast(&json!({"type": "queue_changed", "bot": bot, "conversation": conversation}));
+        Ok(())
+    }
+
+    /// `requeue` of each, in the order they were sent. They were answered as taken: one that
+    /// cannot be stored is said in the conversation, with its text.
+    fn requeue_steers(&mut self, bot: &str, conversation: &str, steers: Vec<(String, TurnMode)>) {
+        for (text, mode) in steers.iter().rev() {
+            if let Err((_, e)) = self.requeue(bot, conversation, text, *mode) {
+                let said =
+                    format!("A message could not be kept and was not run: {e}. It was: {text}");
+                self.record(bot, conversation, json!({"type": "notice", "text": said}));
             }
-        }
-        if !entries.is_empty() {
-            self.broadcast(
-                &json!({"type": "queue_changed", "bot": bot, "conversation": conversation}),
-            );
         }
     }
 
@@ -12241,7 +12336,7 @@ impl Core {
     /// Sends the bot's first queued prompt if the bot is free; the next one goes when its
     /// turn ends.
     fn drain_queue(&mut self, bot: &str) {
-        if self.queue_paused.contains(bot) {
+        if self.queue_paused.contains(bot) || self.deleting.contains(bot) {
             return;
         }
         while !self.is_paused(bot) && self.free(bot) {
@@ -12291,7 +12386,11 @@ impl Core {
                     }
                     let (text, caller) = self.room_prompt(bot, &nonce, text);
                     let caller = caller.or_else(|| self.answer_hold(&nonce));
-                    let prompt = Outgoing { nonce, text, mode };
+                    let prompt = Outgoing {
+                        nonce: nonce.clone(),
+                        text,
+                        mode,
+                    };
                     let sent = self.send_prompt_to(bot, Some(&conversation), prompt, |prompt| {
                         Waiter::Queued {
                             prompt,
@@ -12299,8 +12398,14 @@ impl Core {
                             own,
                         }
                     });
-                    if let Err((_, e)) = sent {
-                        log!("bot {bot}: queued prompt not sent: {e}");
+                    match sent {
+                        Ok(()) => {}
+                        // These pass, and the queue goes on then.
+                        Err((
+                            "busy" | "no_such_bot" | "keychain_waiting" | "keychain_refused",
+                            e,
+                        )) => log!("bot {bot}: queued prompt not sent: {e}"),
+                        Err((_, e)) => self.hold_refused(bot, &nonce, &e),
                     }
                     return;
                 }
@@ -14983,10 +15088,21 @@ impl Core {
         });
     }
 
+    /// The conversation in which `bot` did the work of `mail`; if that is gone, its current one.
+    fn handoff_conversation(&mut self, bot: &str, mail: i64) -> Result<String, Refusal> {
+        let kept = (self.store.mail(mail).map_err(internal)?).and_then(|m| m.to_conversation);
+        if let Some(kept) = kept
+            && (self.store.conversation(&kept).map_err(internal)?).is_some()
+        {
+            return Ok(kept);
+        }
+        self.conversation_apart(bot)
+    }
+
     /// Puts the whole command on a card in the worker's conversation, with who asked: only
     /// Approve and Deny, once. `answer_handoff` goes on from the answer.
     fn ask_check(&mut self, bot: &str, mail: i64, command: String, askers: &[String]) {
-        let conversation = match self.conversation_apart(bot) {
+        let conversation = match self.handoff_conversation(bot, mail) {
             Ok(conversation) => conversation,
             Err((_, e)) => {
                 let why = format!("the person could not be asked: {e}");
@@ -17401,23 +17517,37 @@ impl Core {
         self.finish_mcp_bridge(&p.bot, &p.conversation, call_id, saved, p.reply);
     }
 
+    /// Has every saved secret of `bot` that has a value in the cache, without macOS asking.
+    fn know_secrets(&mut self, bot: &str) -> rusqlite::Result<()> {
+        for (name, _, _) in self.store.secrets_scoped(bot)? {
+            let cached = self.secret_cache.get(bot);
+            if cached.is_some_and(|m| m.iter().any(|(n, _)| *n == name)) {
+                continue;
+            }
+            if let Some(value) = self.store.secret_value_silent(bot, &name)? {
+                self.cache_secret(bot, &name, &value);
+            }
+        }
+        Ok(())
+    }
+
+    /// The result without the bot's secrets. While these cannot be read its text is withheld,
+    /// but not whether the call ended well: one told as failed would be made again.
     fn scrub_mcp_result(
-        &self,
+        &mut self,
         bot: &str,
         result: Result<String, String>,
     ) -> Result<String, String> {
-        let registered = match self.store.secrets_scoped(bot) {
-            Ok(rows) => rows,
-            Err(e) => return Err(format!("could not read secrets to scrub output: {e}")),
-        };
-        if !registered.is_empty() {
-            let cached = self.secret_cache.get(bot);
-            let missing = registered
-                .iter()
-                .any(|(name, _, _)| cached.is_none_or(|m| !m.iter().any(|(n, _)| n == name)));
-            if missing {
-                return Err("could not read secrets to scrub output: secrets are not ready".into());
-            }
+        if let Err(e) = self.know_secrets(bot) {
+            log!("bot {bot}: a call's output is withheld: {e}");
+            let why = "is withheld: Bate could not read this bot's saved secrets to keep them out \
+                       of it";
+            return match result {
+                Ok(_) => Ok(format!(
+                    "The call ended without an error. Its output {why}. Do not make the call again for that."
+                )),
+                Err(_) => Err(format!("The call failed. The reason {why}.")),
+            };
         }
         let scrub = |text: &str| {
             let after_cache = self.scrub_text_for_bot(bot, text);
@@ -17757,10 +17887,13 @@ impl Core {
             text: retry_text(&sender, &command.unwrap_or_default(), &how, &output),
             mode: TurnMode::Act,
         };
-        if self
-            .send_prompt(bot, prompt, |p| Waiter::Peer { caller, prompt: p })
-            .is_err()
-        {
+        let sent = self.handoff_conversation(bot, mail).and_then(|c| {
+            self.send_prompt_to(bot, Some(&c), prompt, |p| Waiter::Peer {
+                caller,
+                prompt: p,
+            })
+        });
+        if sent.is_err() {
             self.end_check(bot, "failed", &how, &output);
         }
     }
@@ -21230,7 +21363,7 @@ impl Core {
         if let Event::TurnEnd { reason, .. } = &ev {
             if let Some(r) = self.engines.get_mut(bot) {
                 let steered = std::mem::take(&mut r.steered);
-                self.requeue(bot, &conversation, steered);
+                self.requeue_steers(bot, &conversation, steered);
             }
             if let Some(chain) = own {
                 self.settle_resume(bot, &conversation, *reason, stop, chain);
@@ -21910,17 +22043,23 @@ impl Core {
 
     /// Closes what is still asked in `conversation`: all of it, or what the sub-agent `agent`
     /// asked. `take_question` takes the chat codes of each with it.
+    /// What a client or a Brief asked for outside the turn stays when the turn ends.
     fn close_questions(&mut self, bot: &str, conversation: &str, agent: Option<&str>) {
         let open = match self.store.questions(conversation) {
             Ok(open) => open,
             Err(e) => return log!("bot {bot}: store: {e}"),
         };
         let mut closed = false;
+        let outside: HashSet<String> = (self.mcp_pending.iter())
+            .filter(|(_, p)| p.reply.turn().is_none())
+            .map(|(question, _)| question.clone())
+            .collect();
         // A card that says an agent gave up stays until the person has seen it.
-        for q in open
-            .iter()
-            .filter(|q| q.get("gaveUp").is_none() && agent.is_none_or(|agent| q["agent"] == agent))
-        {
+        for q in open.iter().filter(|q| {
+            q.get("gaveUp").is_none()
+                && agent.is_none_or(|agent| q["agent"] == agent)
+                && !q["question"].as_str().is_some_and(|q| outside.contains(q))
+        }) {
             closed = true;
             let q = q["question"].as_str().unwrap_or_default();
             if let Err(e) = self.take_question(bot, conversation, q) {
@@ -21930,7 +22069,7 @@ impl Core {
         match agent {
             None => self
                 .remote_codes
-                .retain(|_, (b, c, _)| !(b == bot && c == conversation)),
+                .retain(|_, (b, c, q)| !(b == bot && c == conversation) || outside.contains(&*q)),
             Some(_) if closed => self.broadcast(&json!({"type": "bots_changed"})),
             Some(_) => {}
         }
@@ -22010,6 +22149,7 @@ impl Core {
         let offered = own_chat_chain(&waiter);
         let mut forked = None;
         let mut rewind_lesson = None;
+        let mut not_queued = None;
         match waiter {
             Waiter::Window {
                 client,
@@ -22018,10 +22158,18 @@ impl Core {
                 settles,
             } => {
                 match (&settles, &error) {
-                    (Settles::Prompt(p), _) => {
+                    (Settles::Prompt(p, draft), _) => {
                         self.settle_prompt(bot, p, error.is_none(), true, false);
                         if error.is_none() {
                             self.set_chain(bot, offered);
+                            if draft.is_some()
+                                && self
+                                    .store
+                                    .draft(&conversation)
+                                    .is_ok_and(|now| now == *draft)
+                            {
+                                self.clear_draft(bot, &conversation);
+                            }
                         }
                     }
                     // A question is closed only once the engine took the answer.
@@ -22122,14 +22270,17 @@ impl Core {
                         {
                             r.steered.remove(i);
                         }
-                        self.requeue(bot, &conversation, vec![(text.clone(), *mode)]);
+                        not_queued = self.requeue(bot, &conversation, text, *mode).err();
                         self.drain_queue(bot);
                     }
                     _ => {}
                 }
                 let rewound = matches!(settles, Settles::Rewind(..));
                 let result = match (&settles, error) {
-                    (Settles::Steer(..), Some(_)) => Ok(json!({"queued": true})),
+                    (Settles::Steer(..), Some(_)) => match not_queued {
+                        Some(refusal) => Err(refusal),
+                        None => Ok(json!({"queued": true})),
+                    },
                     (_, Some(e)) => Err(("engine_error", e)),
                     (_, None) => {
                         let mut data = serde_json::Map::new();
@@ -22632,7 +22783,7 @@ impl Core {
             self.end_check(bot, "not_run", why, "");
         }
         let steered = std::mem::take(&mut r.steered);
-        self.requeue(bot, &r.conversation, steered);
+        self.requeue_steers(bot, &r.conversation, steered);
         // Prompts still queued were never written: the engine cannot have them.
         let unwritten: Vec<String> = r
             .queued
@@ -22646,7 +22797,7 @@ impl Core {
         }
         for (req, waiter) in r.waiting {
             if let Waiter::Window {
-                settles: Settles::Prompt(p),
+                settles: Settles::Prompt(p, _),
                 ..
             }
             | Waiter::Routine { prompt: p, .. }
@@ -23310,18 +23461,103 @@ impl Core {
                 result,
             });
         });
+        // A catch-up run is told as missed already, until it is sent.
+        if !(start.covers && start.due.is_some()) {
+            let mut run = run_of(
+                RunOutcome::Failed,
+                Some("The service stopped while the precheck ran.".into()),
+            );
+            run.reason = Some(ENDED_RESTART.to_owned());
+            run.by = start.by.clone();
+            run.due_at_ms = start.due;
+            self.set_starting(&key.0, &key.1, Some(&run));
+        }
         self.starting.insert(key, Starting { start, cancel });
         Started::Waiting
     }
 
+    /// Keeps, or with `None` clears, what is told of a start if the service stops before its
+    /// precheck ends.
+    fn set_starting(&self, bot: &str, routine: &str, run: Option<&RoutineRun>) {
+        if let Err(e) = self.store.set_starting(bot, routine, run) {
+            log!("bot {bot}: routine {routine}: start not kept: {e}");
+        }
+    }
+
+    /// The starts whose precheck ran when the service stopped: a time of the schedule is a
+    /// missed one, any other start a run that failed.
+    fn tell_of_lost_starts(&mut self) {
+        let lost = self.store.lost_starts().unwrap_or_else(|e| {
+            log!("unfinished starts not read: {e}");
+            Vec::new()
+        });
+        for (bot, id, run) in lost {
+            let found = self.store.routines_without_tokens(&bot);
+            let found = found.map(|all| all.into_iter().find(|r| r.id.as_deref() == Some(&*id)));
+            let mut r = match found {
+                Ok(Some(r)) => r,
+                Ok(None) => continue,
+                Err(e) => {
+                    log!("bot {bot}: routine {id}: {e}");
+                    continue;
+                }
+            };
+            match run.due_at_ms {
+                Some(due) => {
+                    self.note_miss(&bot, &r, (due, due), 1, MissWhy::NotRunning);
+                    // One that now waits to run has not been missed for good.
+                    if !self.waiting.contains(&(bot.clone(), id.clone())) {
+                        self.record_missed(&bot, &mut r, (due, due), 1);
+                    }
+                }
+                None => {
+                    r.last_run = Some(run);
+                    self.record_run(&bot, &r, false);
+                }
+            }
+            self.set_starting(&bot, &id, None);
+        }
+    }
+
+    /// Puts the routine as it is stored now into `start`, which waited for its precheck. Gives
+    /// whether the start still stands: not if the routine was switched off, or its precheck or
+    /// the watch that started it is another one. `None`: the routine is gone.
+    fn reread(&self, bot: &str, start: &mut Start) -> Option<bool> {
+        let all = self.store.routines_without_tokens(bot).unwrap_or_else(|e| {
+            log!("bot {bot}: routines not read: {e}");
+            Vec::new()
+        });
+        let mut r = all.into_iter().find(|r| r.id == start.r.id)?;
+        let was = &start.r;
+        let watched = start.seen.is_some();
+        let stands = (r.enabled || !was.enabled)
+            && r.precheck == was.precheck
+            && (!watched || r.watch == was.watch);
+        if watched && stands {
+            // The answer that started it is stored with its run.
+            r.last_check = was.last_check.clone();
+        }
+        start.scheduled &= r.schedule == was.schedule;
+        start.r = r;
+        Some(stands)
+    }
+
     /// The precheck of a routine ended: its start goes on, unless it was cancelled meanwhile.
     fn on_prechecked(&mut self, bot: &str, routine: &str, result: io::Result<precheck::Checked>) {
-        let Some(Starting { start, .. }) =
+        let Some(Starting { mut start, .. }) =
             self.starting.remove(&(bot.to_owned(), routine.to_owned()))
         else {
             return;
         };
+        let Some(stands) = self.reread(bot, &mut start) else {
+            self.tell(bot, &start.reply, &Started::Gone);
+            return self.drain_queue(bot);
+        };
         let gate = match result {
+            _ if !stands => Gate::Skip(
+                "precheck",
+                Some("the routine was changed while it ran".into()),
+            ),
             Ok(precheck::Checked::Passed(out)) => Gate::Go(Some(out)),
             // The first line it printed, or how it ended if it printed none.
             Ok(precheck::Checked::Stopped {
@@ -23338,6 +23574,7 @@ impl Core {
             Err(e) => Gate::Fail(format!("the precheck could not be started: {e}")),
         };
         self.finish_start(bot, start, gate);
+        self.set_starting(bot, routine, None);
         // What queued while the precheck ran has nothing else to wait for.
         self.drain_queue(bot);
     }
@@ -23351,20 +23588,22 @@ impl Core {
             .cloned()
             .collect();
         for key in keys {
-            let Some(Starting { start, cancel }) = self.starting.remove(&key) else {
+            let Some(Starting { mut start, cancel }) = self.starting.remove(&key) else {
                 continue;
             };
             cancel.store(true, Ordering::Relaxed);
-            let how = match paused {
-                Some(reason) => {
-                    if let Some(due) = start.due {
+            let stands = paused.and_then(|_| self.reread(bot, &mut start));
+            let how = match (paused, stands) {
+                (Some(reason), Some(stands)) => {
+                    if let Some(due) = start.due.filter(|_| stands) {
                         self.note_miss(bot, &start.r, (due, due), 1, MissWhy::Paused);
                     }
                     self.skip_run(bot, start.r, reason, None, start.by.as_deref(), start.due);
                     Started::Paused
                 }
-                None => Started::Gone,
+                _ => Started::Gone,
             };
+            self.set_starting(bot, &key.1, None);
             self.tell(bot, &start.reply, &how);
         }
     }
@@ -24068,6 +24307,7 @@ impl Core {
         self.engines.get(bot).is_some_and(|r| {
             r.routine.is_some()
                 || r.later > Some(0)
+                || r.answer_of.is_some()
                 || r.call
                     .as_ref()
                     .is_some_and(|c| !matches!(c.caller, Caller::Room { .. }))
@@ -25295,56 +25535,58 @@ impl Core {
         };
         // A chat is told of one cut off also while the bot may start nothing.
         let rows: Vec<store::Later> = rows.filter(|row| !self.had_later(bot, row)).collect();
-        let Some(row) = rows.into_iter().next() else {
-            return;
-        };
-        if self.is_paused(bot) || !self.free(bot) {
-            return;
-        }
-        // The checks every start has (a connector that needs a sign-in): the turn waits.
-        if !matches!(
-            self.gate(bot, &Routine::default(), false, true),
-            Gate::Go(_)
-        ) {
-            return;
-        }
-        let nonce = format!("later-{}", row.id);
-        match self.store.ledger(bot, &nonce) {
-            Ok(None) => {}
-            // An engine that stopped may have had it: it never runs twice.
-            Ok(Some(_)) => {
-                log!("bot {bot}: later turn {} was sent before: dropped", row.id);
-                return if let Err((_, e)) = self.drop_later(bot, row.id) {
-                    log!("bot {bot}: later turn not removed: {e}");
-                };
+        for row in rows {
+            if self.is_paused(bot) || !self.free(bot) {
+                return;
             }
-            Err(e) => return log!("bot {bot}: ledger not read: {e}"),
-        }
-        let (id, chain) = (row.id, row.chain);
-        let caller = self.later_caller(bot, &row);
-        let unpaired = row.chat.is_some() && caller.is_none();
-        let prompt = Outgoing {
-            nonce,
-            text: match row.resume {
-                Some(_) if row.note == FOLDER_NOTE => FOLDER_TEXT.to_owned(),
-                Some(_) => RESUME_TEXT.to_owned(),
-                None => later_text(&row.note),
-            },
-            mode: (row.resume.as_deref())
-                .and_then(TurnMode::parse)
-                .unwrap_or_default(),
-        };
-        let sent = self.send_prompt_to(bot, Some(&row.conversation), prompt, |prompt| {
-            Waiter::Later {
-                id,
-                chain,
-                prompt,
-                caller,
-                unpaired,
+            // The checks every start has (a connector that needs a sign-in): the turn waits.
+            if !matches!(
+                self.gate(bot, &Routine::default(), false, true),
+                Gate::Go(_)
+            ) {
+                return;
             }
-        });
-        if let Err((_, e)) = sent {
-            log!("bot {bot}: later turn not sent: {e}");
+            let nonce = format!("later-{}", row.id);
+            match self.store.ledger(bot, &nonce) {
+                Ok(None) => {}
+                // An engine that stopped may have had it: it never runs twice.
+                Ok(Some(_)) => {
+                    log!("bot {bot}: later turn {} was sent before: dropped", row.id);
+                    return if let Err((_, e)) = self.drop_later(bot, row.id) {
+                        log!("bot {bot}: later turn not removed: {e}");
+                    };
+                }
+                Err(e) => return log!("bot {bot}: ledger not read: {e}"),
+            }
+            let (id, chain) = (row.id, row.chain);
+            let caller = self.later_caller(bot, &row);
+            let unpaired = row.chat.is_some() && caller.is_none();
+            let prompt = Outgoing {
+                nonce,
+                text: match row.resume {
+                    Some(_) if row.note == FOLDER_NOTE => FOLDER_TEXT.to_owned(),
+                    Some(_) => RESUME_TEXT.to_owned(),
+                    None => later_text(&row.note),
+                },
+                mode: (row.resume.as_deref())
+                    .and_then(TurnMode::parse)
+                    .unwrap_or_default(),
+            };
+            let sent = self.send_prompt_to(bot, Some(&row.conversation), prompt, |prompt| {
+                Waiter::Later {
+                    id,
+                    chain,
+                    prompt,
+                    caller,
+                    unpaired,
+                }
+            });
+            match sent {
+                Ok(()) => return,
+                // It can never run as it is: it goes, so that what is behind it can.
+                Err(("not_supported" | "study_engine", why)) => self.refuse_later(bot, &row, &why),
+                Err((_, e)) => return log!("bot {bot}: later turn not sent: {e}"),
+            }
         }
     }
 
@@ -26100,7 +26342,7 @@ fn later_text(note: &str) -> String {
 fn own_chat_chain(waiter: &Waiter) -> Option<u32> {
     match waiter {
         Waiter::Window {
-            settles: Settles::Prompt(_),
+            settles: Settles::Prompt(..),
             ..
         } => Some(0),
         // An answer to another bot waits in the queue like the person's prompt, but is not one.

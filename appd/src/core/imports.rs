@@ -372,8 +372,7 @@ impl Core {
         let bot = (self.store)
             .create_bot(&sys::random_hex(4), &name, now_ms())
             .map_err(internal)?;
-        sys::create_private_dir(&paths::bot_dir(&bot.id))
-            .map_err(|e| ("internal", e.to_string()))?;
+        self.make_folder(&bot.id)?;
         self.broadcast(&json!({"type": "bots_changed"}));
         Ok(bot.id)
     }
