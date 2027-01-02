@@ -41,6 +41,7 @@ use std::any::Any;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use weft::{
     Act, Align, Anchor, Cx, El, ImageFit, Justify, KeyEvent, Picture, Proxy, Role, Runtime, Window,
     WindowLevel, WindowPlace, col, el, row, text, text_area,
@@ -107,6 +108,10 @@ const CONTEXT: &str = "quick:context";
 const SHOT: &str = "quick:shot";
 /// The part of the screen the person draws a box round, which the main window asks for.
 const PART: &str = "quick:part";
+/// How long the box may take: Bate Helper takes it away after 9 minutes.
+const DRAWING_WAITS: Duration = Duration::from_secs(9 * 60 + 30);
+/// How long the answer may take once the box is to go.
+const STOP_WAITS: Duration = Duration::from_secs(5);
 /// The value of "Part of the screen…" among the windows a picture can be of.
 const A_PART: &str = "part";
 /// How high the small picture of that part is, and the widest it gets.
@@ -440,7 +445,9 @@ pub struct Hold {
     handed: Handed,
     /// The panel has made way for a box to be drawn on the screen: Escape is held meanwhile, for
     /// the keys may be another app's.
-    drawing: Option<Option<Held>>,
+    drawing: Option<Drawing>,
+    /// How many boxes were asked for.
+    turn: u64,
     offer: Offer,
 }
 
@@ -458,6 +465,7 @@ impl Default for Hold {
             draft: KeptDraft::default(),
             handed: Handed::default(),
             drawing: None,
+            turn: 0,
             offer: Offer::default(),
         }
     }
@@ -607,57 +615,137 @@ fn show_handed(app: &mut App, act: &mut Act) {
     }
 }
 
-/// The panel makes way, and the person draws a box round a part of the screen: [`drawn`] brings the
+/// The box is being drawn: where its answer comes, and Escape while it does.
+struct Drawing {
+    turn: u64,
+    _escape: Option<Held>,
+}
+
+fn part_key(turn: u64) -> String {
+    format!("{PART}:{turn}")
+}
+
+/// What the panel waits for cannot come any more.
+const LOST: &str = "The connection to the service was lost.";
+
+fn gone(app: &App) -> bool {
+    !app.connected() || !app.bridge().is_up()
+}
+
+/// The panel makes way, and the person draws a box round a part of the screen: [`back`] brings the
 /// panel back as it was, with what came of it.
 fn draw(app: &mut App, act: &mut Act) {
-    if !app.connected() {
-        return;
-    }
-    let quick = &mut app.shell.quick;
-    let Some(window) = quick.window.as_ref().filter(|w| w.is_open()) else {
+    let quick = &app.shell.quick;
+    let Some(window) = quick.window.clone().filter(|w| w.is_open()) else {
         return;
     };
+    if gone(app) {
+        window
+            .runtime()
+            .update(|app, _| take_part(app, Err(LOST.into())));
+        return;
+    }
     act.close_window(window.id());
     let escape = app.proxy().cloned().and_then(|proxy| {
         let press: Press = Box::new(move || proxy.send(stop_drawing));
         app.shell.quick.keys.hold_escape(None, press).ok()
     });
-    app.shell.quick.drawing = Some(escape);
-    app.state.unwatch(PART);
-    app.run(PART, "quick_area", json!({}), &[]);
+    let quick = &mut app.shell.quick;
+    quick.turn += 1;
+    let turn = quick.turn;
+    quick.drawing = Some(Drawing {
+        turn,
+        _escape: escape,
+    });
+    app.run(&part_key(turn), "quick_area", json!({}), &[]);
+    give_up_after(app, turn, DRAWING_WAITS);
 }
 
 /// No box is drawn after all: the service then answers what the panel waits for.
-fn stop_drawing(app: &mut App, _: &mut Act) {
+fn stop_drawing(app: &mut App, act: &mut Act) {
+    let Some(turn) = app.shell.quick.drawing.as_ref().map(|d| d.turn) else {
+        return;
+    };
     app.run("quick:stop", "quick_area_stop", json!({}), &[]);
+    if !drawn(app, act) {
+        give_up_after(app, turn, STOP_WAITS);
+    }
+}
+
+/// Escape is not held for ever for an answer that does not come.
+fn give_up_after(app: &App, turn: u64, wait: Duration) {
+    let Some(proxy) = app.proxy().cloned() else {
+        return;
+    };
+    // Not a timer of the window's, which stands still while that is closed.
+    std::thread::spawn(move || {
+        std::thread::sleep(wait);
+        proxy.send(move |app: &mut App, act| {
+            if app.shell.quick.drawing.as_ref().map(|d| d.turn) == Some(turn) {
+                give_up_drawing(app, act);
+            }
+        });
+    });
+}
+
+/// No answer came in time: the panel is back without a picture.
+pub fn give_up_drawing(app: &mut App, act: &mut Act) {
+    app.run("quick:stop", "quick_area_stop", json!({}), &[]);
+    let why = "Bate Helper did not answer: no picture was taken.".to_owned();
+    back(app, act, Err(why));
 }
 
 /// The panel is back once the service has answered: with the picture, without one, or with why
 /// there is none. False while nothing was waited for, or still is.
 fn drawn(app: &mut App, act: &mut Act) -> bool {
-    let quick = &app.shell.quick;
-    if quick.drawing.is_none() {
+    let Some(drawing) = &app.shell.quick.drawing else {
         return false;
-    }
-    let saves = &app.state.pages.saves;
-    let what = if !app.connected() {
-        Err("The connection to the service was lost.".to_owned())
-    } else if saves.busy(PART) {
-        return false;
-    } else if let Some(why) = saves.error(PART) {
-        Err(why.to_owned())
-    } else {
-        let picture = saves.output(PART).and_then(|out| out["picture"].as_str());
-        Ok(picture.and_then(proto::base64::decode))
     };
+    let key = part_key(drawing.turn);
+    let saves = &app.state.pages.saves;
+    let what = if gone(app) {
+        Err(LOST.to_owned())
+    } else if saves.busy(&key) {
+        return false;
+    } else if let Some(why) = saves.error(&key) {
+        Err(why.to_owned())
+    } else if let Some(answer) = saves.output(&key) {
+        Ok(answer["picture"].as_str().and_then(proto::base64::decode))
+    } else {
+        // Another connection has begun, which knows nothing of it.
+        Err(LOST.to_owned())
+    };
+    back(app, act, what);
+    true
+}
+
+fn back(app: &mut App, act: &mut Act, what: Result<Option<Vec<u8>>, String>) {
     app.state.unwatch(PART);
     app.shell.quick.drawing = None;
-    let Some(window) = app.shell.quick.window.clone() else {
-        return true;
-    };
-    window.runtime().update(|app, _| take_part(app, what));
-    act.open_window(&window);
-    true
+    if let Some(window) = app.shell.quick.window.clone() {
+        window.runtime().update(|app, _| take_part(app, what));
+        act.open_window(&window);
+    }
+    // The panel asked for in this turn is open in the next.
+    app.later(show_handed);
+}
+
+/// Closes the panel. What it held goes with it, a picture of the screen most of all.
+fn close(app: &App, act: &mut Act) {
+    act.close();
+    let_go(app);
+}
+
+/// The main window lets go of a panel that has closed, but for one that only makes way for a box.
+fn let_go(app: &App) {
+    if let Some(main) = &panel_of(app).main {
+        main.send(|app: &mut App, _| {
+            let quick = &mut app.shell.quick;
+            if quick.drawing.is_none() {
+                quick.window.take_if(|window| !window.is_open());
+            }
+        });
+    }
 }
 
 /// What the panel's runtime needs before it opens: the colours, the lines of its connection
@@ -691,7 +779,7 @@ fn busy(app: &App) -> bool {
 /// after that, until the question is asked, it does nothing.
 fn escape(app: &mut App, act: &mut Act) {
     if !busy(app) {
-        act.close();
+        close(app, act);
     } else if panel_of(app).stage == Stage::Attaching {
         let gone = |id: u64| {
             let file = app.state.files.iter().find(|f| f.id == id);
@@ -743,8 +831,12 @@ fn panel(of: &App, main: Proxy<App>) -> Rc<Window<App>> {
     .place(PLACE)
     .on_focus_lost(|app: &mut App, act| {
         if !busy(app) {
-            act.close();
+            close(app, act);
         }
+    })
+    .on_close_request(|app: &mut App, _| {
+        let_go(app);
+        true
     });
     prepare(&mut window.runtime());
     Rc::new(window)
@@ -1151,14 +1243,11 @@ pub fn after_lines(app: &mut App, act: &mut Act) {
         // The new text stands in the app in front: the panel makes way for it.
         if app.state.pages.saves.saved(REPLACE) {
             app.state.unwatch(REPLACE);
-            act.close();
+            close(app, act);
         }
     } else {
         follow(app);
-        if drawn(app, act) {
-            // The panel asked for in this turn is open in the next.
-            app.later(show_handed);
-        } else {
+        if !drawn(app, act) {
             show_handed(app, act);
         }
         // The offer's Set counts once the service has saved the shortcut.
@@ -1769,7 +1858,7 @@ fn open_in_bate(app: &mut App, act: &mut Act, bot: String, conversation: String)
             act.show_main_window();
         });
     }
-    act.close();
+    close(app, act);
 }
 
 // ---- The view (`QuickAsk.tsx`, `.quick`) ----

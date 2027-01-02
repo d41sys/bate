@@ -4,14 +4,20 @@
 //! quits, or quits without a word when there is none.
 
 use objc2::rc::Retained;
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2::{AllocAnyThread, DefinedClass, MainThreadMarker, MainThreadOnly};
+use objc2::{define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSColor, NSCursor, NSEvent,
-    NSFrameRect, NSPanel, NSRectFill, NSScreen, NSView, NSWindowCollectionBehavior,
-    NSWindowStyleMask,
+    NSApplication, NSApplicationActivationPolicy, NSApplicationDidFinishLaunchingNotification,
+    NSBackingStoreType, NSColor, NSCursor, NSEvent, NSFrameRect, NSPanel, NSRectFill, NSScreen,
+    NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindowCollectionBehavior, NSWindowStyleMask,
+    NSWorkspace, NSWorkspaceScreensDidSleepNotification,
+    NSWorkspaceSessionDidResignActiveNotification, NSWorkspaceWillSleepNotification,
 };
-use objc2_foundation::{NSPoint, NSRect, NSSize};
-use std::cell::Cell;
+use objc2_foundation::{
+    NSDistributedNotificationCenter, NSNotification, NSNotificationCenter,
+    NSNotificationSuspensionBehavior, NSObject, NSPoint, NSRect, NSSize, NSString,
+};
+use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::io::{self, Read, Write};
 use std::process::{Child, ChildStdout, Command, Stdio};
@@ -193,6 +199,18 @@ define_class!(
             self.addCursorRect_cursor(self.bounds(), &NSCursor::crosshairCursor());
         }
 
+        // Cursor rectangles are for the window with the keys: on the other displays the pointer is
+        // followed by a tracking area.
+        #[unsafe(method(mouseEntered:))]
+        fn mouse_entered(&self, _event: &NSEvent) {
+            NSCursor::crosshairCursor().set();
+        }
+
+        #[unsafe(method(mouseMoved:))]
+        fn mouse_moved(&self, _event: &NSEvent) {
+            NSCursor::crosshairCursor().set();
+        }
+
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, event: &NSEvent) {
             let at = event.locationInWindow();
@@ -245,6 +263,66 @@ define_class!(
     }
 );
 
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = RefCell<Vec<Retained<Panel>>>]
+    #[name = "BateAreaWatch"]
+    struct Watch;
+
+    impl Watch {
+        // A window takes the keys only once the program has finished its start.
+        #[unsafe(method(started:))]
+        fn started(&self, _note: &NSNotification) {
+            let panels = cover_all(self.mtm());
+            if panels.is_empty() {
+                leave(None);
+            }
+            self.ivars().replace(panels);
+        }
+
+        #[unsafe(method(away:))]
+        fn away(&self, _note: &NSNotification) {
+            leave(None);
+        }
+    }
+);
+
+/// Covers the displays once the program has started, and ends it when the person leaves the Mac:
+/// it sleeps, it is locked, or another person's session is in front.
+fn watch(main: MainThreadMarker) -> Retained<Watch> {
+    let this = Watch::alloc(main).set_ivars(RefCell::default());
+    // SAFETY: the designated initializer of `NSObject`, the superclass.
+    let watch: Retained<Watch> = unsafe { msg_send![super(this), init] };
+    // SAFETY: the names are constants of AppKit, and both methods take the notification.
+    unsafe {
+        NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
+            &watch,
+            sel!(started:),
+            Some(NSApplicationDidFinishLaunchingNotification),
+            None,
+        );
+        let workspace = NSWorkspace::sharedWorkspace().notificationCenter();
+        for name in [
+            NSWorkspaceWillSleepNotification,
+            NSWorkspaceScreensDidSleepNotification,
+            NSWorkspaceSessionDidResignActiveNotification,
+        ] {
+            workspace.addObserver_selector_name_object(&watch, sel!(away:), Some(name), None);
+        }
+        // AppKit holds these back from a program that is not in front, unless asked not to.
+        NSDistributedNotificationCenter::defaultCenter()
+            .addObserver_selector_name_object_suspensionBehavior(
+                &watch,
+                sel!(away:),
+                Some(&NSString::from_str("com.apple.screenIsLocked")),
+                None,
+                NSNotificationSuspensionBehavior::DeliverImmediately,
+            );
+    }
+    watch
+}
+
 fn rect(area: Area) -> NSRect {
     NSRect::new(
         NSPoint::new(area.x, area.y),
@@ -275,7 +353,7 @@ extern "C" fn displays_changed(_display: u32, _flags: u32, _user: *mut c_void) {
 }
 
 /// Covers every display until a box is drawn on one of them, or the person goes back: Esc or the
-/// other mouse button.
+/// other mouse button. Also gone when the Mac sleeps or is locked.
 pub fn run() -> ! {
     let Some(main) = MainThreadMarker::new() else {
         leave(None);
@@ -291,6 +369,16 @@ pub fn run() -> ! {
     });
     let app = NSApplication::sharedApplication(main);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+    // The centres do not keep it.
+    let _watch = watch(main);
+    // SAFETY: the callback is a function of this program and takes no user data.
+    unsafe { CGDisplayRegisterReconfigurationCallback(displays_changed, std::ptr::null_mut()) };
+    app.run();
+    leave(None)
+}
+
+/// Every display with its [`cover`]; the one the pointer is on has the keys.
+fn cover_all(main: MainThreadMarker) -> Vec<Retained<Panel>> {
     let screens = NSScreen::screens(main);
     let high = screens.firstObject().map_or(0.0, |s| s.frame().size.height);
     let pointer = NSEvent::mouseLocation();
@@ -300,7 +388,7 @@ pub fn run() -> ! {
         width: 1.0,
         height: 1.0,
     };
-    let panels: Vec<Retained<Panel>> = (screens.iter())
+    let panels = (screens.iter())
         .map(|screen| {
             let place = area_of(screen.frame());
             let panel = cover(main, place, high);
@@ -312,13 +400,8 @@ pub fn run() -> ! {
             panel
         })
         .collect();
-    if panels.is_empty() {
-        leave(None);
-    }
-    // SAFETY: the callback is a function of this program and takes no user data.
-    unsafe { CGDisplayRegisterReconfigurationCallback(displays_changed, std::ptr::null_mut()) };
-    app.run();
-    leave(None)
+    NSCursor::crosshairCursor().set();
+    panels
 }
 
 /// A panel over the display at `place`, which shows all of it, darker.
@@ -334,6 +417,9 @@ fn cover(main: MainThreadMarker, place: Area, high: f64) -> Retained<Panel> {
             defer: false,
         ]
     };
+    // A panel goes away with its program unless told to stay, and this one is never in front.
+    panel.setHidesOnDeactivate(false);
+    panel.setBecomesKeyOnlyIfNeeded(false);
     panel.setLevel(LEVEL);
     panel.setCollectionBehavior(
         NSWindowCollectionBehavior::CanJoinAllSpaces
@@ -357,6 +443,21 @@ fn cover(main: MainThreadMarker, place: Area, high: f64) -> Retained<Panel> {
     });
     // SAFETY: the designated initializer of `NSView`, the superclass.
     let view: Retained<Cover> = unsafe { msg_send![super(view), initWithFrame: frame] };
+    let options = NSTrackingAreaOptions::MouseEnteredAndExited
+        | NSTrackingAreaOptions::MouseMoved
+        | NSTrackingAreaOptions::ActiveAlways
+        | NSTrackingAreaOptions::InVisibleRect;
+    // SAFETY: the owner is the view, which answers both events, and outlives its own area.
+    let pointer = unsafe {
+        NSTrackingArea::initWithRect_options_owner_userInfo(
+            NSTrackingArea::alloc(),
+            frame,
+            options,
+            Some(&view),
+            None,
+        )
+    };
+    view.addTrackingArea(&pointer);
     panel.setContentView(Some(&view));
     panel.makeFirstResponder(Some(&view));
     panel

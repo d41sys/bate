@@ -6577,7 +6577,8 @@ impl Core {
                 Ok(None)
             }
             // The person draws a box round what they mean; the picture of it is the window's, and
-            // nothing of it is on disk until it is attached.
+            // the service keeps nothing of it. One too large to be read is made smaller in a
+            // private temporary folder, which is deleted at once.
             "quick_area" => {
                 if !self.store.quick_ask().map_err(internal)?.screenshot {
                     return Err(bad("Attach a screenshot is off in Settings"));

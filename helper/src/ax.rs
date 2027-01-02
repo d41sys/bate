@@ -2261,6 +2261,8 @@ pub fn area(area: &Area, denylist: &Denylist) -> Result<Vec<u8>, String> {
         if !settled(|| listed().is_ok_and(|now| !bate_in(area, &now))) {
             return Err(BATE.into());
         }
+        // It took a moment, and `screencapture` is not told which windows to draw.
+        may_be_in(area, &listed()?, denylist)?;
         let png = capture_via_screencapture(Of::Area(*area))
             .map_err(|_| "Could not take a picture of that part of the screen.".to_owned())?;
         if bate_in(area, &listed()?) {

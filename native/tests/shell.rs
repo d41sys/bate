@@ -785,6 +785,58 @@ fn escape_or_a_protected_app_leaves_the_question_without_a_part_of_the_screen() 
 }
 
 #[test]
+fn a_service_that_goes_or_does_not_answer_gives_escape_and_the_panel_back() {
+    let mut s = shell();
+    s.w.service.answer("quick_area", json!({"picture": PART}));
+    let p = open_panel(&mut s);
+    panel_type(&p, "What is this?");
+    let escape = |s: &Shell| s.keys.held().contains(&"escape".to_owned());
+
+    s.w.service.hold("quick_area");
+    draw_a_part(&mut s, &p);
+    assert!(escape(&s));
+    s.w.rt.update(quick_ask::give_up_drawing);
+    assert!(p.is_open() && !escape(&s));
+    p.runtime().finish_rows();
+    assert!(panel_shows(&p, "did not answer"));
+    assert!(node_of(&mut p.runtime(), "quick-part").is_none());
+    // What comes too late is not the answer to the next one.
+    draw_a_part(&mut s, &p);
+    assert!(escape(&s));
+
+    // Nobody presses anything: the box went with the service.
+    drop(std::mem::replace(
+        &mut s.w.service,
+        Fixture::start(Data::sample()),
+    ));
+    settle(&mut s.w.rt, |a| a.shell.quick.is_open());
+    assert!(!escape(&s));
+    p.runtime().finish_rows();
+    assert!(panel_shows(&p, "connection to the service was lost"));
+    assert_eq!(
+        node_of(&mut p.runtime(), "quick-text").expect("the box")["value"],
+        "What is this?"
+    );
+}
+
+#[test]
+fn nothing_keeps_the_picture_once_the_panel_is_closed() {
+    let mut s = shell();
+    s.w.service.answer("quick_area", json!({"picture": PART}));
+    let p = open_panel(&mut s);
+    draw_a_part(&mut s, &p);
+    settle(&mut s.w.rt, |a| a.shell.quick.is_open());
+    p.runtime().finish_rows();
+    assert!(panel_shows(&p, "Part of the screen"));
+    p.runtime().key_down(&KeyEvent::new("Escape"));
+    assert!(!p.is_open());
+    s.w.rt.run_proxied();
+    let gone = Rc::downgrade(&p);
+    drop(p);
+    assert!(gone.upgrade().is_none());
+}
+
+#[test]
 fn what_comes_before_a_bot_can_answer_is_kept_until_one_can() {
     // Before the service is there: a call that started Bate.
     let mut setup = Setup::new();
