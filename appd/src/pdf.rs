@@ -199,6 +199,15 @@ fn pieces(spans: &[Span]) -> Vec<Vec<Span>> {
     out
 }
 
+fn heading(level: usize) -> Type {
+    match level {
+        1 => Type::new(16.0, 21.0),
+        2 => Type::new(13.5, 18.0),
+        3 => Type::new(12.0, 16.0),
+        _ => TEXT,
+    }
+}
+
 fn plain(text: &str) -> Vec<Span> {
     vec![Span {
         text: text.to_owned(),
@@ -525,7 +534,7 @@ impl Paper {
     fn blocks(&mut self, blocks: &[Block], ink: Rgb) {
         self.said += 1;
         let mut before: Option<&Block> = None;
-        for block in blocks {
+        for (at, block) in blocks.iter().enumerate() {
             if self.full {
                 return;
             }
@@ -537,19 +546,49 @@ impl Paper {
                     _ => GAP,
                 });
             }
-            self.block(block, ink);
+            let start = self.start(block, blocks.get(at + 1));
+            self.block(block, start, ink);
             before = Some(block);
         }
     }
 
-    fn block(&mut self, block: &Block, ink: Rgb) {
+    /// How much of `block` has to be on one page with its start: two lines, and with a heading
+    /// those of what comes after it.
+    fn start(&mut self, block: &Block, next: Option<&Block>) -> f64 {
+        match &block.kind {
+            Kind::Heading(level, _) => {
+                let next = next.filter(|b| !matches!(b.kind, Kind::Heading(..)));
+                let next = next.map_or(2.0 * TEXT.line, |next| self.start(next, None));
+                heading(*level).line + GAP + next
+            }
+            Kind::Code(code) => {
+                let width = self.width - 2.0 * SIDE - STEP * block.depth as f64;
+                let rows: usize = (code.split('\n').take(2))
+                    .map(|line| self.rows_of_code(line, width, INK).len())
+                    .sum();
+                let height = rows as f64 * CODE.line + 2.0 * PAD;
+                // What no page holds starts where it stands.
+                if height > (self.bottom() - TOP) / 2.0 {
+                    2.0 * (CODE.line + PAD)
+                } else {
+                    height
+                }
+            }
+            Kind::Rule => GAP,
+            _ => 2.0 * TEXT.line,
+        }
+    }
+
+    fn block(&mut self, block: &Block, start: f64, ink: Rgb) {
         let indent = STEP * block.depth as f64;
         self.within = (block.quotes.iter())
             .map(|&(id, depth)| ((self.said, id), SIDE + STEP * depth as f64 + 4.0))
             .collect();
         self.bars_to_here();
+        if block.marker.is_some() || matches!(block.kind, Kind::Heading(..) | Kind::Code(_)) {
+            self.room(start);
+        }
         if let Some(marker) = &block.marker {
-            self.room(2.0 * TEXT.line);
             let marker = self.set(&plain(marker), TEXT, ink);
             let marker = marker.line(0, marker.len);
             let x = SIDE + indent - 6.0 - marker.width;
@@ -557,17 +596,9 @@ impl Paper {
         }
         match &block.kind {
             Kind::Heading(level, words) => {
-                let of = match level {
-                    1 => Type::new(16.0, 21.0),
-                    2 => Type::new(13.5, 18.0),
-                    3 => Type::new(12.0, 16.0),
-                    _ => TEXT,
-                };
                 let mut words = words.clone();
                 words.iter_mut().for_each(|s| s.look.bold = true);
-                // It is not the last on its page.
-                self.room(of.line + 2.0 * TEXT.line + GAP);
-                self.words(&words, of, ink, indent);
+                self.words(&words, heading(*level), ink, indent);
             }
             Kind::Text(words) if words.is_empty() => self.y += TEXT.line,
             Kind::Text(words) => self.words(words, TEXT, ink, indent),
@@ -593,25 +624,12 @@ impl Paper {
     fn code(&mut self, code: &str, ink: Rgb, indent: f64) {
         let (x, width) = (SIDE + indent, self.width - 2.0 * SIDE - indent);
         let mut chunk: Vec<Option<Line>> = Vec::new();
-        let look = Look {
-            code: true,
-            ..Look::default()
-        };
         let whole = ((self.bottom() - TOP - 2.0 * PAD) / CODE.line) as usize;
         for line in code.split('\n') {
             if self.full {
                 return;
             }
-            let mut words = plain(line);
-            words[0].look = look;
-            let mut lines: Vec<Option<Line>> = Vec::new();
-            for piece in pieces(&words) {
-                let set = self.set(&piece, CODE, ink);
-                lines.extend(set.lines(width - 2.0 * PAD, true).into_iter().map(Some));
-            }
-            if lines.is_empty() {
-                lines.push(None);
-            }
+            let lines = self.rows_of_code(line, width, ink);
             let left = ((self.bottom() - self.y - 2.0 * PAD) / CODE.line) as usize;
             if chunk.len() + lines.len() > left && lines.len() <= whole {
                 self.lines_of_code(&mut chunk, x, width);
@@ -631,6 +649,21 @@ impl Paper {
             }
         }
         self.lines_of_code(&mut chunk, x, width);
+    }
+
+    /// A line of code, broken to fit `width`; `None`: an empty row.
+    fn rows_of_code(&mut self, line: &str, width: f64, ink: Rgb) -> Vec<Option<Line>> {
+        let mut words = plain(line);
+        words[0].look.code = true;
+        let mut rows = Vec::new();
+        for piece in pieces(&words) {
+            let set = self.set(&piece, CODE, ink);
+            rows.extend(set.lines(width - 2.0 * PAD, true).into_iter().map(Some));
+        }
+        if rows.is_empty() {
+            rows.push(None);
+        }
+        rows
     }
 
     fn lines_of_code(&mut self, lines: &mut Vec<Option<Line>>, x: f64, width: f64) {

@@ -30031,12 +30031,14 @@ fn a_pdf_of_a_chat_is_whole_asks_for_nothing_and_gives_no_secret_its_marks_kept_
 
     let token = ["ghp", "_", &"C".repeat(24)].concat();
     let marked = token.replace('_', "\\_");
+    let starred = format!("{}**{}**", &token[..8], &token[8..]);
     let long: String = (0..60).map(|n| format!("argument_{n}=\"{n}\" ")).collect();
     let rows: String = (0..90)
         .map(|n| format!("| row-{n:03} | một giá trị khá dài để xuống dòng trong ô này | {n} |\n"))
         .collect();
     let said = format!(
-        "## Kết quả 🎉\n\nTiếng Việt: Thử nghiệm đường dẫn. Token {marked}\n\n\
+        "## Kết quả 🎉\n\nTiếng Việt: Thử nghiệm đường dẫn. Token {marked} and {starred} \
+         [there](http://{at}/?t={marked})\n\n\
          ![a plum](http://{at}/plum.png) [site](http://{at}/page) [local](file:///etc/hosts)\n\n\
          ```sh\n{long}\n```\n\n| Name | Words | n |\n|---|---|--:|\n{rows}\nThe end.\n"
     );
@@ -30071,7 +30073,10 @@ fn a_pdf_of_a_chat_is_whole_asks_for_nothing_and_gives_no_secret_its_marks_kept_
         "{text}"
     );
     let bytes = String::from_utf8_lossy(&fs::read(&path).unwrap()).into_owned();
-    assert!(bytes.contains("/page") && !bytes.contains("file:"), "links");
+    assert!(
+        bytes.contains("/page") && !bytes.contains("file:") && !bytes.contains(&token),
+        "links"
+    );
     assert_eq!(
         door.accept().unwrap_err().kind(),
         std::io::ErrorKind::WouldBlock,
