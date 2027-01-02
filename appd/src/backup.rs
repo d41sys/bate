@@ -860,7 +860,7 @@ pub fn finish(home: &Path, now: u64) -> io::Result<()> {
             let begun = moved.is_some();
             let mut state = moved.or(waiting).expect("one of the two");
             let aside = home.join(&state.aside);
-            let done = (|| {
+            let done = (|| -> io::Result<()> {
                 if !begun {
                     sys::create_private_dir(&aside)?;
                     move_all(&data(home)?, home, &aside)?;
