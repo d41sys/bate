@@ -80,7 +80,7 @@ impl Core {
         }
         let said = self.store.find_said(bot, query).map_err(internal)?;
         let revision = revision_of(notes, &said);
-        let redacted = said.entries.len();
+        let redacted = said.entries.len() + said.cards.len();
         let Some(shown) = shown else {
             let names: Vec<&str> = notes.iter().map(|n| n.name.as_str()).collect();
             return Ok(Some(json!({
@@ -245,7 +245,11 @@ impl Core {
 /// Changes when what has the words does: what a person agreed to lose is this and nothing else.
 fn revision_of(notes: &[memory::Match], said: &store::Said) -> String {
     let notes: Vec<_> = notes.iter().map(|n| (&n.name, &n.digest)).collect();
-    proto::undo::digest(json!([notes, said.entries]).to_string().as_bytes())
+    proto::undo::digest(
+        json!([notes, said.entries, said.cards])
+            .to_string()
+            .as_bytes(),
+    )
 }
 
 /// Removes the files of the deleted conversations that still have some, then what the search index

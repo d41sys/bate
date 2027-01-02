@@ -4,7 +4,7 @@
 
 use std::ops::Range;
 use unicode_normalization::UnicodeNormalization;
-use unicode_normalization::char::{canonical_combining_class, decompose_canonical};
+use unicode_normalization::char::decompose_canonical;
 
 pub use unicode_normalization::char::is_combining_mark as is_mark;
 
@@ -46,7 +46,7 @@ fn lowered(text: &str, mut at: impl FnMut(usize, usize)) -> String {
             continue;
         }
         let mut end = start + c.len_utf8();
-        while let Some((mark, next)) = chars.next_if(|(_, c)| canonical_combining_class(*c) != 0) {
+        while let Some((mark, next)) = chars.next_if(|&(_, c)| is_mark(c)) {
             end = mark + next.len_utf8();
         }
         let letter = text[start..end].chars().flat_map(char::to_lowercase);
@@ -92,6 +92,12 @@ mod tests {
 
     fn found<'a>(text: &'a str, words: &str) -> Vec<&'a str> {
         places(text, words).into_iter().map(|p| &text[p]).collect()
+    }
+
+    #[test]
+    fn a_vowel_sign_is_part_of_its_letter() {
+        assert!(places("का", "क").is_empty());
+        assert_eq!(places("का", "का").len(), 1);
     }
 
     #[test]

@@ -189,6 +189,47 @@ fn announces(arg: &str) -> bool {
     lower.starts_with('-') && NAMES.iter().any(|name| lower.ends_with(name))
 }
 
+/// Stands where a key was in what a device on the network is shown.
+pub const HIDDEN: &str = "[hidden]";
+
+/// `url` as a device may see it: as it is, or where it goes alone if the rest may hold a key.
+pub fn masked_url(url: &str) -> String {
+    let (address, parts) = url_parts(url);
+    match parts.iter().all(String::is_empty) {
+        true => url.to_owned(),
+        false => format!("{address}/{HIDDEN}"),
+    }
+}
+
+/// A command's arguments as a device may see them, with what may be a key taken out.
+pub fn masked_args(args: &[String]) -> Vec<String> {
+    let mut before = "";
+    let mask = args.iter().map(|arg| {
+        let announced = announces(before);
+        before = arg;
+        if announced {
+            return HIDDEN.to_owned();
+        }
+        match arg.split_once('=') {
+            Some((name, value)) if !name.contains("://") && !value.is_empty() => {
+                match value.contains("://") {
+                    true => format!("{name}={}", masked_url(value)),
+                    false => format!("{name}={HIDDEN}"),
+                }
+            }
+            _ if arg.contains("://") => masked_url(arg),
+            // A long bare word may be a key; a flag, a package or a path is not taken for one.
+            _ if scrub_line(arg) != *arg
+                || arg.len() >= MIN_WORD && !arg.starts_with(['-', '@', '/', '~', '.']) =>
+            {
+                HIDDEN.to_owned()
+            }
+            _ => arg.clone(),
+        }
+    });
+    mask.collect()
+}
+
 /// Adds a bot site secret and its form/URI percent-encoded forms, skipping short values
 /// whose encoded punctuation could match ordinary text.
 fn push_secret_variants(secrets: &mut Vec<String>, value: String) {
@@ -633,6 +674,37 @@ fn scrub_line(line: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_device_is_shown_no_key_of_an_address_or_an_argument() {
+        for url in [
+            "https://u:hunter22@mcp.example.com/mcp",
+            "https://mcp.example.com/mcp?api_key=abc",
+        ] {
+            assert_eq!(masked_url(url), "https://mcp.example.com/[hidden]");
+        }
+        let plain = "https://mcp.example.com/mcp";
+        assert_eq!(masked_url(plain), plain);
+        let args = [
+            "-y",
+            "@scope/server-name",
+            "--api-key",
+            "abc",
+            "--token=abc",
+            "sk-0123456789abcdef",
+        ];
+        assert_eq!(
+            masked_args(&args.map(str::to_owned)),
+            [
+                "-y",
+                "@scope/server-name",
+                "--api-key",
+                "[hidden]",
+                "--token=[hidden]",
+                "[hidden]"
+            ]
+        );
+    }
 
     #[test]
     fn known_secrets_and_announced_ones_are_removed_and_the_rest_is_kept() {
