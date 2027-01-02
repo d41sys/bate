@@ -614,7 +614,14 @@ fn an_action_that_failed_says_why_on_its_brief() {
     press(&mut w, "today-brief-c-a1-approve");
     idle(&mut w);
     w.service.send(json!({"type": "brief_changed", "bot": "b1", "card": brief_card("c", midnight + 1, vec![])}));
-    until_shown(&mut w, "Failed");
+    // Not by the word "Failed": a filter of Today says it all along.
+    for _ in 0..200 {
+        if !has_key(&mut w.rt, "today-brief-c-a1-approve") {
+            break;
+        }
+        w.service.send(json!({"type": "bots_changed"}));
+        idle(&mut w);
+    }
     assert!(!has_key(&mut w.rt, "today-brief-c-a1-approve"));
     assert!(shows(&mut w.rt, "the mail server said no"));
 }
