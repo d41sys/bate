@@ -53,6 +53,7 @@ pub enum Glyph {
     Devices,
     Info,
     Panel,
+    Table,
 }
 
 const ALL: &[Glyph] = &[
@@ -100,6 +101,7 @@ const ALL: &[Glyph] = &[
     Glyph::Devices,
     Glyph::Info,
     Glyph::Panel,
+    Glyph::Table,
 ];
 
 impl Glyph {
@@ -149,6 +151,7 @@ impl Glyph {
             Glyph::Devices => "devices",
             Glyph::Info => "info",
             Glyph::Panel => "panel",
+            Glyph::Table => "table",
         }
     }
 
@@ -160,6 +163,10 @@ impl Glyph {
         // The set has no window with a panel at its right: drawn in the set's own line.
         if self == Glyph::Panel {
             return "<rect x=\"2.5\" y=\"3.5\" width=\"19\" height=\"17\" rx=\"4\"/><path d=\"M15 3.5v17\"/>";
+        }
+        // Nor has it a table that is not a piece of furniture.
+        if self == Glyph::Table {
+            return "<rect x=\"2.5\" y=\"3.5\" width=\"19\" height=\"17\" rx=\"4\"/><path d=\"M2.5 9.5h19M2.5 15h19M9.5 9.5v11\"/>";
         }
         let name = self.name();
         SOLAR_GLYPHS

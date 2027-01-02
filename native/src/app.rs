@@ -300,6 +300,7 @@ pub struct App {
     pub meeting: crate::meeting::Page,
     pub filmstrip: crate::filmstrip::Page,
     pub call_pictures: crate::call_pictures::Pictures,
+    pub tables: crate::table_view::Page,
     /// The list a `/` in the message box calls up.
     pub slash: crate::slash::Page,
     /// The list an `@` in the message box calls up.
@@ -466,6 +467,7 @@ impl App {
             meeting: Default::default(),
             filmstrip: Default::default(),
             call_pictures: Default::default(),
+            tables: Default::default(),
             slash: Default::default(),
             at_files: Default::default(),
             names: Default::default(),
@@ -1186,6 +1188,7 @@ impl App {
         crate::meeting::leave(self);
         crate::filmstrip::forget(self);
         crate::call_pictures::forget(self);
+        crate::table_view::forget(self);
         crate::slash::forget(self);
         self.at_files = Default::default();
         crate::later::leave(self);
@@ -1748,7 +1751,7 @@ impl App {
 
     /// A file panel was answered. A panel that was cancelled changes nothing.
     pub fn file_chosen(&mut self, choice: &FileChoice) {
-        if choice.cancelled() {
+        if crate::table_view::file_chosen(self, choice) || choice.cancelled() {
             return;
         }
         let paths = choice.paths.clone();
@@ -2229,6 +2232,7 @@ impl App {
             || self.rooms.dialog.is_some()
             || self.deleting.is_some()
             || crate::call_pictures::is_large(self)
+            || self.tables.is_large()
             || crate::meeting::asks(self)
     }
 
