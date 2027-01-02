@@ -413,6 +413,13 @@ fn a_backup_needs_the_same_password_twice_and_a_restore_says_what_comes_back_fir
     assert_eq!(fields_of(&only(&w, "restore_backup")), fields);
     rest(&mut w.rt);
     assert!(!has_key(&mut w.rt, "settings-restore-sheet"));
+
+    press(&mut w, "settings-go-back");
+    rest(&mut w.rt);
+    assert!(requests_of(&w.service, "undo_restore").is_empty());
+    press(&mut w, "settings-go-back-go");
+    idle(&mut w);
+    assert_eq!(fields_of(&only(&w, "undo_restore")), json!({}));
 }
 
 // ---- Notifications ----

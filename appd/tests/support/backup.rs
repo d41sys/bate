@@ -73,7 +73,7 @@ fn a_backup_brings_bots_chats_and_routines_to_another_mac_and_puts_what_was_ther
     w.ok("restore_backup", fields);
     assert_eq!(second.0.wait().unwrap().code(), Some(75));
     drop(second);
-    let _second = start(&two);
+    let mut second = start(&two);
     let mut w = Window::connect(&two);
     assert_eq!(names_of_bots(&mut w), [json!([bot, true])]);
     let opened = w.ok("open_bot", json!({"bot": bot}));
@@ -88,4 +88,16 @@ fn a_backup_brings_bots_chats_and_routines_to_another_mac_and_puts_what_was_ther
     let aside = Path::new(told["aside"].as_str().unwrap());
     assert!(aside.join("bots").join(&old).is_dir(), "{told}");
     assert!(aside.join("app.db").is_file());
+
+    // And back, with the two in each other's place.
+    w.ok("undo_restore", json!({}));
+    assert_eq!(second.0.wait().unwrap().code(), Some(75));
+    drop(second);
+    let _second = start(&two);
+    let mut w = Window::connect(&two);
+    assert_eq!(names_of_bots(&mut w), [json!([old, false])]);
+    let told = w.ok("get_restored", json!({}));
+    assert_eq!(told["wentBack"], true, "{told}");
+    let aside = Path::new(told["aside"].as_str().unwrap());
+    assert!(aside.join("bots").join(&bot).is_dir(), "{told}");
 }

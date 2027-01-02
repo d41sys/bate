@@ -1,6 +1,7 @@
 //! A skill made from a conversation (`draft_skill`, `save_skill`): what the bot is asked, aside and
 //! with no tools, and how its answer becomes the parts a person edits.
 
+use proto::reveal::mark_unseen;
 use proto::skills::{self, FILE};
 use serde::Serialize;
 
@@ -41,7 +42,8 @@ pub struct Draft {
 }
 
 /// The parts of what the model answered. One that kept to the form only in part gives a draft all
-/// the same, with the rest for the person to fill in.
+/// the same, with the rest for the person to fill in. What cannot be seen is marked, as the person
+/// keeps what they read.
 pub fn read(answer: &str) -> Result<Draft, String> {
     let answer = answer.trim();
     if answer.trim_matches(['.', '`', '*']) == NOTHING {
@@ -61,8 +63,8 @@ pub fn read(answer: &str) -> Result<Draft, String> {
     let (name, description) = head.map_or_else(Default::default, |h| (h.name, h.description));
     Ok(Draft {
         name,
-        description: one_line(&description),
-        text: text.trim().to_owned(),
+        description: seen(one_line(&description)),
+        text: seen(text.trim().to_owned()),
     })
 }
 
@@ -73,6 +75,10 @@ fn unfenced(answer: &str) -> &str {
         .and_then(|rest| rest.split_once('\n'))
         .and_then(|(_, rest)| rest.trim_end().strip_suffix("```"))
         .map_or(answer, str::trim)
+}
+
+fn seen(text: String) -> String {
+    mark_unseen(&text).unwrap_or(text)
 }
 
 fn one_line(words: &str) -> String {
@@ -88,6 +94,12 @@ pub fn file(name: &str, description: &str, text: &str) -> Result<String, String>
     }
     if text.is_empty() {
         return Err("the skill has no instructions".into());
+    }
+    if [&*description, text]
+        .into_iter()
+        .any(|t| mark_unseen(t).is_some())
+    {
+        return Err("it has a character that cannot be seen; write that part again".into());
     }
     // A string of JSON is one of YAML too.
     let file = format!(
@@ -127,6 +139,9 @@ mod tests {
             let draft = read(answer).unwrap();
             assert_eq!((draft.name.as_str(), draft.text.as_str()), ("", text));
         }
+        let hidden = read("1. Look.\u{200B}\u{202E}").unwrap();
+        assert_eq!(hidden.text, "1. Look.[U+200B][U+202E]");
+        assert!(file("x", "y", "1. Look.\u{200B}").is_err());
         for nothing in ["NOTHING", " NOTHING.\n", "`NOTHING`"] {
             assert!(read(nothing).is_err(), "{nothing}");
         }

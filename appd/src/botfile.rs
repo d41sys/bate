@@ -284,11 +284,12 @@ pub struct Parts {
 }
 
 /// The bot with the parts that go along, without a key or a permission, and what was taken out of
-/// its texts for looking like a key.
+/// its texts for looking like a key. `without` is as in [`skills_of`].
 fn file_of(
     snapshot: ExportSnapshot,
     parts: Parts,
     secrets: &[(&str, &str)],
+    without: Option<&mut Vec<String>>,
 ) -> Result<(BotFile, Vec<String>), String> {
     let ExportSnapshot {
         bot,
@@ -305,7 +306,7 @@ fn file_of(
         avatar: profile.avatar,
         color: profile.color,
         skills: match parts.skills {
-            true => skills_of(&bot)?,
+            true => skills_of(&bot, without)?,
             false => Vec::new(),
         },
         // A start after another bot names a bot of this Mac: it does not travel, and a routine
@@ -353,7 +354,7 @@ fn file_of(
 /// A copy of a bot, ready to be made (`copy_bot`).
 pub struct Copy {
     pub file: Checked,
-    /// What was taken out of its texts for looking like a key.
+    /// What was taken out of its texts for looking like a key, and what else is not as it was.
     pub warnings: Vec<String>,
     /// The connectors that are off until the person signs in or gives their key again.
     pub missing: Vec<String>,
@@ -368,6 +369,8 @@ pub struct CopyOf {
     pub settings: bool,
     /// The connectors that have a key or a sign-in.
     pub with_keys: Vec<String>,
+    /// What else the person is told of.
+    pub told: Vec<String>,
 }
 
 /// Reads what the copy takes along, by the same rules as a bot file: what an import would refuse
@@ -379,11 +382,12 @@ pub fn copy_of(asked: CopyOf, secrets: &[(&str, &str)], now: u64) -> Result<Copy
         parts,
         settings,
         with_keys,
+        mut told,
     } = asked;
     snapshot.name = name;
     let (bot, about) = (snapshot.bot.clone(), snapshot.profile.about.clone());
     let first = snapshot.connectors.clone();
-    let (file, warnings) = file_of(snapshot, parts, secrets)?;
+    let (file, warnings) = file_of(snapshot, parts, secrets, Some(&mut told))?;
     let mut file = check(file, now)?;
     file.profile.about = about;
     let mut missing = Vec::new();
@@ -411,9 +415,10 @@ pub fn copy_of(asked: CopyOf, secrets: &[(&str, &str)], now: u64) -> Result<Copy
             missing.push(copy.name.clone());
         }
     }
+    told.extend(warnings);
     Ok(Copy {
         file,
-        warnings,
+        warnings: told,
         missing,
         like: Like {
             bot,
@@ -440,7 +445,7 @@ pub fn export_snapshot(
         notes,
         connectors: true,
     };
-    let (file, warnings) = file_of(snapshot, all, secrets)?;
+    let (file, warnings) = file_of(snapshot, all, secrets, None)?;
     // Recomputed after scrubbing so `check[*].command` never leaks scrubbed secrets.
     let to_check: Vec<(String, String)> = (file.connectors.iter())
         .filter(|c| matches!(&c.address, Address::Stdio { args, .. } if !args.is_empty()))
@@ -998,9 +1003,10 @@ fn too_big() -> String {
     format!("a bot file may be at most {} MiB", MAX_BYTES >> 20)
 }
 
-/// The bot's skills with their files as text. A file that is not text, or a link, is not
-/// carried: the export is refused and says which.
-fn skills_of(bot: &str) -> Result<Vec<FileSkill>, String> {
+/// The bot's skills with their files as text. A skill with a file that is not text, or a link,
+/// cannot be carried: the export is refused and says which, or, with `without`, the skill is left
+/// out and said there.
+fn skills_of(bot: &str, mut without: Option<&mut Vec<String>>) -> Result<Vec<FileSkill>, String> {
     let Some(dir) = memory::folder(bot, DIR).map_err(err)? else {
         return Ok(Vec::new());
     };
@@ -1010,14 +1016,19 @@ fn skills_of(bot: &str) -> Result<Vec<FileSkill>, String> {
     for skill in skills::list_in(&dir).map_err(err)? {
         let folder = dir.subdir(&skill.name, false).map_err(err)?;
         let mut files = Vec::new();
-        collect(
-            &folder,
-            "",
-            0,
-            &mut files,
-            &mut (0, &mut bytes),
-            &skill.name,
-        )?;
+        let before = bytes;
+        let seen = &mut (0, &mut bytes);
+        if let Err(why) = collect(&folder, "", 0, &mut files, seen, &skill.name) {
+            let Some(without) = &mut without else {
+                return Err(why);
+            };
+            without.push(format!(
+                "The skill {} was not copied: a copy takes only skills made of text files, and not very large ones. Add it from its folder.",
+                skill.name
+            ));
+            bytes = before;
+            continue;
+        }
         found.push(FileSkill {
             name: skill.name,
             files,

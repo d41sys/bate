@@ -1,4 +1,4 @@
-//! Backup (`make_backup`, `check_backup`, `restore_backup`): one locked file with all there is, and
+//! Backup (`make_backup`, `check_backup`, `restore_backup`, `undo_restore`): one locked file with all there is, and
 //! back. Each way has a sheet of its own. The passwords are in no form: they are wiped when a
 //! sheet shuts, when Settings is left and when the window ends.
 
@@ -37,6 +37,7 @@ pub struct Backup {
 enum Open {
     Make,
     Restore(PathBuf),
+    Back,
 }
 
 impl Backup {
@@ -82,13 +83,21 @@ struct About {
 
 /// How the last restore went (`get_restored`).
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Restored {
     at: i64,
     made: i64,
+    /// Where what was here before is, while it is there.
     #[serde(default)]
-    aside: String,
+    aside: Option<String>,
     #[serde(default)]
     failed: String,
+    /// What has to be given its key again.
+    #[serde(default)]
+    again: Vec<String>,
+    /// It was the way back to before a restore, and `made` is when that restore was.
+    #[serde(default)]
+    went_back: bool,
 }
 
 fn make_key() -> String {
@@ -101,6 +110,10 @@ fn check_key() -> String {
 
 fn restore_key() -> String {
     run_key("backup-restore")
+}
+
+fn back_key() -> String {
+    run_key("backup-back")
 }
 
 /// `3 bots and 12 chats`.
@@ -116,7 +129,7 @@ fn holds(bots: usize, conversations: usize) -> String {
 
 fn begin(app: &mut App, open: Open) {
     app.settings.backup.shut();
-    for key in [make_key(), check_key(), restore_key()] {
+    for key in [make_key(), check_key(), restore_key(), back_key()] {
         app.state.pages.saves.clear(&key);
     }
     app.settings.backup.open = Some(open);
@@ -125,7 +138,10 @@ fn begin(app: &mut App, open: Open) {
 /// Shuts the sheet, unless what it asked for is on its way: the answer would come to nobody.
 fn dismiss(app: &mut App) {
     let saves = &app.state.pages.saves;
-    if !saves.busy(&make_key()) && !saves.busy(&restore_key()) {
+    if ![make_key(), restore_key(), back_key()]
+        .iter()
+        .any(|key| saves.busy(key))
+    {
         app.settings.backup.shut();
     }
 }
@@ -136,6 +152,7 @@ pub fn after_lines(app: &mut App) {
     let done = match app.settings.backup.open {
         Some(Open::Make) => saves.saved(&make_key()),
         Some(Open::Restore(_)) => saves.saved(&restore_key()),
+        Some(Open::Back) => saves.saved(&back_key()),
         None => false,
     };
     if done {
@@ -208,7 +225,7 @@ pub fn group(app: &App, k: &Tokens) -> V {
     let mut rows = vec![forms::setting(
         k,
         "Back up everything",
-        Some("Your bots, chats, notes, routines, projects and recordings, in one locked file."),
+        Some("Your bots, chats, notes, routines, projects and their files, in one locked file."),
         small(k, "settings-backup", "Back up…", Kind::Fill, true).on_press_with(
             |app: &mut App, act| {
                 begin(app, Open::Make);
@@ -253,27 +270,49 @@ pub fn group(app: &App, k: &Tokens) -> V {
     ));
     if let Some(last) = app.state.pages.value::<Restored>(RESTORED) {
         let day = |at| times::day_time(&app.zone, at, app.now);
-        rows.push(match last.failed.as_str() {
-            "" => forms::note(
-                k,
-                &format!(
-                    "{}: the backup made {} was restored. What was here before is in {}. Delete that folder when you do not need it.",
-                    day(last.at),
-                    within(day(last.made)),
-                    last.aside
-                ),
-            )
-            .key("settings-restored")
-            .pad_xy(0.0, SPACE_2),
-            why => problem(
-                k,
-                &format!(
-                    "{}: the backup made {} was not restored, and everything is as it was: {why}",
-                    day(last.at),
-                    within(day(last.made))
-                ),
+        let (at, made) = (day(last.at), within(day(last.made)));
+        let what = match (last.failed.as_str(), last.went_back) {
+            ("", false) => format!("{at}: the backup made {made} was restored."),
+            ("", true) => {
+                format!("{at}: what was here before the restore of {made} is here again.")
+            }
+            (why, false) => format!(
+                "{at}: the backup made {made} was not restored, and everything is as it was: {why}"
             ),
+            (why, true) => format!(
+                "{at}: what was here before the restore of {made} could not be brought back, and everything is as it was: {why}"
+            ),
+        };
+        rows.push(match last.failed.is_empty() {
+            true => forms::note(k, &what)
+                .key("settings-restored")
+                .pad_xy(0.0, SPACE_2),
+            false => problem(k, &what),
         });
+        if !last.again.is_empty() {
+            let list = last.again.join(", ");
+            rows.push(forms::note(
+                k,
+                &format!(
+                    "These were for another server, so give their key or sign in again: {list}."
+                ),
+            ));
+        }
+        if let Some(aside) = &last.aside {
+            let (name, hint) = match last.went_back && last.failed.is_empty() {
+                true => ("Go back to the restored data", "The data of the backup"),
+                false => ("Go back to before the restore", "What was here before"),
+            };
+            rows.push(forms::setting(
+                k,
+                name,
+                Some(&format!(
+                    "{hint} is in {aside}. Delete that folder when you do not need it."
+                )),
+                small(k, "settings-go-back", "Go back…", Kind::Fill, true)
+                    .on_press(|app: &mut App| begin(app, Open::Back)),
+            ));
+        }
     }
     forms::group(k, Section::Backup.id(), Section::Backup.title(), rows)
 }
@@ -282,6 +321,7 @@ pub fn sheet(app: &App, cx: &Cx, k: &Tokens) -> Option<[V; 2]> {
     let ask = match app.settings.backup.open.as_ref()? {
         Open::Make => making(app, cx, k),
         Open::Restore(path) => restoring(app, cx, k, path),
+        Open::Back => going_back(app, k),
     };
     Some(dialog::dialog(k, cx, ask, dismiss))
 }
@@ -348,7 +388,7 @@ fn making(app: &App, cx: &Cx, k: &Tokens) -> Ask {
         .gap(SPACE_3)
         .child(forms::paragraph(
             k,
-            "Left out: keys and sign-ins, browser profiles, paired devices, logs, and how the window looks. So are folders outside Bate that a bot works in.",
+            "Left out: the keys and sign-ins that Bate keeps, browser profiles, paired devices, logs, recordings no bot was given yet, and how the window looks. So are folders outside Bate that a bot works in. A sign-in that a program keeps in a bot's own folder is in the file.",
         ))
         .child(labelled(
             k,
@@ -391,6 +431,27 @@ fn making(app: &App, cx: &Cx, k: &Tokens) -> Ask {
     }
 }
 
+fn going_back(app: &App, k: &Tokens) -> Ask {
+    let busy = app.state.pages.saves.busy(&back_key());
+    let line = |text: &str| controls::words(text, SIZE_UI, LEADING, k.fg);
+    let key = "settings-go-back-go";
+    let go = match busy {
+        true => controls::busy(k, key, "Going back", false),
+        false => controls::action(k, key, "Go back", Kind::Primary, false, true)
+            .on_press(|app: &mut App| app.run(&back_key(), "undo_restore", json!({}), &[RESTORED])),
+    };
+    Ask {
+        key: "settings-go-back-sheet".to_owned(),
+        title: "Go back".to_owned(),
+        body: col().gap(SPACE_3).child(line(
+            "The two change places: what is here now is put aside in a folder, with all that was done since, and nothing is deleted. Bate restarts.",
+        )),
+        error: forms::failure(app, k, &back_key()),
+        actions: actions(k, go),
+        focus: Some(key.to_owned()),
+    }
+}
+
 fn restoring(app: &App, cx: &Cx, k: &Tokens, path: &Path) -> Ask {
     let saves = &app.state.pages.saves;
     let name = path.file_name().unwrap_or_default().to_string_lossy();
@@ -427,7 +488,10 @@ fn restoring(app: &App, cx: &Cx, k: &Tokens, path: &Path) -> Ask {
             );
             file = file.child(line(&made));
             rest.push(line(
-                "They take the place of everything here. What is here now is not deleted: it is put aside in a folder.",
+                "Restore only a backup you made: its bots come with all they were allowed, and with the programs they start.",
+            ));
+            rest.push(line(
+                "They take the place of everything here. What is here now is not deleted: it is put aside in a folder, and you can go back to it.",
             ));
             rest.push(line(
                 "All bots come back paused. On another Mac their keys and sign-ins have to be given again. Bate restarts.",

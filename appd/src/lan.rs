@@ -1662,6 +1662,7 @@ mod tests {
         "make_backup",
         "check_backup",
         "restore_backup",
+        "undo_restore",
         "get_restored",
         "copy_bot",
         "find_files",

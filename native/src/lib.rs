@@ -106,6 +106,7 @@ pub mod settings;
 pub mod settings_about;
 #[cfg(feature = "gui")]
 pub mod settings_backup;
+#[cfg(feature = "gui")]
 pub mod settings_devices;
 pub mod settings_general;
 #[cfg(feature = "gui")]
@@ -130,6 +131,7 @@ pub mod several;
 pub mod sheet;
 #[cfg(feature = "gui")]
 pub mod skill_draft;
+#[cfg(feature = "gui")]
 pub mod skills;
 #[cfg(feature = "gui")]
 pub mod slash;

@@ -1143,6 +1143,8 @@ impl App {
         self.plan_mode = false;
         self.secrets.clear();
         self.close_popover();
+        // The files of this bot are no answer to an `@` in the next one's chat.
+        self.state.unwatch(crate::at_files::FOUND);
         crate::talk::forget(self);
         crate::changes::forget(self);
         crate::turn_files::leave(self);
