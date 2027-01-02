@@ -27,8 +27,9 @@ use std::ptr;
 const MAX_TEXT: usize = 4 << 20;
 /// The most pages: as many as Bate reads.
 const MAX_PAGES: usize = 5_000;
-/// Words are laid out in pieces of this many characters at most.
-const PIECE: usize = 16_000;
+/// Words are laid out in pieces of this many characters at most. In a longer run of right-to-left
+/// letters (12,000; 10,000 still went well) Core Text loses their order and how they join.
+const PIECE: usize = 4_000;
 
 const SIDE: f64 = 56.0;
 const TOP: f64 = 56.0;
@@ -504,10 +505,16 @@ impl Paper {
     fn words(&mut self, spans: &[Span], of: Type, ink: Rgb, indent: f64) {
         let width = self.width - 2.0 * SIDE - indent;
         for piece in pieces(spans) {
+            if self.full {
+                return;
+            }
             let lines = self.set(&piece, of, ink).lines(width, false);
             self.room(of.line * lines.len().min(2) as f64);
             for line in &lines {
                 self.room(of.line);
+                if self.full {
+                    return;
+                }
                 self.draw(line, SIDE + indent, self.y, of);
                 self.y += of.line;
             }
@@ -588,6 +595,9 @@ impl Paper {
         if block.marker.is_some() || matches!(block.kind, Kind::Heading(..) | Kind::Code(_)) {
             self.room(start);
         }
+        if self.full {
+            return;
+        }
         if let Some(marker) = &block.marker {
             let marker = self.set(&plain(marker), TEXT, ink);
             let marker = marker.line(0, marker.len);
@@ -643,6 +653,9 @@ impl Paper {
                     self.lines_of_code(&mut chunk, x, width);
                     if self.y > TOP {
                         self.turn();
+                    }
+                    if self.full {
+                        return;
                     }
                 }
                 chunk.push(line);
@@ -751,6 +764,9 @@ impl Paper {
             if self.y > TOP && fits(self.y, self) < wants && (now == 0 || wants <= fits(TOP, self))
             {
                 self.turn();
+                if self.full {
+                    return;
+                }
                 // A head that takes much of a page is not written again.
                 if let Some(head) = head
                     && self.head_is_low(head, widths, ink)
@@ -799,7 +815,10 @@ impl Paper {
 
     /// A table with more columns than the page has room for: each cell after its column's name.
     fn row_by_row(&mut self, rows: &[Vec<Vec<Span>>], ink: Rgb, indent: f64) {
-        for (at, row) in rows[1..].iter().enumerate() {
+        // With only its head, the names are all there is.
+        let none = [vec![Vec::new(); rows[0].len()]];
+        let rows_of_it = if rows.len() > 1 { &rows[1..] } else { &none };
+        for (at, row) in rows_of_it.iter().enumerate() {
             if at > 0 {
                 self.gap(GAP);
             }

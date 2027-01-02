@@ -141,26 +141,27 @@ impl Default for ExportOptions {
 
 const REDACTED: &str = "[redacted]";
 
+/// What an export must not hold, made once for the whole of it: every form of each secret, and
+/// the marker that stands for one already taken out.
+type Forms<'a> = [(String, &'a str)];
+
+fn export_forms<'a>(secrets: &[(&'a str, &'a str)]) -> Vec<(String, &'a str)> {
+    let mut forms = proto::secrets::scrub_forms(secrets);
+    forms.extend((secrets.iter()).map(|&(name, _)| (proto::secrets::marker(name), name)));
+    forms.sort_by_key(|(form, _)| std::cmp::Reverse(form.len()));
+    forms
+}
+
 /// Scrubs all known Keychain secret values (raw, URL-encoded, JSON-escaped, base64-encoded)
 /// and targeted high-signal credential shapes, replacing matches with `[redacted]`.
-pub fn scrub_export_text(text: &str, secrets: &[(&str, &str)]) -> String {
-    let scrubbed = if secrets.is_empty() {
-        text.to_owned()
-    } else {
-        let mut s = proto::secrets::scrub(text, secrets);
-        for (name, _) in secrets {
-            let tag = proto::secrets::marker(name);
-            if s.contains(&tag) {
-                s = s.replace(&tag, REDACTED);
-            }
-        }
-        s
-    };
-    redact_credentials(&scrubbed)
+fn scrub_export_text(text: &str, secrets: &Forms) -> String {
+    redact_credentials(&proto::secrets::replace_forms(text, secrets, |_| {
+        REDACTED.to_owned()
+    }))
 }
 
 /// Recursively scrubs every string inside a JSON value for export.
-fn scrub_export_value(value: &mut Value, secrets: &[(&str, &str)]) {
+fn scrub_export_value(value: &mut Value, secrets: &Forms) {
     match value {
         Value::String(s) => *s = scrub_export_text(s, secrets),
         Value::Array(items) => {
@@ -445,7 +446,7 @@ pub fn markdown_with(
     name: &str,
     history: &[Value],
     opts: ExportOptions,
-    secrets: &[(&str, &str)],
+    secrets: &Forms,
 ) -> String {
     let clean_name = scrub_export_text(name, secrets).replace(['\n', '\r'], " ");
     let mut out = format!("# {clean_name}\n");
@@ -534,7 +535,7 @@ pub fn json_export(
     conversation: &str,
     history: &[Value],
     opts: ExportOptions,
-    secrets: &[(&str, &str)],
+    secrets: &Forms,
     now_ms: u64,
 ) -> Value {
     let mut entries: Vec<Value> = Vec::new();
@@ -738,6 +739,7 @@ pub fn export_with(
 ) -> io::Result<String> {
     let dir = paths::home().join("exports");
     sys::create_private_dir(&dir)?;
+    let secrets = &export_forms(secrets);
     let (ext, bytes) = match opts.format {
         ExportFormat::Markdown => (
             "md",
@@ -820,7 +822,7 @@ mod tests {
              {fake_pem}\n\
              saved={keychain_val}"
         );
-        let cleaned = scrub_export_text(&input, &[("mykey", &keychain_val)]);
+        let cleaned = scrub_export_text(&input, &export_forms(&[("mykey", &keychain_val)]));
         for leaked in [
             &fake_sk,
             &fake_gh,

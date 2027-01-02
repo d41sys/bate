@@ -13,6 +13,8 @@ use std::mem::take;
 /// How deep lists and quotes stand in each other; deeper ones stand no further in.
 const MAX_DEPTH: usize = 8;
 const MAX_LINK: usize = 2048;
+/// How much of an address is printed after the words of a link; its host always is.
+const PRINTED_LINK: usize = 80;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Look {
@@ -74,11 +76,7 @@ type Clean<'a> = &'a dyn Fn(&str) -> String;
 /// Takes the export apart. What was said is quoted in it, line by line, so nothing in there is
 /// taken for a part.
 pub fn parts(export: &str, clean: Clean) -> Vec<Part> {
-    let plain: String = export
-        .replace('\t', "    ")
-        .chars()
-        .filter(|&c| c == '\n' || !c.is_control())
-        .collect();
+    let plain: String = export.replace('\t', "    ").chars().filter(shown).collect();
     let plain = clean(&plain);
     let said = |line: &str| {
         let rest = line.strip_prefix('>')?;
@@ -111,6 +109,13 @@ pub fn parts(export: &str, clean: Clean) -> Vec<Part> {
     out
 }
 
+/// Not a control character, nor one that turns the direction of the text after it, which could
+/// make words or an address read as others.
+fn shown(c: &char) -> bool {
+    *c == '\n'
+        || !(c.is_control() || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'))
+}
+
 fn blocks(text: &str, clean: Clean) -> Vec<Block> {
     let mut reader = Reader {
         clean,
@@ -124,6 +129,7 @@ fn blocks(text: &str, clean: Clean) -> Vec<Block> {
         look: Look::default(),
         looks: Vec::new(),
         link: None,
+        link_words: String::new(),
         sides: Vec::new(),
         rows: Vec::new(),
     };
@@ -176,6 +182,7 @@ struct Reader<'c> {
     /// The looks that `look` goes back to.
     looks: Vec<Look>,
     link: Option<String>,
+    link_words: String,
     sides: Vec<Side>,
     rows: Vec<Vec<Vec<Span>>>,
 }
@@ -234,7 +241,7 @@ impl Reader<'_> {
             TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough => {
                 self.look = self.looks.pop().unwrap_or_default();
             }
-            TagEnd::Link => self.link = None,
+            TagEnd::Link => self.end_link(),
             TagEnd::Image => {
                 if let Some(last) = self.now.last_mut()
                     && last.text.ends_with("[Picture: ")
@@ -307,8 +314,11 @@ impl Reader<'_> {
     }
 
     fn say(&mut self, text: &str) {
+        if self.link.is_some() {
+            self.link_words.push_str(text);
+        }
         // `&#27;` is a control character only now.
-        let text = text.chars().filter(|&c| c == '\n' || !c.is_control());
+        let text = text.chars().filter(shown);
         match self.now.last_mut() {
             Some(last) if last.look == self.look && last.link == self.link => {
                 last.text.extend(text);
@@ -319,6 +329,37 @@ impl Reader<'_> {
                 link: self.link.clone(),
             }),
         }
+    }
+
+    /// On paper nobody sees where a link goes, and its words may say another place.
+    fn end_link(&mut self) {
+        let words = take(&mut self.link_words);
+        let Some(link) = self.link.take() else {
+            return;
+        };
+        // Where the host starts, or whom a `mailto:` is for.
+        let mut from = link.find(':').map_or(0, |at| at + 1);
+        if link[from..].starts_with("//") {
+            from += 2;
+        }
+        let bare = |s: &str| s.strip_suffix('/').unwrap_or(s).to_owned();
+        let said = bare(&encoded(words.trim()));
+        if said == bare(&link) || said == bare(&link[from..]) {
+            return;
+        }
+        let end = link[from..]
+            .find(['/', '?', '#'])
+            .map_or(link.len(), |at| from + at);
+        let cut = end.max(PRINTED_LINK);
+        self.say(" (");
+        self.link = Some(link.clone());
+        match link.get(..cut) {
+            Some(start) if cut < link.len() => self.say(&format!("{start}…")),
+            _ => self.say(&link),
+        }
+        self.link = None;
+        self.link_words.clear();
+        self.say(")");
     }
 
     fn words(&mut self) -> Vec<Span> {
@@ -403,6 +444,12 @@ fn address(address: &str, clean: Clean) -> Option<String> {
     if !is_web(address) || address.len() > MAX_LINK {
         return None;
     }
+    let out = encoded(address);
+    (clean(address) == address && clean(&out) == out).then_some(out)
+}
+
+fn encoded(address: &str) -> String {
+    let address: String = address.chars().filter(shown).collect();
     let mut out = String::with_capacity(address.len());
     for b in address.bytes() {
         if b.is_ascii_graphic() && !b"\"<>\\^`{|}".contains(&b) {
@@ -411,5 +458,5 @@ fn address(address: &str, clean: Clean) -> Option<String> {
             out.push_str(&format!("%{b:02X}"));
         }
     }
-    (clean(address) == address && clean(&out) == out).then_some(out)
+    out
 }

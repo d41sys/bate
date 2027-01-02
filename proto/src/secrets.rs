@@ -245,17 +245,18 @@ where
     if text.is_empty() {
         return String::new();
     }
-    let patterns = scrub_forms(secrets);
-    if patterns.is_empty() {
-        return text.to_owned();
-    }
-    let candidates: Vec<(&str, String)> = patterns
-        .iter()
-        .map(|(form, name)| (form.as_str(), format_marker(name)))
-        .collect();
+    replace_forms(text, &scrub_forms(secrets), format_marker)
+}
+
+/// [`scrub_with_marker`] with the forms made before, for many texts in a row.
+pub fn replace_forms(
+    text: &str,
+    forms: &[(String, &str)],
+    format_marker: impl Fn(&str) -> String,
+) -> String {
     let mut claimed: Vec<bool> = Vec::new();
     let mut spans: Vec<(usize, usize, &str)> = Vec::new();
-    for (form, replacement) in &candidates {
+    for (form, name) in forms {
         let mut pos = 0;
         while let Some(rel) = text[pos..].find(form) {
             let start = pos + rel;
@@ -267,7 +268,7 @@ where
                 for slot in &mut claimed[start..end] {
                     *slot = true;
                 }
-                spans.push((start, end, replacement.as_str()));
+                spans.push((start, end, *name));
                 pos = end;
             } else {
                 let step = text[start..].chars().next().map_or(1, char::len_utf8);
@@ -281,9 +282,9 @@ where
     spans.sort_unstable_by_key(|s| s.0);
     let mut out = String::with_capacity(text.len());
     let mut cursor = 0;
-    for (start, end, replacement) in spans {
+    for (start, end, name) in spans {
         out.push_str(&text[cursor..start]);
-        out.push_str(replacement);
+        out.push_str(&format_marker(name));
         cursor = end;
     }
     out.push_str(&text[cursor..]);
