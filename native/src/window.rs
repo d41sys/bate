@@ -100,7 +100,7 @@ pub(crate) fn repaint(app: &App, act: &mut Act) {
 
 /// The chords of the window (`nav.ts`, the page's `shortcut`): ⌘1 to ⌘9 and ⌘[ and ⌘] (or ⌃Tab
 /// and ⇧⌃Tab) open a bot, ⌘F finds in the conversation, ⌘J asks aside, ⌘, opens Settings, ⌘Z takes back what was archived last while the conversations are listed, ⌘K the palette, ⌘N
-/// the page for a new bot and ⇧⌘N another window. A bot that is opened by a key has the focus in
+/// the page for a new bot and ⇧⌘N another window; ⌘+, ⌘- and ⌘0 set how large a chat's words are. A bot that is opened by a key has the focus in
 /// its message box. Behind a sheet that is open none of them does anything.
 fn shortcuts() -> Shortcuts<App> {
     let open = |app: &mut App, act: &mut Act, to: &dyn Fn(&mut App)| {
@@ -152,6 +152,27 @@ fn shortcuts() -> Shortcuts<App> {
             if !covered(app) {
                 app.show(act);
                 crate::palette::new_bot(app, act);
+            }
+        })
+        .bind("mod+plus", "bigger-text", |app, act| {
+            if !covered(app) {
+                crate::text_size::bigger(app, act);
+            }
+        })
+        // The same key without Shift, where + is over =.
+        .bind("mod+=", "bigger-text-plain", |app, act| {
+            if !covered(app) {
+                crate::text_size::bigger(app, act);
+            }
+        })
+        .bind("mod+-", "smaller-text", |app, act| {
+            if !covered(app) {
+                crate::text_size::smaller(app, act);
+            }
+        })
+        .bind("mod+0", "usual-text", |app, act| {
+            if !covered(app) {
+                crate::text_size::usual(app, act);
             }
         })
         .bind("mod+shift+n", "new-window", |app, act| {

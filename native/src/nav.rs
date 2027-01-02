@@ -438,6 +438,11 @@ pub fn choices(bots: &[Bot], projects: &[Project], front: Front<'_>) -> Vec<Choi
         Do::Section("claude"),
     ));
     all.push(Choice::new("Pages", "About you", Do::Section("about")));
+    all.push(Choice::new(
+        "Pages",
+        "Saved prompts",
+        Do::Section("prompts"),
+    ));
     all.push(Choice::new("Pages", "Devices", Do::Section("devices")));
     all.push(Choice::new("Pages", "Updates", Do::Section("updates")));
     all

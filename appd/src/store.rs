@@ -15,6 +15,7 @@ use proto::brief::{ActionStatus, BriefCard, Risk};
 use proto::connectors::{Connector, Transport};
 use proto::permissions::{Grant, GrantScope, Kind, Level};
 use proto::projects::{Project, Room};
+use proto::prompts::SavedPrompt;
 use proto::routines::RoutineCard;
 use proto::routines::{ENDED_RESTART, Miss, Routine, RoutineRun};
 use proto::sources::Searcher;
@@ -783,6 +784,7 @@ CREATE TABLE IF NOT EXISTS provider_profiles(id TEXT PRIMARY KEY, name TEXT NOT 
 CREATE TABLE IF NOT EXISTS bot_providers(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE, provider_id TEXT NOT NULL REFERENCES provider_profiles(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS shortcuts_folder(id INTEGER PRIMARY KEY CHECK (id = 1), folder TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS about_you(id INTEGER PRIMARY KEY CHECK (id = 1), text TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS saved_prompts(name TEXT PRIMARY KEY, text TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS quick_ask(id INTEGER PRIMARY KEY CHECK (id = 1), shortcut TEXT NOT NULL, selection INTEGER NOT NULL, screenshot INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS chatgpt(id INTEGER PRIMARY KEY CHECK (id = 1), host_id TEXT NOT NULL, client_id TEXT NOT NULL, access_token TEXT NOT NULL, refresh_token TEXT NOT NULL, expires_ms INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS chatgpt_suspect(id INTEGER PRIMARY KEY CHECK (id = 1), client_id TEXT NOT NULL);
@@ -4656,6 +4658,37 @@ impl Store {
                 [text],
             )
             .map(drop)
+    }
+
+    /// The prompts the person saved, by name.
+    pub fn saved_prompts(&self) -> Result<Vec<SavedPrompt>> {
+        let mut query = (self.0).prepare("SELECT name, text FROM saved_prompts ORDER BY name")?;
+        let rows = query.query_map([], |r| {
+            Ok(SavedPrompt {
+                name: r.get(0)?,
+                text: r.get(1)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    /// Keeps `prompt`, in the place of the one named `was`.
+    pub fn save_prompt(&self, prompt: &SavedPrompt, was: Option<&str>) -> Result<()> {
+        let tx = self.0.unchecked_transaction()?;
+        if let Some(was) = was {
+            tx.execute("DELETE FROM saved_prompts WHERE name = ?1", [was])?;
+        }
+        tx.execute(
+            "INSERT INTO saved_prompts(name, text) VALUES (?1, ?2)",
+            [&prompt.name, &prompt.text],
+        )?;
+        tx.commit()
+    }
+
+    /// Whether there was one of that name.
+    pub fn delete_prompt(&self, name: &str) -> Result<bool> {
+        let gone = (self.0).execute("DELETE FROM saved_prompts WHERE name = ?1", [name])?;
+        Ok(gone > 0)
     }
 
     pub fn quick_ask(&self) -> Result<proto::quick::Settings> {
