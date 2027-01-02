@@ -769,6 +769,37 @@ fn the_draft_of_the_bots_own_chat_does_not_take_the_place_of_the_question() {
     assert!(requests_of(&s.w.service, "set_draft").is_empty());
 }
 
+/// A window that is slow takes in a whole reconnect before the panel looks: the service's `hello`,
+/// its reply to the window's, and the bot's own chat read again.
+#[test]
+fn a_question_whose_conversation_was_lost_is_not_asked_in_the_bots_own_chat() {
+    let mut s = shell();
+    s.w.service.hold("new_conversation");
+    let p = open_panel(&mut s);
+    panel_asks(&p, "Which plums?");
+    until_asked(&p, || {
+        !requests_of(&s.w.service, "new_conversation").is_empty()
+    });
+    p.runtime().update(|app, act| {
+        let reply = |line: &str, data: Value| {
+            let asked: Value = serde_json::from_str(line).expect("a request");
+            json!({"id": asked["id"], "type": "response", "command": asked["type"],
+                "success": true, "data": data})
+            .to_string()
+        };
+        let hello = json!({"type": "hello", "app": "appd", "protocols": [1], "pid": 2});
+        let mine = app.state.line(&hello.to_string());
+        let reads = app.state.line(&reply(&mine[0], json!({"protocol": 1})));
+        let chat = (reads.iter())
+            .find(|line| line.contains("\"open_bot\""))
+            .expect("the bot's own chat is read");
+        app.state
+            .line(&reply(chat, json!({"conversation": "c-b1", "history": []})));
+        app.take_in(act);
+    });
+    assert!(quick_ask::is_writing(p.runtime().state()));
+}
+
 #[test]
 fn the_selected_text_is_asked_for_again_when_its_answer_was_lost() {
     let mut s = shell();
