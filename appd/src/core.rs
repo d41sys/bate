@@ -15971,7 +15971,18 @@ impl Core {
             }
             _ => return None,
         }
-        (self.shown_page(bot, &args)).filter(|page| !page.url.is_empty())
+        self.guarded_page(bot, &args)
+    }
+
+    /// The page the browser action `args` may run on only. A number stands for nothing on a page
+    /// that was not read, so the browser refuses it there; what names none was asked about as that.
+    fn guarded_page(
+        &self,
+        bot: &str,
+        args: &serde_json::Map<String, Value>,
+    ) -> Option<browser::Shown> {
+        (self.shown_page(bot, args))
+            .filter(|page| !page.url.is_empty() || named_element(args).is_some())
     }
 
     fn mcp_risk(
@@ -18631,15 +18642,12 @@ impl Core {
                 self.stamp_page_tool(bot, action, &mut parsed, confirmed);
                 // It runs only on the page it was judged by. The element is compared only where a
                 // person saw it: a page may redraw its own labels.
-                let shown = self
-                    .shown_page(bot, action)
-                    .filter(|page| !page.url.is_empty())
-                    .map(|mut page| {
-                        if !confirmed {
-                            page.element = None;
-                        }
-                        page
-                    });
+                let shown = self.guarded_page(bot, action).map(|mut page| {
+                    if !confirmed {
+                        page.element = None;
+                    }
+                    page
+                });
                 let secrets = self.secrets_of(bot)?;
                 let active = self
                     .store
