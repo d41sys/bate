@@ -107,10 +107,11 @@ pub fn on_one_line(cell: &str) -> Cow<'_, str> {
 }
 
 /// `cell` so that no spreadsheet runs it: what starts as a formula does gets a `'` in front,
-/// unless it is a plain number. The signs of full width start one in an East Asian Excel.
+/// unless it is a plain number or a dash for no value. The signs of full width start one in an
+/// East Asian Excel.
 fn harmless(cell: Cow<'_, str>) -> Cow<'_, str> {
     let starts = cell.starts_with(['=', '+', '-', '@', '\t', '\r', '＝', '＋', '－', '＠']);
-    if starts && number(&cell, '.').or(number(&cell, ',')).is_none() {
+    if starts && !is_blank(&cell) && number(&cell, '.').or(number(&cell, ',')).is_none() {
         format!("'{cell}").into()
     } else {
         cell

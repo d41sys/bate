@@ -49,18 +49,19 @@ fn a_cell_is_its_words_and_every_row_has_a_cell_for_each_title() {
 #[test]
 fn a_file_keeps_every_word_and_runs_no_cell_as_a_formula() {
     let table = one("| Tên, họ | Giá |\n| --- | --- |\n\
-         | Ánh \"Tư\" | =1+1 |\n| a<br>b | -5 |\n| @SUM(A1) | +84 912 |\n| -2+3 | -1,234.50 |\n");
+         | Ánh \"Tư\" | =1+1 |\n| a<br>b | -5 |\n| @SUM(A1) | +84 912 |\n| -2+3 | -1,234.50 |\n| - | 0 |\n");
     assert_eq!(
         table.csv(),
         "\u{feff}\"Tên, họ\",Giá\r\n\
          \"Ánh \"\"Tư\"\"\",'=1+1\r\n\
          \"a\nb\",-5\r\n\
          '@SUM(A1),'+84 912\r\n\
-         '-2+3,\"-1,234.50\"\r\n"
+         '-2+3,\"-1,234.50\"\r\n\
+         -,0\r\n"
     );
     assert_eq!(
         table.tabbed(),
-        "Tên, họ\tGiá\nÁnh \"Tư\"\t'=1+1\na b\t-5\n'@SUM(A1)\t'+84 912\n'-2+3\t-1,234.50"
+        "Tên, họ\tGiá\nÁnh \"Tư\"\t'=1+1\na b\t-5\n'@SUM(A1)\t'+84 912\n'-2+3\t-1,234.50\n-\t0"
     );
     // Words stay words where the HTML is pasted.
     let html = one("| A |\n| - |\n| `<img src=x>` & co |\n").html();
