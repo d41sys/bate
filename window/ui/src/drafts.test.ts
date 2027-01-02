@@ -220,3 +220,33 @@ test("a forked message waits in the new conversation's box and is saved there", 
   assert.equal(drafts.get(there).text, "the old words");
   assert.deepEqual(saves, [["c2", "the old words"]]);
 });
+
+test("a message said before the draft was saved is not taken for the draft", async () => {
+  const { drafts, pause } = boxes();
+  const before = { nonce: "n1", text: "yes" };
+  drafts.came(here, "", [before]);
+  drafts.older(here, [{ nonce: "n0", text: "yes" }]);
+  drafts.type(here, "yes");
+  await pause();
+  // Another message of the chat (Continue) made the service drop the draft.
+  drafts.came(here, "", [{ nonce: "n0", text: "yes" }, before, { nonce: "n2", text: "Continue." }]);
+  assert.equal(drafts.get(here).text, "yes");
+  drafts.came(here, "", [before, { nonce: "n3", text: "yes" }]);
+  assert.equal(drafts.get(here).text, "");
+});
+
+test("a message on its way is said to be, until it is answered, whatever screen asks", () => {
+  const { drafts } = boxes();
+  let told = 0;
+  drafts.watch(() => told++);
+  drafts.came(here, "", []);
+  drafts.type(here, "turn left");
+  const sent = drafts.begin(here, "turn left");
+  assert.equal(drafts.sending(here), true);
+  drafts.refused(here);
+  assert.equal(drafts.sending(here), false);
+  drafts.begin(here, "turn left");
+  drafts.accepted(here, sent, true);
+  assert.equal(drafts.sending(here), false);
+  assert.ok(told >= 5);
+});

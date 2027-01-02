@@ -247,8 +247,9 @@ fn check_pin(pin: &str, actual: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Copies the plain file `from` to `to`, at most `max` bytes of it, and adds them to `hash`.
-fn copy_plain(from: &Path, to: &Path, max: u64, hash: &mut digest::Context) -> io::Result<()> {
+/// Copies the plain file `from` to `to`, at most `max` bytes of it, adds them to `hash` and
+/// says how many there were.
+fn copy_plain(from: &Path, to: &Path, max: u64, hash: &mut digest::Context) -> io::Result<u64> {
     let mut source = File::options()
         .read(true)
         // Not through a link put there since, and no wait for one who writes to a pipe.
@@ -263,7 +264,7 @@ fn copy_plain(from: &Path, to: &Path, max: u64, hash: &mut digest::Context) -> i
     loop {
         let n = source.read(&mut buf)?;
         if n == 0 {
-            return Ok(());
+            return Ok(max - left);
         }
         left = (left.checked_sub(n as u64))
             .ok_or_else(|| io::Error::other(format!("it is over the limit of {max} bytes")))?;
@@ -324,7 +325,13 @@ impl Staged {
         let files = folder.path().join("files");
         let mut hash = digest::Context::new(&digest::SHA256);
         let archive = if source.is_dir() {
-            copy_dir_plain(source, &files, Path::new(""), &mut hash)?;
+            // Another folder picked by mistake is told apart before any of it is copied.
+            read_manifest_in(source)?;
+            let mut room = Room {
+                entries: MAX_ENTRIES,
+                bytes: MAX_UNPACKED_BYTES,
+            };
+            copy_dir_plain(source, &files, Path::new(""), &mut hash, &mut room)?;
             None
         } else {
             let copy = folder.path().join("bundle");
@@ -857,6 +864,12 @@ fn read_number(path: &Path) -> u64 {
         .unwrap_or(0)
 }
 
+/// What a plugin folder may still hold: the same as a bundle unpacks to.
+struct Room {
+    entries: usize,
+    bytes: u64,
+}
+
 /// Copies the folder `src`, which is at `at` in the plugin, and adds to `hash` the name, the kind
 /// and the contents of everything in it.
 fn copy_dir_plain(
@@ -864,6 +877,7 @@ fn copy_dir_plain(
     dst: &Path,
     at: &Path,
     hash: &mut digest::Context,
+    room: &mut Room,
 ) -> Result<(), String> {
     if at.components().count() > MAX_NESTING_DEPTH {
         return Err(format!(
@@ -874,10 +888,14 @@ fn copy_dir_plain(
     let mut names = fs::read_dir(src)
         .and_then(|entries| {
             entries
+                // One more than there is room for is enough to know.
+                .take(room.entries + 1)
                 .map(|e| e.map(|e| e.file_name()))
                 .collect::<io::Result<Vec<_>>>()
         })
         .map_err(|e| e.to_string())?;
+    room.entries = (room.entries.checked_sub(names.len()))
+        .ok_or_else(|| format!("plugin folder contains too many files (> {MAX_ENTRIES})"))?;
     names.sort();
     for name in names {
         let (path, target, at) = (src.join(&name), dst.join(&name), at.join(&name));
@@ -891,14 +909,17 @@ fn copy_dir_plain(
         hash.update(at.as_os_str().as_bytes());
         if sym.is_dir() {
             hash.update(b"\0d");
-            copy_dir_plain(&path, &target, &at, hash)?;
+            copy_dir_plain(&path, &target, &at, hash, room)?;
         } else {
             let mode = sym.permissions().mode() & 0o777;
             hash.update(if mode & 0o100 == 0 { b"\0f" } else { b"\0x" });
             let mut own = digest::Context::new(&digest::SHA256);
-            copy_plain(&path, &target, u64::MAX, &mut own)
-                .and_then(|()| fs::set_permissions(&target, fs::Permissions::from_mode(mode)))
+            let copied = copy_plain(&path, &target, room.bytes, &mut own)
+                .and_then(|n| {
+                    fs::set_permissions(&target, fs::Permissions::from_mode(mode)).map(|()| n)
+                })
                 .map_err(|e| format!("cannot copy {}: {e}", path.display()))?;
+            room.bytes -= copied;
             hash.update(own.finish().as_ref());
         }
     }
@@ -1564,6 +1585,29 @@ impl PluginSupervisor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folder_is_copied_only_when_it_is_a_plugin_and_not_too_large() {
+        let dir = skills::StageDir::new(None).unwrap();
+        let src = dir.path().join("picked");
+        fs::create_dir_all(&src).unwrap();
+        let refused = || Staged::new(&src, None).err().expect("refused");
+        assert!(refused().contains("missing manifest.json"));
+
+        let made = make_mcpb(dir.path(), "roomy", &[]);
+        fs::remove_file(made).unwrap();
+        let src = dir.path().join("src-roomy");
+        let refused = || Staged::new(&src, None).err().expect("refused");
+        assert!(Staged::new(&src, None).is_ok());
+        let big = File::create(src.join("big")).unwrap();
+        big.set_len(MAX_UNPACKED_BYTES).unwrap();
+        assert!(refused().contains("over the limit"), "{}", refused());
+        fs::remove_file(src.join("big")).unwrap();
+        for n in 0..MAX_ENTRIES {
+            File::create(src.join(n.to_string())).unwrap();
+        }
+        assert!(refused().contains("too many files"), "{}", refused());
+    }
 
     fn make_mcpb(dir: &Path, id: &str, hosts: &[&str]) -> PathBuf {
         let src = dir.join(format!("src-{id}"));

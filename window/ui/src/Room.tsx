@@ -4,7 +4,7 @@ import { Avatar } from "./Avatar.tsx";
 import { Markdown } from "./Markdown.ts";
 import { leadOf, mentionAt, withoutMention } from "./room.ts";
 import type { Bot, Project } from "./types.ts";
-import { drafts, useBox } from "./useBox.ts";
+import { drafts, useBox, useSending } from "./useBox.ts";
 import { ArrowUp, X } from "./icons.ts";
 
 type Line = { seq: number; from: string; to: string; text: string; atMs: number };
@@ -19,6 +19,7 @@ export function Room({ project, bots }: { project: Project; bots: Bot[] }) {
   // The service keeps no draft for a room: this page does. `to`: the bot picked from the "@" list; the message is sent to it by id, not by the name's letters.
   const draft = { bot: "", conversation: `room/${id}` };
   const { text, to } = useBox(draft);
+  const going = useSending(draft);
   const [caret, setCaret] = useState(0);
   const [closed, setClosed] = useState(false);
   const [active, setActive] = useState(0);
@@ -75,7 +76,7 @@ export function Room({ project, bots }: { project: Project; bots: Bot[] }) {
   }, [text]);
 
   const send = () => {
-    if (!text.trim() || !lead || inFlight.current) return;
+    if (!text.trim() || !lead || inFlight.current || drafts.sending(draft)) return;
     inFlight.current = true;
     atBottom.current = true;
     const sent = drafts.begin(draft, text);
@@ -196,7 +197,7 @@ export function Room({ project, bots }: { project: Project; bots: Bot[] }) {
             }
           }}
         />
-        <button className="round" aria-label="Send" data-tip="Send (Enter)" disabled={!text.trim() || !lead}><ArrowUp /></button>
+        <button className="round" aria-label="Send" data-tip="Send (Enter)" disabled={!text.trim() || !lead || going}><ArrowUp /></button>
       </form>
       <p className="hints note">
         {lead ? (

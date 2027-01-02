@@ -14,7 +14,7 @@ import { isUncertain, messageOf, taken } from "./drafts.ts";
 import { clock, day, dayTime, greeting, took } from "./times.ts";
 import type { Bot, QueuedPrompt } from "./types.ts";
 import { ArrowDown, ArrowUp, CalendarClock, Circle, CircleAlert, CircleCheck, CircleDot, Clock, Eye, FileText, GitFork, ListChecks, Mic, Paperclip, PenLine, Pencil, Plus, RotateCcw, type SolarIcon, Square, Volume2, X } from "./icons.ts";
-import { attachFiles, drafts, useBox } from "./useBox.ts";
+import { attachFiles, drafts, useBox, useSending } from "./useBox.ts";
 import { useLater } from "./useLater.ts";
 
 type Opened = { history: Row[]; more: boolean; questions: Question[]; queue: QueuedPrompt[]; queuePaused?: boolean; draft?: string };
@@ -128,7 +128,9 @@ export function Chat({ bot, bots, go, conversation, onFork, jump, find = false, 
   useEffect(() => () => drafts.leave(place), [bot.id, conversation]);
   const [error, setError] = useState("");
   const [compacted, setCompacted] = useState(false);
-  const [sending, setSending] = useState(false);
+  const [acting, setSending] = useState(false);
+  // A message that was sent from another mount of this box counts until it is answered.
+  const sending = useSending(place) || acting;
   // State is only read again at the next render; a second click in the same moment must see it now.
   const inFlight = useRef(false);
   const picker = useRef<HTMLInputElement>(null);
@@ -256,6 +258,7 @@ export function Chat({ bot, bots, go, conversation, onFork, jump, find = false, 
         loading = false;
         if (gone || before !== oldest.current) return false;
         entries.current = [...d.history, ...entries.current];
+        drafts.older(place, d.history.flatMap(({ entry }) => (entry.type === "prompt" ? [entry] : [])));
         oldest.current = d.history[0]?.seq ?? before;
         hasMore.current = d.more;
         setMore(d.more);
@@ -535,7 +538,7 @@ export function Chat({ bot, bots, go, conversation, onFork, jump, find = false, 
   /** `steer`: into the turn that runs; otherwise a prompt, which the service queues while the bot is busy. */
   const send = async (steer = false) => {
     // The text stays until the service has it.
-    if (!message || uploading || signIn || bot.paused || (bot.busy && editing) || inFlight.current) return;
+    if (!message || uploading || signIn || bot.paused || (bot.busy && editing) || inFlight.current || drafts.sending(place)) return;
     inFlight.current = true;
     setSending(true);
     const sent = drafts.begin(place, message);
