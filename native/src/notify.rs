@@ -7,8 +7,9 @@
 //! and nothing is posted: [`Quiet`] does nothing, [`Dock`] is macOS's own (a notification needs
 //! the app to be in a bundle, and with none it posts nothing and says so).
 
-use crate::app::App;
+use crate::app::{App, one_after_other};
 use crate::chat::Question;
+use crate::resource::Failure;
 use crate::reveal::has_hidden;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -399,8 +400,10 @@ pub struct Page {
     badge: Option<usize>,
     /// The replies written in a notification that the service has not answered yet.
     sent: Vec<Reply>,
-    /// Those it did not take: each goes into the message box of its conversation when that is open.
+    /// Those it did not take: each goes into the message box of its conversation.
     unsent: Vec<Reply>,
+    /// Those on their way into the draft of a conversation that is not open.
+    saving: Vec<Reply>,
 }
 
 /// What a person wrote into a notification's Reply.
@@ -411,6 +414,8 @@ struct Reply {
     bot: String,
     conversation: String,
     text: String,
+    /// The service does not take it into the draft: it waits here until the conversation is open.
+    only_here: bool,
 }
 
 impl Page {
@@ -554,56 +559,96 @@ pub fn after_lines(app: &mut App, act: &mut Act) {
     }
 }
 
-/// What became of the replies written in notifications. One the service did not take is told, and
-/// its words wait for their conversation to be opened ([`words_back`]).
-fn follow_replies(app: &mut App) {
+/// What a request under `key` came to: none while it is on its way, else why it failed, if it did.
+/// Nothing is said of one that was on its way when the connection went.
+fn outcome(app: &mut App, key: &str) -> Option<Result<(), Failure>> {
     let saves = &mut app.state.pages.saves;
-    let (over, sent) = std::mem::take(&mut app.shell.notices.sent)
-        .into_iter()
-        .partition::<Vec<_>, _>(|r| saves.saved(&r.key) || saves.error(&r.key).is_some());
-    app.shell.notices.sent = sent;
-    for reply in over {
-        let why = saves.error(&reply.key).map(str::to_owned);
-        saves.clear(&reply.key);
-        let Some(why) = why else {
-            continue;
-        };
-        let bots = &app.state.bots;
-        let name = (bots.iter().find(|b| b.id == reply.bot)).map_or("the bot", |b| &b.name);
-        let _ = app.shell.notifier.post(&Post {
-            bot: reply.bot.clone(),
-            conversation: reply.conversation.clone(),
-            question: "reply".to_owned(),
-            notice: Notice {
-                title: format!("Your reply may not have reached {name}"),
-                body: format!("It is in the message box of that chat. {why}"),
-                ..Notice::default()
-            },
-        });
-        app.shell.notices.unsent.push(reply);
+    if saves.busy(key) {
+        return None;
+    }
+    let failed = saves.failure(key).cloned();
+    let answered = saves.output(key).is_some();
+    saves.clear(key);
+    saves.forget_output(key);
+    Some(match failed {
+        Some(failure) => Err(failure),
+        None if answered => Ok(()),
+        None => Err(Failure {
+            code: "unavailable".to_owned(),
+            message: "the connection to the service was lost".to_owned(),
+        }),
+    })
+}
+
+/// What became of the replies written in notifications. One the service did not take is told, and
+/// its words go to the message box of their conversation ([`words_back`]).
+fn follow_replies(app: &mut App) {
+    for reply in std::mem::take(&mut app.shell.notices.sent) {
+        match outcome(app, &reply.key) {
+            None => app.shell.notices.sent.push(reply),
+            Some(Ok(())) => {}
+            Some(Err(why)) => {
+                let body = format!("It goes into the message box of that chat. {}", why.message);
+                tell_of_reply(app, &reply, "may not have reached", body);
+                app.shell.notices.unsent.push(reply);
+            }
+        }
+    }
+    for reply in std::mem::take(&mut app.shell.notices.saving) {
+        match outcome(app, &reply.key) {
+            None => app.shell.notices.saving.push(reply),
+            Some(Ok(())) => {}
+            Some(Err(why)) if ["no_such_bot", "no_such_conversation"].contains(&&*why.code) => {
+                let body = format!("That chat was deleted. You wrote: {}", reply.text);
+                tell_of_reply(app, &reply, "did not reach", body);
+            }
+            // Saved or not: twice is better than not at all.
+            Some(Err(why)) if why.code == "unavailable" => app.shell.notices.unsent.push(reply),
+            Some(Err(_)) => app.shell.notices.unsent.push(Reply {
+                only_here: true,
+                ..reply
+            }),
+        }
     }
     words_back(app);
 }
 
-/// The replies that were not taken go into the message box of their conversation, once it is open
-/// and its draft was read.
+fn tell_of_reply(app: &App, reply: &Reply, how: &str, body: String) {
+    let bots = &app.state.bots;
+    let name = (bots.iter().find(|b| b.id == reply.bot)).map_or("the bot", |b| &b.name);
+    let _ = app.shell.notifier.post(&Post {
+        bot: reply.bot.clone(),
+        conversation: reply.conversation.clone(),
+        question: "reply".to_owned(),
+        notice: Notice {
+            title: format!("Your reply {how} {name}"),
+            body,
+            ..Notice::default()
+        },
+    });
+}
+
+/// The replies that were not taken: into the message box of the open conversation, once it is its
+/// box, and else after the draft the service keeps of theirs, so that they outlive this window.
 pub fn words_back(app: &mut App) {
-    if app.shell.notices.unsent.is_empty() || app.editing.is_some() || app.draft_unread() {
-        return;
-    }
-    let Some(open) = (app.state.open.as_ref()).and_then(|o| o.conversation.clone()) else {
-        return;
-    };
-    let (here, later) = std::mem::take(&mut app.shell.notices.unsent)
-        .into_iter()
-        .partition::<Vec<_>, _>(|r| r.conversation == open);
-    app.shell.notices.unsent = later;
-    for reply in here {
-        let text = match app.text.trim().is_empty() {
-            true => reply.text,
-            false => format!("{}\n\n{}", app.text, reply.text),
-        };
-        app.type_composer(&text);
+    for mut reply in std::mem::take(&mut app.shell.notices.unsent) {
+        let open = app.state.open.as_ref();
+        if open.and_then(|o| o.conversation.as_ref()) == Some(&reply.conversation) {
+            if app.box_is_of_open() {
+                let text = one_after_other(app.text.trim_end(), &reply.text);
+                app.type_composer(&text);
+            } else {
+                app.shell.notices.unsent.push(reply);
+            }
+        } else if reply.only_here || !app.connected() {
+            app.shell.notices.unsent.push(reply);
+        } else {
+            reply.key = format!("notify:{}", app.nonce());
+            let fields = json!({"bot": reply.bot, "conversation": reply.conversation,
+                "text": reply.text, "append": true});
+            app.run(&reply.key, "set_draft", fields, &[]);
+            app.shell.notices.saving.push(reply);
+        }
     }
 }
 
@@ -637,8 +682,9 @@ pub fn clicked(app: &mut App, act: &mut Act, click: Click) {
                 bot,
                 conversation,
                 text,
+                only_here: false,
             });
-            // Without a connection it is refused at once.
+            // Before the first connection it is refused at once.
             follow_replies(app);
         }
         Click::Answer {

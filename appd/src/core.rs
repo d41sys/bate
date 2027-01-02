@@ -5064,7 +5064,18 @@ impl Core {
             "set_draft" => {
                 let bot = self.bot_of(f)?;
                 let conversation = self.conversation_of(f, &bot)?;
-                let text = str_field(f, "text")?;
+                let mut text = Cow::from(str_field(f, "text")?);
+                let append = match f.get("append") {
+                    None => false,
+                    Some(a) => {
+                        (a.as_bool()).ok_or_else(|| bad("`append` must be true or false"))?
+                    }
+                };
+                if append
+                    && let Some((before, _)) = self.store.draft(&conversation).map_err(internal)?
+                {
+                    text = format!("{}\n\n{text}", before.trim_end()).into();
+                }
                 if text.len() > MAX_DRAFT_BYTES {
                     return Err(bad(format!(
                         "`text` must be at most {MAX_DRAFT_BYTES} bytes"
@@ -5073,7 +5084,7 @@ impl Core {
                 if text.is_empty() {
                     self.store.delete_draft(&conversation).map_err(internal)?;
                 } else {
-                    let scrubbed = self.scrub_text(&bot, text);
+                    let scrubbed = self.scrub_text(&bot, &text);
                     let at = i64::try_from(now_ms()).unwrap_or(i64::MAX);
                     self.store
                         .set_draft(&bot, &conversation, &scrubbed, at)

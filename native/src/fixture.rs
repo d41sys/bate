@@ -1308,7 +1308,12 @@ fn answer(shared: &Shared, request: &Value) -> (String, Vec<Value>) {
         "set_draft" => {
             let here = conversation_of(bot_id);
             let conv = request["conversation"].as_str().unwrap_or(&here).to_owned();
-            let text = request["text"].as_str().unwrap_or_default().to_owned();
+            let mut text = request["text"].as_str().unwrap_or_default().to_owned();
+            if request["append"] == true
+                && let Some(before) = inner.data.drafts.get(&conv)
+            {
+                text = format!("{before}\n\n{text}");
+            }
             if text.is_empty() {
                 inner.data.drafts.remove(&conv);
             } else {

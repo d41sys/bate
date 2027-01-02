@@ -17207,6 +17207,19 @@ fn the_window_is_told_that_a_turn_the_person_asked_for_is_over_and_of_no_other()
     prompt(&mut w, "n3", "break");
     let told = w.wait_for(|f| f["kind"] == "done");
     assert_eq!(told["message"], "the model server refused");
+    // Off the record: that it is over, and not a word of it.
+    let hidden = w.ok("new_conversation", json!({"bot": bot, "ephemeral": true}));
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "conversation": hidden["conversation"], "nonce": "n3b", "text": "checking"}),
+    );
+    let told = w.wait_for(|f| f["kind"] == "done");
+    assert_eq!(told["title"], "Ada is done");
+    assert_eq!(told["message"], "");
+    w.ok(
+        "open_bot",
+        json!({"bot": bot, "conversation": open["conversation"]}),
+    );
 
     // One the person stopped, and one of a routine.
     prompt(&mut w, "n4", "work");
@@ -30974,6 +30987,20 @@ fn conversation_drafts_persist_scrub_secrets_clear_on_prompt_cascade_and_allow_l
             .unwrap()
             .len(),
         64 * 1024
+    );
+
+    // What is added goes after what is there, and not over the limit.
+    let add = |text: &str| json!({"bot": bot, "conversation": conv1, "text": text, "append": true});
+    assert_eq!(refused(&mut w, "set_draft", add("one more")), "bad_request");
+    w.ok(
+        "set_draft",
+        json!({"bot": bot, "conversation": conv1, "text": ""}),
+    );
+    w.ok("set_draft", add("first"));
+    w.ok("set_draft", add("second"));
+    assert_eq!(
+        w.ok("get_draft", json!({"bot": bot, "conversation": conv1}))["draft"],
+        "first\n\nsecond"
     );
 
     // Store a synthetic secret on `bot` and verify `set_draft` scrubs it before persistence,

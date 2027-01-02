@@ -77,6 +77,11 @@ impl Core {
             proto::TurnEnd::Error => "could not finish",
             proto::TurnEnd::Aborted => return,
         };
+        // macOS keeps what it was shown: of a conversation that is off the record, only that it is over.
+        let words = match self.store.ephemeral(conversation) {
+            Ok(false) => words,
+            _ => "",
+        };
         let words = self.scrub_outbound_for_bot(bot, words);
         self.broadcast(
             &json!({"type": "notice", "bot": bot, "conversation": conversation,

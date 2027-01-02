@@ -830,6 +830,78 @@ fn a_reply_the_service_did_not_take_waits_in_the_message_box_of_its_chat() {
 }
 
 #[test]
+fn a_reply_whose_answer_is_lost_with_the_connection_is_kept_after_the_draft_of_its_chat() {
+    let mut s = shell();
+    s.w.service.change(|d| {
+        d.drafts.insert("c-b3".to_owned(), "By name.".to_owned());
+    });
+    s.w.service.hold("prompt");
+    done(&s);
+    posted(&mut s, 1);
+    let post = s.notes.posts().remove(0);
+    s.notes.reply(&post.identifier(), "Now by date.");
+    s.w.rt.run_proxied();
+    s.w.service.wait_request(|r| r["type"] == "prompt");
+    // The service comes back, and knows nothing of it.
+    s.w.service
+        .send(json!({"type": "hello", "app": "appd", "protocols": [1], "pid": 2}));
+    posted(&mut s, 2);
+    settle(&mut s.w.rt, |a| a.connected() && a.state.idle());
+    s.w.service.wait_request(|r| r["type"] == "set_draft");
+    // Kept by the service: another window, or this one started again, has it too.
+    let mut kept = None;
+    s.w.service.change(|d| kept = d.drafts.get("c-b3").cloned());
+    assert_eq!(kept.as_deref(), Some("By name.\n\nNow by date."));
+}
+
+#[test]
+fn a_reply_to_a_chat_that_is_gone_is_told_with_its_words() {
+    let mut s = shell();
+    for command in ["prompt", "set_draft"] {
+        s.w.service
+            .refuse(command, "no_such_conversation", "no conversation `c-b3`");
+    }
+    done(&s);
+    posted(&mut s, 1);
+    let post = s.notes.posts().remove(0);
+    s.notes.reply(&post.identifier(), "Now by date.");
+    s.w.rt.run_proxied();
+    posted(&mut s, 3);
+    let told = s.notes.posts().remove(2);
+    assert!(
+        told.notice.body.contains("Now by date."),
+        "{}",
+        told.notice.body
+    );
+}
+
+#[test]
+fn a_reply_that_comes_back_while_a_new_chat_is_made_is_not_put_in_that_one() {
+    let mut s = shell_from(Setup {
+        open: Some("b3"),
+        ..Setup::new()
+    });
+    s.w.service
+        .refuse("prompt", "queue_full", "20 messages wait already");
+    s.w.service.hold("new_conversation");
+    done(&s);
+    posted(&mut s, 1);
+    let post = s.notes.posts().remove(0);
+    s.w.rt.update(|app, _| app.new_conversation());
+    s.notes.reply(&post.identifier(), "Now by date.");
+    s.w.rt.run_proxied();
+    posted(&mut s, 2);
+    assert_eq!(s.w.rt.state().text, "");
+    s.w.service.release("new_conversation");
+    let draft = s.w.service.wait_request(|r| r["type"] == "set_draft");
+    assert_eq!(
+        (&draft["conversation"], &draft["text"]),
+        (&json!("c-b3"), &json!("Now by date."))
+    );
+    assert_eq!(s.w.rt.state().text, "");
+}
+
+#[test]
 fn the_buttons_answer_that_question_once_or_deny_it() {
     let mut s = shell();
     say(&mut s.w, "b2", question("q1", "run", "ls -l"));

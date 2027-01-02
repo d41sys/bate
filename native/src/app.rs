@@ -386,7 +386,7 @@ fn tell(
 }
 
 /// The words of two messages in one box.
-fn one_after_other(first: &str, then: &str) -> String {
+pub(crate) fn one_after_other(first: &str, then: &str) -> String {
     let between = if first.is_empty() || then.is_empty() {
         ""
     } else {
@@ -1386,9 +1386,10 @@ impl App {
         self.saved_in = self.open_conversation_id().map(str::to_owned);
     }
 
-    /// The draft of the open conversation is still to come: what is typed now goes after it.
-    pub fn draft_unread(&self) -> bool {
-        self.unread
+    /// The box holds what is written to the open conversation: its draft was read, no message of it
+    /// is edited, and no other conversation is being made.
+    pub(crate) fn box_is_of_open(&self) -> bool {
+        !self.unread && self.editing.is_none() && !self.anew
     }
 
     /// The draft of the open conversation was read. It replaces what the box holds only if nothing
@@ -2064,6 +2065,7 @@ impl App {
             let words = crate::voice::append_transcript(&self.text, &transcript);
             self.type_composer(&words);
             self.focus_box(act);
+            crate::talk_back::written(self);
         }
     }
 
@@ -2072,7 +2074,6 @@ impl App {
     fn focus_box(&self, act: &mut Act) {
         if !crate::palette::covered(self) {
             act.focus(COMPOSER);
-            crate::talk_back::written(self);
         }
     }
 
