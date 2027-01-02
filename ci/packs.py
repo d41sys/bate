@@ -26,6 +26,7 @@ RULES = [
     (r"proto/src/(desktop|paths|signer)\.rs$", ["helper"]),
     (r"PROTOCOL\.md$", []),  # compared with proto by `rules`
     (r"(agentcore|vendor)/", ["engine", "engine-linux"]),
+    (r"agentcore/", ["service"]),  # its tests run the real engine
     (r"(appd|catalog|recipes|roles|skills|workplaces|plugins)/", ["service"]),
     (r"(workplaces|plugins)/", ["scripts"]),
     (r"helper/", ["helper"]),
