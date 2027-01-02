@@ -41,9 +41,10 @@ use std::any::Any;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use weft::{
-    Act, Align, Anchor, Cx, El, Justify, KeyEvent, Proxy, Role, Runtime, Window, WindowLevel,
-    WindowPlace, col, el, row, text, text_area,
+    Act, Align, Anchor, Cx, El, ImageFit, Justify, KeyEvent, Picture, Proxy, Role, Runtime, Window,
+    WindowLevel, WindowPlace, col, el, row, text, text_area,
 };
 
 type V = El<App>;
@@ -105,6 +106,17 @@ pub(crate) const KEPT: &str = "shell:quick";
 const CONTEXT: &str = "quick:context";
 /// The screenshot the panel asks for.
 const SHOT: &str = "quick:shot";
+/// The part of the screen the person draws a box round, which the main window asks for.
+const PART: &str = "quick:part";
+/// How long the box may take: Bate Helper takes it away after 9 minutes.
+const DRAWING_WAITS: Duration = Duration::from_secs(9 * 60 + 30);
+/// How long the answer may take once the box is to go.
+const STOP_WAITS: Duration = Duration::from_secs(5);
+/// The value of "Part of the screen…" among the windows a picture can be of.
+const A_PART: &str = "part";
+/// How high the small picture of that part is, and the widest it gets.
+const PART_H: f32 = 48.0;
+const PART_W: f32 = 120.0;
 /// The answer going into the place of the selected text.
 const REPLACE: &str = "quick:replace";
 
@@ -431,6 +443,11 @@ pub struct Hold {
     draft: KeptDraft,
     /// What came from other apps and no panel has shown.
     handed: Handed,
+    /// The panel has made way for a box to be drawn on the screen: Escape is held meanwhile, for
+    /// the keys may be another app's.
+    drawing: Option<Drawing>,
+    /// How many boxes were asked for.
+    turn: u64,
     offer: Offer,
 }
 
@@ -447,6 +464,8 @@ impl Default for Hold {
             home: None,
             draft: KeptDraft::default(),
             handed: Handed::default(),
+            drawing: None,
+            turn: 0,
             offer: Offer::default(),
         }
     }
@@ -524,6 +543,9 @@ fn take(app: &mut App, shortcut: Option<&str>) -> Result<(), String> {
 /// Opens the panel, or puts it away when it is up: what the shortcut does. One whose question is on
 /// its way stays.
 pub fn toggle(app: &mut App, act: &mut Act) {
+    if app.shell.quick.drawing.is_some() {
+        return stop_drawing(app, act);
+    }
     let up = app.shell.quick.window.as_ref().filter(|w| w.is_open());
     if up.is_some_and(|window| busy(window.runtime().state())) {
         return;
@@ -545,7 +567,7 @@ fn put_away(app: &mut App, act: &mut Act) -> bool {
 /// Opens the panel, unless it is up: what "Quick Ask…" of the menu bar does, with a shortcut or
 /// without one.
 pub fn open(app: &mut App, act: &mut Act) {
-    if !app.shell.quick.is_open() {
+    if !app.shell.quick.is_open() && app.shell.quick.drawing.is_none() {
         open_with(app, act, Handed::default());
     }
 }
@@ -579,7 +601,8 @@ fn can_ask(app: &App) -> bool {
 
 /// What came goes into the panel, which opens for it unless it is up.
 fn show_handed(app: &mut App, act: &mut Act) {
-    if app.shell.quick.handed == Handed::default() || !can_ask(app) {
+    let quick = &app.shell.quick;
+    if quick.handed == Handed::default() || quick.drawing.is_some() || !can_ask(app) {
         return;
     }
     let what = std::mem::take(&mut app.shell.quick.handed);
@@ -589,6 +612,150 @@ fn show_handed(app: &mut App, act: &mut Act) {
             proxy.send(move |app: &mut App, _| take_up(app, what));
         }
         None => open_with(app, act, what),
+    }
+}
+
+/// The box is being drawn: where its answer comes, and Escape while it does.
+struct Drawing {
+    turn: u64,
+    /// The person went back: a picture that was being made already is not taken.
+    stopped: bool,
+    _escape: Option<Held>,
+}
+
+fn part_key(turn: u64) -> String {
+    format!("{PART}:{turn}")
+}
+
+/// What the panel waits for cannot come any more.
+const LOST: &str = "The connection to the service was lost.";
+
+fn gone(app: &App) -> bool {
+    !app.connected() || !app.bridge().is_up()
+}
+
+/// The panel makes way, and the person draws a box round a part of the screen: [`back`] brings the
+/// panel back as it was, with what came of it.
+fn draw(app: &mut App, act: &mut Act) {
+    let quick = &app.shell.quick;
+    let Some(window) = quick.window.clone().filter(|w| w.is_open()) else {
+        return;
+    };
+    if gone(app) {
+        window
+            .runtime()
+            .update(|app, _| take_part(app, Err(LOST.into())));
+        return;
+    }
+    act.close_window(window.id());
+    let escape = app.proxy().cloned().and_then(|proxy| {
+        let press: Press = Box::new(move || proxy.send(stop_drawing));
+        app.shell.quick.keys.hold_escape(None, press).ok()
+    });
+    let quick = &mut app.shell.quick;
+    quick.turn += 1;
+    let turn = quick.turn;
+    quick.drawing = Some(Drawing {
+        turn,
+        stopped: false,
+        _escape: escape,
+    });
+    app.run(&part_key(turn), "quick_area", json!({}), &[]);
+    give_up_after(app, turn, DRAWING_WAITS);
+}
+
+/// No box is drawn after all: the service then answers what the panel waits for.
+fn stop_drawing(app: &mut App, act: &mut Act) {
+    let Some(drawing) = &mut app.shell.quick.drawing else {
+        return;
+    };
+    drawing.stopped = true;
+    let turn = drawing.turn;
+    app.run("quick:stop", "quick_area_stop", json!({}), &[]);
+    if !drawn(app, act) {
+        give_up_after(app, turn, STOP_WAITS);
+    }
+}
+
+/// Escape is not held for ever for an answer that does not come.
+fn give_up_after(app: &App, turn: u64, wait: Duration) {
+    let Some(proxy) = app.proxy().cloned() else {
+        return;
+    };
+    // Not a timer of the window's, which stands still while that is closed.
+    std::thread::spawn(move || {
+        std::thread::sleep(wait);
+        proxy.send(move |app: &mut App, act| {
+            if app.shell.quick.drawing.as_ref().map(|d| d.turn) == Some(turn) {
+                give_up_drawing(app, act);
+            }
+        });
+    });
+}
+
+/// No answer came in time: the panel is back without a picture.
+pub fn give_up_drawing(app: &mut App, act: &mut Act) {
+    app.run("quick:stop", "quick_area_stop", json!({}), &[]);
+    let why = "Bate Helper did not answer: no picture was taken.".to_owned();
+    back(app, act, Err(why));
+}
+
+/// The panel is back once the service has answered: with the picture, without one, or with why
+/// there is none. False while nothing was waited for, or still is.
+fn drawn(app: &mut App, act: &mut Act) -> bool {
+    let drawing = app.shell.quick.drawing.as_ref();
+    let key = drawing.map(|d| part_key(d.turn));
+    // A picture that came after its turn was over is nobody's.
+    let saves = &mut app.state.pages.saves;
+    saves.forget_outputs(PART, key.as_deref());
+    let (Some(drawing), Some(key)) = (drawing, key) else {
+        return false;
+    };
+    let saves = &app.state.pages.saves;
+    let what = if gone(app) {
+        Err(LOST.to_owned())
+    } else if saves.busy(&key) {
+        return false;
+    } else if drawing.stopped {
+        Ok(None)
+    } else if let Some(why) = saves.error(&key) {
+        Err(why.to_owned())
+    } else if let Some(answer) = saves.output(&key) {
+        Ok(answer["picture"].as_str().and_then(proto::base64::decode))
+    } else {
+        // Another connection has begun, which knows nothing of it.
+        Err(LOST.to_owned())
+    };
+    back(app, act, what);
+    true
+}
+
+fn back(app: &mut App, act: &mut Act, what: Result<Option<Vec<u8>>, String>) {
+    app.state.unwatch(PART);
+    app.shell.quick.drawing = None;
+    if let Some(window) = app.shell.quick.window.clone() {
+        window.runtime().update(|app, _| take_part(app, what));
+        act.open_window(&window);
+    }
+    // The panel asked for in this turn is open in the next.
+    app.later(show_handed);
+}
+
+/// Closes the panel. What it held goes with it, a picture of the screen most of all.
+fn close(app: &App, act: &mut Act) {
+    act.close();
+    let_go(app);
+}
+
+/// The main window lets go of a panel that has closed, but for one that only makes way for a box.
+fn let_go(app: &App) {
+    if let Some(main) = &panel_of(app).main {
+        main.send(|app: &mut App, _| {
+            let quick = &mut app.shell.quick;
+            if quick.drawing.is_none() {
+                quick.window.take_if(|window| !window.is_open());
+            }
+        });
     }
 }
 
@@ -623,7 +790,7 @@ fn busy(app: &App) -> bool {
 /// after that, until the question is asked, it does nothing.
 fn escape(app: &mut App, act: &mut Act) {
     if !busy(app) {
-        act.close();
+        close(app, act);
     } else if panel_of(app).stage == Stage::Attaching {
         let gone = |id: u64| {
             let file = app.state.files.iter().find(|f| f.id == id);
@@ -675,8 +842,12 @@ fn panel(of: &App, main: Proxy<App>) -> Rc<Window<App>> {
     .place(PLACE)
     .on_focus_lost(|app: &mut App, act| {
         if !busy(app) {
-            act.close();
+            close(app, act);
         }
+    })
+    .on_close_request(|app: &mut App, _| {
+        let_go(app);
+        true
     });
     prepare(&mut window.runtime());
     Rc::new(window)
@@ -766,6 +937,18 @@ enum Stage {
     Asked,
 }
 
+/// Where a file that goes with the question comes from.
+enum Source {
+    Mac(PathBuf),
+    /// The part of the screen that was drawn: it is nowhere else until Send.
+    Part {
+        bytes: Vec<u8>,
+        shown: Picture,
+        /// How wide and high it is shown.
+        size: (f32, f32),
+    },
+}
+
 /// What the panel keeps: the question as it is written, and what came of it.
 pub struct Panel {
     /// The main window, for "Open in Bate"; none in a picture.
@@ -786,8 +969,8 @@ pub struct Panel {
     enter_waits: (i64, i64),
     /// What was handed over while the question was on its way.
     handed: Handed,
-    /// Where each file of the list is on this Mac.
-    files: Vec<(u64, PathBuf)>,
+    /// Where each file of the list comes from.
+    files: Vec<(u64, Source)>,
     /// The bot in whose folder the files are that have gone.
     files_of: Option<String>,
     /// The selected text the question went with, and the field it can be replaced in: the context
@@ -1071,11 +1254,13 @@ pub fn after_lines(app: &mut App, act: &mut Act) {
         // The new text stands in the app in front: the panel makes way for it.
         if app.state.pages.saves.saved(REPLACE) {
             app.state.unwatch(REPLACE);
-            act.close();
+            close(app, act);
         }
     } else {
         follow(app);
-        show_handed(app, act);
+        if !drawn(app, act) {
+            show_handed(app, act);
+        }
         // The offer's Set counts once the service has saved the shortcut.
         if app.state.pages.saves.saved(&run_key("shortcut")) && app.shell.quick.held.is_some() {
             answered(app);
@@ -1286,10 +1471,17 @@ fn send(app: &mut App) {
         });
         let panel = panel_mut(app);
         panel.stage = Stage::Attaching;
-        let files = &panel.files;
-        let files = files.iter().filter(|(id, _)| going.contains(id));
-        let files = files.cloned().collect();
+        let (mut files, mut part) = (Vec::new(), None);
+        for (id, source) in panel.files.iter().filter(|(id, _)| going.contains(id)) {
+            match source {
+                Source::Mac(path) => files.push((*id, path.clone())),
+                Source::Part { bytes, .. } => part = Some((*id, bytes.clone())),
+            }
+        }
         app.read_files(files);
+        if let Some((id, bytes)) = part {
+            app.file_read(id, Ok(bytes));
+        }
     }
     go_on(app);
 }
@@ -1343,7 +1535,7 @@ pub fn take_up(app: &mut App, what: Handed) {
     let over = paths.split_off(room.min(paths.len()));
     for (id, path) in app.list_files(paths) {
         app.state.hold_file(id);
-        panel_mut(app).files.push((id, path));
+        panel_mut(app).files.push((id, Source::Mac(path)));
     }
     if let Some(first) = over.first() {
         let name = attach::shown(&attach::name_of(first));
@@ -1354,6 +1546,64 @@ pub fn take_up(app: &mut App, what: Handed) {
         panel_mut(app).error = Some(format!(
             "“{name}”{others} {were} not attached: at most {MOST_FILES} files go with one question."
         ));
+    }
+}
+
+/// The part of the screen that was drawn goes with the question, in the place of one from before and
+/// of a picture that was to be taken at Send; or nothing was drawn, or it could not be taken.
+fn take_part(app: &mut App, what: Result<Option<Vec<u8>>, String>) {
+    panel_mut(app).error = None;
+    let bytes = match what {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => return,
+        Err(why) => {
+            panel_mut(app).error = Some(why);
+            return;
+        }
+    };
+    remove_part(app);
+    let name = if bytes.starts_with(b"\xff\xd8") {
+        "part-of-screen.jpg"
+    } else {
+        "part-of-screen.png"
+    };
+    let id = app.state.add_file(name);
+    app.state.hold_file(id);
+    let shown = Picture::from_bytes(bytes.clone());
+    let (wide, high) = Picture::validate_bytes(&bytes).unwrap_or((1, 1));
+    let small = (PART_W / wide as f32).min(PART_H / high as f32);
+    let size = (wide as f32 * small, high as f32 * small);
+    let panel = panel_mut(app);
+    panel.shot = None;
+    panel.files.push((id, Source::Part { bytes, shown, size }));
+}
+
+fn remove_part(app: &mut App) {
+    let of_part = |(id, source): &(u64, Source)| match source {
+        Source::Part { .. } => Some(*id),
+        Source::Mac(_) => None,
+    };
+    if let Some(id) = panel_of(app).files.iter().find_map(of_part) {
+        panel_mut(app).files.retain(|(of, _)| *of != id);
+        app.state.remove_file(id);
+    }
+}
+
+/// The file `id` is the part of the screen that was drawn, which is shown as a picture.
+pub(crate) fn is_part(app: &App, id: u64) -> bool {
+    let files = app.panel.iter().flat_map(|panel| &panel.files);
+    files
+        .filter(|(of, _)| *of == id)
+        .any(|(_, source)| matches!(source, Source::Part { .. }))
+}
+
+/// The person is to draw a box round a part of the screen, or another one.
+fn ask_for_part(app: &mut App) {
+    let panel = panel_of(app);
+    if panel.stage == Stage::Writing
+        && let Some(main) = &panel.main
+    {
+        main.send(draw);
     }
 }
 
@@ -1619,7 +1869,7 @@ fn open_in_bate(app: &mut App, act: &mut Act, bot: String, conversation: String)
             act.show_main_window();
         });
     }
-    act.close();
+    close(app, act);
 }
 
 // ---- The view (`QuickAsk.tsx`, `.quick`) ----
@@ -1727,7 +1977,10 @@ fn asking(app: &App, cx: &Cx, k: &Tokens, panel: &Panel, root: V) -> V {
             .as_ref()
             .and_then(|c| c.windows.clone())
             .unwrap_or_default();
-        let mut choices: Vec<(String, String)> = vec![(String::new(), "the screen".to_owned())];
+        let mut choices: Vec<(String, String)> = vec![
+            (String::new(), "the screen".to_owned()),
+            (A_PART.to_owned(), "Part of the screen…".to_owned()),
+        ];
         choices.extend(windows.iter().map(|w| {
             let said = if w.title.is_empty() {
                 w.app.clone()
@@ -1747,7 +2000,13 @@ fn asking(app: &App, cx: &Cx, k: &Tokens, panel: &Panel, root: V) -> V {
             "Screenshot of",
             &choices,
             chosen,
-            |app: &mut App, id| panel_mut(app).shot = Some(id.to_owned()),
+            |app: &mut App, id| {
+                if id == A_PART {
+                    ask_for_part(app);
+                } else {
+                    panel_mut(app).shot = Some(id.to_owned());
+                }
+            },
         )
         .h(CONTROL_H_SMALL);
         pills = pills.child(pill(
@@ -1818,18 +2077,29 @@ fn asking(app: &App, cx: &Cx, k: &Tokens, panel: &Panel, root: V) -> V {
     )
     .grow(1.0)
     .pad_xy(BOX_WORDS.0 + crate::settings::CARET_ROOM, 0.0);
+    let part = panel.files.iter().find_map(|(_, source)| match source {
+        Source::Part { shown, size, .. } => Some(part_shown(k, shown, *size)),
+        Source::Mac(_) => None,
+    });
     // The box takes the room the panel has left, with what is wrong over it.
     body.child(
         message_box(
             k,
-            any.then(|| {
+            (any || part.is_some()).then(|| {
+                let pills = any.then(|| {
+                    col()
+                        .key("quick-with")
+                        .max_h(ROWS_SEEN * (CONTROL_H_SMALL + 2.0 * SPACE_0 + SPACE_1))
+                        .scroll_y()
+                        .child(pills)
+                });
                 col()
-                    .key("quick-with")
                     .role(Role::Group)
                     .label("Goes with the question")
-                    .max_h(ROWS_SEEN * (CONTROL_H_SMALL + 2.0 * SPACE_0 + SPACE_1))
-                    .scroll_y()
-                    .child(pills)
+                    .gap(SPACE_1)
+                    .shrink(0.0)
+                    .children(pills)
+                    .children(part)
             }),
             writing,
             std::iter::once(hint)
@@ -1859,6 +2129,33 @@ pub fn quoted(quote: &str, cut: bool) -> String {
         "Selected text{part}: “{head}{}”",
         if more { "…" } else { "" }
     )
+}
+
+/// The part of the screen as it goes, small, with what takes another and what takes it off.
+fn part_shown(k: &Tokens, shown: &Picture, (wide, high): (f32, f32)) -> V {
+    let button = |key: &str, label: &str, glyph| controls::icon(k, key, label, glyph, true, false);
+    row()
+        .key("quick-part")
+        .align(Align::Center)
+        .align_self(Align::Start)
+        .min_h(PART_H + 2.0 * SPACE_1)
+        .gap(SPACE_1)
+        .pad(SPACE_1)
+        .radius(RADIUS_BOX - SPACE_2)
+        .fill(k.bg_soft_2)
+        .child(
+            weft::image::<App>(shown)
+                .fit(ImageFit::Contain)
+                .w(wide)
+                .h(high)
+                .radius(RADIUS_BOX - SPACE_2 - SPACE_1)
+                .clip()
+                .shrink(0.0)
+                .label("The part of the screen that goes with the question"),
+        )
+        .child(words("Part of the screen", SIZE_SMALL, LEADING_SMALL, k.fg).pad_xy(SPACE_1, 0.0))
+        .child(button("quick-part-again", "Take another part", Glyph::Retry).on_press(ask_for_part))
+        .child(button("quick-part-off", "Do not send this picture", Glyph::X).on_press(remove_part))
 }
 
 /// `.attached li`: what goes with the question, and a button that takes it off.

@@ -486,6 +486,9 @@ version = "0.1.0"
 dependencies = [
  "core-foundation 0.10.1",
  "core-foundation-sys",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
  "proto",
  "rusqlite",
 ]

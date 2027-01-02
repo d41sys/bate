@@ -200,6 +200,7 @@ impl Bridge {
                     inbox.push(text);
                 }
                 *writer.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                inbox.wake();
                 silent = if greeted || refusal { 0 } else { silent + 1 };
                 // A service from before there was a refusal ends the connection without a word, as
                 // one that stops just then does: once says nothing, twice is a refusal.
@@ -225,6 +226,12 @@ impl Bridge {
     /// The service that runs takes no connection from this window: they are not signed alike.
     pub fn refused(&self) -> bool {
         self.refused.load(Ordering::Relaxed)
+    }
+
+    /// There is a connection to send on. The window takes itself for connected for a while longer:
+    /// until the next one begins.
+    pub fn is_up(&self) -> bool {
+        self.to.lock().unwrap_or_else(|e| e.into_inner()).is_some()
     }
 
     /// Tries the socket again now: another service may be there.
@@ -291,7 +298,7 @@ impl Bridge {
     /// What is called when a line comes to an empty inbox, and now if one is already waiting: the
     /// window's way of hearing of lines without looking for them. A taker that goes on until
     /// `try_recv` says there is none is woken again by every line after that. It is called too when
-    /// [`Bridge::refused`] changes.
+    /// [`Bridge::refused`] changes and when a connection ends.
     pub fn on_lines(&self, wake: impl Fn() + Send + Sync + 'static) {
         let wake: Wake = Arc::new(wake);
         let waiting = {
@@ -457,8 +464,10 @@ mod tests {
                 let (mut stream, _) = listener.accept().unwrap();
                 stream.write_all(words.as_bytes()).unwrap();
             }
-            woken.recv_timeout(ASK_LIMIT).unwrap();
-            assert!(bridge.refused());
+            // Each connection that ends wakes it too.
+            while !bridge.refused() {
+                woken.recv_timeout(ASK_LIMIT).unwrap();
+            }
             assert_eq!(
                 bridge.try_recv(),
                 None,

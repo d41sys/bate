@@ -4118,6 +4118,8 @@ fn another_device_pairs_with_a_code_and_then_works_as_a_window() {
         "set_shortcuts_folder",
         "quick_context",
         "quick_shot",
+        "quick_area",
+        "quick_area_stop",
         "quick_replace",
         "dictation_field",
         "dictation_put",
@@ -11967,7 +11969,11 @@ impl FakeHelper {
             std::thread::sleep(Duration::from_millis(20));
         };
         let mut out = stream.try_clone().unwrap();
-        let status = json!({"type": "status", "accessibility": accessibility, "screenRecording": screen_recording, "fullDiskAccess": full_disk_access});
+        let mut status = json!({"type": "status", "accessibility": accessibility, "screenRecording": screen_recording, "fullDiskAccess": full_disk_access});
+        // One from before `area` does not say that it knows it.
+        if !home.join("helper.old").exists() {
+            status["area"] = json!(true);
+        }
         // A stranger may be refused before it has said this: its tests see the closed socket.
         let _ = writeln!(out, "{status}");
         let calls: std::sync::Arc<std::sync::Mutex<Vec<Value>>> = Default::default();
@@ -11978,11 +11984,26 @@ impl FakeHelper {
         // What a test has the helper answer, where it wrote it.
         let (tree, messages) = (home.join("mail.tree"), home.join("messages.out"));
         std::thread::spawn(move || {
+            // The `area` whose box nobody has drawn ([`FakeHelper::draw`]).
+            let mut asked = None;
             for line in BufReader::new(input).lines() {
                 let Ok(line) = line else { break };
                 let call: Value = serde_json::from_str(&line).unwrap();
                 seen.lock().unwrap().push(call.clone());
                 let id = &call["id"];
+                if call["action"] == "area" || call["action"] == "area_stop" {
+                    let stopped = asked.take();
+                    if call["action"] == "area" {
+                        asked = Some(id.clone());
+                    }
+                    if let Some(id) = stopped {
+                        let none = json!({"type": "reply", "id": id, "output": ""});
+                        if writeln!(out, "{none}").is_err() {
+                            break;
+                        }
+                    }
+                    continue;
+                }
                 let look = call["action"] == "look";
                 if look {
                     latest.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -12078,6 +12099,21 @@ impl FakeHelper {
             reading,
             stream,
         }
+    }
+
+    /// How many calls of `action` came.
+    fn asked(&self, action: &str) -> usize {
+        let calls = self.calls.lock().unwrap();
+        calls.iter().filter(|c| c["action"] == action).count()
+    }
+
+    /// The person draws the box of the latest `area`: `reply` is what comes of it.
+    fn draw(&self, mut reply: Value) {
+        let calls = self.calls.lock().unwrap();
+        let area = calls.iter().rfind(|c| c["action"] == "area").unwrap();
+        reply["type"] = json!("reply");
+        reply["id"] = area["id"].clone();
+        writeln!(&self.stream, "{reply}").unwrap();
     }
 
     /// A `look` whose answer never reached the service: the numbers are new all the same.
@@ -19512,6 +19548,76 @@ fn quick_ask_settings_are_checked_kept_across_a_restart_and_told_to_every_window
 }
 
 #[test]
+fn a_part_of_the_screen_waits_for_the_person_and_comes_as_it_was_drawn() {
+    let home = home("quick-area");
+    let me = std::env::current_exe().unwrap();
+    let _service = Service::start_with(&home, |c| {
+        c.env("APPD_ENGINE", home.join("fake-engine"))
+            .env("APPD_HELPER", &me)
+            .env("APPD_OPEN", "/usr/bin/true");
+    });
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    assert_eq!(refused(&mut w, "quick_area", json!({})), "bad_request");
+    w.ok("set_quick_ask", json!({"screenshot": true}));
+
+    // One from before this says so, and nobody is left waiting for a box.
+    fs::write(home.join("helper.old"), "").unwrap();
+    let old = FakeHelper::connect(&home, true, true, false);
+    assert_eq!(refused(&mut w, "quick_area", json!({})), "helper_failed");
+    assert_eq!(old.asked("area"), 0);
+    fs::remove_file(home.join("helper.old")).unwrap();
+    old.stream.shutdown(std::net::Shutdown::Both).unwrap();
+    eventually("the old helper to be gone", || {
+        w.ok("get_helper", json!({}))["connected"] == false
+    });
+
+    let helper = FakeHelper::connect(&home, true, true, false);
+    eventually("the newer helper", || {
+        w.ok("get_helper", json!({}))["connected"] == true
+    });
+    let answer =
+        |w: &mut Window, id: &str| w.wait_for(|f| f["type"] == "response" && f["id"] == id);
+    let id = w.send("quick_area", json!({}));
+    eventually("the person to be asked", || helper.asked("area") == 1);
+    // Another picture is taken while they draw.
+    w.ok("quick_shot", json!({"bot": bot}));
+    let attached = || fs::read_dir(home.join("bots").join(&bot).join("attachments")).unwrap();
+    assert_eq!(attached().count(), 1);
+    helper.draw(json!({"output": "", "png": "cGFydA=="}));
+    assert_eq!(answer(&mut w, &id)["data"]["picture"], "cGFydA==");
+    assert_eq!(attached().count(), 1, "the picture is nowhere but there");
+
+    // Over a protected app: the reason comes as the helper gives it.
+    let id = w.send("quick_area", json!({}));
+    eventually("the second", || helper.asked("area") == 2);
+    helper.draw(json!({"error": "No picture was taken: 1Password is in it."}));
+    let refusal = answer(&mut w, &id);
+    assert_eq!(refusal["success"], false);
+    assert!(refusal["error"].as_str().unwrap().contains("1Password"));
+
+    // Back, with nothing taken; a second asking ends the first.
+    let first = w.send("quick_area", json!({}));
+    eventually("the third", || helper.asked("area") == 3);
+    let second = w.send("quick_area", json!({}));
+    assert_eq!(answer(&mut w, &first)["data"]["picture"], Value::Null);
+    eventually("the fourth", || helper.asked("area") == 4);
+    // Another window has no say in it.
+    let mut other = Window::connect(&home);
+    other.ok("quick_area_stop", json!({}));
+    assert_eq!(helper.asked("area_stop"), 0);
+    w.ok("quick_area_stop", json!({}));
+    assert_eq!(answer(&mut w, &second)["data"]["picture"], Value::Null);
+
+    // A window that goes takes the box with it.
+    other.send("quick_area", json!({}));
+    eventually("the fifth", || helper.asked("area") == 5);
+    let stops = helper.asked("area_stop");
+    drop(other);
+    eventually("the box to go", || helper.asked("area_stop") > stops);
+}
+
+#[test]
 fn a_quick_prompt_with_a_quote_and_a_picture_goes_through_the_helper_and_starts_a_new_conversation()
 {
     let home = home("quick-ask");
@@ -21393,6 +21499,7 @@ const ANSWERS_LATER: &[&str] = &[
     "turn_file",
     "quick_context",
     "quick_shot",
+    "quick_area",
     "quick_replace",
     "dictation_field",
     "dictation_put",

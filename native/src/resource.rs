@@ -100,6 +100,12 @@ impl Saves {
         self.outputs.remove(key);
     }
 
+    /// The same for every key that starts with `prefix`, but for `but`.
+    pub fn forget_outputs(&mut self, prefix: &str, but: Option<&str>) {
+        self.outputs
+            .retain(|k, _| !k.starts_with(prefix) || Some(k.as_str()) == but);
+    }
+
     /// Takes the error of `key` away (the person is trying again).
     pub fn clear(&mut self, key: &str) {
         self.errors.remove(key);
