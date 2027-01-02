@@ -31,3 +31,19 @@ fn a_crowd_is_named_a_paused_routine_says_so_and_a_press_opens_the_bots_routines
     settle(&mut w.rt, picture_ready);
     assert!(shows(&mut w.rt, "No bot has a routine"));
 }
+
+#[test]
+fn a_new_day_is_asked_for_and_a_list_that_cannot_be_read_again_says_so() {
+    let mut w = opened("b1");
+    w.rt.update(|app, _| app.go(Screen::Week));
+    settle(&mut w.rt, picture_ready);
+    w.service.refuse("list_week", "busy", "try that later");
+    w.rt.update(|app, _| app.now += 24 * 60 * 60 * 1000);
+    // Any line from the service has the window look at its clock, as each minute does.
+    w.service.send(json!({"type": "nothing"}));
+    settle(&mut w.rt, |a| a.state.pages.error("week:list").is_some());
+    rest(&mut w.rt);
+    assert_eq!(requests_of(&w.service, "list_week").len(), 2);
+    assert!(shows(&mut w.rt, "try that later"));
+    assert!(shows(&mut w.rt, "Every 5 minutes"), "the list stays");
+}

@@ -2358,6 +2358,17 @@ impl State {
         Some(self.fetch(&resource))
     }
 
+    /// What is watched of these `commands` is asked for again: it changes with the day, of which
+    /// the service says nothing.
+    pub fn ask_again(&mut self, commands: &[&str]) -> Vec<String> {
+        if self.connection != Connection::Connected {
+            return Vec::new();
+        }
+        let mut stale = self.pages.watched();
+        stale.retain(|r| commands.contains(&r.command));
+        stale.iter().map(|resource| self.fetch(resource)).collect()
+    }
+
     fn fetch(&mut self, resource: &Resource) -> String {
         let asked = Asked::Fetch {
             key: resource.key.clone(),

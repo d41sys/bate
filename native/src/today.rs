@@ -163,6 +163,9 @@ pub fn enter(app: &mut App) -> Vec<String> {
     lines
 }
 
+/// What is added up or listed by the day it is, on other pages.
+const BY_DAY: &[&str] = &["list_week", "list_usage", "get_usage"];
+
 /// The first time, a new local day, and a changed time zone ask about their own times. Run after
 /// every line taken in, and once a minute by each window.
 pub fn follow(app: &mut App) {
@@ -173,6 +176,8 @@ pub fn follow(app: &mut App) {
         }
         app.today.day = day;
         app.watch(resource(day));
+        let lines = app.state.ask_again(BY_DAY);
+        app.send_all(lines);
     }
 }
 

@@ -54,7 +54,15 @@ pub fn page(
     let month = today.first_of_month();
     let last = before(month, 1).first_of_month();
     let (this_start, last_start) = (begins(month), begins(last));
-    let same_day = (last_start + now_ms.saturating_sub(this_start)).min(this_start);
+    // This day and time in the last month, by the clock; of a shorter month the whole.
+    let same_day = (last.with().day(today.day()).build())
+        .and_then(|date| {
+            date.to_datetime(at.to_zoned(zone.clone()).time())
+                .to_zoned(zone.clone())
+        })
+        .map_or(this_start, |then| {
+            then.timestamp().as_millisecond().max(0) as u64
+        });
     let sum = |from, to| -> rusqlite::Result<Value> {
         let mut all = UsageSum::default();
         for (_, part) in store.usage_by(UsageBy::Bot, bot, from, to)? {
@@ -99,6 +107,8 @@ mod tests {
         };
         for (bot, source, model, input, cost, when) in [
             ("a", "chat", "m", 1, Some(5), "2026-02-09T12:00"),
+            // Before ten by the clock, and ten days and more after the month began by the hours.
+            ("a", "chat", "m", 4, Some(3), "2026-02-10T09:30"),
             ("a", "chat", "m", 2, Some(7), "2026-02-20T12:00"),
             // The clocks went forward in the night to the 8th of March.
             ("a", "chat", "m", 100, Some(1_000), "2026-03-07T23:59"),
@@ -134,8 +144,8 @@ mod tests {
             .unwrap();
         assert_eq!(routines["input"], 500);
         assert_eq!(all["month"]["micros"], 3_000);
-        assert_eq!(all["lastMonth"]["micros"], 12);
-        assert_eq!(all["lastMonthByNow"]["micros"], 5);
+        assert_eq!(all["lastMonth"]["micros"], 15);
+        assert_eq!(all["lastMonthByNow"]["micros"], 8);
 
         let one = read(Some("b"));
         assert_eq!(of(&one["days"], "input"), [0, 0, 0, 0, 0, 400, 0]);

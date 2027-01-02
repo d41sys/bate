@@ -62,16 +62,21 @@ pub fn page(all: &[Planned], now_ms: u64, zone: &TimeZone, max: usize) -> Value 
         let runs = runs(planned, now_ms, end);
         let mut from = 0;
         for (day, start) in starts[1..].iter().enumerate() {
-            let to = from + runs[from..].partition_point(|at| at < start);
+            let to = from + runs[from..].partition_point(|(at, _)| at < start);
             let of_day = &runs[from..to];
             from = to;
-            let shown: Vec<Value> = match of_day {
-                [first, .., last] if of_day.len() > FEW => vec![named(json!({
-                    "atMs": first, "lastMs": last, "times": of_day.len(),
-                    "everyMin": every_min(routine),
-                }))],
-                few => (few.iter()).map(|at| named(json!({"atMs": at}))).collect(),
-            };
+            let at = |(at, _): &(u64, bool)| named(json!({"atMs": at}));
+            let many = of_day.iter().filter(|(_, runs)| *runs).count() > FEW;
+            // Hours that go past midnight are two stretches of a day, with nothing between them.
+            let shown: Vec<Value> = (of_day.split(|(_, runs)| !runs))
+                .flat_map(|stretch| match stretch {
+                    [first, .., last] if many => vec![named(json!({
+                        "atMs": first.0, "lastMs": last.0, "times": stretch.len(),
+                        "everyMin": every_min(routine),
+                    }))],
+                    few => few.iter().map(at).collect(),
+                })
+                .collect();
             for line in shown {
                 if lines == max {
                     more = true;
@@ -102,9 +107,10 @@ fn every_min(routine: &Routine) -> Option<u32> {
     }
 }
 
-/// When the routine runs after `now_ms` and before `end`, oldest first: not outside the hours it
-/// may run in, not after the day it ends on, and not before what holds it back is over.
-fn runs(planned: &Planned, now_ms: u64, end: u64) -> Vec<u64> {
+/// When the routine's times are after `now_ms` and before `end`, oldest first, and whether it runs
+/// then: not outside the hours it may run in. None is after the day it ends on, or before what
+/// holds it back is over.
+fn runs(planned: &Planned, now_ms: u64, end: u64) -> Vec<(u64, bool)> {
     let routine = &planned.routine;
     let (Some(schedule), Some(anchor)) = (&routine.schedule, &routine.anchor) else {
         return Vec::new();
@@ -118,7 +124,10 @@ fn runs(planned: &Planned, now_ms: u64, end: u64) -> Vec<u64> {
     let next = |at: &u64| slots.next_after(*at);
     std::iter::successors(next(&now_ms.max(held.saturating_sub(1))), next)
         .take_while(|at| *at < end)
-        .filter(|at| hours.is_none_or(|h| schedule::now_in_active_hours(Some(schedule), h, *at)))
+        .map(|at| {
+            let open = |h| schedule::now_in_active_hours(Some(schedule), h, at);
+            (at, hours.is_none_or(open))
+        })
         .collect()
 }
 
@@ -164,7 +173,10 @@ mod tests {
         held.held_until_ms = Some(at("2026-03-11T08:00"));
         let mut by_day = here(json!({"frequency": "minutes", "interval": 5, "time": "00:00"}));
         by_day["activeHours"] = json!({"start": "09:00", "end": "17:00"});
+        let mut night = by_day.clone();
+        night["activeHours"] = json!({"start": "22:00", "end": "02:00"});
         let all = [
+            planned("night", night),
             planned("daily", daily),
             planned("off", off),
             planned("ends", ends),
@@ -224,6 +236,20 @@ mod tests {
         assert_eq!(often["atMs"], at("2026-03-07T09:00"));
         assert_eq!(often["lastMs"], at("2026-03-07T16:55"));
         assert_eq!(of("often").len(), 7);
+        // Past midnight, and again in the evening.
+        let night = days[3]["lines"].as_array().unwrap().iter();
+        let night: Vec<(u64, u64)> = night
+            .filter(|line| line["name"] == "night")
+            .map(|line| {
+                (
+                    line["atMs"].as_u64().unwrap(),
+                    line["lastMs"].as_u64().unwrap(),
+                )
+            })
+            .collect();
+        let tuesday = |clock: &str| at(&format!("2026-03-10T{clock}"));
+        let wanted = [("00:00", "01:55"), ("22:00", "23:55")];
+        assert_eq!(night, wanted.map(|(from, to)| (tuesday(from), tuesday(to))));
         let off = days[0]["lines"].as_array().unwrap();
         assert!(
             off.iter()

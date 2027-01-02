@@ -83,17 +83,19 @@ pub fn view(app: &App, cx: &Cx, k: &Tokens) -> V {
 }
 
 fn body(app: &App, k: &Tokens) -> V {
-    let page = col().gap(SPACE_5);
+    // What is listed from before stays under it.
+    let failed = app.state.pages.error(LISTED).map(|why| {
+        let again = forms::action(k, "week-retry", "Try again", Kind::Fill, true, true)
+            .on_press(|app: &mut App| app.watch(resource()));
+        col()
+            .gap(SPACE_3)
+            .child(forms::error(k, why))
+            .child(row().child(again))
+    });
+    let page = col().gap(SPACE_5).children(failed);
     let Some(listed) = app.state.pages.value::<Listed>(LISTED) else {
-        let retry = app.state.pages.error(LISTED).map(|_| {
-            row().child(
-                forms::action(k, "week-retry", "Try again", Kind::Fill, true, true)
-                    .on_press(|app: &mut App| app.watch(resource())),
-            )
-        });
-        return page
-            .children(forms::loading(app, k, LISTED))
-            .children(retry);
+        let loading = app.state.pages.loading(LISTED);
+        return page.children(loading.then(|| forms::loading(app, k, LISTED)).flatten());
     };
     if listed.waiting.is_empty() && listed.days.iter().all(|day| day.lines.is_empty()) {
         return page.child(controls::empty(
@@ -126,11 +128,7 @@ fn card(k: &Tokens, rows: Vec<V>) -> V {
 
 fn of_day(app: &App, k: &Tokens, i: usize, day: &Day) -> V {
     let date = app.zone.date(day.at, false);
-    let title = match i {
-        0 => format!("Today, {date}"),
-        1 => format!("Tomorrow, {date}"),
-        _ => format!("{}, {date}", app.zone.weekday(day.at)),
-    };
+    let title = format!("{}, {date}", times::day(&app.zone, day.at, app.now));
     let heading = (row().gap(SPACE_3).align(Align::Center))
         .child(forms::heading(k, &title))
         .children(crowd(&day.lines).map(|(at, many)| {
