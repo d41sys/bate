@@ -2,7 +2,7 @@
 # `ci/packs.py` picks for the files that changed (docs/agents/contract.md). There is no target
 # that runs them all. The toolchains are pinned in rust-toolchain.toml and .nvmrc.
 .PHONY: page-build pack-rules pack-page pack-proto pack-build pack-engine pack-engine-linux \
-	pack-service pack-helper pack-window
+	pack-service pack-scripts pack-helper pack-window
 .NOTPARALLEL:
 
 # What holds over the whole repository, and is read from its files in seconds.
@@ -37,16 +37,23 @@ pack-engine:
 # Benchmark tasks run the engine inside Linux containers.
 pack-engine-linux:
 	cargo build -p agentcore --locked
+	cargo test --manifest-path vendor/tinyasr/Cargo.toml
 
 # The page is built first: appd embeds it at compile time for other devices.
 pack-service: page-build
 	cargo clippy -p appd --all-targets --locked -- -D warnings
 	cargo test -p appd --locked
 
+# The programs in Python that make and check workplaces and plugins.
+pack-scripts:
+	python3 -m unittest discover -s workplaces
+	python3 -m unittest discover -s plugins
+
 pack-helper:
 	cargo clippy -p bate-helper --all-targets --locked -- -D warnings
 	cargo test -p bate-helper --locked
 
 pack-window:
+	window/voice-helper/build.sh "$$(mktemp -d)/bate-voice"
 	cargo clippy -p native --all-targets --locked -- -D warnings
 	cargo test -p native --locked

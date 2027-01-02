@@ -4107,31 +4107,27 @@ mod tests {
                 "_",
                 pid_arg,
             ],
-            Duration::from_millis(200),
+            // Long enough for the shell to have written the file on a busy machine.
+            Duration::from_secs(3),
         );
         assert_eq!(result, None, "timed-out transcriber must return None");
         assert!(
-            started.elapsed() < Duration::from_secs(5),
+            started.elapsed() < Duration::from_secs(20),
             "transcriber hung waiting on grandchild stdout: {:?}",
             started.elapsed()
         );
 
-        if let Ok(raw) = fs::read_to_string(&pid_file)
-            && let Ok(gpid) = raw.trim().parse::<i32>()
-        {
-            let deadline = Instant::now() + Duration::from_secs(2);
-            loop {
-                // SAFETY: signal 0 queries whether the grandchild process still exists.
-                let alive = unsafe { libc::kill(gpid, 0) } == 0;
-                if !alive {
-                    break;
-                }
-                assert!(
-                    Instant::now() < deadline,
-                    "grandchild {gpid} survived transcriber timeout"
-                );
-                thread::sleep(Duration::from_millis(10));
-            }
+        let gpid: i32 = (fs::read_to_string(&pid_file).unwrap().trim())
+            .parse()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        // SAFETY: signal 0 queries whether the grandchild process still exists.
+        while unsafe { libc::kill(gpid, 0) } == 0 {
+            assert!(
+                Instant::now() < deadline,
+                "grandchild {gpid} survived transcriber timeout"
+            );
+            thread::sleep(Duration::from_millis(10));
         }
 
         // Positive check: fast output succeeds.

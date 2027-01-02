@@ -22386,13 +22386,12 @@ fn pwa_manifest_qr_pairing_and_web_push_subscription_lifecycle() {
     let port = lan["port"].as_u64().unwrap();
     let pair = w.ok("pair_device", json!({}));
     let code = pair["code"].as_str().unwrap().to_owned();
-    if let Some(url) = pair["url"].as_str() {
-        assert!(url.ends_with(&format!("/?pair={code}")), "{pair}");
-        let qr = &pair["qr"];
-        let size = qr["size"].as_u64().unwrap() as usize;
-        let rows = qr["rows"].as_array().unwrap();
-        assert_eq!(rows.len(), size);
-    }
+    let url = pair["url"].as_str().expect("a Mac on a network");
+    assert!(url.ends_with(&format!("/?pair={code}")), "{pair}");
+    let qr = &pair["qr"];
+    let size = qr["size"].as_u64().unwrap() as usize;
+    let rows = qr["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), size);
 
     let mut device = Device::new(port);
     // Static PWA assets are served over HTTPS.
@@ -31646,9 +31645,6 @@ fn cookie_site() -> String {
 
 #[test]
 fn a_bot_keeps_cookies_across_restart_and_isolates_named_browser_profiles() {
-    if !Path::new("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome").exists() {
-        return;
-    }
     let home = home("browser-profiles-live");
     let trash = home.join("trash");
     fs::create_dir_all(&trash).unwrap();

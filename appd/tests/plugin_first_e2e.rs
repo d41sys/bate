@@ -356,7 +356,7 @@ fn daemon_lazy_boot_mcpb_hibernation_recipes_spend_cap_forget_and_mcp_sidecar() 
     let daemon = Daemon::start(
         "daemon",
         &[
-            ("BATE_PLUGIN_IDLE_MS", "200"),
+            ("BATE_PLUGIN_IDLE_MS", "3000"),
             ("BATE_OSASCRIPT", apple.to_str().unwrap()),
         ],
     );
@@ -430,7 +430,7 @@ fn daemon_lazy_boot_mcpb_hibernation_recipes_spend_cap_forget_and_mcp_sidecar() 
     // The plugin ran and refused a local address: nothing went to the network.
     assert!(called.to_string().contains("SSRF"), "{called}");
     assert_eq!(c.ok("list_plugins", json!({}))["runningCount"], 1);
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + Duration::from_secs(20);
     while Instant::now() < deadline {
         if c.ok("list_plugins", json!({}))["runningCount"] == 0 {
             break;
