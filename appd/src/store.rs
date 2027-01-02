@@ -5101,15 +5101,26 @@ impl Store {
                     )
                     .map(drop)
             }
-            None => self
-                .0
-                .execute(
+            None => {
+                // The saved key is for the server it was given for, as the model server's is. The
+                // row lets go of it in the write that moves the address.
+                let server = crate::core::host_of;
+                let moved = self
+                    .provider_profile(id)?
+                    .is_some_and(|old| server(&old.url) != server(url));
+                self.0.execute(
                     "INSERT INTO provider_profiles(id, name, url, default_model, has_key, created_at) \
                      VALUES (?1, ?2, ?3, ?4, 0, ?5) \
-                     ON CONFLICT(id) DO UPDATE SET name = ?2, url = ?3, default_model = ?4",
-                    params![id, name, url, default_model, now],
-                )
-                .map(drop),
+                     ON CONFLICT(id) DO UPDATE SET name = ?2, url = ?3, default_model = ?4, \
+                     has_key = has_key AND NOT ?6",
+                    params![id, name, url, default_model, now, moved],
+                )?;
+                if moved {
+                    // Nothing reads it any more; one that stays is written over by the next.
+                    let _ = keychain::delete(&keychain::provider_profile_account(id));
+                }
+                Ok(())
+            }
         }
     }
 
@@ -12753,6 +12764,26 @@ mod tests {
         assert_eq!(count(&store, "webhook_deliveries", "bot", "a"), 0);
         assert_eq!(count(&store, "webhook_deliveries", "bot", "b"), 1);
 
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_profile_moved_to_another_server_does_not_keep_the_key_of_the_old_one() {
+        let dir = std::env::temp_dir().join(format!("appd-store-key-move-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        keychain::with_test_keychain(dir.join("test.keychain"), || {
+            let store = Store::open(&dir.join("app.db")).unwrap();
+            let put = |url: &str, key: Option<&str>| {
+                (store.set_provider_profile("p", "P", url, None, key, 1)).unwrap();
+                store.provider_profile("p").unwrap().unwrap().has_key
+            };
+            assert!(put("https://one.example/v1", Some("ONE")));
+            assert!(put("https://one.example/v2", None));
+            assert!(!put("https://two.example/v1", None));
+            let account = keychain::provider_profile_account("p");
+            assert_eq!(keychain::get(&account).unwrap(), None);
+        });
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

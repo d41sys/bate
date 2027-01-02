@@ -1649,7 +1649,7 @@ fn provider_profiles_panel(cx: &Cx, app: &App, k: &Tokens, profiles: &[ProviderP
                             },
                         )
                         .placeholder(if is_edit {
-                            "(leave blank to keep saved key)"
+                            "(blank keeps the key while the server is the same)"
                         } else {
                             "optional"
                         })
