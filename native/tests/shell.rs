@@ -487,9 +487,13 @@ fn done(s: &Shell) {
 fn a_finished_turn_is_told_away_from_bate_and_its_reply_goes_to_that_conversation() {
     let mut s = shell();
     s.notes.set_frontmost(true);
+    let asked = requests_of(&s.w.service, "list_bots").len();
     done(&s);
-    say(&mut s.w, "b3", json!({"type": "text", "delta": "x"}));
-    idle(&mut s.w);
+    // The window asks for its bots again only after it took in what came before.
+    s.w.service.send(json!({"type": "bots_changed"}));
+    settle(&mut s.w.rt, |_| {
+        requests_of(&s.w.service, "list_bots").len() > asked
+    });
     assert!(s.notes.posts().is_empty(), "the person looks at Bate");
 
     s.notes.set_frontmost(false);
