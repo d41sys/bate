@@ -688,6 +688,7 @@ impl App {
         crate::brief::after_lines(self);
         crate::study::after_lines(self);
         crate::today::after_lines(self);
+        crate::usage::after_lines(self);
         self.land();
         crate::settings::after_lines(self);
         crate::addons::after_lines(self);

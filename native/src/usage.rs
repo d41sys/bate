@@ -152,6 +152,15 @@ fn narrow_to(app: &mut App, bot: Option<String>) {
     }
 }
 
+/// A bot that was deleted narrows the page no more. Run after every line taken in.
+pub fn after_lines(app: &mut App) {
+    let gone = (app.usage.bot.as_ref())
+        .is_some_and(|id| app.state.listed && app.state.bots.iter().all(|bot| bot.id != *id));
+    if gone && app.screen == Screen::Usage {
+        narrow_to(app, None);
+    }
+}
+
 pub fn view(app: &App, cx: &Cx, k: &Tokens) -> V {
     let spans =
         weft_kit::Segmented::new("usage-span", "How many days", SPANS.map(|(_, name)| name))
@@ -178,14 +187,20 @@ pub fn view(app: &App, cx: &Cx, k: &Tokens) -> V {
 
 fn body(app: &App, k: &Tokens) -> V {
     let page = col().gap(SPACE_5);
-    let Some(listed) = app.state.pages.value::<Listed>(LISTED) else {
-        let retry = app.state.pages.error(LISTED).map(|_| {
+    let failed = app.state.pages.error(LISTED);
+    // After a failure what came before may be of other days, or of another bot.
+    let listed = app.state.pages.value::<Listed>(LISTED);
+    let Some(listed) = listed.filter(|_| failed.is_none()) else {
+        let retry = failed.map(|_| {
             row().child(
                 forms::action(k, "usage-retry", "Try again", Kind::Fill, true, true).on_press(ask),
             )
         });
         return page
-            .children(forms::loading(app, k, LISTED))
+            .children(match failed {
+                Some(why) => Some(forms::error(k, why)),
+                None => forms::loading(app, k, LISTED),
+            })
             .children(retry);
     };
     let one =
