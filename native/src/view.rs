@@ -2860,7 +2860,12 @@ fn composer(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
         }
         .key(voice::VOICE_PARTIAL)
         // Under what is typed, whose caret has a room of its own before it.
-        .pad_xy(BOX_WORDS.0 + settings::CARET_ROOM, 0.0)
+        .pad_edges(Edges {
+            top: 0.0,
+            right: BOX_WORDS.0 + settings::CARET_ROOM,
+            bottom: BOX_WORDS.1,
+            left: BOX_WORDS.0 + settings::CARET_ROOM,
+        })
     });
     // With no way to reach a model there is the sign-in instead of the model.
     let model = (!crate::first_run::signs_in(app, bot))

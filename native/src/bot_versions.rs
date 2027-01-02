@@ -148,8 +148,6 @@ fn version(cx: Ctx<'_>, v: &Version) -> V {
             col()
                 .radius(RADIUS_L)
                 .clip()
-                .fill(k.bg_soft)
-                .pad_xy(0.0, SPACE_2)
                 .child(crate::notes::difference(
                     k,
                     &format!("version-{number}"),
