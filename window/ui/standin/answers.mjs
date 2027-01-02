@@ -204,6 +204,14 @@ export const answers = (now) => {
         id: "r3", name: "New issues", prompt: "A tracker issue was opened or changed: say what it needs.", enabled: false, webhook: false, chat: false,
         watch: { connector: "tracker", tool: "list_issues", arguments: { state: "open" }, every: 15 }, lastCheck: { atMs: ago(20), changed: false, hash: "00", last: "[]" },
       },
+      {
+        id: "r4", name: "Read the scans", prompt: "Say what each new scan is and what it asks of me.", enabled: true, webhook: false, chat: false,
+        folder: { path: "/Users/sam/Documents/Scans", ending: "pdf" }, lastCheck: { atMs: ago(45), changed: true, hash: "", last: "" }, lastRun: { atMs: ago(45), outcome: "done", by: "folder" }, heldFiles: 2,
+      },
+      {
+        id: "r5", name: "File the invoices", prompt: "Put each new invoice in the list of this month.", enabled: true, webhook: false, chat: false,
+        folder: { path: "/Volumes/Office/Invoices" }, lastCheck: { atMs: ago(90), changed: false, error: "The folder is not there.", hash: "", last: "" },
+      },
     ],
     b2: [],
     b3: [],

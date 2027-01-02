@@ -8,6 +8,8 @@
 //! `ACT` (Test, Delete, Sign in, Cancel) or `SAVE` (the switch); the dialog's save has its own key,
 //! so that its refusal shows in the dialog.
 
+pub mod folder;
+
 use crate::addons::{self, Flow};
 use crate::app::App;
 use crate::bot_settings_rows::{Ctx, code_span, sheet, sheet_heading};
@@ -68,6 +70,9 @@ pub struct Dialog {
     scheduled: bool,
     after: bool,
     watching: bool,
+    /// A file added to `folder`, its full path or empty until one is chosen.
+    by_file: bool,
+    folder: String,
     webhook: bool,
     chat: bool,
     frequency: String,
@@ -305,6 +310,8 @@ pub fn skip_why(reason: Option<&str>, detail: Option<&str>) -> Option<String> {
         "busy" => "The bot was busy.".to_owned(),
         "rate" => "Held back: it already started 20 times in the last hour.".to_owned(),
         "precheck" => format!("The precheck stopped it: {detail}"),
+        // A dry-run's: why its folder cannot be looked at.
+        "folder" => detail.to_owned(),
         other => other.to_owned(),
     })
 }
@@ -593,6 +600,7 @@ pub struct Routine {
     pub chat: bool,
     pub precheck: Option<String>,
     pub watch: Option<Watch>,
+    pub folder: Option<folder::Folder>,
     pub output_schema: Option<Value>,
     pub deliver_channel: Option<String>,
     pub deliver_chat: Option<String>,
@@ -607,6 +615,8 @@ pub struct Routine {
     pub after_miss: Option<String>,
     /// The runs that did not happen and are not yet answered.
     pub miss: Option<proto::routines::Miss>,
+    /// The files that came into its folder while it worked and wait for an answer.
+    pub held_files: Option<usize>,
     /// Given when the Mac will probably be asleep at the next run.
     pub sleeps_after_min: Option<u32>,
     /// A number or `"none"`; missing for the default.
@@ -805,6 +815,8 @@ fn open_dialog(app: &mut App, edit: Option<Value>) {
         .and_then(|s| serde_json::to_string_pretty(s).ok())
         .unwrap_or_default();
     set(app, "output_schema", &schema_text);
+    let ending = r.folder.as_ref().and_then(|f| f.ending.as_deref());
+    set(app, "ending", ending.unwrap_or_default());
     set(
         app,
         "tool",
@@ -844,6 +856,8 @@ fn open_dialog(app: &mut App, edit: Option<Value>) {
         scheduled: blank || r.schedule.is_some(),
         after: r.after.is_some(),
         watching: r.watch.is_some(),
+        by_file: r.folder.is_some(),
+        folder: r.folder.map_or_else(String::new, |f| f.path),
         webhook: r.webhook,
         chat: r.chat,
         frequency,
@@ -1041,6 +1055,7 @@ fn ready(app: &App, d: &Dialog) -> bool {
         && schedule_ok
         && (!d.scheduled || d.frequency != "weekly" || !d.days_of_week.is_empty())
         && (d.limit != "number" || limit_typed(app).is_some())
+        && (!d.by_file || !d.folder.is_empty())
         && (!d.watching
             || (!d.connector.is_empty()
                 && !typed(app, if d.page() { "page" } else { "tool" })
@@ -1052,8 +1067,8 @@ fn ready(app: &App, d: &Dialog) -> bool {
 /// The routine the dialog describes, as `set_routine` takes it: what the dialog does not own
 /// (`id`, the schedule's time zone, what the service worked out) is sent back as it was.
 fn routine_of(app: &App, d: &Dialog) -> Result<Value, String> {
-    if !d.scheduled && !d.after && !d.watching && !d.webhook && !d.chat {
-        return Err("Choose what starts it: a schedule, another bot, a change in a web page or connected app, a web address or a chat.".to_owned());
+    if !d.scheduled && !d.after && !d.watching && !d.by_file && !d.webhook && !d.chat {
+        return Err("Choose what starts it: a schedule, another bot, a change in a web page or connected app, a file added to a folder, a web address or a chat.".to_owned());
     }
     if d.after && d.after_bot.is_empty() {
         return Err("Choose the bot it follows.".to_owned());
@@ -1231,6 +1246,11 @@ fn routine_of(app: &App, d: &Dialog) -> Result<Value, String> {
     } else {
         r.remove("watch");
     }
+    if d.by_file {
+        r.insert("folder".into(), folder::sent(app, d));
+    } else {
+        r.remove("folder");
+    }
     Ok(Value::Object(r))
 }
 
@@ -1400,6 +1420,7 @@ fn by_suffix(by: Option<&str>) -> &'static str {
         Some("user") => " (started by you)",
         Some("after") => " (after another bot)",
         Some("watch") => " (a change)",
+        Some("folder") => " (new files)",
         Some("chat") => " (from a chat)",
         _ => "",
     }
@@ -1469,6 +1490,8 @@ fn row_of(app: &App, k: &Tokens, cx: &Cx, bot: &Bot, r: &Routine) -> V {
     }
     let when = if let Some(w) = &r.watch {
         watch_text(w)
+    } else if let Some(f) = &r.folder {
+        f.text()
     } else if let Some(a) = &r.after {
         let name = app.state.bots.iter().find(|b| b.id == a.bot);
         after_text(a, name.map(|b| b.name.as_str()))
@@ -1489,7 +1512,11 @@ fn row_of(app: &App, k: &Tokens, cx: &Cx, bot: &Bot, r: &Routine) -> V {
     let head = vec![title, words(&when, SIZE_SMALL, LEADING_SMALL, k.fg)];
     let mut lines: Vec<V> = Vec::new();
     let mut alerts: Vec<V> = Vec::new();
-    if let Some(c) = &r.last_check {
+    if r.folder.is_some() {
+        // A folder is looked at all the time: only why it cannot be is worth a line.
+        let why = r.last_check.as_ref().and_then(|c| c.error.as_deref());
+        alerts.extend(why.map(|why| addons::small_error(k, why)));
+    } else if let Some(c) = &r.last_check {
         let text = check_text(c, cal, now);
         if c.error.is_some() {
             alerts.push(addons::small_error(k, &text));
@@ -1630,6 +1657,17 @@ fn row_of(app: &App, k: &Tokens, cx: &Cx, bot: &Bot, r: &Routine) -> V {
             ran_since,
             false,
             &key(&bot.id, "missed"),
+            &list_key(&bot.id),
+        ));
+    }
+    if let Some(count) = r.held_files {
+        alerts.push(crate::missed::held_files(
+            app,
+            k,
+            &format!("routine-{}-held", r.id),
+            (&bot.id, &r.id),
+            count,
+            &key(&bot.id, "held"),
             &list_key(&bot.id),
         ));
     }
@@ -2704,6 +2742,9 @@ fn dialog(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &Dialog) -> [V; 2] {
     if d.watching {
         watch_fields(&mut flow, app, cx, k, bot, d);
     }
+    if d.by_file {
+        folder::fields(&mut flow, app, cx, k, d);
+    }
     if d.webhook {
         flow.p(note(
             k,
@@ -2872,8 +2913,8 @@ fn dialog(app: &App, cx: &Cx, k: &Tokens, bot: &Bot, d: &Dialog) -> [V; 2] {
     )
 }
 
-/// The things that can start a routine, side by side. A schedule, another bot and a watched app
-/// shut each other out; a web address and a paired chat go with any of them.
+/// The things that can start a routine, side by side. A schedule, another bot, a watched app and
+/// a folder shut each other out; a web address and a paired chat go with any of them.
 fn starts(k: &Tokens, d: &Dialog) -> V {
     wrap_row()
         .gap(SPACE_4)
@@ -2890,6 +2931,7 @@ fn starts(k: &Tokens, d: &Dialog) -> V {
                     if d.scheduled {
                         d.after = false;
                         d.watching = false;
+                        d.by_file = false;
                     }
                 })
             },
@@ -2906,6 +2948,7 @@ fn starts(k: &Tokens, d: &Dialog) -> V {
                     if d.after {
                         d.scheduled = false;
                         d.watching = false;
+                        d.by_file = false;
                     }
                 })
             },
@@ -2922,6 +2965,24 @@ fn starts(k: &Tokens, d: &Dialog) -> V {
                     if d.watching {
                         d.scheduled = false;
                         d.after = false;
+                        d.by_file = false;
+                    }
+                })
+            },
+        ))
+        .child(check(
+            k,
+            "routines-by-file",
+            "A file added to a folder",
+            d.by_file,
+            true,
+            |app| {
+                edit(app, |d| {
+                    d.by_file = !d.by_file;
+                    if d.by_file {
+                        d.scheduled = false;
+                        d.after = false;
+                        d.watching = false;
                     }
                 })
             },

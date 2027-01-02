@@ -1,4 +1,5 @@
-//! A routine that did not run, as Today and the routine say it, with what the person can do.
+//! What a routine did not do, with what the person can do about it: a run that did not happen, as
+//! Today and the routine say it, and the files that came while it worked.
 
 use crate::app::App;
 use crate::forms::{self, Kind};
@@ -46,6 +47,60 @@ pub fn block(
     if ran_since {
         said.push_str(" It has run since.");
     }
+    let run = (!ran_since).then_some((
+        "Run now",
+        if main { Kind::Primary } else { Kind::Fill },
+        "run_routine",
+    ));
+    let dismiss = ("Dismiss", "dismiss_missed_run");
+    let answers = (run, dismiss);
+    notice(
+        app,
+        k,
+        id,
+        (bot, routine),
+        ("Missed", &said),
+        answers,
+        keys,
+        list,
+    )
+}
+
+/// The files that came into a routine's folder while it worked: a run on them, or none.
+pub fn held_files(
+    app: &App,
+    k: &Tokens,
+    id: &str,
+    of: (&str, &str),
+    count: usize,
+    keys: &str,
+    list: &str,
+) -> V {
+    let (said, run) = match count {
+        1 => ("1 file came while it worked.".to_owned(), "Run on it"),
+        n => (format!("{n} files came while it worked."), "Run on them"),
+    };
+    let answers = (
+        Some((run, Kind::Fill, "run_held_files")),
+        ("Ignore", "dismiss_held_files"),
+    );
+    notice(app, k, id, of, ("Waiting", &said), answers, keys, list)
+}
+
+/// A command behind a button, with the button's words.
+type Run = (&'static str, Kind, &'static str);
+
+#[expect(clippy::too_many_arguments, reason = "two callers, all plain")]
+fn notice(
+    app: &App,
+    k: &Tokens,
+    id: &str,
+    (bot, routine): (&str, &str),
+    (word, said): (&str, &str),
+    (run, dismiss): (Option<Run>, (&str, &'static str)),
+    keys: &str,
+    list: &str,
+) -> V {
     let saves = &app.state.pages.saves;
     let key = format!("{keys}:{bot}:{routine}");
     let button = |name: &str, shown: &str, kind: Kind, command: &'static str| {
@@ -66,7 +121,7 @@ pub fn block(
         })
     };
     // Something to look at: it is marked, and said in the page's own ink.
-    let mut under = vec![crate::addons::small(k, &said).color(k.fg)];
+    let mut under = vec![crate::addons::small(k, said).color(k.fg)];
     // Why the last press did not run it.
     if let Some(why) = (saves.output(&key))
         .and_then(|out| out["skipped"].as_str())
@@ -78,23 +133,13 @@ pub fn block(
         under.push(forms::error(k, why));
     }
     let mut answers = wrap_row().gap(SPACE_2);
-    if !ran_since {
-        answers = answers.child(button(
-            "run",
-            "Run now",
-            if main { Kind::Primary } else { Kind::Fill },
-            "run_routine",
-        ));
+    if let Some((shown, kind, command)) = run {
+        answers = answers.child(button("run", shown, kind, command));
     }
-    let badge = row().child(crate::routines::badge(k, "Missed", false));
+    let badge = row().child(crate::routines::badge(k, word, false));
     col()
         .key(id.to_owned())
         .gap(PART_GAP)
         .child(forms::named(badge, under))
-        .child(answers.child(button(
-            "dismiss",
-            "Dismiss",
-            Kind::Fill,
-            "dismiss_missed_run",
-        )))
+        .child(answers.child(button("dismiss", dismiss.0, Kind::Fill, dismiss.1)))
 }

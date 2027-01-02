@@ -135,6 +135,10 @@ _Avoid_: hook, guard
 A routine trigger: every few minutes Bate calls one tool of a connector, with no model, and starts the routine when the answer is not the one before. Only a tool the bot may use without asking can be watched.
 _Avoid_: poll, monitor
 
+**Folder start**:
+A routine trigger: Bate looks at one folder the bot may read, with no model, and starts the routine when a file is added to it. A Watch is about a connector, never a folder.
+_Avoid_: folder watch, file watcher
+
 ### The app
 
 **Channel**:

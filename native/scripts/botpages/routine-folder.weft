@@ -1,0 +1,51 @@
+# A routine that a new file starts: the form empty, the form of one that has its folder, its row,
+# and the row of one whose folder is gone. Light, then dark, in a wide and a narrow window.
+# Run it with `--scale 1 --bot-pages`. `wait` is this window's own line: the script goes on when the service has answered everything.
+size 1180 860
+press bot-b1
+wait
+settle
+press panel-toggle
+settle
+wait
+settle
+press routines-new
+settle
+press routines-by-file
+settle
+snapshot native-botpages-routine-folder-empty-light
+size 560 860
+settle
+snapshot native-botpages-routine-folder-empty-narrow-light
+press routines-cancel
+settle
+size 1180 860
+settle
+press routine-r4-more
+press routine-r4-menu:0
+wait
+settle
+snapshot native-botpages-routine-folder-form-light
+size 560 860
+settle
+snapshot native-botpages-routine-folder-form-narrow-light
+dark on
+settle
+snapshot native-botpages-routine-folder-form-narrow-dark
+size 1180 860
+settle
+snapshot native-botpages-routine-folder-form-dark
+press routines-cancel
+settle
+size 1180 1500
+settle
+snapshot native-botpages-routine-folder-held-dark
+size 560 1500
+settle
+snapshot native-botpages-routine-folder-held-narrow-dark
+dark off
+settle
+snapshot native-botpages-routine-folder-held-narrow-light
+size 1180 1500
+settle
+snapshot native-botpages-routine-folder-held-light

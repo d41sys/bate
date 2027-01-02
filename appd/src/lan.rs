@@ -970,6 +970,7 @@ const ALLOWED_OVER_LAN: &[&str] = &[
     "preview_schedule",
     "set_routine",
     "run_routine",
+    "run_held_files",
     "list_routine_runs",
     "delete_routine",
     "list_projects",
@@ -1045,7 +1046,8 @@ fn filter_lan_frame(body: &[u8]) -> LanFrame {
     if let Some(f) = &frame
         && let Some(cmd) = f.get("type").and_then(Value::as_str)
         // A routine's precheck is a command that runs on this computer, its watch calls a
-        // connector by itself, its delivery chat sends replies to a local-only channel, and its
+        // connector by itself, its folder is one of this computer that the service looks at, its
+        // delivery chat sends replies to a local-only channel, and its
         // output schema changes what the routine validates and chains, and its webhook
         // auth/rate-limit settings guard incoming triggers: only the person at Bate's own window
         // sets them, so a device may not add, change or clear any of them.
@@ -1054,6 +1056,7 @@ fn filter_lan_frame(body: &[u8]) -> LanFrame {
                 && ([
                     "precheck",
                     "watch",
+                    "folder",
                     "deliverChannel",
                     "deliverChat",
                     "deliverFiles",
@@ -1733,6 +1736,7 @@ mod tests {
         "dismiss_proposed_routine",
         // Today's notices and the Mac's power are the person's at this Mac.
         "dismiss_missed_run",
+        "dismiss_held_files",
         "get_awake",
         "set_awake",
         "get_routine_notepad",

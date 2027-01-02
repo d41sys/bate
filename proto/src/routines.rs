@@ -309,6 +309,18 @@ impl Watch {
     }
 }
 
+/// The routine starts when a file is added to this folder, and the run it makes has `by` `folder`.
+/// The bot must be able to read the folder without asking.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Folder {
+    /// Full path; kept with every link in it followed.
+    pub path: String,
+    /// Only files whose name ends so count, as `pdf`: in any case, with or without the dot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ending: Option<String>,
+}
+
 /// Output only: the last check of a `watch`, and the answer the next one is compared with.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -516,6 +528,10 @@ pub struct Routine {
     /// sets it, as it does a precheck.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watch: Option<Watch>,
+    /// Starts the routine when a file is added to a folder. Only Bate's own window sets it, as it
+    /// does a precheck.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<Folder>,
     /// Paired channel (`"telegram"` or `"discord"`) to post the routine's final reply to.
     /// Only Bate's own window sets it, as it does a precheck or watch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -580,7 +596,8 @@ pub struct Routine {
     /// Set by an install; `set_routine` keeps it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recipe_left: Option<String>,
-    /// Output only: what the service saw at the last check of `watch`.
+    /// Output only: what the service saw at the last check of `watch`; for a `folder`, `error`
+    /// says why it cannot be looked at.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_check: Option<Check>,
     /// What to do about a time it did not run. Only Bate's own window changes it.
@@ -589,6 +606,10 @@ pub struct Routine {
     /// Output only: the times it did not run that wait for the person.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub miss: Option<Miss>,
+    /// Output only: how many files came into `folder` while a run of this routine was at work.
+    /// Who made them cannot be told, so they wait for the person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_files: Option<usize>,
     /// Output only: set when the Mac will probably be asleep at the next run: it sleeps after
     /// this many minutes with nobody at it.
     #[serde(default, skip_serializing_if = "Option::is_none")]

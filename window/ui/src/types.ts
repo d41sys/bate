@@ -89,7 +89,10 @@ export type After = { bot: string; outcome: "done" | "failed" | "any" };
 /** A routine that starts when a tool of one of the bot's connectors answers differently: the service calls `tool` (the connector's own name for it) with `arguments` every `every` minutes (5 to 1440), with no model. */
 export type Watch = { connector: string; tool: string; arguments: Record<string, unknown>; every: number };
 
-/** Output only: the last check of a watch. `changed`: the answer was not the one before; `error`: why it made no call, or the call failed; `last`: the answer kept, cut to 4096 bytes. */
+/** A routine that starts when a file is added to the folder `path` of this Mac; `ending` ("pdf"): only such files. */
+export type Folder = { path: string; ending?: string };
+
+/** Output only: the last check of a watch, or the last look at a folder (`error`: why it cannot be looked at). `changed`: the answer was not the one before; `error`: why it made no call, or the call failed; `last`: the answer kept, cut to 4096 bytes. */
 export type Check = { atMs: number; changed: boolean; error?: string; hash: string; last: string };
 
 export type Routine = {
@@ -103,6 +106,7 @@ export type Routine = {
   chat: boolean;
   precheck?: string;
   watch?: Watch;
+  folder?: Folder;
   deliverChannel?: string;
   deliverChat?: string;
   /** It may send files to that chat without asking; only Bate's own window sets it. */
@@ -114,6 +118,8 @@ export type Routine = {
   lastRun?: RoutineRun;
   backoff?: Backoff;
   lastCheck?: Check;
+  /** The files that came into `folder` while it worked and wait for the person (output only). */
+  heldFiles?: number;
   /** The tokens a day this routine may use; missing is the default. */
   tokenLimit?: number | "default" | "none";
   cost?: RoutineCost;

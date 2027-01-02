@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { RowMenu } from "./RowMenu.tsx";
 import { Sheet } from "./Sheet.tsx";
 import { dayTime, EVERY, when } from "./times.ts";
-import { afterText, checkText, heldText, reasonClass, runNote, runWord, skipWhy, watchArguments, watchText, watchTools } from "./routines.ts";
+import { afterText, checkText, folderText, heldFilesText, heldText, reasonClass, runNote, runWord, skipWhy, watchArguments, watchText, watchTools } from "./routines.ts";
 import { estimateText, limitText, runUsed } from "./usage.ts";
 import { inShell, listen, openInBrowser, request } from "./service.ts";
 import type { After, Bot, Connector, Frequency, Permissions, Routine, RoutineRun } from "./types.ts";
@@ -20,8 +20,8 @@ const splitDeliver = (value: string): { deliverChannel?: string; deliverChat?: s
 const blank = { name: "", prompt: "", scheduled: true, frequency: "daily" as Frequency, interval: 1, time: "09:00", after: false, afterBot: "", afterOutcome: "done" as After["outcome"], webhook: false, chat: false, precheck: "", watching: false, connector: "", tool: "", args: "{}", every: 5, deliver: "", limit: "default" as "default" | "number" | "none", tokens: 200_000 };
 const formOf = (r: Routine): typeof blank => ({ name: r.name, prompt: r.prompt, scheduled: !!r.schedule, frequency: r.schedule?.frequency ?? blank.frequency, interval: r.schedule?.interval ?? 1, time: r.schedule?.time ?? blank.time, after: !!r.after, afterBot: r.after?.bot ?? "", afterOutcome: r.after?.outcome ?? blank.afterOutcome, webhook: r.webhook, chat: r.chat, precheck: r.precheck ?? "", watching: !!r.watch, connector: r.watch?.connector ?? "", tool: r.watch?.tool ?? "", args: JSON.stringify(r.watch?.arguments ?? {}), every: r.watch?.every ?? blank.every, deliver: deliverKey(r.deliverChannel, r.deliverChat), limit: typeof r.tokenLimit === "number" ? "number" : r.tokenLimit === "none" ? "none" : "default", tokens: typeof r.tokenLimit === "number" ? r.tokenLimit : r.cost?.limit ?? blank.tokens });
 
-/** A device on the network may not set a precheck, a watch, or a delivery chat: its frames leave them out and the service keeps the ones there are. */
-const frame = (r: Routine): Routine => (inShell ? r : { ...r, precheck: undefined, watch: undefined, deliverChannel: undefined, deliverChat: undefined, deliverFiles: undefined });
+/** A device on the network may not set a precheck, a watch, a folder, or a delivery chat: its frames leave them out and the service keeps the ones there are. */
+const frame = (r: Routine): Routine => (inShell ? r : { ...r, precheck: undefined, watch: undefined, folder: undefined, deliverChannel: undefined, deliverChat: undefined, deliverFiles: undefined });
 
 /** How a run stands: a quiet badge when there is nothing to do about it, a plain one when the person should look. */
 const Outcome = ({ run }: { run: RoutineRun }) => <span className={["sent", "done", "silent", "skipped"].includes(run.outcome) ? "badge quiet" : "badge"}>{runWord(run)}</span>;
@@ -58,6 +58,7 @@ function PastRuns({ bot, routineId }: { bot: string; routineId: string }) {
               {runNote(x) && <small>{runNote(x)}</small>}
               {x.by === "user" && <small>Started by you</small>}
               {x.by === "after" && <small>Started after another bot</small>}
+              {x.by === "folder" && <small>Started by new files</small>}
               {x.by === "chat" && <small>Started from a chat</small>}
               {x.tokens && <small>{runUsed(x.tokens, x.costMicros, x.unpriced)}</small>}
               <Outcome run={x} />
@@ -116,14 +117,16 @@ export function Routines({ bot }: { bot: string }) {
   const save = async () => {
     const { edit } = ask!;
     const { name, prompt, scheduled, frequency, interval, time, after, afterBot, afterOutcome, webhook, chat, precheck, watching, connector, tool, args, every, deliver, limit, tokens } = form;
-    if (!scheduled && !after && !watching && !webhook && !chat) throw new Error("Choose what starts it: a schedule, another bot, a change in a connected app, a web address or a chat.");
+    // A folder is chosen in Bate's own window; here it is kept until something else takes its place.
+    const folder = scheduled || after || watching ? undefined : edit?.folder;
+    if (!scheduled && !after && !watching && !folder && !webhook && !chat) throw new Error("Choose what starts it: a schedule, another bot, a change in a connected app, a web address or a chat.");
     if (after && !afterBot) throw new Error("Choose the bot it follows.");
     const { deliverChannel, deliverChat } = splitDeliver(deliver);
     // Only a routine that had a limit of its own says it gives that up; the default needs no word.
     const tokenLimit = limit === "number" ? tokens : limit === "none" ? "none" : edit?.tokenLimit === undefined ? undefined : "default";
     await request("set_routine", {
       bot,
-      routine: frame({ ...edit, name, prompt, enabled: edit?.enabled ?? true, webhook, chat, precheck: precheck.trim() || undefined, deliverChannel, deliverChat, schedule: scheduled ? { ...edit?.schedule, frequency, interval, time } : undefined, after: after ? { bot: afterBot, outcome: afterOutcome } : undefined, watch: watching ? { connector, tool: tool.trim(), arguments: watchArguments(args), every } : undefined, tokenLimit }),
+      routine: frame({ ...edit, name, prompt, enabled: edit?.enabled ?? true, webhook, chat, precheck: precheck.trim() || undefined, deliverChannel, deliverChat, schedule: scheduled ? { ...edit?.schedule, frequency, interval, time } : undefined, after: after ? { bot: afterBot, outcome: afterOutcome } : undefined, watch: watching ? { connector, tool: tool.trim(), arguments: watchArguments(args), every } : undefined, folder, tokenLimit }),
     });
     setError("");
     setSaved(true);
@@ -146,12 +149,14 @@ export function Routines({ bot }: { bot: string }) {
                 <div className="what">
                   <strong>{r.name}</strong> {r.lastRun && <Outcome run={r.lastRun} />}
                   {r.backoff && <span className="badge quiet">{heldText(r.backoff)}</span>}
-                  <small>{r.watch ? watchText(r.watch) : r.after ? afterText(r.after, bots.find((b) => b.id === r.after!.bot)?.name) : when(r)}</small>
-                  {r.lastCheck && <small className={r.lastCheck.error ? "error" : undefined}>{checkText(r.lastCheck)}</small>}
+                  <small>{r.watch ? watchText(r.watch) : r.folder ? folderText(r.folder) : r.after ? afterText(r.after, bots.find((b) => b.id === r.after!.bot)?.name) : when(r)}</small>
+                  {r.folder && r.lastCheck?.error && <small className="error">{r.lastCheck.error}</small>}
+                  {r.heldFiles && <small>{heldFilesText(r.heldFiles)}</small>}
+                  {!r.folder && r.lastCheck && <small className={r.lastCheck.error ? "error" : undefined}>{checkText(r.lastCheck)}</small>}
                   <small>
                     {r.enabled && (r.backoff?.nextRunMs ?? r.nextRunMs) !== undefined && `${r.watch ? "Next check" : "Next"}: ${dayTime((r.backoff?.nextRunMs ?? r.nextRunMs)!)}`}
                     {r.enabled && (r.backoff?.nextRunMs ?? r.nextRunMs) !== undefined && r.lastRun && ". "}
-                    {r.lastRun && `Last: ${dayTime(r.lastRun.atMs)}${r.lastRun.by === "user" ? " (started by you)" : r.lastRun.by === "after" ? " (after another bot)" : r.lastRun.by === "watch" ? " (a change)" : r.lastRun.by === "chat" ? " (from a chat)" : ""}`}
+                    {r.lastRun && `Last: ${dayTime(r.lastRun.atMs)}${r.lastRun.by === "user" ? " (started by you)" : r.lastRun.by === "after" ? " (after another bot)" : r.lastRun.by === "watch" ? " (a change)" : r.lastRun.by === "folder" ? " (new files)" : r.lastRun.by === "chat" ? " (from a chat)" : ""}`}
                   </small>
                   {r.lastRun?.error && <small className={reasonClass(r.lastRun)}>{r.lastRun.error}</small>}
                   {r.lastRun && skipWhy(r.lastRun) && <small>{skipWhy(r.lastRun)}</small>}
@@ -291,6 +296,7 @@ export function Routines({ bot }: { bot: string }) {
               </>
             )}
             {form.watching && !inShell && <p className="note">Watches {form.connector}: {form.tool}. Only Bate's own window can change it.</p>}
+            {ask.edit?.folder && !form.scheduled && !form.after && !form.watching && <p className="note">{folderText(ask.edit.folder)}. Only Bate's own window can change it.</p>}
             {inShell ? (
               <>
                 <label>Check first, with a command <input maxLength={500} value={form.precheck} onChange={(e) => setForm({ ...form, precheck: e.target.value })} /></label>
