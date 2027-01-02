@@ -7261,6 +7261,8 @@ impl Core {
                 if query.len() > 256 {
                     return Err(bad("`query` may be at most 256 bytes"));
                 }
+                // Its folders must not be read while one of them reaches into the notes vault.
+                self.vault_keeps_out(&bot)?;
                 let mut roots = Vec::new();
                 if let Some(project) = self.project_of(&bot).map_err(internal)? {
                     roots.push(PathBuf::from(project.folder));
@@ -27148,6 +27150,11 @@ mod waits {
             "run",
             ".recv_timeout(",
             "the loop's own wait for the next message",
+        ),
+        (
+            "on_unpacked",
+            "thread::sleep(",
+            "the service restarts right after: the answer leaves the socket first",
         ),
         (
             "install_if_idle",
