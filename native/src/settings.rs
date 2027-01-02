@@ -82,6 +82,7 @@ const LOOK: &str = "settings:run:look";
 const GLASS: &str = "settings:run:glass";
 const SETS: &str = "settings:run:colours";
 const TEXT: &str = "settings:run:text-size";
+const MENU_NUMBER: &str = "settings:run:menu-number";
 const SIGN: &str = "settings:run:chatgpt";
 const NOTIFY_LEVEL: &str = "settings:run:notify-level";
 const NOTIFY_QUIET: &str = "settings:run:notify-quiet";
@@ -366,6 +367,10 @@ pub struct Page {
     glass_store: Option<PathBuf>,
     /// Where the size of a conversation's words is kept, beside `store`.
     text_store: Option<PathBuf>,
+    /// How many things wait for the person stands in the menu bar.
+    pub menu_number: bool,
+    /// Where `menu_number` is kept, beside `store`.
+    number_store: Option<PathBuf>,
     /// Where `look` is kept for the next time; none for a window that is not a person's.
     store: Option<PathBuf>,
     /// The Shortcut button waits for the next chord.
@@ -395,6 +400,8 @@ impl Default for Page {
             set_store: None,
             glass_store: None,
             text_store: None,
+            menu_number: true,
+            number_store: None,
             recording: false,
             recording_talk: None,
             pairing: 0,
@@ -436,6 +443,10 @@ impl Page {
         if let Ok(size) = std::fs::read_to_string(&text) {
             text_size::choose(size.trim());
         }
+        let number = file.with_file_name("menu-number");
+        self.menu_number =
+            std::fs::read_to_string(&number).map_or(true, |says| says.trim() != "off");
+        self.number_store = Some(number);
         self.text_store = Some(text);
         self.glass_store = Some(glass);
         self.set_store = Some(set);
@@ -823,6 +834,7 @@ fn appearance(app: &App, k: &Tokens) -> V {
             with_error(app, k, row, LOOK),
             see_through(app, k),
             chat_text(app, k),
+            menu_number(app, k),
             sets(app, k),
         ],
     )
@@ -878,6 +890,34 @@ fn chat_text(app: &App, k: &Tokens) -> V {
         controls_of(app, k, TEXT, vec![choose]),
     );
     with_error(app, k, row, TEXT)
+}
+
+/// Whether the menu bar has the number of what waits.
+fn menu_number(app: &App, k: &Tokens) -> V {
+    const NAME: &str = "Number in the menu bar";
+    let on = app.settings.menu_number;
+    let switch = forms::bare_switch(
+        k,
+        "settings-menu-number",
+        NAME,
+        on,
+        true,
+        move |app: &mut App| {
+            app.settings.menu_number = !on;
+            // The menu bar is the first window's.
+            app.tell_windows(move |app, _| app.settings.menu_number = !on);
+            let says = if on { "off" } else { "on" };
+            let kept = keep(app.settings.number_store.as_deref(), says);
+            say_kept(app, MENU_NUMBER, kept);
+        },
+    );
+    let row = forms::setting(
+        k,
+        NAME,
+        Some("How many things wait for you, as on the Dock. A meeting’s time takes its place."),
+        controls_of(app, k, MENU_NUMBER, vec![switch]),
+    );
+    with_error(app, k, row, MENU_NUMBER)
 }
 
 pub(crate) fn keep_text_size(app: &mut App, name: &str) {

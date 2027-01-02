@@ -192,8 +192,8 @@ pub fn show(app: &mut App, tab: Tab) {
     }
 }
 
-/// How many things wait for the person, as "Needs you" lists them: the count of the sidebar and
-/// of the Dock. The day's lists are read as the page reads them, once for each reply.
+/// How many things wait for the person, as "Needs you" lists them: the count of the sidebar, the
+/// Dock and the menu bar. The day's lists are read as the page reads them, once for each reply.
 pub fn waiting(app: &App) -> usize {
     let pages = &app.state.pages;
     let read = Read {
@@ -502,12 +502,8 @@ fn needs_you(cx: &Cx, app: &App, k: &Tokens, listed: Option<&Listed>) -> Vec<V> 
 /// bot, the way to the conversation, what is asked, and the helpers of the turn that waits.
 fn asked(cx: &Cx, app: &App, k: &Tokens, item: &AttentionItem, main: &mut bool) -> V {
     let risk = attention::risk_category(item);
-    let title = match item.title.as_str() {
-        "" => "Untitled",
-        title => title,
-    };
     let (bot, conversation) = (item.bot.clone(), item.conversation.clone());
-    let head = whose(app, k, &item.bot, title)
+    let head = whose(app, k, &item.bot, item.name())
         .children(risk.map(|category| {
             let tone = match category {
                 RiskCategory::Payment | RiskCategory::Delete => weft_kit::Tone::Danger,

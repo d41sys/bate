@@ -494,6 +494,7 @@ impl App {
             app.voice_ptt.set_backend(backend);
         }
         app.settings.look = self.settings.look;
+        app.settings.menu_number = self.settings.menu_number;
         if let Some(viewer) = self.projects.pane.viewer() {
             app.projects.pane.view_with(viewer);
         }

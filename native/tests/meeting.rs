@@ -99,6 +99,33 @@ fn stop_puts_the_recording_in_the_box_and_only_sending_it_lets_the_own_copy_go()
     assert!(kept(&home).is_empty());
 }
 
+#[test]
+fn the_menu_bar_has_the_time_of_a_recording_and_its_menu_the_number() {
+    use weft_platform::{Entry, Found};
+    let recorder = MadeUp::default();
+    let (mut w, _) = with(&recorder);
+    let waiting = w.rt.state().state.attention.as_deref();
+    let waiting = waiting.map_or(0, native::attention::needs_count);
+    assert!(waiting > 0);
+    let title = |w: &mut World| w.rt.tray().expect("a status item").title.clone();
+    assert_eq!(title(&mut w), Some(waiting.to_string()));
+    start(&mut w);
+    recorder.says(Event::Started);
+    recorder.says(Event::Time(754));
+    w.rt.run_proxied();
+    assert_eq!(title(&mut w).as_deref(), Some("12:34"));
+    let menu = w.rt.tray().expect("a status item").menu.clone();
+    let heading = format!("Needs You ({waiting})");
+    assert!(matches!(
+        menu.find("Bate", &[&heading]),
+        Some(Found::Item(_))
+    ));
+    assert!(matches!(&menu.entries[0], Entry::Item(i) if i.title == "Stop Recording"));
+    press(&mut w, STOP);
+    settle(&mut w.rt, attached);
+    assert_eq!(title(&mut w), Some(waiting.to_string()));
+}
+
 /// A recording that stopped is in the message box.
 fn recorded(w: &mut World) {
     start(w);
