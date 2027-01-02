@@ -779,18 +779,17 @@ pub fn write_level(level: Level, line: &str) {
         return;
     }
     let mut guard = LOG.lock().unwrap_or_else(|e| e.into_inner());
-    match guard.as_mut() {
-        Some(log) => {
-            if let Err(e) = log.write_line(line) {
-                let redacted = redact_secrets(&redact(line));
-                eprintln!("{redacted} (log file: {e})");
-            }
-        }
-        None => {
-            let redacted = redact_secrets(&redact(line));
-            eprintln!("{redacted}");
-        }
-    }
+    let failed = match guard.as_mut() {
+        Some(log) => match log.write_line(line) {
+            Ok(()) => return,
+            Err(e) => format!(" (log file: {e})"),
+        },
+        None => String::new(),
+    };
+    // Not `eprintln!`, which panics when it cannot write: stderr is the log file after `init`, so on
+    // a full disk it fails as well. The line is lost then, and the service goes on.
+    let redacted = redact_secrets(&redact(line));
+    let _ = writeln!(io::stderr(), "{redacted}{failed}");
 }
 
 /// One log line at `Level::Info`; to stderr until `init`.
@@ -1127,6 +1126,42 @@ mod tests {
             written.contains("raw=[secret portal] json=[secret portal] slash=[secret portal]"),
             "{written}"
         );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The limit and `init` are for a whole process, so this test runs itself in one of its own.
+    #[test]
+    fn a_log_that_cannot_be_written_stops_nothing() {
+        const DIR: &str = "APPD_TEST_FULL_LOG";
+        if let Some(dir) = std::env::var_os(DIR) {
+            let limit = libc::rlimit {
+                rlim_cur: 64,
+                rlim_max: 64,
+            };
+            // SAFETY: both calls only change this process, which is here for nothing else.
+            unsafe {
+                libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+                assert_eq!(libc::setrlimit(libc::RLIMIT_FSIZE, &limit), 0);
+            }
+            init(Path::new(&dir)).unwrap();
+            for _ in 0..3 {
+                write(&"x".repeat(50));
+            }
+            std::process::exit(42);
+        }
+        let dir = std::env::temp_dir().join(format!("appd-log-full-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let ended = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "log::tests::a_log_that_cannot_be_written_stops_nothing",
+            ])
+            .env(DIR, &dir)
+            .output()
+            .unwrap();
+        assert_eq!(ended.status.code(), Some(42), "{ended:?}");
+        assert_eq!(fs::metadata(dir.join("appd.log")).unwrap().len(), 64);
         fs::remove_dir_all(&dir).unwrap();
     }
 

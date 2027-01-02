@@ -63,6 +63,16 @@ impl Recipe {
     }
 }
 
+/// Whether `routine` reads Apple apps. One made before `reads_apps` was kept says it only through
+/// its recipe.
+pub fn routine_reads_apps(routine: &Routine) -> bool {
+    let of_recipe =
+        |id: &String| (list_all().iter()).any(|recipe| recipe.id == *id && recipe.reads_apps());
+    routine.reads_apps
+        || !routine.reads.is_empty()
+        || routine.recipe.as_ref().is_some_and(of_recipe)
+}
+
 /// Whether a bot run by `agent` (`None`: Bate's own engine) has every tool `recipe` needs.
 /// This is the one list of what each engine can do for a ready-made job: Bate's engine has all
 /// of it, an installed agent what Bate's tool server offers, where it is given that server.

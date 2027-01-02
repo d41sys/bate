@@ -317,8 +317,8 @@ pub fn export_snapshot(
                 cooldown_secs: r.cooldown_secs,
                 dedupe_history: r.dedupe_history,
                 read_only: r.read_only,
+                reads_apps: crate::recipes::routine_reads_apps(&r),
                 reads: r.reads,
-                reads_apps: r.reads_apps,
             })
             .collect(),
         notes: if notes { notes_of(&bot)? } else { Vec::new() },

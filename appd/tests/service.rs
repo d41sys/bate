@@ -38319,6 +38319,14 @@ fn a_job_that_reads_apple_apps_does_not_run_alone_after_its_bot_moves_to_an_inst
          WHERE bot = ?1 AND json_extract(routine, '$.readsApps')";
     assert_eq!(db.execute(older, [&bot]).unwrap(), 1);
     assert_eq!(post(&url), 503);
+
+    // Nor does the copy of its bot made from a file, whose routine is from no recipe.
+    let path = w.ok("export_bot", json!({"bot": bot}))["path"].clone();
+    let shown = w.ok("preview_bot_file", json!({"path": path}))["sha256"].clone();
+    let made = w.ok("import_bot", json!({"path": path, "sha256": shown}));
+    let copy = made["bot"]["id"].as_str().unwrap();
+    let routine = w.ok("list_routines", json!({"bot": copy}))["routines"][0].clone();
+    assert_eq!(routine["readsApps"], true, "{routine}");
 }
 
 #[test]

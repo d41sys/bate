@@ -21558,13 +21558,7 @@ impl Core {
     fn waiter_reads_apps(&self, bot: &str, waiter: &Waiter) -> bool {
         run_carried(waiter)
             .and_then(|(id, _)| self.routine_of(bot, id))
-            .is_some_and(|r| {
-                // One installed before `reads_apps` was kept says it only through its recipe.
-                let from_recipe = |id: &String| {
-                    (crate::recipes::list_all().iter()).any(|of| of.id == *id && of.reads_apps())
-                };
-                r.reads_apps || !r.reads.is_empty() || r.recipe.as_ref().is_some_and(from_recipe)
-            })
+            .is_some_and(|r| crate::recipes::routine_reads_apps(&r))
     }
 
     /// The Apple apps the recipe of the running read-only run reads.
@@ -26840,13 +26834,21 @@ mod waits {
     fn the_core_thread_waits_only_where_listed() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut lines = Vec::new();
-        for entry in std::fs::read_dir(dir).unwrap() {
-            let path = entry.unwrap().path();
-            if path.extension().is_some_and(|e| e == "rs") {
-                let module = path.file_stem().unwrap().to_str().unwrap();
-                lines.extend(read(module, &std::fs::read_to_string(&path).unwrap()));
+        // The methods in `core/` run on the core thread as those in `core.rs` do.
+        for (dir, part_of) in [(dir.join("core"), Some("core")), (dir, None)] {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.extension().is_some_and(|e| e == "rs") {
+                    let name = path.file_stem().unwrap().to_str().unwrap();
+                    let src = std::fs::read_to_string(&path).unwrap();
+                    lines.extend(read(part_of.unwrap_or(name), &src));
+                }
             }
         }
+        assert!(
+            lines.iter().any(|l| l.func.1 == "start_study" && l.method),
+            "the files in core/ were not read"
+        );
         // A process's `.status()` waits for it; a response's or a listener's does not.
         let commands: BTreeSet<_> = (lines.iter())
             .filter(|l| l.text.contains("Command::new("))
@@ -26918,7 +26920,7 @@ mod waits {
                 .position(|(func, call, _)| *func == l.func.1 && l.text.contains(call));
             match listed {
                 Some(n) => _ = used.insert(n),
-                None => found.push(format!("core.rs:{} in `{}`: {what}", l.at, l.func.1)),
+                None => found.push(format!("line {} in `{}`: {what}", l.at, l.func.1)),
             }
         }
         assert!(

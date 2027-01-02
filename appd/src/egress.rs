@@ -805,14 +805,20 @@ mod tests {
 
     #[test]
     fn explicit_proxy_shutdown_is_idempotent_and_closes_the_listener() {
-        let (tx, _rx) = mpsc::channel();
+        let (tx, rx) = mpsc::channel();
         let mut proxy = start(tx, None).unwrap();
         let addr = SocketAddr::from(([127, 0, 0, 1], proxy.port()));
         assert!(TcpStream::connect_timeout(&addr, Duration::from_secs(1)).is_ok());
         proxy.shutdown();
+        assert!(proxy.accept.is_none());
         proxy.shutdown();
         drop(proxy);
-        assert!(TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_err());
+        // The thread that had the listener had the last sender too. The port itself says nothing:
+        // another test may have it by now.
+        assert!(matches!(
+            rx.recv_timeout(Duration::from_secs(10)),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        ));
     }
 
     #[test]
