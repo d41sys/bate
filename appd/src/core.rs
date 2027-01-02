@@ -17598,6 +17598,7 @@ impl Core {
                 title: why,
                 risk: None,
                 reading: None,
+                page: None,
                 reply,
             },
         );

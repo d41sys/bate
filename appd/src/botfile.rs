@@ -307,6 +307,7 @@ pub fn export_snapshot(
             // A routine that only a watch starts reads a connector of this Mac: it does not travel.
             .filter(|r| r.schedule.is_some() || r.webhook || r.chat)
             .map(|r| FileRoutine {
+                reads_apps: crate::recipes::routine_reads_apps(&r), // first: it reads all of `r`
                 after_miss: r.after_miss.filter(|&a| Some(a) != r.default_after_miss()),
                 name: r.name,
                 prompt: r.prompt,
@@ -317,7 +318,6 @@ pub fn export_snapshot(
                 cooldown_secs: r.cooldown_secs,
                 dedupe_history: r.dedupe_history,
                 read_only: r.read_only,
-                reads_apps: crate::recipes::routine_reads_apps(&r),
                 reads: r.reads,
             })
             .collect(),
