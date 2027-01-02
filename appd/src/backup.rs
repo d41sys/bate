@@ -1143,7 +1143,7 @@ mod tests {
         }
         // Larger than any disk, and nothing of it is written.
         let path = out.0.join("changed");
-        File::create(&path).unwrap().set_len(1 << 60).unwrap();
+        File::create(&path).unwrap().set_len(1 << 50).unwrap();
         let why = unpack(&to, &path, PASSWORD, &made.about.id, 7).unwrap_err();
         assert!(why.1.contains("free on this disk"), "{why:?}");
         let path = Path::new(&made.path);
