@@ -73,6 +73,7 @@ use serde_json::{Value, json};
 /// answered in its place) asks for the model server first, as an engine does before each model call, and
 /// says it used that many input tokens of the model it was given.
 /// `later_turns` asks for the later turns that wait, `later_turns <id>` cancels one.
+/// While the file `note-unsaved` is there, a `compact` also sends the event that it holds.
 /// `check_back <minutes> <note>` (or `at=<time>` for the minutes) calls the `check_back` tool; what the service
 /// answers is logged to `later.log`, and the turn ends.
 const FAKE_ENGINE: &str = r#"#!/bin/sh
@@ -411,7 +412,8 @@ while IFS= read -r line; do
         *) text=$(printf '%s' "$line" | sed 's/.*"text":"\([^"]*\)".*/\1/'); echo "{\"type\":\"steered\",\"text\":\"$text\"}" ;;
       esac ;;
     *'"type":"abort"'*) rm -f pending_apple pending_apple_replay; [ -e die ] && exit 1; kept=; [ -e hold-abort ] && kept=1; echo "$ok"; [ -e reports.jsonl ] && cat reports.jsonl; [ "$kept" ] || echo '{"type":"turn_end","reason":"aborted"}' ;;
-    *'"type":"compact"'*) sleep 0.3; echo '{"type":"context","used":7,"size":100}'; echo "$ok" ;;
+    *'"type":"compact"'*) sleep 0.3; [ -e note-unsaved ] && cat note-unsaved
+      echo '{"type":"context","used":7,"size":100}'; echo "$ok" ;;
     *'"type":"side_ask"'*)
       printf '%s\n' "$line" >> side_asks.log
       # One that says `hold` is answered only by its stop.
@@ -6904,6 +6906,32 @@ fn bots_in_a_project_message_each_other_and_the_reply_comes_back() {
 }
 
 #[test]
+fn an_answer_to_what_was_asked_off_the_record_comes_back_there() {
+    let home = home("peers-off-record");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let (a, b) = (w.create_bot(), w.create_bot());
+    let project = json!({"name": "Team", "bots": [a, b], "lead": a});
+    w.ok("set_project", json!({"project": project}));
+    let made = w.ok("new_conversation", json!({"bot": a, "ephemeral": true}));
+    let conversation = made["conversation"].as_str().unwrap().to_owned();
+    // The other bot is busy until it is stopped, so its answer comes later.
+    w.ok("prompt", json!({"bot": b, "nonce": "n1", "text": "work"}));
+    w.ok(
+        "prompt",
+        json!({"bot": a, "conversation": conversation, "nonce": "n2",
+            "text": format!("tell {b} say hi")}),
+    );
+    w.wait_for(|f| f["bot"] == a.as_str() && f["entry"]["type"] == "turn_end");
+    w.ok("abort", json!({"bot": b}));
+    let answered = |said: &Value| said["history"].to_string().contains("[Answer from the bot");
+    eventually("the answer off the record", || {
+        answered(&w.ok("open_bot", json!({"bot": a, "conversation": conversation})))
+    });
+    assert!(!answered(&w.ok("open_bot", json!({"bot": a}))));
+}
+
+#[test]
 fn a_database_with_groups_loses_the_table_and_keeps_its_bots() {
     let home = home("groups-dropped");
     let mut service = Service::start(&home);
@@ -12489,6 +12517,7 @@ fn from_an_app_the_install_replaces_the_whole_app_and_the_programs_beside_it_sta
 #[test]
 fn a_bundle_update_that_spawns_relaunch_exits_cleanly_so_launchd_does_not_race_it() {
     if !cfg!(debug_assertions) {
+        eprintln!("skipped: only a debug build of appd takes the test's stand-ins");
         return;
     }
     let (key, pubkey) = new_key();
@@ -16330,6 +16359,40 @@ fn a_question_is_said_to_be_stored_and_one_that_cannot_be_is_said_not_to_be() {
         asked(&input_log(&home, &other)).len() == 1
     });
     assert!(asked(&input_log(&home, &other))[0].contains("\"error\":\""));
+}
+
+#[test]
+fn a_bot_that_may_not_write_changes_no_file_and_its_unsaved_note_is_no_news() {
+    let home = home("may-not-write");
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let dir = home.join("bots").join(&bot).canonicalize().unwrap();
+    let file = dir.join("a.txt");
+    fs::write(&file, "old").unwrap();
+    fs::write(
+        dir.join("note-unsaved"),
+        "{\"type\":\"note_unsaved\",\"note\":\"compacted-notes.md\",\"error\":\"no room\"}\n",
+    )
+    .unwrap();
+    let told = |w: &mut Window| {
+        (history(w, &bot).iter())
+            .filter(|e| e["type"] == "notice" && e.to_string().contains("memory note"))
+            .count()
+    };
+    w.ok("compact", json!({"bot": bot}));
+    assert_eq!(told(&mut w), 1);
+
+    w.ok(
+        "set_permission",
+        json!({"bot": bot, "kind": "write", "level": "never"}),
+    );
+    w.ok("compact", json!({"bot": bot}));
+    assert_eq!(told(&mut w), 1, "what the person chose is no news");
+    let text = format!("change {} new", file.display());
+    w.ok("prompt", json!({"bot": bot, "nonce": "n1", "text": text}));
+    w.wait_for(|f| f["entry"]["type"] == "turn_end");
+    assert_eq!(text_of(&file), "old");
 }
 
 #[test]
@@ -26526,6 +26589,15 @@ fn ephemeral_conversations_search_promote_sweep_and_lan_policy() {
         "check_back must be disabled for ephemeral conversations: {prompt_frame}"
     );
 
+    // A summary of it is told that it is off the record as well.
+    w.ok("compact", json!({"bot": bot, "conversation": eph_id}));
+    let compact_frame: Value = complete_lines(&input_log)
+        .into_iter()
+        .filter_map(|l| serde_json::from_str::<Value>(&l).ok())
+        .find(|v| v["type"] == "compact")
+        .expect("engine received compact");
+    assert_eq!(compact_frame["ephemeral"], true, "{compact_frame}");
+
     // Search excludes the off-the-record conversation (both >=3 and <3 chars).
     assert_eq!(
         w.ok("search", json!({"bot": bot, "text": "whisperfox"}))["hits"],
@@ -31640,6 +31712,7 @@ fn cookie_site() -> String {
 #[test]
 fn a_bot_keeps_cookies_across_restart_and_isolates_named_browser_profiles() {
     if !Path::new("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome").exists() {
+        eprintln!("skipped: Google Chrome is not on this Mac");
         return;
     }
     let home = home("browser-profiles-live");
@@ -34822,6 +34895,30 @@ fn two_approvals_of_one_brief_action_run_it_once() {
     assert_eq!(plugin_calls(&home, &bot).len(), 1);
     assert!(note_exists(&home, &bot));
     assert_eq!(approvals_logged(&mut w, &bot), 2);
+}
+
+#[test]
+fn a_card_from_an_off_the_record_conversation_writes_a_note_only_once_it_is_saved() {
+    let home = home("brief-off-record");
+    let (_service, mut w, bot) = briefing(&home, &[json!([note_action("b")])]);
+    let made = w.ok("new_conversation", json!({"bot": bot, "ephemeral": true}));
+    let conversation = made["conversation"].as_str().unwrap().to_owned();
+    w.ok(
+        "prompt",
+        json!({"bot": bot, "conversation": conversation, "nonce": "n1", "text": "go"}),
+    );
+    w.wait_for(|f| f["type"] == "transcript" && f["entry"]["type"] == "turn_end");
+    let card = w.ok("list_briefs", json!({"bot": bot}))["briefs"][0].clone();
+    let approve = decide(&bot, &card, "b", "approve", 1);
+    assert_eq!(w.err("act_brief", approve.clone())["code"], "denied");
+    assert!(!note_exists(&home, &bot));
+
+    w.ok(
+        "promote_conversation",
+        json!({"bot": bot, "conversation": conversation}),
+    );
+    w.ok("act_brief", approve);
+    assert!(note_exists(&home, &bot));
 }
 
 #[test]
@@ -44723,6 +44820,32 @@ fn a_new_routine_says_what_happens_after_a_miss() {
         (&row["prompt"], &row["afterMiss"]),
         (&json!("look again"), &json!("tell"))
     );
+}
+
+#[test]
+fn a_routine_that_runs_once_is_not_set_for_a_time_that_is_past() {
+    let home = home("once-past");
+    set_clock(&home, BEFORE_DST);
+    let _service = Service::start(&home);
+    let mut w = Window::connect(&home);
+    let bot = w.create_bot();
+    let once = |at: u64| json!({"frequency": "once", "runAtMs": at, "timezone": "UTC"});
+    let routine = |at: u64| json!({"name": "Launch", "prompt": "look", "enabled": true, "schedule": once(at)});
+    let past = json!({"bot": bot, "routine": routine(BEFORE_DST - HOUR)});
+    assert_eq!(w.err("set_routine", past)["code"], "invalid_routine");
+    assert!(listed_routines(&mut w, &bot).is_empty());
+
+    let id = new_routine(&mut w, &bot, "Launch", once(BEFORE_DST + HOUR), None);
+    set_clock(&home, BEFORE_DST + 10 * HOUR);
+    // Its time went by: its words can still be changed, and not to another time that is past.
+    let mut kept = routine(BEFORE_DST + HOUR);
+    kept["id"] = json!(id);
+    kept["prompt"] = json!("look again");
+    w.ok("set_routine", json!({"bot": bot, "routine": kept}));
+    assert_eq!(routine_row(&mut w, &bot, &id)["prompt"], "look again");
+    kept["schedule"] = once(BEFORE_DST + 2 * HOUR);
+    let moved = json!({"bot": bot, "routine": kept});
+    assert_eq!(w.err("set_routine", moved)["code"], "invalid_routine");
 }
 
 #[test]

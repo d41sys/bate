@@ -603,6 +603,40 @@ fn an_edit_that_meets_a_newer_revision_keeps_what_was_typed_and_is_approved_as_s
     assert_eq!(sent.last().expect("sent")["revision"], 2);
 }
 
+#[test]
+fn an_action_that_failed_says_why_on_its_brief() {
+    let (midnight, _) = made_up_day();
+    let card = |action: Value| json!({"briefs": [brief_card("c", midnight + 1, vec![action])], "runs": [], "spend": []});
+    let (mut w, listed) = today_world(card(brief_action("pending", 1)));
+    w.service
+        .refuse("act_brief", "tool_failed", "the mail server said no");
+    *listed.lock().expect("lock") = card(brief_action("failed", 1));
+    press(&mut w, "today-brief-c-a1-approve");
+    idle(&mut w);
+    w.service.send(json!({"type": "brief_changed", "bot": "b1", "card": brief_card("c", midnight + 1, vec![])}));
+    until_shown(&mut w, "Failed");
+    assert!(!has_key(&mut w.rt, "today-brief-c-a1-approve"));
+    assert!(shows(&mut w.rt, "the mail server said no"));
+}
+
+#[test]
+fn a_saved_edit_closes_its_editor_when_another_change_was_saved_after_it() {
+    let (midnight, _) = made_up_day();
+    let cards = ["c", "d"].map(|id| brief_card(id, midnight + 1, vec![brief_action("pending", 1)]));
+    let (mut w, _) = today_world(json!({"briefs": cards, "runs": [], "spend": []}));
+    w.service.answer("act_brief", json!({"dispatched": false}));
+    w.service.hold("act_brief");
+    press(&mut w, "today-brief-c-a1-edit");
+    type_into(&mut w, "today-brief-c-a1-field-body", " Cover the pears.");
+    press(&mut w, "today-brief-c-a1-save");
+    press(&mut w, "today-brief-d-a1-dismiss");
+    sent(&w, |r| r["type"] == "act_brief" && r["brief"] == "d");
+    w.service.release("act_brief");
+    idle(&mut w);
+    assert!(!has_key(&mut w.rt, "today-brief-c-a1-field-body"));
+    assert!(has_key(&mut w.rt, "today-brief-c-a1-approve"));
+}
+
 /// One proposed change of a note, as the service shows it.
 fn note_change(id: &str, status: &str, revision: u64, more: Value) -> Value {
     let mut change = json!({"id": id, "bot": "b1", "path": "Projects/plan 2.md",

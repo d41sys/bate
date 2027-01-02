@@ -46,6 +46,36 @@ pub struct Failure {
     pub code: String,
 }
 
+/// The code of the failure of a request whose answer the lost connection took with it.
+pub const LOST: &str = "lost";
+
+impl Failure {
+    /// Nothing was sent: there is no connection.
+    pub fn unsent() -> Failure {
+        Failure {
+            message: "there is no connection to the service".to_owned(),
+            code: "unavailable".to_owned(),
+        }
+    }
+
+    /// A read whose answer will not come.
+    fn lost_read() -> Failure {
+        Failure {
+            message: "The connection to the service was lost before the answer came.".to_owned(),
+            code: LOST.to_owned(),
+        }
+    }
+
+    /// A change whose answer will not come: nobody can tell whether it was made.
+    fn lost_change() -> Failure {
+        Failure {
+            message: "The connection to the service was lost before the answer came. What you asked for may have been done."
+                .to_owned(),
+            code: LOST.to_owned(),
+        }
+    }
+}
+
 /// What the screen has of a resource: the newest reply that came, and the newest failure. A reply
 /// after a failure clears it, as the page's `run` does.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -65,9 +95,17 @@ pub struct Saves {
 }
 
 impl Saves {
-    /// A change under `key` is on its way.
+    /// A change under `key` is on its way: that the one before it was saved says nothing of it.
     pub fn start(&mut self, key: &str) {
+        self.edit(key);
         self.busy.insert(key.to_owned());
+    }
+
+    /// No change that is on its way is answered any more.
+    fn lose(&mut self) {
+        for key in std::mem::take(&mut self.busy) {
+            self.failed(&key, Failure::lost_change());
+        }
     }
 
     /// The change went: "Saved" shows by its control and its error goes. `output` is what the
@@ -103,6 +141,12 @@ impl Saves {
     /// Takes the error of `key` away (the person is trying again).
     pub fn clear(&mut self, key: &str) {
         self.errors.remove(key);
+    }
+
+    /// Takes the errors under `prefix` away, but for those whose key goes on with what `keep` says.
+    pub fn clear_others(&mut self, prefix: &str, keep: impl Fn(&str) -> bool) {
+        self.errors
+            .retain(|key, _| key.strip_prefix(prefix).is_none_or(&keep));
     }
 
     pub fn saved(&self, key: &str) -> bool {
@@ -205,10 +249,22 @@ impl Pages {
         self.latest.remove(key);
     }
 
-    /// Forgets which requests were the newest: none is answered on a new connection.
+    /// Nothing that was asked is answered on a new connection: each change and each read has
+    /// failed, but for what is kept up to date, which is asked again.
     pub fn reset(&mut self) {
-        self.latest.clear();
-        self.saves.busy.clear();
+        let asked: Vec<String> = self.latest.drain().map(|(key, _)| key).collect();
+        for key in asked {
+            if !self.is_watched(&key) {
+                self.keep(&key, Err(Failure::lost_read()));
+            }
+        }
+        self.saves.lose();
+    }
+
+    /// The read under `key` could not be made.
+    pub fn failed(&mut self, key: &str, failure: Failure) {
+        self.latest.remove(key);
+        self.keep(key, Err(failure));
     }
 
     /// The reply to request `id` for `key`; false when a newer request was made since, and the
@@ -217,6 +273,12 @@ impl Pages {
         if self.latest.get(key) != Some(&id) {
             return false;
         }
+        self.latest.remove(key);
+        self.keep(key, reply);
+        true
+    }
+
+    fn keep(&mut self, key: &str, reply: Result<Value, Failure>) {
         self.taken += 1;
         *self.replies.entry(key.to_owned()).or_default() += 1;
         let kept = self.fetched.entry(key.to_owned()).or_default();
@@ -229,7 +291,6 @@ impl Pages {
             }
             Err(failure) => kept.error = Some(failure),
         }
-        true
     }
 
     /// How many replies and failures have been kept, all told.

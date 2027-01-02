@@ -201,8 +201,12 @@ pub enum Op {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         keep_lesson: bool,
     },
-    /// Summarise the working context now.
-    Compact,
+    /// Summarise the working context now. `ephemeral`: as of `Prompt`, so the summary leaves no
+    /// memory note.
+    Compact {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        ephemeral: bool,
+    },
     /// Inspect the open conversation's context breakdown without calling a model or mutating state.
     ContextReport,
     /// Ask one question aside: answered with no tools from what the conversation `session` holds
@@ -820,6 +824,12 @@ pub enum Event {
     /// What `note_for_next_run` keeps for the next run of the routine. Not part of the transcript.
     RunNote {
         note: String,
+    },
+    /// What a compaction wanted to keep in the memory note `note` could not be saved there, and
+    /// why. Not part of the transcript.
+    NoteUnsaved {
+        note: String,
+        error: String,
     },
     /// Validated structured output emitted by `final_output` when `Op::Prompt` carries `output_schema`.
     StructuredOutput {

@@ -7,6 +7,7 @@ use crate::attention::{AttentionItem, Helper};
 use crate::call_words;
 use crate::controls::{self, Tip};
 use crate::icons::Glyph;
+use crate::resource::{Failure, LOST};
 use crate::steady;
 use crate::tokens::*;
 use weft::{Align, Color, Cx, Edges, El, Role, col, el, row};
@@ -34,15 +35,25 @@ pub fn mark(cx: &Cx, key: String, ink: Color, turn: Option<u64>) -> V {
 
 /// Why the person's stop of `helper` failed. A name can come again: what is kept of an earlier
 /// helper by it is not this one's.
-fn not_stopped<'a>(app: &'a App, item: &AttentionItem, helper: &Helper) -> Option<&'a str> {
+fn not_stopped(app: &App, item: &AttentionItem, helper: &Helper) -> Option<String> {
     let saves = &app.state.pages.saves;
-    (helper.stopping).then(|| saves.error(&stop_key(&item.bot, &helper.agent)))?
+    (helper.stopping)
+        .then(|| saves.failure(&stop_key(&item.bot, &helper.agent)))?
+        .map(stop_failed)
+}
+
+/// Why a stop did not go. One whose answer was lost may have gone.
+pub(crate) fn stop_failed(failure: &Failure) -> String {
+    match failure.code.as_str() {
+        LOST => failure.message.clone(),
+        _ => format!("Not stopped: {}", failure.message),
+    }
 }
 
 /// What a helper's line says after its task, and in which colour.
 fn says(app: &App, item: &AttentionItem, helper: &Helper, k: &Tokens) -> (String, Color) {
     if let Some(why) = not_stopped(app, item, helper) {
-        (format!("Not stopped: {why}"), k.danger)
+        (why, k.danger)
     } else if helper.stopping {
         ("Stopping\u{2026}".to_owned(), k.fg_muted)
     } else if item.asks(&helper.agent) {

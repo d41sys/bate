@@ -79,6 +79,15 @@ pub fn detect_api(url: &str) -> Api {
     }
 }
 
+/// The field DeepSeek puts a model's thinking in.
+const REASONING_CONTENT: &str = "reasoning_content";
+
+/// Whether the chat server at `url` is DeepSeek's own: with tools in a request, it refuses the
+/// conversation unless each reply has its `reasoning_content` again.
+fn wants_reasoning(url: &str) -> bool {
+    url.to_ascii_lowercase().contains("://api.deepseek.com")
+}
+
 /// Failure category eligible for cross-provider failover.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum FallbackReason {
@@ -403,6 +412,28 @@ fn stream_fail(why: String, code: Option<&str>) -> Fail {
     }
 }
 
+/// The failure that the `error` of an answer tells of.
+fn said_error(error: &Value) -> Fail {
+    let code = match error["code"].as_u64() {
+        Some(429) => Some("rate_limit_error"),
+        Some(408 | 500..=599) => Some("server_error"),
+        _ => [&error["code"], &error["type"]]
+            .into_iter()
+            .filter_map(Value::as_str)
+            .find(|code| is_transient_stream_error(code)),
+    };
+    let why = error["message"].as_str().or(error.as_str());
+    let why = why.map_or_else(|| error.to_string(), str::to_owned);
+    stream_fail(format!("the model server failed: {why}"), code)
+}
+
+/// The failure a body that is no stream tells of, when it is JSON with an `error`.
+fn plain_error(body: &str) -> Option<Fail> {
+    let body: Value = serde_json::from_str(body).ok()?;
+    let error = body.get("error").filter(|e| !e.is_null())?;
+    Some(said_error(error))
+}
+
 /// The lines of an answer, as the thread that reads them sends them.
 type Lines = mpsc::Receiver<Result<String, Fail>>;
 
@@ -497,6 +528,14 @@ fn reasoning_matches_model(m: &Value, target_model: &str) -> bool {
     }
 }
 
+/// Whether a call's saved `arguments` are a JSON object. Strict servers refuse every later
+/// request that has others, so `{}` is sent in their place.
+fn holds_object(arguments: &Value) -> bool {
+    arguments
+        .as_str()
+        .is_some_and(|a| serde_json::from_str::<serde_json::Map<String, Value>>(a).is_ok())
+}
+
 /// Whether one Anthropic thinking block is structurally valid to replay on `/v1/messages`.
 fn valid_anthropic_thinking_block(tb: &Value) -> bool {
     match tb["type"].as_str() {
@@ -509,7 +548,8 @@ fn valid_anthropic_thinking_block(tb: &Value) -> bool {
 }
 
 /// Convert chat-shaped messages into Anthropic Messages format (strictly alternating user/assistant,
-/// consecutive tool outputs grouped into a single user message with `tool_result` blocks).
+/// consecutive tool outputs grouped into a single user message with `tool_result` blocks). Text
+/// with nothing but space in it is left out: Anthropic refuses such a block.
 fn anthropic_messages<'a>(
     messages: impl Iterator<Item = &'a Value>,
     target_model: &str,
@@ -535,7 +575,11 @@ fn anthropic_messages<'a>(
         match m["role"].as_str().unwrap_or("") {
             "tool" => {
                 let content = if let Some(imgs) = m["images"].as_array().filter(|a| !a.is_empty()) {
-                    let mut parts = vec![json!({"type": "text", "text": text(&m["content"])})];
+                    let mut parts = Vec::new();
+                    let t = text(&m["content"]);
+                    if !t.trim().is_empty() {
+                        parts.push(json!({"type": "text", "text": t}));
+                    }
                     for img in imgs {
                         if let (Some(mime), Some(data)) =
                             (img["mime"].as_str(), img["data"].as_str())
@@ -563,14 +607,7 @@ fn anthropic_messages<'a>(
             }
             "assistant" => {
                 let mut blocks = Vec::new();
-                if replay_thinking
-                    && reasoning_matches_model(m, target_model)
-                    && let Some(tbs) = m["thinking_blocks"].as_array()
-                    && tbs.iter().all(valid_anthropic_thinking_block)
-                {
-                    blocks.extend_from_slice(tbs);
-                }
-                if let Some(t) = m["content"].as_str().filter(|t| !t.is_empty()) {
+                if let Some(t) = m["content"].as_str().filter(|t| !t.trim().is_empty()) {
                     blocks.push(json!({"type": "text", "text": t}));
                 }
                 for c in m["tool_calls"].as_array().into_iter().flatten() {
@@ -586,13 +623,22 @@ fn anthropic_messages<'a>(
                         "input": parsed,
                     }));
                 }
+                // A message may not end with its thinking, so thinking alone is not sent.
+                if !blocks.is_empty()
+                    && replay_thinking
+                    && reasoning_matches_model(m, target_model)
+                    && let Some(tbs) = m["thinking_blocks"].as_array()
+                    && tbs.iter().all(valid_anthropic_thinking_block)
+                {
+                    blocks.splice(0..0, tbs.iter().cloned());
+                }
                 push_blocks(&mut out, "assistant", blocks);
             }
             // Mid-turn system nudges (steer / doom-loop / check) and user prompts become user blocks.
             _ => {
                 let mut blocks = Vec::new();
                 let t = text(&m["content"]);
-                if !t.is_empty() {
+                if !t.trim().is_empty() {
                     blocks.push(json!({"type": "text", "text": t}));
                 }
                 for img in m["images"].as_array().into_iter().flatten() {
@@ -714,8 +760,19 @@ fn anthropic_body(ask: &Ask) -> Value {
 
 /// Build Chat Completions `messages`, stripping internal metadata fields (`reasoning_items`,
 /// `thinking_blocks`, `reasoning_model`, `images`) and attaching tool-result images as a follow-up
-/// user vision turn.
-fn chat_messages<'a>(system: &Value, messages: impl Iterator<Item = &'a Value>) -> Vec<Value> {
+/// user vision turn. `thinker` is the model asked, where its server wants `reasoning_content`
+/// back: the model's own, and an empty one for a reply that has none of its own.
+fn chat_messages<'a>(
+    system: &Value,
+    messages: impl Iterator<Item = &'a Value>,
+    thinker: Option<&str>,
+) -> Vec<Value> {
+    const INTERNAL: [&str; 4] = [
+        "reasoning_items",
+        "thinking_blocks",
+        "reasoning_model",
+        "images",
+    ];
     let mut out = vec![system.clone()];
     let mut pending_images: Vec<Value> = Vec::new();
     let flush_images = |out: &mut Vec<Value>, pending: &mut Vec<Value>| {
@@ -763,20 +820,34 @@ fn chat_messages<'a>(system: &Value, messages: impl Iterator<Item = &'a Value>) 
                 }
             }
         }
-        let has_internal = m.get("reasoning_items").is_some()
-            || m.get("thinking_blocks").is_some()
-            || m.get("reasoning_model").is_some()
-            || m.get("images").is_some();
-        if has_internal && let Some(obj) = m.as_object() {
-            let mut clean = obj.clone();
-            clean.remove("reasoning_items");
-            clean.remove("thinking_blocks");
-            clean.remove("reasoning_model");
-            clean.remove("images");
-            out.push(Value::Object(clean));
-        } else {
-            out.push(m.clone());
+        let mut sent: serde_json::Map<String, Value> = m
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(field, _)| !INTERNAL.contains(&field.as_str()))
+            .map(|(field, value)| (field.clone(), value.clone()))
+            .collect();
+        let calls = sent.get_mut("tool_calls").and_then(Value::as_array_mut);
+        for call in calls.into_iter().flatten() {
+            if let Some(arguments) = call.pointer_mut("/function/arguments")
+                && !holds_object(arguments)
+            {
+                *arguments = "{}".into();
+            }
         }
+        if let Some(model) = thinker
+            && m["role"] == "assistant"
+        {
+            let thought = m["thinking_blocks"]
+                .as_array()
+                .filter(|_| reasoning_matches_model(m, model))
+                .into_iter()
+                .flatten()
+                .find(|b| b["type"] == REASONING_CONTENT)
+                .map_or_else(|| "".into(), |b| b["text"].clone());
+            sent.insert(REASONING_CONTENT.into(), thought);
+        }
+        out.push(Value::Object(sent));
     }
     flush_images(&mut out, &mut pending_images);
     out
@@ -823,12 +894,17 @@ fn input<'a>(messages: impl Iterator<Item = &'a Value>, target_model: &str) -> V
                     items.push(json!({"role": "assistant", "content": m["content"]}));
                 }
                 for c in m["tool_calls"].as_array().into_iter().flatten() {
+                    let arguments = &c["function"]["arguments"];
+                    let arguments = match holds_object(arguments) {
+                        true => arguments.clone(),
+                        false => "{}".into(),
+                    };
                     items.push(json!({
                         "type": "function_call",
                         "call_id": c["id"],
                         "namespace": NAMESPACE,
                         "name": c["function"]["name"],
-                        "arguments": c["function"]["arguments"],
+                        "arguments": arguments,
                     }));
                 }
             }
@@ -857,6 +933,9 @@ const IMAGE_GENERATION: &str = "image_generation";
 
 /// The longest line of a stream that is read: a picture comes in one, and again in the last.
 const MAX_LINE: u64 = 64 << 20;
+
+/// How much of a body that is no stream is kept, to read why there is none.
+const MAX_PLAIN: usize = 64 << 10;
 
 /// The body of a Responses request for `ask`; `search` and `pictures` add the tools that
 /// the provider runs itself.
@@ -993,7 +1072,8 @@ pub struct Reply {
     pub calls: Vec<Call>,
     /// OpenAI Responses encrypted reasoning items to replay on subsequent tool rounds.
     pub reasoning_items: Vec<Value>,
-    /// Anthropic signed `thinking` / `redacted_thinking` blocks to replay on subsequent rounds.
+    /// Anthropic signed `thinking` / `redacted_thinking` blocks to replay on subsequent rounds, or
+    /// one `reasoning_content` block with DeepSeek's.
     pub thinking_blocks: Vec<Value>,
     /// The model name that produced this reply, used to scope reasoning/thinking replay.
     pub model: String,
@@ -1190,34 +1270,34 @@ impl Provider {
                     }
                     fail
                 });
-            // The request without the option was not refused as a bad request: the option was why.
-            if let Some(first) = tried_search.take()
-                && !matches!(&once, Err(fail) if bad_request(&fail.why))
-            {
-                self.refused.mark(base_url, ask.model, |r| r.search = true);
-                eprintln!("web search is left out: {first}");
-            }
-            if let Some(first) = tried_pictures.take()
-                && !matches!(&once, Err(fail) if bad_request(&fail.why))
-            {
-                self.refused
-                    .mark(base_url, ask.model, |r| r.pictures = true);
-                eprintln!("making pictures is left out: {first}");
-            }
-            if let Some(first) = tried_usage.take()
-                && !matches!(&once, Err(fail) if bad_request(&fail.why))
-            {
-                self.refused.mark(base_url, ask.model, |r| r.usage = true);
-                eprintln!("usage is not counted: {first}");
-            }
-            if let Some(first) = tried_effort.take()
-                && !matches!(&once, Err(fail) if bad_request(&fail.why))
-            {
-                self.refused.mark(base_url, ask.model, |r| r.effort = true);
-                eprintln!("reasoning effort is left out: {first}");
-                if once.is_ok() {
+            // The request without the option shows whether the option was why: it was when that
+            // one is answered, and was not when that one is a bad request too. Anything else (a
+            // busy server, no network, a stop) does not say, and the next answer does.
+            let answered = matches!(&once, Ok(reply) if !reply.aborted);
+            if answered {
+                if let Some(first) = tried_search.take() {
+                    self.refused.mark(base_url, ask.model, |r| r.search = true);
+                    eprintln!("web search is left out: {first}");
+                }
+                if let Some(first) = tried_pictures.take() {
+                    self.refused
+                        .mark(base_url, ask.model, |r| r.pictures = true);
+                    eprintln!("making pictures is left out: {first}");
+                }
+                if let Some(first) = tried_usage.take() {
+                    self.refused.mark(base_url, ask.model, |r| r.usage = true);
+                    eprintln!("usage is not counted: {first}");
+                }
+                if let Some(first) = tried_effort.take() {
+                    self.refused.mark(base_url, ask.model, |r| r.effort = true);
+                    eprintln!("reasoning effort is left out: {first}");
                     on(Delta::Limit(ModelLimit::Effort));
                 }
+            } else if matches!(&once, Err(fail) if bad_request(&fail.why)) {
+                tried_search = None;
+                tried_pictures = None;
+                tried_usage = None;
+                tried_effort = None;
             }
             if let Err(fail) = &once {
                 if !no_tools && offers_tools && refuses(&fail.why, TOOLS_REFUSED) {
@@ -1261,11 +1341,11 @@ impl Provider {
                 }
                 Ok(mut reply) => {
                     // Said once, when the request without it has shown that it was the reason.
-                    if tried_tools {
+                    if tried_tools && answered {
                         self.refused.mark(base_url, ask.model, |r| r.tools = true);
                         on(Delta::Limit(ModelLimit::Tools));
                     }
-                    if tried_images {
+                    if tried_images && answered {
                         self.refused.mark(base_url, ask.model, |r| r.images = true);
                         on(Delta::Limit(ModelLimit::Images));
                     }
@@ -1315,15 +1395,16 @@ impl Provider {
         (search, pictures, usage): (bool, bool, bool),
         ask: &Ask,
         abort: &AtomicBool,
-        on: impl FnMut(Delta),
+        mut on: impl FnMut(Delta),
     ) -> Result<Reply, Fail> {
         let base = base_url.trim_end_matches('/');
         match api {
             Api::Chat => {
                 let system = json!({"role": "system", "content": ask.system});
+                let thinker = wants_reasoning(base).then_some(ask.model);
                 let body = Body {
                     model: ask.model,
-                    messages: chat_messages(&system, ask.messages.iter().chain(ask.last)),
+                    messages: chat_messages(&system, ask.messages.iter().chain(ask.last), thinker),
                     tools: ask.tools,
                     stream: true,
                     stream_options: usage.then_some(StreamOptions {
@@ -1333,12 +1414,22 @@ impl Provider {
                 };
                 let body = serde_json::to_vec(&body).map_err(|e| e.to_string())?;
                 let url = format!("{base}/chat/completions");
-                chat(
-                    &self.lines(url, key, api, body, chat_done, abort),
-                    abort,
-                    self.idle,
-                    on,
-                )
+                let lines = self.lines(url, key, api, body, chat_done, abort);
+                let mut thought = String::new();
+                let mut reply = chat(&lines, abort, self.idle, |d| {
+                    if thinker.is_some()
+                        && let Delta::Thinking(t) = &d
+                    {
+                        thought.push_str(t);
+                    }
+                    on(d)
+                })?;
+                if !thought.is_empty() {
+                    reply
+                        .thinking_blocks
+                        .push(json!({"type": REASONING_CONTENT, "text": thought}));
+                }
+                Ok(reply)
             }
             Api::Responses => {
                 let body = serde_json::to_vec(&responses_body(ask, search, pictures))
@@ -1452,8 +1543,10 @@ impl Provider {
                     });
                 }
                 if !status.is_success() {
-                    let mut text = String::new();
-                    let _ = reader.take(4096).read_to_string(&mut text);
+                    let mut said = Vec::new();
+                    let _ = reader.take(4096).read_to_end(&mut said);
+                    // The cut may be in the middle of a character.
+                    let text = String::from_utf8_lossy(&said);
                     // A rate limit that is a quota (the plan's or the account's) does not lift in minutes.
                     let quota = ["usage_limit_exceeded", "insufficient_quota"]
                         .iter()
@@ -1477,6 +1570,8 @@ impl Provider {
                         once: false,
                     });
                 }
+                // What came while no line was one of a stream.
+                let mut plain = Some(String::new());
                 loop {
                     let mut line = String::new();
                     let n = (&mut reader)
@@ -1487,6 +1582,19 @@ impl Provider {
                         return Err(Fail::from(
                             "the model server sent more at once than is read".to_owned(),
                         ));
+                    }
+                    if data(&line).is_some() {
+                        plain = None;
+                    }
+                    if let Some(plain) = &mut plain
+                        && plain.len() + line.len() <= MAX_PLAIN
+                    {
+                        plain.push_str(&line);
+                    }
+                    if n == 0
+                        && let Some(fail) = plain.as_deref().and_then(plain_error)
+                    {
+                        return Err(fail);
                     }
                     let done = n == 0 || done(&line);
                     // The end of the reply (a server may keep the body open after it), or nobody
@@ -1767,7 +1875,8 @@ fn responses(
         };
         let item = &event["item"];
         match event["type"].as_str().unwrap_or("") {
-            "response.output_text.delta" => {
+            // A refusal is the model's own words, in a part of its own.
+            "response.output_text.delta" | "response.refusal.delta" => {
                 if let Some(t) = event["delta"].as_str().filter(|t| !t.is_empty()) {
                     reply.text.push_str(t);
                     on(Delta::Text(t));
@@ -1908,26 +2017,23 @@ fn chat(
             serde_json::from_str(data).map_err(|e| format!("the model sent bad data: {e}"))?;
         // Some servers end the body after the last chunk, with no `[DONE]` line.
         finished |= !chunk["choices"][0]["finish_reason"].is_null();
-        length |= chunk["choices"][0]["finish_reason"] == "length";
         // The last chunk before `[DONE]` has it and no choice; some servers repeat it with each
         // chunk, adding up as they go, so the newest is the whole.
         reply.usage = tokens(&chunk["usage"], "prompt_tokens", "completion_tokens").or(reply.usage);
         if let Some(error) = chunk.get("error").filter(|e| !e.is_null()) {
-            let err_code = error["code"]
-                .as_str()
-                .filter(|s| is_transient_stream_error(s))
-                .or_else(|| {
-                    error["type"]
-                        .as_str()
-                        .filter(|s| is_transient_stream_error(s))
-                });
-            return Err(stream_fail(
-                format!(
-                    "the model server failed: {}",
-                    error["message"].as_str().unwrap_or(&error.to_string())
-                ),
-                err_code,
-            ));
+            return Err(said_error(error));
+        }
+        match chunk["choices"][0]["finish_reason"].as_str() {
+            Some("length") => length = true,
+            // DeepSeek ran out of room for the request and stopped.
+            Some("insufficient_system_resource") => return Err(cut_off()),
+            // Some servers say after it what was found.
+            Some(reason) if reason.starts_with("content_filter") => {
+                return Err(Fail::from(
+                    "the model server's content filter stopped the reply".to_owned(),
+                ));
+            }
+            _ => {}
         }
         let delta = &chunk["choices"][0]["delta"];
         if let Some(t) = delta["reasoning_content"]
@@ -1937,8 +2043,11 @@ fn chat(
         {
             on(Delta::Thinking(t));
         }
-        if let Some(t) = delta["content"].as_str()
-            && !t.is_empty()
+        // A refusal is the model's own words, in a field of its own.
+        for t in [&delta["content"], &delta["refusal"]]
+            .into_iter()
+            .filter_map(Value::as_str)
+            .filter(|t| !t.is_empty())
         {
             reply.text.push_str(t);
             on(Delta::Text(t));
@@ -2002,12 +2111,20 @@ fn anthropic_stream(
     let mut reply = Reply::default();
     let mut call_at = HashMap::<u64, (usize, Option<String>)>::new();
     let mut thinking_at = HashMap::<u64, (String, String)>::new();
-    let mut in_tokens: u64 = 0;
-    let mut cached_tokens: u64 = 0;
-    let mut cache_write_tokens: u64 = 0;
+    // Input as Anthropic counts it: what is neither written to the cache nor read from it, and
+    // those two.
+    let counts = |usage: &Value| {
+        [
+            "input_tokens",
+            "cache_creation_input_tokens",
+            "cache_read_input_tokens",
+        ]
+        .map(|name| usage[name].as_u64())
+    };
+    let mut counted = [0u64; 3];
     let mut out_tokens: u64 = 0;
     let mut saw_usage = false;
-    let mut max_tokens_hit = false;
+    let mut cut = false;
     let mut first = true;
     let finalize_call = |call: &mut Call, initial: Option<String>| {
         if call.arguments.trim().is_empty() {
@@ -2034,12 +2151,7 @@ fn anthropic_stream(
             "message_start" => {
                 let u = &event["message"]["usage"];
                 if u.is_object() {
-                    let base_in = u["input_tokens"].as_u64().unwrap_or(0);
-                    let cache_create = u["cache_creation_input_tokens"].as_u64().unwrap_or(0);
-                    let cache_read = u["cache_read_input_tokens"].as_u64().unwrap_or(0);
-                    in_tokens = base_in + cache_create + cache_read;
-                    cached_tokens = cache_read;
-                    cache_write_tokens = cache_create;
+                    counted = counts(u).map(|n| n.unwrap_or(0));
                     out_tokens = u["output_tokens"].as_u64().unwrap_or(0);
                     saw_usage = true;
                 }
@@ -2132,8 +2244,20 @@ fn anthropic_stream(
                 }
             }
             "message_delta" => {
-                if event["delta"]["stop_reason"] == "max_tokens" {
-                    max_tokens_hit = true;
+                match event["delta"]["stop_reason"].as_str() {
+                    Some("max_tokens" | "model_context_window_exceeded") => cut = true,
+                    Some("refusal") => {
+                        return Err(Fail::from("the model refused to answer".to_owned()));
+                    }
+                    _ => {}
+                }
+                // Some servers count the input only here, and say 0 at the start.
+                let late = counts(&event["usage"]);
+                if late.iter().flatten().any(|n| *n > 0) {
+                    for (had, now) in counted.iter_mut().zip(late) {
+                        *had = now.unwrap_or(*had);
+                    }
+                    saw_usage = true;
                 }
                 if let Some(o) = event["usage"]["output_tokens"].as_u64() {
                     out_tokens = o;
@@ -2163,14 +2287,15 @@ fn anthropic_stream(
                     }
                 }
                 if saw_usage {
+                    let [_, cache_write, cached] = counted;
                     reply.usage = Some(Tokens {
-                        input: in_tokens,
-                        cached: cached_tokens,
-                        cache_write: cache_write_tokens,
+                        input: counted.iter().sum(),
+                        cached,
+                        cache_write,
                         output: out_tokens,
                     });
                 }
-                if max_tokens_hit {
+                if cut {
                     if reply.calls.is_empty() {
                         return Err(cut_off());
                     }
@@ -2282,6 +2407,157 @@ mod tests {
                 output: 35,
             })
         );
+    }
+
+    fn read_anthropic(lines: &[&str]) -> Result<Reply, Fail> {
+        let idle = Duration::from_secs(5);
+        anthropic_stream(&stream(lines), &AtomicBool::new(false), idle, |_| {})
+    }
+
+    #[test]
+    fn input_that_an_anthropic_server_counts_only_at_the_end_is_counted() {
+        let reply = read_anthropic(&[
+            r#"data: {"type":"message_start","message":{"usage":{"input_tokens":0,"output_tokens":0}}}"#,
+            r#"data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}}"#,
+            r#"data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"input_tokens":200,"cache_read_input_tokens":800,"output_tokens":5}}"#,
+            r#"data: {"type":"message_stop"}"#,
+        ])
+        .unwrap_or_else(|e| panic!("{}", e.why));
+        assert_eq!(
+            reply.usage,
+            Some(Tokens {
+                input: 1000,
+                cached: 800,
+                cache_write: 0,
+                output: 5,
+            })
+        );
+    }
+
+    #[test]
+    fn a_reply_that_was_refused_filtered_or_cut_is_not_taken_for_a_whole_one() {
+        for (reason, why) in [
+            ("refusal", "refused"),
+            ("model_context_window_exceeded", "cut off"),
+        ] {
+            let end = format!(
+                r#"data: {{"type":"message_delta","delta":{{"stop_reason":"{reason}"}},"usage":{{"output_tokens":5}}}}"#
+            );
+            let reply = read_anthropic(&[
+                r#"data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"half"}}"#,
+                &end,
+                r#"data: {"type":"message_stop"}"#,
+            ]);
+            assert!(reply.is_err_and(|e| e.why.contains(why)), "{reason}");
+        }
+        for (reason, why) in [
+            ("content_filter", "content filter"),
+            ("insufficient_system_resource", "cut off"),
+        ] {
+            let end =
+                format!(r#"data: {{"choices":[{{"delta":{{}},"finish_reason":"{reason}"}}]}}"#);
+            let reply = chat(
+                &stream(&[
+                    r#"data: {"choices":[{"delta":{"content":"half"}}]}"#,
+                    &end,
+                    "data: [DONE]",
+                ]),
+                &AtomicBool::new(false),
+                Duration::from_secs(5),
+                |_| {},
+            );
+            assert!(reply.is_err_and(|e| e.why.contains(why)), "{reason}");
+        }
+    }
+
+    #[test]
+    fn the_words_a_model_refuses_with_are_its_reply() {
+        let reply = read_chat(&[
+            r#"data: {"choices":[{"delta":{"content":null,"refusal":"I cannot."},"finish_reason":"stop"}]}"#,
+            "data: [DONE]",
+        ]);
+        assert_eq!(reply.text, "I cannot.");
+        let reply = responses(
+            &stream(&[
+                r#"data: {"type":"response.refusal.delta","delta":"I cannot."}"#,
+                r#"data: {"type":"response.completed","response":{}}"#,
+            ]),
+            &AtomicBool::new(false),
+            Duration::from_secs(5),
+            |_| {},
+        );
+        assert_eq!(
+            reply.unwrap_or_else(|e| panic!("{}", e.why)).text,
+            "I cannot."
+        );
+    }
+
+    #[test]
+    fn anthropic_is_sent_no_text_that_is_only_space_and_no_thinking_alone() {
+        let thought = json!([{"type": "thinking", "thinking": "t", "signature": "s"}]);
+        let msgs = [
+            json!({"role": "user", "content": "go"}),
+            json!({"role": "assistant", "content": "\n\n", "tool_calls": [
+                {"id": "c1", "type": "function", "function": {"name": "read", "arguments": "{}"}}]}),
+            json!({"role": "tool", "tool_call_id": "c1", "content": "alpha"}),
+            json!({"role": "assistant", "content": "\n", "thinking_blocks": thought}),
+            json!({"role": "user", "content": " "}),
+        ];
+        let out = anthropic_messages(msgs.iter(), "claude-sonnet-4-5", true);
+        assert_eq!(
+            out,
+            [
+                json!({"role": "user", "content": [{"type": "text", "text": "go"}]}),
+                json!({"role": "assistant", "content": [
+                    {"type": "tool_use", "id": "c1", "name": "read", "input": {}}]}),
+                json!({"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": "c1", "content": "alpha"}]}),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_responses_call_with_broken_arguments_is_sent_back_with_none() {
+        let msgs = [json!({"role": "assistant", "content": "", "tool_calls": [
+            {"id": "c1", "type": "function",
+                "function": {"name": "write", "arguments": "{\"path\":\"cut"}}]})];
+        assert_eq!(input(msgs.iter(), "gpt-5")[0]["arguments"], "{}");
+    }
+
+    #[test]
+    fn deepseek_gets_back_the_thinking_of_the_model_that_is_asked_and_no_other() {
+        assert!(wants_reasoning("https://api.deepseek.com/v1"));
+        assert!(!wants_reasoning("http://127.0.0.1:1234/v1"));
+        let sys = json!({"role": "system", "content": "sys"});
+        let msgs = [
+            json!({"role": "user", "content": "go"}),
+            json!({
+                "role": "assistant",
+                "content": "one",
+                "thinking_blocks": [{"type": "reasoning_content", "text": "plan"}],
+                "reasoning_model": "deepseek-flash"
+            }),
+            json!({"role": "assistant", "content": "two"}),
+        ];
+        let sent = |thinker| -> Vec<Value> {
+            chat_messages(&sys, msgs.iter(), thinker)
+                .iter()
+                .map(|m| m["reasoning_content"].clone())
+                .collect()
+        };
+        let none = Value::Null;
+        assert_eq!(
+            sent(Some("deepseek-flash")),
+            [none.clone(), none.clone(), "plan".into(), "".into()]
+        );
+        assert_eq!(
+            sent(Some("deepseek-v4-pro")),
+            [none.clone(), none.clone(), "".into(), "".into()]
+        );
+        assert_eq!(sent(None), vec![none; 4]);
+        // Nor is it taken for a block of Claude's.
+        let claude = anthropic_messages(msgs.iter(), "deepseek-flash", true);
+        assert!(!json!(claude).to_string().contains("plan"));
     }
 
     #[test]
@@ -2660,7 +2936,7 @@ mod tests {
                 "reasoning_model": "gpt-5"
             }),
         ];
-        let out = chat_messages(&sys, msgs.iter());
+        let out = chat_messages(&sys, msgs.iter(), None);
         assert_eq!(out.len(), 3);
         for m in &out[1..] {
             assert!(m.get("reasoning_items").is_none());

@@ -49,7 +49,8 @@ impl Zone {
         self.at(ms).iso_date(ms)
     }
 
-    /// Unix milliseconds for a local civil date and time in this zone.
+    /// Unix milliseconds for a local civil date and time in this zone. A time the clocks skip is
+    /// the moment they have skipped it; one that comes twice is the earlier.
     pub fn local_ms(self, year: i32, month: u32, day: u32, hour: u32, minute: u32) -> i64 {
         local_ms_with(year, month, day, hour, minute, |t| self.offset(t))
     }
@@ -64,8 +65,26 @@ fn local_ms_with(
     offset_at: impl Fn(i64) -> i32,
 ) -> i64 {
     let utc = Fixed(0).ms(year, month, day, hour, minute);
-    let guess = utc - i64::from(offset_at(utc)) * 60_000;
-    utc - i64::from(offset_at(guess)) * 60_000
+    let (before, after) = (offset_at(utc - DAY), offset_at(utc + DAY));
+    let by_old = utc - i64::from(before) * 60_000;
+    if offset_at(by_old) == before {
+        return by_old;
+    }
+    let by_new = utc - i64::from(after) * 60_000;
+    if offset_at(by_new) == after {
+        return by_new;
+    }
+    // Skipped: the clocks change between the two, on a whole minute.
+    let (mut old, mut new) = (by_new, by_old);
+    while new - old > 60_000 {
+        let middle = old + (new - old) / 120_000 * 60_000;
+        if offset_at(middle) == before {
+            old = middle;
+        } else {
+            new = middle;
+        }
+    }
+    new
 }
 
 /// Local minutes since midnight (`0..1440`) at `ms` given the zone's UTC offset in minutes at `ms`.
@@ -108,5 +127,32 @@ impl Calendar for Zone {
 
     fn date(&self, ms: i64, with_year: bool) -> String {
         self.at(ms).date(ms, with_year)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_time_the_clocks_skip_is_when_they_have_skipped_it_and_one_that_comes_twice_is_the_first() {
+        let utc = |month, day, hour, minute| Fixed(0).ms(2027, month, day, hour, minute);
+        // New York, then Berlin: the change, in minutes from UTC before and after it, and a time
+        // on that day with the moment it stands for.
+        for (change, before, after, (day, hour, minute), moment) in [
+            (utc(3, 14, 7, 0), -300, -240, (14, 2, 30), utc(3, 14, 7, 0)),
+            (utc(3, 14, 7, 0), -300, -240, (14, 1, 59), utc(3, 14, 6, 59)),
+            (utc(3, 14, 7, 0), -300, -240, (14, 3, 0), utc(3, 14, 7, 0)),
+            (utc(3, 28, 1, 0), 60, 120, (28, 2, 30), utc(3, 28, 1, 0)),
+            (utc(3, 28, 1, 0), 60, 120, (28, 9, 0), utc(3, 28, 7, 0)),
+        ] {
+            let at = |t: i64| if t < change { before } else { after };
+            assert_eq!(local_ms_with(2027, 3, day, hour, minute, at), moment);
+        }
+        // New York goes back from 2:00 to 1:00.
+        let change = utc(11, 7, 6, 0);
+        let at = |t: i64| if t < change { -240 } else { -300 };
+        assert_eq!(local_ms_with(2027, 11, 7, 1, 30, at), utc(11, 7, 5, 30));
+        assert_eq!(local_ms_with(2027, 11, 7, 2, 0, at), utc(11, 7, 7, 0));
     }
 }

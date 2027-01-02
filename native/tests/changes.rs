@@ -291,6 +291,20 @@ fn a_send_the_service_refuses_keeps_the_comments_and_says_why_by_the_button() {
 }
 
 #[test]
+fn comments_are_kept_when_the_connection_goes_before_the_service_has_taken_them() {
+    let mut w = world_at((1280.0, 800.0));
+    open_pane(&mut w);
+    comment_on_pears(&mut w, "line-notes/pears.md-4", "Why this month?");
+    w.service.hold("prompt");
+    press(&mut w, "changes-send");
+    sent(&w, |r| r["type"] == "prompt");
+    reconnect(&mut w);
+    assert!(!shows(&mut w.rt, "Sent to the bot."));
+    assert!(has_key(&mut w.rt, "changes-comments"));
+    assert!(shows(&mut w.rt, "The connection to the service was lost"));
+}
+
+#[test]
 fn comments_outlast_the_pane_and_belong_to_their_conversation() {
     let mut w = world_at((1280.0, 800.0));
     open_pane(&mut w);

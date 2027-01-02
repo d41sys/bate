@@ -4846,7 +4846,9 @@ impl Core {
                 }
                 let op = match command {
                     "abort" => Op::Abort,
-                    "compact" => Op::Compact,
+                    "compact" => Op::Compact {
+                        ephemeral: self.off_the_record(&self.conversation_of(f, &bot)?),
+                    },
                     _ => serde_json::from_value(f.clone()).map_err(|e| bad(e.to_string()))?,
                 };
                 if let Op::SetModel { model, effort } = &op {
@@ -4861,7 +4863,7 @@ impl Core {
                         fork,
                         keep_lesson,
                     } => Settles::Rewind(entry.clone(), *fork, *keep_lesson),
-                    Op::Compact => Settles::Compact,
+                    Op::Compact { .. } => Settles::Compact,
                     _ => Settles::Nothing,
                 };
                 let compact = matches!(settles, Settles::Compact | Settles::Rewind(_, _, true));
@@ -9637,6 +9639,12 @@ impl Core {
         }
     }
 
+    /// Whether nothing said in `conversation` is to be kept in a note. One that cannot be read
+    /// counts as that.
+    fn off_the_record(&self, conversation: &str) -> bool {
+        self.store.ephemeral(conversation).unwrap_or(true)
+    }
+
     /// The conversation a request about the turn that runs is for: the one it names, else the one
     /// the bot's engine has open, else the current one.
     fn working_conversation(&self, f: &Value, bot: &str) -> Result<String, Refusal> {
@@ -11255,6 +11263,11 @@ impl Core {
         }
     }
 
+    /// Whether the bot's permissions, or those of a bot it works for, refuse it a change of `path`.
+    fn may_not_write(&self, bot: &str, path: &str) -> bool {
+        self.decide_with_title(bot, Kind::Write, path, "", false) == Some(DENY)
+    }
+
     /// Stores what the files of an operation are now, and only then lets the engine change them.
     fn on_keep(&mut self, bot: &str, operation: &str, copies: &[proto::undo::Copy]) {
         let (conversation, turn_id) = self.engines.get(bot).map_or_else(
@@ -11286,6 +11299,9 @@ impl Core {
             .collect();
         let error = if copies.iter().any(too_long) {
             Some("a file is too long to keep".to_owned())
+        } else if copies.iter().any(|c| self.may_not_write(bot, &c.path)) {
+            // Not every change was asked about: a compaction writes its note by itself.
+            Some("the bot is not allowed to write it".to_owned())
         } else {
             (self.store.keep_all(Owner::Bot(bot), &kept).err()).map(|e| e.to_string())
         };
@@ -13292,7 +13308,9 @@ impl Core {
                 format!("[Your message to the bot {name:?} got no answer: {e}. It was: {asked:?}]")
             }
         };
-        let conversation = match self.conversation_apart(&mail.from) {
+        // What was asked off the record is answered there.
+        let asked_in = (mail.from_conversation).filter(|c| self.store.ephemeral(c) == Ok(true));
+        let conversation = match asked_in.map_or_else(|| self.conversation_apart(&mail.from), Ok) {
             Ok(c) => c,
             Err((_, e)) => {
                 log!("bot {}: answer {seq} not queued: {e}", mail.from);
@@ -14452,7 +14470,9 @@ impl Core {
                 }
                 match self.send_op(
                     bot,
-                    Op::Compact,
+                    Op::Compact {
+                        ephemeral: self.off_the_record(&conversation),
+                    },
                     Waiter::ChannelCompact {
                         kind,
                         chat: chat.to_owned(),
@@ -15388,11 +15408,14 @@ impl Core {
             .store
             .conversation(&card.conversation)
             .map_err(internal)?;
-        if conversation.is_none_or(|c| c.bot != bot) {
+        let Some(conversation) = conversation.filter(|c| c.bot == bot) else {
             return Err((
                 "no_such_conversation",
                 "the conversation that proposed this is gone".into(),
             ));
+        };
+        if act.tool == "memory_write" && conversation.ephemeral {
+            return Err(("denied", NO_NOTES_OFF_THE_RECORD.into()));
         }
         for who in std::iter::once(bot).chain(card.askers.iter().map(String::as_str)) {
             if self.store.bot(who).map_err(internal)?.is_none() {
@@ -16281,13 +16304,8 @@ impl Core {
             let why = Err(format!("`{tool}` is only for a bot's own turn"));
             return self.refuse_mcp(&bot, &conversation, &tool, arguments, why, reply);
         }
-        // Off the record, nothing is kept: an unreadable conversation counts as that.
-        if tool == "memory_write" && self.store.ephemeral(&conversation).unwrap_or(true) {
-            let why = Err(
-                "Off-the-record conversation: saving or editing memory notes is \
-                           disabled until this conversation is saved."
-                    .to_owned(),
-            );
+        if tool == "memory_write" && self.off_the_record(&conversation) {
+            let why = Err(NO_NOTES_OFF_THE_RECORD.to_owned());
             return self.refuse_mcp(&bot, &conversation, &tool, arguments, why, reply);
         }
         if tool == "request_secret" {
@@ -16699,11 +16717,46 @@ impl Core {
                         reply.unsent(),
                     );
                 }
+                // Made in a turn, it is a change of that turn.
+                let turn_id = (reply.turn())
+                    .and_then(|_| self.engines.get(bot))
+                    .and_then(|r| r.turn_id.clone());
                 let res = (|| {
                     let place = memory::Place::bot(bot);
-                    memory::write(&place, name, text.as_bytes())
-                        .map_err(|e| format!("could not write `{name}`: {e}"))?;
+                    let earlier = memory::current(&place, name)
+                        .map_err(|e| format!("could not read `{name}`: {e}"))?;
+                    let had = earlier.as_deref().map(String::from_utf8_lossy);
+                    check_note_policy(name, had.as_deref(), text)?;
                     let sha = proto::undo::digest(text.as_bytes());
+                    let copy = Kept {
+                        id: sys::random_hex(8),
+                        conversation: conversation.to_owned(),
+                        path: place.path(name),
+                        earlier,
+                        after: Some(sha.clone()),
+                        who: "bot",
+                        at: now_ms(),
+                        bot: None,
+                        change: None,
+                        copies: 1,
+                        turn_id,
+                        undone: false,
+                        state: CopyState::Pending,
+                    };
+                    self.store.keep(Owner::Bot(bot), &copy).map_err(|e| {
+                        format!(
+                            "the earlier text of `{name}` could not be kept, so nothing was written: {e}"
+                        )
+                    })?;
+                    let written = memory::write(&place, name, text.as_bytes());
+                    let state = match written {
+                        Ok(()) => CopyState::Done,
+                        Err(_) => CopyState::NotDone,
+                    };
+                    if let Err(e) = self.store.settle_copy(bot, &copy.id, state) {
+                        log!("bot {bot}: copy `{}` not updated: {e}", copy.id);
+                    }
+                    written.map_err(|e| format!("could not write `{name}`: {e}"))?;
                     let origin = if untrusted { "untrusted_turn" } else { "bot" };
                     let _ = self
                         .store
@@ -20925,6 +20978,14 @@ impl Core {
                 }
                 return;
             }
+            Event::NoteUnsaved { note, error } => {
+                let conversation = r.conversation.clone();
+                // That a bot which may not write wrote nothing is no news.
+                if !self.may_not_write(bot, &memory::Place::bot(bot).path(note)) {
+                    self.unsaved(bot, &conversation, "memory note", error);
+                }
+                return;
+            }
             Event::StructuredOutput { value } => {
                 r.structured_output = Some(value.clone());
             }
@@ -22472,7 +22533,7 @@ impl Core {
                 .filter(|(_, op)| {
                     matches!(
                         op,
-                        Op::Compact
+                        Op::Compact { .. }
                             | Op::Rewind {
                                 keep_lesson: true,
                                 ..
@@ -22860,6 +22921,14 @@ impl Core {
             self.watch_tool(bot, w).map_err(invalid)?;
         }
         let now = now_ms();
+        // One that ran, or was missed, keeps its time while the rest of it is edited.
+        let once = |r: &Routine| r.schedule.as_ref().and_then(|s| s.run_at_ms);
+        if r.enabled && once(&r).is_some_and(|at| at <= now) && once(&r) != old.and_then(once) {
+            return Err(invalid(
+                "the time it is set to run at is already past: choose one that is still to come"
+                    .into(),
+            ));
+        }
         r.id.get_or_insert_with(|| sys::random_hex(4));
         let kept = old.filter(|o| o.schedule == r.schedule);
         r.anchor = match (&r.schedule, kept.and_then(|o| o.anchor.clone())) {
@@ -25403,7 +25472,7 @@ fn end_engine(bot: String, mut child: Child, input: EngineInput) {
 fn dispatch(bot: &str, r: &mut Running, id: String, op: Op) {
     // An `abort` goes after what it is meant to stop, as when everything waited for `ready`.
     let hold = match op {
-        Op::Prompt { .. } | Op::Rewind { .. } | Op::Compact | Op::ContextReport => true,
+        Op::Prompt { .. } | Op::Rewind { .. } | Op::Compact { .. } | Op::ContextReport => true,
         Op::Abort => !r.held.is_empty(),
         _ => false,
     };
@@ -25547,6 +25616,35 @@ const DISMISS: &str = "Dismiss";
 /// Most bytes of the `approve` tool's allow answer, input included, for any tool but a file
 /// change (`APPROVE_FILE_ANSWER_MAX`): what its card and its row say of it is all there is to see.
 const APPROVE_ANSWER_MAX: usize = 4096;
+
+const NO_NOTES_OFF_THE_RECORD: &str = "Off-the-record conversation: saving or editing memory notes is disabled until this conversation is saved.";
+
+/// Whether the front matter of a note lets a bot write `text` in the place of `earlier`: the same
+/// rule as the engine's for its own `write`.
+fn check_note_policy(name: &str, earlier: Option<&str>, text: &str) -> Result<(), String> {
+    use proto::memory::parse_frontmatter;
+    let new = parse_frontmatter(text);
+    if let Some(earlier) = earlier {
+        let had = parse_frontmatter(earlier).meta;
+        if had.read_only {
+            return Err(format!("memory note {name} is read-only"));
+        }
+        if let Some(limit) = had.limit
+            && new.meta.limit.is_none_or(|n| n > limit)
+        {
+            return Err(format!(
+                "cannot remove or raise the limit on memory note {name} (limit is {limit} chars)"
+            ));
+        }
+    }
+    let chars = new.body.chars().count();
+    match new.meta.limit {
+        Some(limit) if chars > limit => Err(format!(
+            "memory note {name} exceeds note limit ({chars}/{limit} chars)"
+        )),
+        _ => Ok(()),
+    }
+}
 
 /// What a refused bridge call answers: the `approve` tool answers a deny verdict, which the CLI
 /// reads; every other tool fails.

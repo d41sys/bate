@@ -2266,9 +2266,10 @@ impl State {
     }
 
     /// A request whose reply is kept under `key` but that is asked only when the screen says so
-    /// (a search, a file of a change): the newest wins.
+    /// (a search, a file of a change): the newest wins. Failed at once while there is no connection.
     pub fn read_now(&mut self, key: &str, command: &'static str, fields: Value) -> Vec<String> {
         if self.connection != Connection::Connected {
+            self.pages.failed(key, Failure::unsent());
             return Vec::new();
         }
         self.pages.saves.clear(key);
@@ -2298,11 +2299,7 @@ impl State {
         opens: bool,
     ) -> Vec<String> {
         if self.connection != Connection::Connected {
-            let failure = Failure {
-                message: "there is no connection to the service".to_owned(),
-                code: "unavailable".to_owned(),
-            };
-            self.pages.saves.failed(key, failure);
+            self.pages.saves.failed(key, Failure::unsent());
             return Vec::new();
         }
         self.pages.saves.start(key);
@@ -3948,6 +3945,31 @@ mod tests {
         state.line(&ok(&open, history("c1", entries)));
         assert_eq!(texts(&state), ["user: hi", "reply: done", "ended"]);
         assert!(!state.running);
+    }
+
+    #[test]
+    fn what_was_asked_when_the_connection_went_has_failed_and_what_is_watched_is_asked_again() {
+        let mut state = opened();
+        state.run("change", "set_bot", json!({"bot": "b1"}), &[]);
+        state.read_now("look", "preview_agent", json!({}));
+        state.watch(Resource::new("list", "list_routines", json!({}), &[]));
+
+        let sent = state.line(r#"{"type":"hello","app":"appd","protocols":[1],"pid":8}"#);
+        assert!(!state.pages.saves.busy("change"));
+        assert!(state.pages.saves.error("change").is_some());
+        assert!(state.pages.error("look").is_some());
+        assert_eq!(state.pages.error("list"), None);
+
+        // What is asked before the service is there again is not sent, and has failed too.
+        assert!(
+            state
+                .read_now("early", "preview_agent", json!({}))
+                .is_empty()
+        );
+        assert!(state.pages.error("early").is_some());
+
+        let asked = state.line(&ok(&request(&sent[0]), json!({"protocol": 1})));
+        assert!(commands(&asked).contains(&"list_routines".to_owned()));
     }
 
     #[test]

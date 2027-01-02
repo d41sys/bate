@@ -385,7 +385,10 @@ pub fn follow(app: &mut App, act: &mut Act) {
         }
         return;
     }
-    let why = saves.error(&key).map(str::to_owned);
+    // A lost connection says nothing of the field.
+    let why = (saves.failure(&key))
+        .filter(|f| f.code != crate::resource::LOST)
+        .map(|f| f.message.clone());
     match why {
         // The person went on to another app, or Bate Helper was busy: the words are kept.
         Some(why) if asked == Field::Asked && why == NO_CURSOR_IN_TIME => {

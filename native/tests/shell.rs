@@ -1071,6 +1071,22 @@ fn words_that_no_answer_came_for_are_left_in_the_sign() {
 }
 
 #[test]
+fn words_are_left_in_the_sign_when_the_connection_goes_before_the_field_is_found() {
+    let mut s = shell();
+    s.w.service.answer("dictation_field", json!({"field": 3}));
+    s.w.service.hold("dictation_field");
+    dictating(&mut s);
+    s.keys.edge(DICTATE, Edge::Up, 2_000);
+    settle(&mut s.w.rt, |a| {
+        *a.shell.anywhere.state() == VoiceState::Idle
+    });
+    reconnect(&mut s.w);
+    let (said, copy) = sign_of(&s).expect("the sign");
+    assert!(said.contains(&"blue plums".to_owned()), "{said:?}");
+    assert!(copy);
+}
+
+#[test]
 fn words_are_kept_when_the_app_changed_before_the_field_was_found() {
     let why = proto::desktop::NO_CURSOR_IN_TIME;
     // The answer comes after the person let go, and while they still speak.

@@ -7,8 +7,8 @@
 //! is read first (`preview_bot_file`): what it holds is shown in a sheet, and Import sends
 //! `import_bot` with the path and the hash it was shown for.
 //!
-//! What is typed and what is on its way is kept by key (`newbot:`), so that leaving the page
-//! forgets all of it.
+//! What is typed is kept by key (`newbot:`), so that leaving the page forgets it. A bot that is
+//! being made then still gets its purpose and icon (`App::making`), and does not open by itself.
 
 use crate::app::{App, Screen};
 use crate::avatars;
@@ -31,20 +31,42 @@ pub const NAME: &str = "newbot:name";
 pub const PURPOSE: &str = "newbot:purpose";
 /// The icon chosen: its name, or empty for the first letter.
 pub const ICON_KEY: &str = "newbot:icon";
-/// The change that makes the bot, and the one that sets its purpose and icon.
-pub const CREATE: &str = "newbot:create";
-pub const SET: &str = "newbot:set";
+/// The change that makes the bot, and the one that sets its purpose and icon. They outlast the page.
+pub const CREATE: &str = "making:create";
+pub const SET: &str = "making:set";
 /// The file panel's tag, the file read, and the change that imports it.
 pub const IMPORT_PANEL: &str = "newbot-import";
 pub const PREVIEW: &str = "newbot:preview";
 pub const IMPORT: &str = "newbot:import";
-/// The file that was chosen, while its sheet is shown, and the id of the bot once it is made.
+/// The file that was chosen, while its sheet is shown.
 const ASKED: &str = "newbot:asked";
-const MADE: &str = "newbot:made";
+
+/// A bot that is being made, and what it gets once the service has it.
+#[derive(Debug)]
+pub struct Making {
+    purpose: String,
+    icon: String,
+    /// Its id, once it is made.
+    bot: Option<String>,
+    /// The page was left: the person is at something else.
+    left: bool,
+}
 
 /// What the screen asks for when it is shown: nothing.
-pub fn enter(_app: &mut App) -> Vec<String> {
+pub fn enter(app: &mut App) -> Vec<String> {
+    // What was on its way when the page was left may have been answered since.
+    app.state.unwatch("newbot:");
+    if app.making.is_none() {
+        app.state.pages.saves.clear(CREATE);
+    }
     Vec::new()
+}
+
+/// The page is left.
+pub fn leave(app: &mut App) {
+    if let Some(making) = &mut app.making {
+        making.left = true;
+    }
 }
 
 /// What was typed under `key`.
@@ -61,10 +83,18 @@ pub fn key_of(kind: &str, name: &str) -> String {
 /// Create (or Enter in the name box).
 pub fn create(app: &mut App) {
     let name = typed(app, NAME).trim().to_owned();
-    let saves = &app.state.pages.saves;
-    if name.is_empty() || saves.busy(CREATE) || saves.busy(SET) || app.forms.typed(MADE).is_some() {
+    if name.is_empty() || app.making.is_some() {
         return;
     }
+    app.making = Some(Making {
+        purpose: typed(app, PURPOSE).trim().to_owned(),
+        icon: typed(app, ICON_KEY).trim().to_owned(),
+        bot: None,
+        left: false,
+    });
+    let saves = &mut app.state.pages.saves;
+    saves.forget_output(CREATE);
+    saves.forget_output(SET);
     app.run(CREATE, "create_bot", json!({"name": name}), &[]);
 }
 
@@ -74,45 +104,64 @@ fn opened(app: &mut App, bot: &str) {
     app.go(Screen::Chat);
 }
 
+/// The id of the bot a change made.
+fn id_of(app: &App, key: &str) -> Option<String> {
+    let id = app.state.pages.saves.output(key)?.pointer("/bot/id")?;
+    id.as_str().map(str::to_owned)
+}
+
 /// What the service said since the last time. A bot that was made gets its purpose and icon; when
 /// that is done, or could not be, it opens; a bot that was imported opens. Run after every line
 /// taken in.
 pub fn after(app: &mut App) {
-    if app.screen != Screen::NewBot {
-        return;
-    }
-    let saves = &app.state.pages.saves;
-    let id_of = |value: Option<&serde_json::Value>| {
-        value
-            .and_then(|v| v.pointer("/bot/id"))
-            .and_then(|v| v.as_str())
-            .map(str::to_owned)
-    };
-    if let Some(id) = id_of(saves.output(IMPORT)) {
+    follow(app);
+    if app.screen == Screen::NewBot
+        && let Some(id) = id_of(app, IMPORT)
+    {
         opened(app, &id);
-        return;
     }
-    if let Some(id) = app.forms.typed(MADE).map(str::to_owned) {
-        // Its purpose could not be saved: it opens all the same, and the banner says so.
-        if let Some(failure) = saves.failure(SET).cloned() {
-            opened(app, &id);
-            app.state.error = Some(failure.message);
-        } else if saves.output(SET).is_some() {
-            opened(app, &id);
+}
+
+/// How the bot that is being made comes on.
+fn follow(app: &mut App) {
+    let Some(making) = &app.making else {
+        return;
+    };
+    let (left, saves) = (making.left, &app.state.pages.saves);
+    if let Some(id) = making.bot.clone() {
+        let failure = saves.failure(SET).cloned();
+        if failure.is_none() && saves.output(SET).is_none() {
+            return;
         }
-        return;
-    }
-    let Some(id) = id_of(saves.output(CREATE)) else {
-        return;
-    };
-    app.forms.set(MADE, &id);
-    let purpose = typed(app, PURPOSE).trim().to_owned();
-    let icon = typed(app, ICON_KEY).trim().to_owned();
-    if purpose.is_empty() && icon.is_empty() {
-        opened(app, &id);
-    } else {
+        finish(app, &id);
+        // Its purpose could not be saved: it opens all the same, and the banner says so.
+        if let Some(failure) = failure {
+            app.state.error = Some(failure.message);
+        }
+    } else if let Some(failure) = saves.failure(CREATE).cloned() {
+        app.making = None;
+        // The line by the button went with the page.
+        if left {
+            app.state.error = Some(format!("New bot: {}", failure.message));
+        }
+    } else if let Some(id) = id_of(app, CREATE) {
+        let (purpose, icon) = (making.purpose.clone(), making.icon.clone());
+        if purpose.is_empty() && icon.is_empty() {
+            finish(app, &id);
+            return;
+        }
         let fields = json!({"bot": id, "instructions": purpose, "avatar": icon});
+        if let Some(making) = &mut app.making {
+            making.bot = Some(id);
+        }
         app.run(SET, "set_bot", fields, &[]);
+    }
+}
+
+/// The bot is made, with all it gets. It opens, unless the person went on to something else.
+fn finish(app: &mut App, bot: &str) {
+    if app.making.take().is_some_and(|m| !m.left) {
+        opened(app, bot);
     }
 }
 
@@ -242,7 +291,7 @@ fn create_button(k: &Tokens, enabled: bool) -> V {
 /// The screen's body, under its header.
 pub fn body(app: &App, cx: &Cx, k: &Tokens) -> V {
     let named = !typed(app, NAME).trim().is_empty();
-    let busy = app.state.pages.saves.busy(CREATE) || app.state.pages.saves.busy(SET);
+    let busy = app.making.is_some();
     let mut form = col()
         .child(crate::forms::heading(k, "Or write your own"))
         .child(gap(SPACE_3))

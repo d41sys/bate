@@ -113,7 +113,7 @@ impl Core {
         let r = &self.engines[bot];
         let own = match op {
             Op::Prompt { .. } => persons(waiter),
-            Op::Rewind { .. } | Op::Compact | Op::ContextReport if !at_work(r) => {
+            Op::Rewind { .. } | Op::Compact { .. } | Op::ContextReport if !at_work(r) => {
                 !matches!(waiter, Waiter::ChannelCompact { .. })
             }
             _ => return Ok(()),

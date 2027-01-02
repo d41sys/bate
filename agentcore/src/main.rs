@@ -599,8 +599,9 @@ impl Engine {
                 Err(e) => self.respond(id, Err(e)),
             },
             // A model call, so it runs like a turn: `abort` and `stop` reach it, and the response comes when it is done.
-            Op::Compact => match self.begin_turn(false, TurnMode::Act) {
-                Ok((turn, mut work)) => {
+            Op::Compact { ephemeral } => match self.begin_turn(false, TurnMode::Act) {
+                Ok((mut turn, mut work)) => {
+                    turn.ephemeral = ephemeral;
                     let inputs = self.inputs.clone();
                     thread::spawn(move || {
                         let error = turn.whole().compact_now(&mut work).err();

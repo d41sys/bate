@@ -104,6 +104,7 @@ fn ask(app: &mut App) {
     app.state.unwatch(KEY);
     let lines = app.state.read_now(KEY, "ask_aside", fields);
     if lines.is_empty() {
+        app.talk.aside.failed = app.state.pages.error(KEY).map(str::to_owned);
         return;
     }
     let request = app.state.last_request();
@@ -151,10 +152,8 @@ pub(super) fn took_in(app: &mut App) {
     if app.talk.aside.asked.is_none() || answer(app).is_some() {
         return;
     }
-    let why = match app.state.pages.error(KEY) {
-        Some(why) => why.to_owned(),
-        None if app.state.pages.awaits(KEY) => return,
-        None => "The connection to the service was lost before the answer came.".to_owned(),
+    let Some(why) = app.state.pages.error(KEY).map(str::to_owned) else {
+        return;
     };
     app.state.unwatch(KEY);
     if let Some(asked) = app.talk.aside.asked.take()
