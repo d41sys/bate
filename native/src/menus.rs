@@ -210,10 +210,14 @@ pub fn watch_open(app: &App) {
         let (number, open, proxy) = (open.times(), open.clone(), proxy.clone());
         std::thread::spawn(move || {
             std::thread::sleep(PRESS);
-            if open.ended(number) {
-                // The menus are made again, from what is so now.
-                proxy.send(|_: &mut App, _| {});
-            }
+            // A busy main thread may not have taken the press by then. What is sent now comes
+            // after it, but the two may be taken in one go: the second waits for the next.
+            let again = proxy.clone();
+            proxy.send(move |_: &mut App, _| {
+                again.send(move |_: &mut App, _| {
+                    open.ended(number);
+                });
+            });
         });
     });
     let center = NSNotificationCenter::defaultCenter();
