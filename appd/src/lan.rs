@@ -1666,6 +1666,8 @@ mod tests {
         "install_catalog",
         "preview_skill_catalog",
         "install_skill_catalog",
+        "preview_skill_link",
+        "install_skill_link",
         "approve_workplace",
         "remove_workplace",
         "claude_code",

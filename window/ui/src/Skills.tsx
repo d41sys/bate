@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { byLine, each, madeBy, onFor, placed } from "./addons.ts";
+import { byLine, each, madeBy, onFor, origins, placed } from "./addons.ts";
 import { Catalog } from "./Catalog.tsx";
 import { Choose } from "./ProjectDialog.tsx";
 import { RowMenu } from "./RowMenu.tsx";
@@ -51,6 +51,13 @@ export function Skills({ bots }: { bots: Bot[] }) {
       (err: Error) => setError(err.message),
     );
 
+  // A copy of a skill that came from a link is from there too, and stays off if it is off.
+  const copied = ask && "preview" in ask && "fromBot" in ask.source ? copyOf(ask.source) : undefined;
+  function copyOf({ fromBot, name }: { fromBot: string; name: string }) {
+    const user = rows.find((r) => r.name === name)?.users.find((u) => u.bot === fromBot);
+    return user?.item.source && { lines: origins([user], names), off: !user.item.enabled, unverified: user.item.source.unverified };
+  }
+
   // The steps come once, and after the page has said what it still holds.
   const [stopping, setStopping] = useState(false);
   const stopRecording = (bot: string) => {
@@ -92,6 +99,7 @@ export function Skills({ bots }: { bots: Bot[] }) {
               <strong>{r.name}</strong>
               <small>{r.users[0].item.description}</small>
               {r.users[0].item.author && <small>{byLine(r.users[0].item.author)}</small>}
+              {origins(r.users, names).map((line) => <small key={line}>{line}</small>)}
             </div>
             <div className="actions">
               <RowMenu
@@ -158,8 +166,10 @@ export function Skills({ bots }: { bots: Bot[] }) {
           about={ask.preview.skill.description}
           maker={ask.maker}
           author={ask.preview.skill.author ?? ask.preview.entry?.author}
-          facts={[`${ask.preview.entries} ${ask.preview.entries === 1 ? "file or folder" : "files and folders"}, ${sizeText(ask.preview.bytes)}`, "Instructions in SKILL.md, and the files they refer to."]}
+          facts={[`${ask.preview.entries} ${ask.preview.entries === 1 ? "file or folder" : "files and folders"}, ${sizeText(ask.preview.bytes)}`, "Instructions in SKILL.md, and the files they refer to.", ...(copied?.lines ?? [])]}
           may={[
+            ...(copied?.unverified ? ["It may be someone else's. Bate did not find this commit in the main branch of that repository, so the name says nothing about who wrote it."] : []),
+            ...(copied?.off ? ["It stays switched off. Switch it on for a bot in the list of skills."] : []),
             "It does nothing by itself: the bot reads it when a task fits, and may use the files in it.",
             "Each command or file access the bot makes for it is asked about under that bot's permissions.",
           ]}

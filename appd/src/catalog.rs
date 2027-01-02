@@ -11,7 +11,7 @@ use crate::core::{check_connector, check_connector_name};
 use crate::skills;
 use crate::store::Workplace;
 use crate::workplaces::{self, Download, Manifest, Refusal};
-use crate::{download, paths, sys};
+use crate::{download, sys};
 use proto::connectors::{Connector, Transport};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -499,38 +499,27 @@ pub fn skill_preview(entry: &SkillEntry) -> Result<skills::SkillPreview, Refusal
     result
 }
 
-fn install_skill_archive(
-    bot_dir: &Path,
-    archive: &Path,
-    entry: &SkillEntry,
-) -> Result<proto::skills::Skill, Refusal> {
-    skills::install_archive_checked(
-        bot_dir,
-        archive,
-        entry.size,
-        &entry.sha256,
-        |e| ("invalid_skill", e),
-        |skill| {
-            if skill.name != entry.name {
-                return Err(failed(format!(
-                    "the archive holds the skill {}, not the {} the catalog says",
-                    skill.name, entry.name
-                )));
-            }
-            Ok(())
-        },
-    )
+fn stage_archive(archive: &Path, entry: &SkillEntry) -> Result<skills::Staged, Refusal> {
+    let staged = skills::stage_archive(None, archive, entry.size, &entry.sha256)
+        .map_err(|e| ("invalid_skill", e))?;
+    if staged.skill.name != entry.name {
+        return Err(failed(format!(
+            "the archive holds the skill {}, not the {} the catalog says",
+            staged.skill.name, entry.name
+        )));
+    }
+    Ok(staged)
 }
 
-/// Downloads `entry`'s pinned skill archive, verifies that it holds `entry.name`, and installs
-/// it atomically into `bot`'s skills folder in a single pass.
-pub fn install_skill(bot: &str, entry: &SkillEntry) -> Result<proto::skills::Skill, Refusal> {
+/// Downloads `entry`'s pinned skill archive, verifies that it holds `entry.name`, and keeps
+/// the skill in the staging folder, to be moved into a bot.
+pub fn stage_skill(entry: &SkillEntry) -> Result<skills::Staged, Refusal> {
     let scratch = skills::staging().map_err(failed)?;
     let result = (|| {
         sys::create_private_dir(&scratch).map_err(failed)?;
         let archive = scratch.join("archive");
         download_pinned((&entry.url, entry.size, &entry.sha256), &archive)?;
-        install_skill_archive(&paths::bot_dir(bot), &archive, entry)
+        stage_archive(&archive, entry)
     })();
     skills::discard(Some(scratch));
     result
@@ -724,13 +713,11 @@ mod tests {
     }
 
     #[test]
-    fn install_skill_archive_verifies_name_and_installs_in_single_pass() {
+    fn a_listed_skill_is_staged_only_when_the_archive_is_the_pinned_one_of_that_name() {
         let root =
             std::env::temp_dir().join(format!("appd-{}-catalog-install-skill", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        let bot_dir = root.join("bot");
         let src = root.join("src");
-        fs::create_dir_all(&bot_dir).unwrap();
         fs::create_dir_all(&src).unwrap();
         let md = "---\nname: alpha\ndescription: Single-pass catalog install.\n---\nBody\n";
         fs::write(src.join("SKILL.md"), md).unwrap();
@@ -761,10 +748,9 @@ mod tests {
             size,
             sha256: sha256.clone(),
         };
-        let (code, msg) = install_skill_archive(&bot_dir, &archive, &wrong_name).unwrap_err();
+        let (code, msg) = stage_archive(&archive, &wrong_name).err().unwrap();
         assert_eq!(code, "catalog_failed");
         assert!(msg.contains("alpha") && msg.contains("beta"), "{msg}");
-        assert!(!bot_dir.join("skills").exists());
 
         let bad_hash = SkillEntry {
             name: "alpha".into(),
@@ -774,10 +760,9 @@ mod tests {
             size,
             sha256: "0".repeat(64),
         };
-        let (code, msg) = install_skill_archive(&bot_dir, &archive, &bad_hash).unwrap_err();
+        let (code, msg) = stage_archive(&archive, &bad_hash).err().unwrap();
         assert_eq!(code, "invalid_skill");
         assert!(msg.contains("sha256"), "{msg}");
-        assert!(!bot_dir.join("skills").exists());
 
         let good = SkillEntry {
             name: "alpha".into(),
@@ -787,10 +772,10 @@ mod tests {
             size,
             sha256,
         };
-        let installed = install_skill_archive(&bot_dir, &archive, &good).unwrap();
-        assert_eq!(installed.name, "alpha");
+        let staged = stage_archive(&archive, &good).unwrap();
+        assert_eq!(staged.skill.name, "alpha");
         assert_eq!(
-            fs::read_to_string(bot_dir.join("skills/alpha/SKILL.md")).unwrap(),
+            fs::read_to_string(staged.folder.join("SKILL.md")).unwrap(),
             md
         );
 

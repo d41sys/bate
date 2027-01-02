@@ -13,6 +13,8 @@ mod delete_conversation;
 mod import_chats;
 #[path = "support/scans.rs"]
 mod scans;
+#[path = "support/skill_link.rs"]
+mod skill_link;
 #[path = "support/stand_ins.rs"]
 mod stand_ins;
 
@@ -3983,6 +3985,8 @@ fn another_device_pairs_with_a_code_and_then_works_as_a_window() {
         "install_catalog",
         "preview_skill_catalog",
         "install_skill_catalog",
+        "preview_skill_link",
+        "install_skill_link",
         // An adapter is a program from the network, run as the user.
         "preview_agent",
         "install_agent",
@@ -21142,6 +21146,8 @@ const ANSWERS_LATER: &[&str] = &[
     "start_recording",
     "preview_skill_catalog",
     "install_skill_catalog",
+    "preview_skill_link",
+    "install_skill_link",
     "preview_catalog",
     "install_catalog",
     "list_surfaces",
@@ -21834,6 +21840,7 @@ fn no_command_stops_the_service_whatever_its_frames_hold() {
             .env("HOME", &*home)
             .current_dir(&*home)
             .env("BATE_CATALOG", format!("{nowhere}/"))
+            .env("BATE_GITHUB", nowhere)
             .env("BATE_CHATGPT_AUTH", nowhere)
             .env("BATE_CHATGPT_API", nowhere)
             .env("BATE_TELEGRAM_API", nowhere)

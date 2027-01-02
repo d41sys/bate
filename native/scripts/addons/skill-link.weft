@@ -1,0 +1,204 @@
+# Add-ons, Skills, "From a link…": the sheet empty, looking, refused, with several skills to
+# choose from, and with the one chosen. Wide, then narrow, each in light, then dark.
+# Run it with `--scale 1`.
+size 1180 800
+press addons
+press addons-pages:1
+wait
+settle
+press skills-link
+settle
+settle
+snapshot native-skill-link-1-empty-wide-light
+dark on
+settle
+snapshot native-skill-link-1-empty-wide-dark
+dark off
+focus skills:link
+type https://github.com/orchard/notes
+key Enter
+settle
+snapshot native-skill-link-2-looking-wide-light
+dark on
+settle
+snapshot native-skill-link-2-looking-wide-dark
+dark off
+wait
+settle
+snapshot native-skill-link-3-refused-wide-light
+dark on
+settle
+snapshot native-skill-link-3-refused-wide-dark
+dark off
+focus skills:link
+key a cmd
+type https://github.com/orchard/tools
+key Enter
+wait
+settle
+settle
+snapshot native-skill-link-4-several-wide-light
+dark on
+settle
+snapshot native-skill-link-4-several-wide-dark
+dark off
+press skill-link-choice-3
+wait
+settle
+settle
+snapshot native-skill-link-5-shown-wide-light
+dark on
+settle
+snapshot native-skill-link-5-shown-wide-dark
+dark off
+scroll sheet-panel-body 420
+settle
+snapshot native-skill-link-6-shown-below-wide-light
+dark on
+settle
+snapshot native-skill-link-6-shown-below-wide-dark
+dark off
+scroll sheet-panel-body 2000
+settle
+snapshot native-skill-link-7-shown-end-wide-light
+dark on
+settle
+snapshot native-skill-link-7-shown-end-wide-dark
+dark off
+press sheet-cancel
+settle
+press skills-link
+settle
+focus skills:link
+type https://github.com/orchard/tools/tree/4f1d0c6
+key Enter
+wait
+settle
+press skill-link-choice-3
+settle
+wait
+settle
+settle
+snapshot native-skill-link-5-shown-copy-wide-light
+dark on
+settle
+snapshot native-skill-link-5-shown-copy-wide-dark
+dark off
+press sheet-cancel
+settle
+size 560 800
+settle
+press skills-link
+settle
+settle
+snapshot native-skill-link-1-empty-narrow-light
+dark on
+settle
+snapshot native-skill-link-1-empty-narrow-dark
+dark off
+focus skills:link
+type https://github.com/orchard/notes
+key Enter
+settle
+snapshot native-skill-link-2-looking-narrow-light
+dark on
+settle
+snapshot native-skill-link-2-looking-narrow-dark
+dark off
+wait
+settle
+snapshot native-skill-link-3-refused-narrow-light
+dark on
+settle
+snapshot native-skill-link-3-refused-narrow-dark
+dark off
+focus skills:link
+key a cmd
+type https://github.com/orchard/tools
+key Enter
+wait
+settle
+settle
+snapshot native-skill-link-4-several-narrow-light
+dark on
+settle
+snapshot native-skill-link-4-several-narrow-dark
+dark off
+press skill-link-choice-3
+wait
+settle
+settle
+snapshot native-skill-link-5-shown-narrow-light
+dark on
+settle
+snapshot native-skill-link-5-shown-narrow-dark
+dark off
+scroll sheet-panel-body 420
+settle
+snapshot native-skill-link-6-shown-below-narrow-light
+dark on
+settle
+snapshot native-skill-link-6-shown-below-narrow-dark
+dark off
+scroll sheet-panel-body 2000
+settle
+snapshot native-skill-link-7-shown-end-narrow-light
+dark on
+settle
+snapshot native-skill-link-7-shown-end-narrow-dark
+dark off
+press sheet-cancel
+settle
+press skills-link
+settle
+focus skills:link
+type https://github.com/orchard/tools/tree/4f1d0c6
+key Enter
+wait
+settle
+press skill-link-choice-3
+settle
+wait
+settle
+settle
+snapshot native-skill-link-5-shown-copy-narrow-light
+dark on
+settle
+snapshot native-skill-link-5-shown-copy-narrow-dark
+dark off
+press sheet-who-b1
+press sheet-go
+wait
+settle
+settle
+snapshot native-skill-link-8-installed-narrow-light
+dark on
+settle
+snapshot native-skill-link-8-installed-narrow-dark
+dark off
+size 1180 800
+settle
+snapshot native-skill-link-8-installed-wide-light
+dark on
+settle
+snapshot native-skill-link-8-installed-wide-dark
+dark off
+press skill-watering-plan-more
+settle
+press skill-watering-plan-menu:0
+wait
+settle
+settle
+snapshot native-skill-link-9-copied-wide-light
+dark on
+settle
+snapshot native-skill-link-9-copied-wide-dark
+dark off
+size 560 800
+settle
+settle
+snapshot native-skill-link-9-copied-narrow-light
+dark on
+settle
+snapshot native-skill-link-9-copied-narrow-dark
+dark off

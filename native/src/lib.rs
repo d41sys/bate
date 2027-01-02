@@ -124,6 +124,8 @@ pub mod settings_voice;
 #[cfg(feature = "gui")]
 pub mod sheet;
 #[cfg(feature = "gui")]
+pub mod skill_link;
+#[cfg(feature = "gui")]
 pub mod skills;
 #[cfg(feature = "gui")]
 pub mod slash;
