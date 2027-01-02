@@ -3,9 +3,9 @@
 //! that a test or a picture sees what the service would say after each change. Nothing here is the
 //! service.
 //!
-//! Maple (`b1`) has three routines (one on a schedule, one after another bot, one that watches a
-//! connector), notes of its own and of its project, a Telegram channel with a chat paired and
-//! three messages with Quill (`b2`).
+//! Maple (`b1`) has five routines (one on a schedule, one after another bot, one that watches a
+//! connector, two that a new file starts, one of whose folders is gone), notes of its own and of
+//! its project, a Telegram channel with a chat paired and three messages with Quill (`b2`).
 
 use crate::app::picture_now;
 use crate::fixture::{Fixture, Reply};
@@ -92,6 +92,19 @@ fn world() -> Held {
                 "watch": {"connector": "tracker", "tool": "list_issues",
                     "arguments": {"state": "open"}, "every": 15},
                 "lastCheck": {"atMs": ago(20), "changed": false}}),
+            json!({"id": "r4", "name": "Read the scans",
+                "prompt": "Say what each new scan is and what it asks of me.",
+                "enabled": true, "webhook": false, "chat": false,
+                "folder": {"path": "/Users/sam/Documents/Office/Paper that came in the post/2026/Scans",
+                    "ending": "pdf"},
+                "lastCheck": {"atMs": ago(45), "changed": true},
+                "lastRun": {"atMs": ago(45), "outcome": "done", "by": "folder"}}),
+            json!({"id": "r5", "name": "File the invoices",
+                "prompt": "Put each new invoice in the list of this month.",
+                "enabled": true, "webhook": false, "chat": false,
+                "folder": {"path": "/Volumes/Office/Invoices"},
+                "lastCheck": {"atMs": ago(90), "changed": false,
+                    "error": "The folder is not there."}}),
         ],
     );
     h.routines.insert("b2".into(), Vec::new());

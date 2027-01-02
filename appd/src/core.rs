@@ -78,6 +78,7 @@ mod brief_chat;
 mod chat_files;
 mod chat_later;
 mod chat_model;
+mod folder_start;
 mod forget;
 mod imports;
 mod missed;
@@ -321,6 +322,22 @@ pub enum Msg {
         bot: String,
         routine: String,
         result: io::Result<precheck::Checked>,
+    },
+    /// The folder of a routine being saved was looked at: its real path, or why it cannot be one.
+    FolderChecked {
+        client: u64,
+        id: Value,
+        frame: Value,
+        result: Result<proto::routines::Folder, String>,
+    },
+    /// A look at a routine's folder ended.
+    FolderLooked {
+        bot: String,
+        routine: String,
+        number: u64,
+        access: folder_start::Access,
+        memory: folder_start::Memory,
+        result: Result<folder_start::Looked, String>,
     },
     /// A routine dry-run's precheck ended (`test_routine`).
     RoutineTested {
@@ -600,6 +617,8 @@ impl Msg {
             Msg::WorkplacePrepared { .. } => "WorkplacePrepared".into(),
             Msg::AdapterBuilt { .. } => "AdapterBuilt".into(),
             Msg::Prechecked { .. } => "Prechecked".into(),
+            Msg::FolderChecked { .. } => "FolderChecked".into(),
+            Msg::FolderLooked { .. } => "FolderLooked".into(),
             Msg::RoutineTested { .. } => "RoutineTested".into(),
             Msg::HandoffChecked { .. } => "HandoffChecked".into(),
             Msg::BotTrashed { .. } => "BotTrashed".into(),
@@ -734,7 +753,7 @@ const RESUME_AFTER_MS: u64 = 60_000;
 const FOLDER_NOTE: &str = "Goes on with the folder you opened.";
 const RESUME_NOTE: &str = "Goes on by itself after the plan's limit.";
 /// A routine started by another bot's turn can start no further such routine beyond this
-/// depth, and starts at most this often in an hour.
+/// depth, and starts at most this often in an hour; so does one that new files start.
 const AFTER_DEPTH: u32 = 3;
 const AFTER_PER_HOUR: usize = 20;
 /// The core wakes at least this often while a routine is enabled.
@@ -2469,6 +2488,8 @@ pub struct Core {
     counter: u64,
     /// Earliest `nextRunMs` of any enabled routine; 0 forces a recheck.
     next_due: u64,
+    /// The folders that start routines.
+    folders: folder_start::Folders,
     /// When the service started: a time due before it was missed while it was not running.
     started_at: u64,
     /// The routines that wait to run once for times they missed, by bot and routine.
@@ -2639,6 +2660,7 @@ impl Core {
             )),
             counter: 0,
             next_due: 0,
+            folders: folder_start::Folders::default(),
             later_due: 0,
             next_ephemeral_due: 0,
             outbox_due: 0,
@@ -2723,6 +2745,7 @@ impl Core {
             self.run_waiting();
             self.tell_held();
             let wait = routines
+                .min(self.look_at_folders())
                 .min(self.keep_awake())
                 .min(self.run_due_later())
                 .min(self.sweep_expired_ephemeral())
@@ -2785,6 +2808,20 @@ impl Core {
                 routine,
                 result,
             } => self.on_prechecked(&bot, &routine, result),
+            Msg::FolderChecked {
+                client,
+                id,
+                frame,
+                result,
+            } => self.on_folder_checked(client, &id, frame, result),
+            Msg::FolderLooked {
+                bot,
+                routine,
+                number,
+                access,
+                memory,
+                result,
+            } => self.on_folder_looked(&bot, &routine, number, &access, memory, result),
             Msg::RoutineTested {
                 bot,
                 routine,
@@ -5311,6 +5348,9 @@ impl Core {
                 // A device on the network may not set a precheck: its frames say to keep the one
                 // there is.
                 let keep = f.get("keepPrecheck").and_then(Value::as_bool) == Some(true);
+                if !keep && self.checks_folder(client, id, f)? {
+                    return Ok(None);
+                }
                 let raw = f.get("routine").cloned().unwrap_or(Value::Null);
                 let webhook_secret = f
                     .get("webhookSecret")
@@ -5321,7 +5361,10 @@ impl Core {
                 self.broadcast(&json!({"type": "routines_changed", "bot": bot}));
                 Ok(Some(json!({"routine": routine})))
             }
-            "create_proposed_routine" => self.create_proposed_routine(f),
+            "create_proposed_routine" => match self.checks_folder(client, id, f)? {
+                true => Ok(None),
+                false => self.create_proposed_routine(f),
+            },
             "dismiss_proposed_routine" => self.dismiss_proposed_routine(f),
             "run_routine" => {
                 let bot = self.bot_of(f)?;
@@ -22670,6 +22713,7 @@ impl Core {
             }
             r.precheck = old.and_then(|o| o.precheck.clone());
             r.watch = old.and_then(|o| o.watch.clone());
+            r.folder = old.and_then(|o| o.folder.clone());
             r.deliver_channel = old.and_then(|o| o.deliver_channel.clone());
             r.deliver_chat = old.and_then(|o| o.deliver_chat.clone());
             r.deliver_files = old.is_some_and(|o| o.deliver_files);
@@ -22758,6 +22802,14 @@ impl Core {
         if let (true, Some(w), None) = (watch_set, &r.watch, installing) {
             self.watch_tool(bot, w).map_err(invalid)?;
         }
+        // A folder that is new or changed was looked at before this: the bot may read it.
+        let folder_changed = r.folder != old.and_then(|o| o.folder.clone());
+        if folder_changed
+            && let Some(folder) = &r.folder
+            && !self.folder_checked(bot, folder)
+        {
+            return Err(invalid("the folder was not looked at".into()));
+        }
         let now = now_ms();
         r.id.get_or_insert_with(|| sys::random_hex(4));
         let kept = old.filter(|o| o.schedule == r.schedule);
@@ -22793,7 +22845,7 @@ impl Core {
         // later answers are compared with; one that is switched off forgets it.
         r.last_check = old
             .and_then(|o| o.last_check.clone())
-            .filter(|_| r.enabled && !watch_set);
+            .filter(|_| r.enabled && !watch_set && !folder_changed);
         if r.enabled && r.watch.is_some() {
             r.next_run_ms = Some(match old.and_then(|o| o.next_run_ms) {
                 Some(next) if !watch_set => next,
@@ -22844,6 +22896,9 @@ impl Core {
         }
         if watch_set || !r.enabled {
             self.store.clear_dedup(bot, &rid).map_err(internal)?;
+        }
+        if folder_changed || !r.enabled || old.is_some_and(|o| !o.enabled) {
+            self.forget_folder(bot, &rid).map_err(internal)?;
         }
         self.settle_waiting(bot, &r).map_err(internal)?;
         self.decorate(bot, &mut r);
@@ -23005,17 +23060,12 @@ impl Core {
     ) -> Result<Command, String> {
         let dir = paths::bot_dir(bot);
         sys::create_private_dir(&dir).map_err(|e| e.to_string())?;
-        let project = self.project_of(bot).map_err(|e| e.to_string())?;
-        let work = match &project {
-            Some(p) => limit::project_folder(&p.folder)?,
+        let reach = self.reach(bot).map_err(|e| e.to_string())?;
+        let work = match &reach.project {
+            Some(folder) => limit::project_folder(folder)?,
             None => dir.canonicalize().map_err(|e| e.to_string())?,
         };
-        let read = (project.as_ref())
-            .and_then(|p| p.workplace.as_deref())
-            .map(workplaces::folder)
-            .filter(|folder| folder.is_dir());
-        let whole_disk = self.store.whole_disk(bot).map_err(|e| e.to_string())?;
-        let extra_folders = self.store.extra_folders(bot).map_err(|e| e.to_string())?;
+        let read = reach.workplace.filter(|folder| folder.is_dir());
         let held = match self.store.network(bot).map_err(|e| e.to_string())? {
             Some(_) => Some(
                 self.held(format!("{what}:{bot}"), None)
@@ -23035,8 +23085,8 @@ impl Core {
             &dir,
             &work,
             read.as_deref(),
-            &extra_folders,
-            whole_disk,
+            &reach.extra,
+            reach.whole_disk,
             egress.as_ref(),
         )
         .map_err(|e| e.to_string())?;
@@ -23641,6 +23691,7 @@ impl Core {
         if let Err(e) = self.store.end_run(bot, &at.routine, &run) {
             log!("bot {bot}: routine {} not stored: {e}", at.routine);
         }
+        self.folder_run_ended(bot, &at.routine);
         self.broadcast(&json!({"type": "routines_changed", "bot": bot}));
         self.tell_of_run(bot, &at.routine, &run, chat_told);
     }
@@ -24245,7 +24296,7 @@ impl Core {
     ) {
         // Slots held back one after another are one entry, or they would push the failed runs
         // the back-off is counted from out of the history.
-        // A watch held back by the same rule time after time is one entry too.
+        // A watch or a folder held back by the same rule time after time is one entry too.
         let held = matches!(
             reason,
             "backoff"
@@ -24255,7 +24306,7 @@ impl Core {
                 | "cooldown"
                 | "dedup"
                 | REASON_ROUTINE_LIMIT
-        ) || routine.watch.is_some()
+        ) || (routine.watch.is_some() || routine.folder.is_some())
             && matches!(reason, "paused" | "signed_out" | "limit")
             || due.is_some() && matches!(reason, "paused" | "limit");
         let mut run = skipped_run(reason, detail, by);
@@ -24340,7 +24391,7 @@ impl Core {
             return Ok(());
         }
         // 3. Backoff
-        if r.schedule.is_some() || r.after.is_some() || r.watch.is_some() {
+        if r.schedule.is_some() || r.after.is_some() || r.watch.is_some() || r.folder.is_some() {
             let runs = self.store.runs(bot, rid).unwrap_or_default();
             let (failures, last) = health(&runs);
             if now_ms() < last + hold_ms(failures) {
@@ -24412,6 +24463,18 @@ impl Core {
                     "detail": format!("{remaining_secs} s remaining in cooldown"),
                     "nextRunMs": r.next_run_ms,
                 }),
+            );
+            return Ok(());
+        }
+        // What keeps its folder from being looked at
+        if r.folder.is_some()
+            && let Some(why) = r.last_check.as_ref().and_then(|c| c.error.clone())
+        {
+            self.reply_test_routine(
+                client,
+                &id,
+                bot,
+                json!({"wouldRun": false, "reason": "folder", "detail": why}),
             );
             return Ok(());
         }
@@ -25187,6 +25250,19 @@ impl Core {
         }
     }
 
+    /// Whether the routine was started `by` that kind of event as often as it may be in an hour.
+    fn starts_too_often(&self, bot: &str, r: &Routine, by: &str) -> bool {
+        let (id, now) = (r.id.as_deref().unwrap_or_default(), now_ms());
+        let recent = (self.store.runs(bot, id).unwrap_or_default().iter())
+            .filter(|run| {
+                run.by.as_deref() == Some(by)
+                    && !matches!(run.outcome, RunOutcome::Skipped | RunOutcome::Missed)
+                    && run.at_ms + HOUR_MS > now
+            })
+            .count();
+        recent >= AFTER_PER_HOUR
+    }
+
     /// A turn of `bot` ended: starts the routines that follow its turns ending so, with what
     /// the bot said last in front of their prompts. `depth` counts the starts of this kind
     /// the turn followed.
@@ -25239,7 +25315,6 @@ impl Core {
             if !r.enabled || !r.after.as_ref().is_some_and(hit) {
                 continue;
             }
-            let id = r.id.clone().unwrap_or_default();
             // As for a slot, except that a busy bot is not waited for: its start is skipped.
             if self.is_paused(&target) {
                 self.skip_run(&target, r, "paused", None, Some("after"), None);
@@ -25249,15 +25324,7 @@ impl Core {
                 self.skip_run(&target, r, "busy", None, Some("after"), None);
                 continue;
             }
-            let now = now_ms();
-            let recent = (self.store.runs(&target, &id).unwrap_or_default().iter())
-                .filter(|run| {
-                    run.by.as_deref() == Some("after")
-                        && !matches!(run.outcome, RunOutcome::Skipped | RunOutcome::Missed)
-                        && run.at_ms + HOUR_MS > now
-                })
-                .count();
-            if recent >= AFTER_PER_HOUR {
+            if self.starts_too_often(&target, &r, "after") {
                 self.skip_run(&target, r, "rate", None, Some("after"), None);
                 continue;
             }
@@ -25385,7 +25452,8 @@ struct Start {
     last: Option<(String, String)>,
     /// A watch's answer that came before the prompt.
     seen: Option<String>,
-    /// True when the routine was triggered by untrusted external data (webhook or watch).
+    /// True when the routine was triggered by untrusted external data (webhook, watch or the
+    /// names of new files).
     untrusted: bool,
     /// The time of its schedule this start is for.
     due: Option<u64>,
@@ -26106,6 +26174,15 @@ pub fn clean_routine(r: &mut Routine) -> Result<(), String> {
             );
         }
     }
+    if let Some(folder) = &mut r.folder {
+        folder_start::clean_folder(folder)?;
+        if r.schedule.is_some() || r.after.is_some() || r.watch.is_some() {
+            return Err(
+                "a routine has a `folder`, or a `watch`, or a `schedule`, or `after`: not more than one"
+                    .into(),
+            );
+        }
+    }
     r.active_hours = match &r.active_hours {
         Some(hours) => Some(schedule::validate_active_hours(hours)?),
         None => None,
@@ -26126,11 +26203,18 @@ pub fn clean_routine(r: &mut Routine) -> Result<(), String> {
         }
         Some(s) => Some(schedule::normalize(s)?),
         // A recipe's routine may have no start: the person runs it by hand.
-        None if r.webhook || r.chat || r.after.is_some() || r.watch.is_some() => None,
+        None if r.webhook
+            || r.chat
+            || r.after.is_some()
+            || r.watch.is_some()
+            || r.folder.is_some() =>
+        {
+            None
+        }
         None if r.recipe.is_some() => None,
         None => {
             return Err(
-                "a routine needs a `schedule`, `after`, `watch`, `webhook: true` or `chat: true`"
+                "a routine needs a `schedule`, `after`, `watch`, `folder`, `webhook: true` or `chat: true`"
                     .into(),
             );
         }

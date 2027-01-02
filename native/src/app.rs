@@ -1691,6 +1691,7 @@ impl App {
             }
             crate::skills::FOLDER_PANEL => crate::skills::chosen(self, &paths[0]),
             crate::workplaces::FOLDER_PANEL => crate::workplaces::chosen(self, &paths[0]),
+            crate::routines::folder::PANEL => crate::routines::folder::chosen(self, &paths[0]),
             crate::connectors::PROGRAM_PANEL => crate::connectors::chose_program(self, &paths[0]),
             crate::newbot::IMPORT_PANEL => crate::newbot::chosen(self, &paths[0]),
             crate::settings_vault::PANEL => crate::settings_vault::chosen(self, &paths[0]),

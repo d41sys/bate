@@ -62,7 +62,7 @@ fn runs_a_day(r: &Routine, runs: &[RoutineRun]) -> Option<u64> {
     } else {
         (r.watch.as_ref()).map(|w| 1440u64.div_ceil(u64::from(w.every.max(1))))
     };
-    if !(r.webhook || r.chat || r.after.is_some()) {
+    if !(r.webhook || r.chat || r.after.is_some() || r.folder.is_some()) {
         return Some(scheduled.unwrap_or(1));
     }
     // As on its busiest earlier day. Today is left out, so that a routine that goes wrong does

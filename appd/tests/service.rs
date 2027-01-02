@@ -9,6 +9,8 @@ mod chat_files;
 mod chat_model;
 #[path = "support/delete_conversation.rs"]
 mod delete_conversation;
+#[path = "support/folder_start.rs"]
+mod folder_start;
 #[path = "support/import_chats.rs"]
 mod import_chats;
 #[path = "support/scans.rs"]
@@ -43823,7 +43825,7 @@ fn a_device_can_neither_read_nor_write_a_room_of_chosen_bots() {
 }
 
 /// A device paired with the service of `w`: it sends one command and returns the answer to it.
-fn device_on(w: &mut Window) -> impl FnMut(&str, Value) -> Value {
+fn device_on(w: &mut Window) -> impl FnMut(&str, Value) -> Value + use<> {
     let port = w.ok("set_lan", json!({"on": true}))["port"]
         .as_u64()
         .unwrap();

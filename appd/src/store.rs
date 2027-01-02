@@ -819,6 +819,7 @@ CREATE TABLE IF NOT EXISTS vaults(id TEXT PRIMARY KEY, path TEXT NOT NULL, ino I
 CREATE TABLE IF NOT EXISTS vault_bots(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS note_proposals(id TEXT PRIMARY KEY, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, conversation TEXT NOT NULL, vault TEXT NOT NULL REFERENCES vaults(id), path TEXT NOT NULL, base BLOB, content BLOB NOT NULL, folder INTEGER, made TEXT NOT NULL, status TEXT NOT NULL, reason TEXT NOT NULL, unreadable INTEGER NOT NULL, revision INTEGER NOT NULL, at INTEGER NOT NULL, changed_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS note_proposals_bot ON note_proposals(bot, status);
+CREATE TABLE IF NOT EXISTS routine_folder(bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, routine TEXT NOT NULL, folder INTEGER NOT NULL, names BLOB NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(bot, routine));
 CREATE TABLE IF NOT EXISTS study_bot(bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS study_handoffs(conversation TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE, source TEXT NOT NULL, card TEXT NOT NULL, source_name TEXT NOT NULL, card_at INTEGER NOT NULL, topic TEXT NOT NULL, path TEXT NOT NULL, at INTEGER NOT NULL);
 ";
@@ -884,6 +885,7 @@ const BOT_TABLES: &[&str] = &[
     "routine_runs",
     "webhook_deliveries",
     "routine_dedup",
+    "routine_folder",
     "routine_notepad",
     "oauth",
     "connectors",
@@ -7204,10 +7206,65 @@ impl Store {
             "DELETE FROM routine_notepad WHERE bot = ?1 AND routine = ?2",
             [bot, id],
         )?;
+        self.forget_folder(bot, id)?;
         Ok(self
             .0
             .execute("DELETE FROM routines WHERE bot = ?1 AND id = ?2", [bot, id])?
             > 0)
+    }
+
+    /// Which folder the routine last looked at, the names it has seen there, and when that was
+    /// stored: see `core::folder_start`.
+    pub fn seen_in_folder(&self, bot: &str, routine: &str) -> Result<Option<(i64, Vec<u8>, u64)>> {
+        self.0
+            .query_row(
+                "SELECT folder, names, at FROM routine_folder WHERE bot = ?1 AND routine = ?2",
+                [bot, routine],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+    }
+
+    pub fn keep_seen_in_folder(
+        &self,
+        bot: &str,
+        routine: &str,
+        folder: i64,
+        names: &[u8],
+        at: u64,
+    ) -> Result<()> {
+        self.0
+            .execute(
+                "INSERT OR REPLACE INTO routine_folder(bot, routine, folder, names, at) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![bot, routine, folder, names, at],
+            )
+            .map(drop)
+    }
+
+    pub fn forget_folder(&self, bot: &str, routine: &str) -> Result<()> {
+        self.0
+            .execute(
+                "DELETE FROM routine_folder WHERE bot = ?1 AND routine = ?2",
+                [bot, routine],
+            )
+            .map(drop)
+    }
+
+    /// The files in the folder `folder` that Bate changed for any bot since `since`, or put back.
+    pub fn written_in(
+        &self,
+        folder: &str,
+        since: u64,
+    ) -> Result<std::collections::HashSet<String>> {
+        let start = format!("{}/", folder.trim_end_matches('/'));
+        // `0` comes right after `/`: every path in the folder, by the index on `path`.
+        let end = format!("{}0", folder.trim_end_matches('/'));
+        let mut stmt = self.0.prepare_cached(
+            "SELECT DISTINCT path FROM file_copies WHERE path > ?1 AND path < ?2 \
+             AND (at >= ?3 OR undone_at >= ?3) AND state != 'not_done'",
+        )?;
+        stmt.query_map(params![start, end, since], |r| r.get(0))?
+            .collect()
     }
 
     /// Reads all notepad entries for `(bot, routine)`, sorted by key ascending.

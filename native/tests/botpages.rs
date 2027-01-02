@@ -161,6 +161,34 @@ fn the_switch_sends_the_routine_as_it_was_with_enabled_flipped_and_says_saved() 
 // ---- The routine dialog ----
 
 #[test]
+fn a_folder_is_picked_for_a_routine_and_sent_with_its_ending_and_the_rows_say_it() {
+    let mut w = routines();
+    assert!(said(&mut w, "When a .pdf file is added to Scans"));
+    assert!(said(&mut w, "When a file is added to Invoices"));
+    assert!(said(&mut w, "The folder is not there."));
+
+    press(&mut w, "routines-new");
+    type_into(&mut w, "routines:dialog:name", "Letters");
+    type_into(
+        &mut w,
+        "routines:dialog:prompt",
+        "Say what each letter wants.",
+    );
+    press(&mut w, "routines-by-file");
+    press(&mut w, "routines-folder-choose");
+    assert!(w.rt.answer_panel(vec!["/Users/sam/Letters".into()]));
+    type_into(&mut w, "routines:dialog:ending", ".PDF");
+    press(&mut w, "routines-go");
+    quiet(&mut w);
+    let r = last(&w, "set_routine")["routine"].clone();
+    assert_eq!(
+        r["folder"],
+        json!({"path": "/Users/sam/Letters", "ending": ".PDF"})
+    );
+    assert!(r["schedule"].is_null() && r["watch"].is_null(), "{r}");
+}
+
+#[test]
 fn routine_delivery_selects_a_paired_channel_chat_and_sends_it() {
     let mut w = routines();
     press(&mut w, "routines-new");
@@ -258,8 +286,8 @@ fn one_shot_once_routine_can_be_created_and_edited_without_losing_schedule() {
     assert!(said_part(&mut w, "Once, Tomorrow 14:30, this Mac's time"));
 
     // Edit the existing `once` routine without touching its date/time: schedule is preserved.
-    press(&mut w, "routine-r-made-4-more");
-    press(&mut w, "routine-r-made-4-menu:0");
+    press(&mut w, "routine-r-made-6-more");
+    press(&mut w, "routine-r-made-6-menu:0");
     assert!(said(&mut w, "Edit routine"));
     assert_eq!(chosen(&mut w.rt, "routines:dialog:unit"), "once");
     assert_eq!(node(&mut w, "routines:dialog:date")["value"], "2026-12-01");
@@ -269,15 +297,15 @@ fn one_shot_once_routine_can_be_created_and_edited_without_losing_schedule() {
     quiet(&mut w);
 
     let edited = last(&w, "set_routine");
-    assert_eq!(edited["routine"]["id"], "r-made-4");
+    assert_eq!(edited["routine"]["id"], "r-made-6");
     assert_eq!(edited["routine"]["name"], "Launch checklist v2");
     assert_eq!(edited["routine"]["schedule"]["frequency"], "once");
     assert_eq!(edited["routine"]["schedule"]["time"], "14:30");
     assert_eq!(edited["routine"]["schedule"]["runAtMs"], expected_ms);
 
     // Edit its date/time and confirm `runAtMs` updates accordingly.
-    press(&mut w, "routine-r-made-4-more");
-    press(&mut w, "routine-r-made-4-menu:0");
+    press(&mut w, "routine-r-made-6-more");
+    press(&mut w, "routine-r-made-6-menu:0");
     retype(&mut w, "routines:dialog:date", "2026-12-02");
     retype(&mut w, "routines:dialog:time", "16:15");
     press(&mut w, "routines-go");

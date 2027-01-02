@@ -800,6 +800,64 @@ fn sandbox_command_with_extra(
     Ok(command)
 }
 
+/// What the person lets a bot reach: the same settings its engine and its commands are held to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reach {
+    /// The folder of its project, where it works instead of in its own.
+    pub project: Option<String>,
+    /// The one more folder its project's workplace is read from.
+    pub workplace: Option<PathBuf>,
+    pub extra: Vec<ExtraFolder>,
+    pub whole_disk: bool,
+}
+
+impl Reach {
+    /// Whether the bot may read what is in `folder`, a real path that is there, by the rules the
+    /// system holds its engine to; or why not. Bate's own data is never such a folder, the bot's
+    /// own folder included: Bate writes there itself. Asks the disk, so not for the core's thread.
+    pub fn reads(&self, folder: &Path) -> Result<(), &'static str> {
+        const NOT_THIS: &str = "This bot may not read that folder. First add it in the bot's settings, under Files and network.";
+        let app = real_path(&paths::home()).unwrap_or_else(|_| paths::home());
+        let under = |root: &Path| real_path(root).is_ok_and(|root| folder.starts_with(root));
+        let project = self.project.as_deref().map(Path::new).is_some_and(under);
+        if folder.starts_with(&app) && !project {
+            return Err("That folder holds Bate's own data.");
+        }
+        // The stored path is the real one: a link put in its place gives nothing.
+        let extra = self.extra_of(folder);
+        if extra.is_none() && crate::vault::protected().is_some_and(|v| v.holds(folder)) {
+            return Err(NOT_THIS);
+        }
+        let secret = |extra: &ExtraFolder| {
+            folder
+                .strip_prefix(&extra.path)
+                .unwrap_or(folder)
+                .iter()
+                .any(|part| credential_names().any(|name| part.eq_ignore_ascii_case(name)))
+        };
+        let reads = self.whole_disk
+            || project
+            || self.workplace.as_deref().is_some_and(under)
+            || extra.is_some_and(|extra| !secret(extra));
+        if reads { Ok(()) } else { Err(NOT_THIS) }
+    }
+
+    /// Whether the bot may also write in `folder`, which it may read.
+    pub fn writes(&self, folder: &Path) -> bool {
+        self.whole_disk
+            || self.extra_of(folder).is_none_or(|extra| !extra.read_only)
+            || (self.project.as_deref())
+                .is_some_and(|p| real_path(Path::new(p)).is_ok_and(|p| folder.starts_with(p)))
+    }
+
+    /// The extra folder that holds `folder`, one the bot may write to first.
+    fn extra_of(&self, folder: &Path) -> Option<&ExtraFolder> {
+        (self.extra.iter())
+            .filter(|extra| folder.starts_with(&extra.path))
+            .min_by_key(|extra| extra.read_only)
+    }
+}
+
 /// The folder a project may have, from the path the user chose. The project's bots read and
 /// write all of it, so it is not the user's home or a folder above it, and it neither holds
 /// the service's own data nor lies in it (but for `projects/`, where the service makes one).

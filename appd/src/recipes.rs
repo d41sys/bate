@@ -485,6 +485,7 @@ pub fn left(r: &Routine) -> String {
 /// set now. One installed before that was noted is told by being `new` but for an earlier prompt.
 pub fn as_left(routine: &Routine, recipe: &Recipe, new: &Routine) -> bool {
     routine.after.is_none()
+        && routine.folder.is_none()
         && match &routine.recipe_left {
             Some(was) => *was == left(routine),
             None => {

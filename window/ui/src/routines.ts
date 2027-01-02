@@ -1,6 +1,6 @@
 import { connectorTools } from "./addons.ts";
 import { dayTime } from "./times.ts";
-import type { After, Backoff, Check, Connector, Permissions, RoutineRun, Watch } from "./types.ts";
+import type { After, Backoff, Check, Connector, Folder, Permissions, RoutineRun, Watch } from "./types.ts";
 
 const ENDS: Record<After["outcome"], string> = { done: "finishes a turn", failed: "fails a turn", any: "ends a turn" };
 
@@ -61,6 +61,9 @@ export const heldText = ({ failures, nextRunMs }: Backoff, now = Date.now()) => 
 /** What a watch does, in words. */
 export const watchText = ({ connector, tool, every }: Watch) =>
   `Watches ${connector}: ${tool}, ${every === 1 ? "every minute" : `every ${every} minutes`}`;
+
+/** When a new file in a folder starts a routine, in words, the folder by its own name. */
+export const folderText = ({ path, ending }: Folder) => `When a ${ending ? `.${ending} ` : ""}file is added to ${path.split("/").filter(Boolean).at(-1) ?? path}`;
 
 /** The last check of a watch, in words. */
 export const checkText = ({ atMs, changed, error }: Check, now = Date.now()) => `Last check ${dayTime(atMs, now)}: ${error ?? (changed ? "the answer changed" : "no change")}`;

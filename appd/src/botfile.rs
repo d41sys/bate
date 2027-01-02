@@ -302,7 +302,8 @@ pub fn export_snapshot(
         // A start after another bot names a bot of this Mac: it does not travel, and a routine
         // with nothing else to start it would not load.
         routines: (routines.into_iter())
-            // A routine that only a watch starts reads a connector of this Mac: it does not travel.
+            // A routine that only a watch starts reads a connector of this Mac, and a folder is a
+            // path of this Mac: neither travels.
             .filter(|r| r.schedule.is_some() || r.webhook || r.chat)
             .map(|r| FileRoutine {
                 after_miss: r.after_miss.filter(|&a| Some(a) != r.default_after_miss()),
@@ -1111,6 +1112,7 @@ fn check(file: BotFile, now: u64) -> Result<Checked, String> {
             last_run: None,
             precheck: None,
             watch: None,
+            folder: None,
             deliver_channel: None,
             deliver_files: false,
             deliver_chat: None,
