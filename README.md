@@ -18,6 +18,7 @@ Early development. A version is released when it is on the [releases page](../..
 What the code does today:
 
 - **Routines:** a bot runs on a schedule, owned by the background service. What waits for you is on one page, Today. One question can go to several bots at once, and their answers stand side by side.
+- **Coming up:** Today shows the next events of your calendar, once you turn that on, and a bot prepares you for one when you ask.
 - **Briefs:** a bot proposes actions on a card, such as a reply to a mail. Each one runs only when you approve it.
 - **Study:** from a Brief, a Study bot works on the topic with you and proposes a note for your notes vault.
 - **Connectors:** a bot uses MCP servers, over standard input and output or over HTTP.
@@ -25,7 +26,7 @@ What the code does today:
 - **Limits:** each bot's engine runs in a sandbox, and its network access can be limited.
 - **Browser:** a bot drives a browser window with a profile of its own.
 - **Other apps:** a bot can use other apps on the Mac through Bate Helper, a separate program that holds the macOS permissions for it. Mail, Calendar and other Apple apps have tools of their own.
-- **Quick Ask:** a small panel, opened by a shortcut over any app, to ask a bot at once.
+- **Quick Ask:** a small panel, opened by a shortcut over any app, to ask a bot at once. "Ask Bate" in the Services menu of any app opens it with the text or files selected there.
 - **Dictate into any app:** hold a key and speak; the words, recognized on this Mac, go where the cursor is. Off until you turn it on.
 - **Other ways in:** chat apps, and a page for other devices on the local network, which is off until you turn it on.
 - **Undo:** a bot's file change can be put back.

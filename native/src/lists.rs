@@ -5,6 +5,7 @@
 //! the room is short, closes it on Escape and on a press outside, and moves the focus into it.
 
 use crate::app::{App, MODEL_SEARCH, Popover, RENAME};
+use crate::attach;
 use crate::controls::{self, Tip, words};
 use crate::conversations::{self, Conversation};
 use crate::forms;
@@ -862,22 +863,6 @@ pub fn attached(app: &App, k: &Tokens) -> Option<V> {
     if app.editing.is_none() && app.state.files.is_empty() {
         return None;
     }
-    let pill = |key: String| {
-        row()
-            .key(key)
-            .gap(SPACE_1)
-            .align(Align::Center)
-            .max_w(THREAD_W)
-            .pad_edges(weft::Edges {
-                top: SPACE_0,
-                right: SPACE_0,
-                bottom: SPACE_0,
-                left: SPACE_3,
-            })
-            // The corner of the message box, less its inset.
-            .radius(RADIUS_BOX - SPACE_2)
-            .fill(k.tile_fill())
-    };
     let mut list = wrap_row()
         .key("attached")
         .role(Role::Group)
@@ -888,7 +873,7 @@ pub fn attached(app: &App, k: &Tokens) -> Option<V> {
     if app.editing.is_some() {
         let keep = app.rewind_keep_lesson;
         list = list.child(
-            pill("editing".to_owned())
+            pill(k, "editing".to_owned())
                 .child(words(
                     "Editing a message: sending replaces it and what followed.",
                     SIZE_SMALL,
@@ -922,13 +907,44 @@ pub fn attached(app: &App, k: &Tokens) -> Option<V> {
                 ),
         );
     }
-    for f in &app.state.files {
+    Some(list.children(files(app, k)))
+}
+
+/// A pill of what goes with the message.
+fn pill(k: &Tokens, key: String) -> V {
+    row()
+        .key(key)
+        .gap(SPACE_1)
+        .align(Align::Center)
+        .min_w(0.0)
+        .max_w(THREAD_W)
+        .pad_edges(weft::Edges {
+            top: SPACE_0,
+            right: SPACE_0,
+            bottom: SPACE_0,
+            left: SPACE_3,
+        })
+        // The corner of the message box, less its inset.
+        .radius(RADIUS_BOX - SPACE_2)
+        .fill(k.tile_fill())
+}
+
+/// A long name makes room for why its file cannot go, up to this width.
+const WHY_W: f32 = 320.0;
+
+/// The files that go with the next message, in a chat and in Quick Ask: a pill for each, with why
+/// it cannot go, and a button that takes it out.
+pub(crate) fn files(app: &App, k: &Tokens) -> Vec<V> {
+    let file = |f: &crate::state::Attachment| {
         let id = f.id;
-        let mut p = pill(format!("file-{id}"))
+        let name = attach::shown(&f.name);
+        let mut p = pill(k, format!("file-{id}"))
             .child(sign(Glyph::Paperclip, SIZE_SMALL, k.fg_muted).shrink(0.0))
             .child(
-                text(&f.name)
+                text(&name)
+                    .min_w(0.0)
                     .max_lines(1)
+                    .tooltip_when_cut()
                     .font_size(SIZE_SMALL)
                     .line_height(LEADING_SMALL)
                     .color(k.fg),
@@ -936,33 +952,35 @@ pub fn attached(app: &App, k: &Tokens) -> Option<V> {
         if let Some(why) = &f.error {
             p = p.child(
                 text(why)
+                    .max_w(WHY_W)
+                    .shrink(0.0)
                     .max_lines(1)
+                    .tooltip_when_cut()
                     .font_size(SIZE_SMALL)
                     .line_height(LEADING_SMALL)
                     .color(k.danger),
             );
-        } else if f.path.is_none() {
+        } else if f.path.is_none() && !f.held {
             p = p.child(words("…", SIZE_SMALL, LEADING_SMALL, k.fg_muted));
         }
-        list = list.child(
-            p.child(
-                controls::ghost(
-                    k,
-                    format!("file-remove-{id}"),
-                    &format!("Remove {}", f.name),
-                    "",
-                    false,
-                )
-                .pad_xy(SPACE_2, 0.0)
-                .on_press(move |app: &mut App| {
-                    app.state.remove_file(id);
-                    crate::meeting::follow(app);
-                })
-                .child(sign(Glyph::X, SIZE_SMALL, k.fg)),
-            ),
-        );
-    }
-    Some(list)
+        p.child(
+            controls::ghost(
+                k,
+                format!("file-remove-{id}"),
+                &format!("Remove {name}"),
+                "",
+                false,
+            )
+            .pad_xy(SPACE_2, 0.0)
+            .shrink(0.0)
+            .on_press(move |app: &mut App| {
+                app.state.remove_file(id);
+                crate::meeting::follow(app);
+            })
+            .child(sign(Glyph::X, SIZE_SMALL, k.fg)),
+        )
+    };
+    app.state.files.iter().map(file).collect()
 }
 
 /// `.note`, with a path in it: where an export went.

@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { inShell, listen, request, startDictation, type Failure } from "./service.ts";
-import { add, aim, build, canApproveChord, caused, changedFiles, checkText, dayStarts, describe, fold, fullness, fullnessText, given, GO_ON, goesOn, isLong, lastOwn, mergeOpenQuestions, queuedWords, siteOf, upsertQuestion, WORKING, type Entry, type Fullness, type Interrupted, type Item, type Part, type Question, type Row, type Shown } from "./chat.ts";
+import { add, aim, build, canApproveChord, caused, changedFiles, checkText, dayStarts, describe, fold, fullness, fullnessText, given, GO_ON, goesOn, isLong, lastOnlyRead, lastOwn, mergeOpenQuestions, queuedWords, siteOf, upsertQuestion, WORKING, type Entry, type Fullness, type Interrupted, type Item, type Part, type Question, type Row, type Shown } from "./chat.ts";
 import { Avatar } from "./Avatar.tsx";
 import { CarriedPrompt, useCarried } from "./Mail.tsx";
 import { KeychainNotice } from "./Keychain.tsx";
@@ -168,6 +168,7 @@ export function Chat({ bot, bots, go, conversation, onFork, jump, find = false, 
   const [folds, setFolds] = useState<ReadonlyMap<number, boolean>>(new Map());
   // What Retry sends again after a turn that failed or was stopped.
   const lastPrompt = useMemo(() => lastOwn(items), [items]);
+  const onlyRead = useMemo(() => lastOnlyRead(items), [items]);
   // The prompt the newest turn began with, whoever caused it: its turn is what the working line counts.
   const newest = useMemo(() => items[items.map((i) => i.kind).lastIndexOf("user")] as Extract<Item, { kind: "user" }> | undefined, [items]);
   // The prompts another bot caused are cards: their messages are read by number.
@@ -643,7 +644,7 @@ export function Chat({ bot, bots, go, conversation, onFork, jump, find = false, 
                     fixed={!!bot.agent?.length}
                     retry={retry}
                     again={lastPrompt && !bot.agent?.length ? () => retry(lastPrompt) : undefined}
-                    proceed={proceed}
+                    proceed={onlyRead ? undefined : proceed}
                     latest={row.index === lastSaid}
                     fork={fork}
                     reading={reading === item.id}
@@ -816,8 +817,8 @@ type Actions = {
   retry: (p: Prompt) => void;
   /** Sends the person's newest message again; absent when there is none the bot still has, or no going back. */
   again?: () => void;
-  /** Goes on after a turn that stopped at its step limit, or that was interrupted. */
-  proceed: (end: number, interrupted?: Interrupted) => void;
+  /** Goes on after a turn that stopped at its step limit, or that was interrupted; absent after a run that only reads. */
+  proceed?: (end: number, interrupted?: Interrupted) => void;
   /** Whether this is the newest line of the chat, but for what the service said after it. */
   latest: boolean;
   edit: (p: Prompt) => void;
@@ -892,7 +893,7 @@ function Row({ item, busy, working, since, firstOfDay, chosen, setFold, fixed, r
         return (
           <p>
             {item.interrupted ? "This was interrupted." : `The turn stopped: ${item.error ?? "it reached its step limit"}.`}
-            {latest && goesOn(item.interrupted) && <button className="small" disabled={busy} onClick={() => proceed(item.id, item.interrupted)}>Continue</button>}
+            {latest && proceed && goesOn(item.interrupted) && <button className="small" disabled={busy} onClick={() => proceed(item.id, item.interrupted)}>Continue</button>}
           </p>
         );
       }
@@ -964,7 +965,7 @@ function Said({ item, busy, fixed, retry, edit, fork, firstOfDay, chosen: all = 
           <CopyButton label="Copy the message" text={() => item.text} />
           {!item.past && !fixed && !item.nonce.startsWith("imported-") && (
             <>
-              <button aria-label="Retry" data-tip="Retry: send it again" disabled={busy} onClick={() => retry(item)}><RotateCcw /></button>
+              {!item.onlyReads && <button aria-label="Retry" data-tip="Retry: send it again" disabled={busy} onClick={() => retry(item)}><RotateCcw /></button>}
               <button aria-label="Edit" data-tip="Edit" disabled={busy} onClick={() => edit(item)}><Pencil /></button>
               <button aria-label="Fork" data-tip="Fork: a new conversation from before this message; this one stays as it is" disabled={busy} onClick={() => fork(item)}><GitFork /></button>
             </>

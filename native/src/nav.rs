@@ -145,15 +145,17 @@ pub enum BotPage {
     Chat,
     Routines,
     Memory,
+    Files,
     Channels,
     Settings,
 }
 
 impl BotPage {
-    pub const ALL: [BotPage; 5] = [
+    pub const ALL: [BotPage; 6] = [
         BotPage::Chat,
         BotPage::Routines,
         BotPage::Memory,
+        BotPage::Files,
         BotPage::Channels,
         BotPage::Settings,
     ];
@@ -163,6 +165,7 @@ impl BotPage {
             BotPage::Chat => "Chat",
             BotPage::Routines => "Routines",
             BotPage::Memory => "Memory",
+            BotPage::Files => "Files",
             BotPage::Channels => "Channels",
             BotPage::Settings => "Settings",
         }

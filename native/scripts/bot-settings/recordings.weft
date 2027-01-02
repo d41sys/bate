@@ -1,0 +1,43 @@
+# The recordings a bot holds: one whose message waits, one in a conversation, one whose conversation
+# is gone. At rest, hovered, and with the second press asked; wide and narrow; light, then dark.
+# Run it with `--scale 1 --bot-settings --meeting`.
+size 1180 760
+press panel-toggle
+settle
+press page-menu-list:4
+wait
+settle
+press bot-settings-parts
+settle
+press bot-settings-jump-recordings
+settle
+snapshot native-bot-settings-recordings-light
+dark on
+settle
+snapshot native-bot-settings-recordings-dark
+hover bot:b1:recording-delete-meeting-2026-11-27-140530.aac
+settle
+snapshot native-bot-settings-recordings-hover-dark
+dark off
+settle
+hover bot:b1:recording-delete-meeting-2026-06-02-090000.aac
+settle
+hover bot:b1:recording-delete-meeting-2026-11-27-140530.aac
+settle
+snapshot native-bot-settings-recordings-hover-light
+press bot:b1:recording-delete-meeting-2026-11-27-140530.aac
+settle
+snapshot native-bot-settings-recordings-sure-light
+dark on
+settle
+snapshot native-bot-settings-recordings-sure-dark
+size 480 760
+settle
+press bot-settings-parts
+settle
+press bot-settings-jump-recordings
+settle
+snapshot native-bot-settings-recordings-narrow-dark
+dark off
+settle
+snapshot native-bot-settings-recordings-narrow-light

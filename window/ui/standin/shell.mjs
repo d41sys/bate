@@ -84,7 +84,10 @@ if (typeof window !== "undefined" && typeof location !== "undefined") {
     addEventListener("DOMContentLoaded", async () => {
       try {
         for (const step of screen.steps) await walk(step);
-        await until(() => screen.parts.every((part) => document.querySelector(part)));
+        const missing = () => screen.parts.filter((part) => !document.querySelector(part));
+        await until(() => !missing().length).catch((e) => {
+          throw new Error(`${e.message}: ${missing().join(", ")}`);
+        });
         // The page asked for what it shows and got it: nothing was asked for a while.
         await until(() => !lines.length && performance.now() - lastSend > 400);
       } catch (e) {

@@ -14,9 +14,26 @@
     <key>LSMinimumSystemVersion</key><string>13.0</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSAppleEventsUsageDescription</key><string>Bate sends commands to apps on this Mac when you allow a bot to work with them.</string>
-    <key>NSMicrophoneUsageDescription</key><string>Bate uses the microphone when you dictate a message to a bot or record a meeting.</string>
+    <key>NSCalendarsFullAccessUsageDescription</key><string>Bate shows your next events on Today when you turn that on, and a bot sees one only when you send it.</string>
+    <key>NSCalendarsUsageDescription</key><string>Bate shows your next events on Today when you turn that on, and a bot sees one only when you send it.</string>
+    <key>NSMicrophoneUsageDescription</key><string>Bate uses the microphone when you dictate, to a bot or into another app, or record a meeting.</string>
     <key>NSAudioCaptureUsageDescription</key><string>Bate records what this Mac plays when you record a meeting and choose the Mac's sound.</string>
-    <key>NSSpeechRecognitionUsageDescription</key><string>Bate uses speech recognition when you dictate a message to a bot.</string>
+    <key>NSSpeechRecognitionUsageDescription</key><string>Bate uses speech recognition when you dictate, to a bot or into another app.</string>
     <key>NSLocalNetworkUsageDescription</key><string>Bate serves its page over the local network so your paired devices can reach your bots.</string>
+    <key>NSServices</key>
+    <array>
+        <dict>
+            <key>NSMenuItem</key>
+            <dict><key>default</key><string>Ask Bate</string></dict>
+            <key>NSMessage</key><string>askBate</string>
+            <key>NSPortName</key><string>Bate</string>
+            <key>NSSendTypes</key>
+            <array><string>NSStringPboardType</string><string>public.utf8-plain-text</string></array>
+            <key>NSSendFileTypes</key>
+            <array><string>public.item</string></array>
+            <!-- There and empty: shown everywhere, without being turned on in System Settings. -->
+            <key>NSRequiredContext</key><dict/>
+        </dict>
+    </array>
 </dict>
 </plist>

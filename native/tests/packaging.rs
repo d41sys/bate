@@ -59,6 +59,8 @@ fn info_plist_lints_and_declares_tcc_keys() {
     for required in [
         "<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>",
         "<key>NSAppleEventsUsageDescription</key><string>",
+        "<key>NSCalendarsFullAccessUsageDescription</key><string>",
+        "<key>NSCalendarsUsageDescription</key><string>",
         "<key>NSMicrophoneUsageDescription</key><string>",
         "<key>NSAudioCaptureUsageDescription</key><string>",
         "<key>NSSpeechRecognitionUsageDescription</key><string>",
@@ -69,6 +71,46 @@ fn info_plist_lints_and_declares_tcc_keys() {
             "window/bundle/Info.plist missing {required}"
         );
     }
+}
+
+/// What macOS calls for the Services menu is a method of the class that answers it, in the app and
+/// in a trial of it, whose entry has a name of its own.
+#[cfg(all(feature = "gui", target_os = "macos"))]
+#[test]
+fn the_services_entry_names_a_method_the_app_answers() {
+    let dir = temp("services");
+    let plist = dir.join("Info.plist");
+    fs::copy(window_dir().join("bundle/Info.plist"), &plist).unwrap();
+    let read = |key: &str| {
+        let out = Command::new("plutil")
+            .args(["-extract", key, "raw", "-o", "-"])
+            .arg(&plist)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{key}");
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    assert_eq!(read("NSServices"), "1");
+    let message = read("NSServices.0.NSMessage");
+    assert!(native::services::Provider::answers(&message), "{message}");
+    assert_eq!(read("NSServices.0.NSPortName"), read("CFBundleName"));
+    let item = read("NSServices.0.NSMenuItem.default");
+
+    let script = read_window_file("bundle.sh");
+    let renames = script.lines().filter(|line| {
+        line.contains("plutil -replace") && line.contains("\"$app/Contents/Info.plist\"")
+    });
+    for line in renames {
+        let line = line.replace("$app/Contents/Info.plist", plist.to_str().unwrap());
+        let done = Command::new("sh")
+            .args(["-c", &line])
+            .env("trial_id", "t")
+            .status();
+        assert!(done.unwrap().success(), "{line}");
+    }
+    assert_eq!(read("NSServices.0.NSPortName"), read("CFBundleName"));
+    assert_ne!(read("NSServices.0.NSMenuItem.default"), item);
+    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -145,6 +187,15 @@ fn sign_dev_enforces_hardened_runtime() {
     let events = "com.apple.security.automation.apple-events";
     for name in ["app", "appd", "dev-debug-audio", "dev-debug-appd"] {
         assert!(has(&format!("{name}.entitlements"), events), "{name}");
+    }
+    // Only the window reads the calendars, and macOS refuses it without.
+    let calendars = "com.apple.security.personal-information.calendars";
+    for (name, reads) in [("app", true), ("dev-debug-audio", true), ("appd", false)] {
+        assert_eq!(
+            has(&format!("{name}.entitlements"), calendars),
+            reads,
+            "{name}"
+        );
     }
     assert!(has("dev-debug-appd.entitlements", task));
     assert!(!has("app.entitlements", task) && !has("appd.entitlements", task));

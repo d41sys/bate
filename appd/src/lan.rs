@@ -1636,6 +1636,7 @@ mod tests {
         "delete_conversation",
         // They open files on this Mac and say where they are.
         "turn_files",
+        "bot_files",
         "turn_file",
         "set_network",
         "set_project",
@@ -1677,6 +1678,8 @@ mod tests {
         "install_catalog",
         "preview_skill_catalog",
         "install_skill_catalog",
+        "preview_skill_link",
+        "install_skill_link",
         "approve_workplace",
         "remove_workplace",
         "claude_code",

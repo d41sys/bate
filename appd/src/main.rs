@@ -59,6 +59,7 @@ mod run_diff;
 mod scan;
 mod schedule;
 mod skill_draft;
+mod skill_link;
 mod skills;
 mod store;
 mod surfaces;

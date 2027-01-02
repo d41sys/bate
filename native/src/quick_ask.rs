@@ -2,8 +2,9 @@
 //! global shortcut, or "Quick Ask…" in the menu bar, opens a small window over any app, to ask a
 //! bot at once. A bot, one box and Send; the answer comes in the same window, with the card of a
 //! question the bot raises, Copy, and "Open in Bate" goes on in the main window. What is written
-//! and not sent is kept for the next time. Until the person has answered it, a chat offers once
-//! to set a shortcut ([`offer`]).
+//! and not sent is kept for the next time. "Ask Bate" in the Services menu of any app (`services`)
+//! opens it with the text or the files chosen there ([`handed`]). Until the person has answered
+//! it, a chat offers once to set a shortcut ([`offer`]).
 //!
 //! Two halves. The main window's [`Hold`] keeps the shortcut the service keeps (`get_quick_ask`)
 //! with the system, through [`Keys`], and opens or puts away the panel when it is pressed. The
@@ -13,12 +14,14 @@
 //! The panel is a window with no frame at a
 //! status level, so that it shows over the windows of every app and a full-screen one's; it does
 //! not take Bate forward (the app in front stays the active one, and keeps its window), it opens on
-//! the screen the pointer is on, and it goes away when another window or app is clicked. It takes no
+//! the screen the pointer is on, and it goes away when another window or app is clicked, unless the
+//! question is on its way ([`busy`]). It takes no
 //! selection and no screenshot of its own: the service's `quick_context` and `quick_shot` do,
 //! through Bate Helper, and the window asks for them as the page does.
 
 use crate::app::{App, Screen};
 use crate::ask;
+use crate::attach;
 use crate::chat::{CheckResult, Item};
 use crate::controls::{self, Tip, words};
 use crate::forms::{self, Kind};
@@ -82,6 +85,20 @@ pub const REQUESTS: &[(&str, &str, &str)] = &[
 /// What goes with a question about selected text, so that an answer can take its place as it is.
 pub const TEXT_ALONE: &str = "If this asks for a new version of the selected text, answer with that text alone, as plain text: no remarks, no quotation marks around it, no code fence.";
 
+/// The most files the panel takes for one question.
+pub const MOST_FILES: usize = 20;
+/// The most characters of text another app hands over. As a block quote, with every character
+/// written as JSON, they stay under the 1 MiB a line to the service may be.
+pub const MOST_TEXT: usize = 100_000;
+/// How long Enter sends nothing once something is handed over, and after each Enter in that time
+/// (milliseconds): the Return that chose the menu item may still be held, and comes again and again.
+/// It is longer where the person has keys repeat later or slower: by this much over their setting.
+const ENTER_WAITS: i64 = 1000;
+const ENTER_COMES_AGAIN: i64 = 500;
+const ENTER_MARGIN: i64 = 300;
+/// How many rows of what goes with the question are seen at once: half a row shows there are more.
+const ROWS_SEEN: f32 = 2.5;
+
 /// What the service keeps for Quick Ask, as the main window reads it.
 pub(crate) const KEPT: &str = "shell:quick";
 /// What the panel opens with.
@@ -126,6 +143,37 @@ type KeptDraft = Arc<Mutex<Draft>>;
 
 fn locked(draft: &KeptDraft) -> std::sync::MutexGuard<'_, Draft> {
     draft.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// What another app handed to Bate to ask about: text, or files.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Handed {
+    pub text: String,
+    /// There was more text than [`MOST_TEXT`].
+    pub cut: bool,
+    pub files: Vec<PathBuf>,
+}
+
+impl Handed {
+    fn add(&mut self, more: Handed) {
+        let (text, cut) = joined(&self.text, &more.text);
+        self.text = text;
+        self.cut |= more.cut || cut;
+        self.files.extend(more.files);
+    }
+}
+
+/// One text after the other, and whether that is more than goes with one question.
+fn joined(before: &str, after: &str) -> (String, bool) {
+    let gap = if before.is_empty() || after.is_empty() {
+        ""
+    } else {
+        "\n\n"
+    };
+    let parts = [before, gap, after];
+    let mut chars = parts.iter().flat_map(|part| part.chars());
+    let text = chars.by_ref().take(MOST_TEXT).collect();
+    (text, chars.next().is_some())
 }
 
 // ---- The shortcut ----
@@ -381,6 +429,8 @@ pub struct Hold {
     /// Where the order of the bots used and the offer's answer are kept; none keeps nothing.
     home: Option<PathBuf>,
     draft: KeptDraft,
+    /// What came from other apps and no panel has shown.
+    handed: Handed,
     offer: Offer,
 }
 
@@ -396,6 +446,7 @@ impl Default for Hold {
             window: None,
             home: None,
             draft: KeptDraft::default(),
+            handed: Handed::default(),
             offer: Offer::default(),
         }
     }
@@ -470,30 +521,75 @@ fn take(app: &mut App, shortcut: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
-/// Opens the panel, or puts it away when it is up: what the shortcut does.
+/// Opens the panel, or puts it away when it is up: what the shortcut does. One whose question is on
+/// its way stays.
 pub fn toggle(app: &mut App, act: &mut Act) {
-    let quick = &mut app.shell.quick;
-    if let Some(window) = quick.window.take()
-        && window.is_open()
-    {
-        act.close_window(window.id());
+    let up = app.shell.quick.window.as_ref().filter(|w| w.is_open());
+    if up.is_some_and(|window| busy(window.runtime().state())) {
         return;
     }
-    open(app, act);
+    if !put_away(app, act) {
+        open(app, act);
+    }
+}
+
+/// Closes the panel; false when it is not up.
+fn put_away(app: &mut App, act: &mut Act) -> bool {
+    let window = app.shell.quick.window.take().filter(|w| w.is_open());
+    if let Some(window) = &window {
+        act.close_window(window.id());
+    }
+    window.is_some()
 }
 
 /// Opens the panel, unless it is up: what "Quick Ask…" of the menu bar does, with a shortcut or
 /// without one.
 pub fn open(app: &mut App, act: &mut Act) {
-    if app.shell.quick.is_open() {
-        return;
+    if !app.shell.quick.is_open() {
+        open_with(app, act, Handed::default());
     }
+}
+
+fn open_with(app: &mut App, act: &mut Act, what: Handed) {
     let Some(main) = app.proxy().cloned() else {
         return;
     };
     let window = panel(app, main);
+    window.runtime().update(|app, _| take_up(app, what));
     act.open_window(&window);
     app.shell.quick.window = Some(window);
+}
+
+/// Another app handed `what` to Bate: the panel shows it, and nothing is sent. While no bot can
+/// answer (the service is not there yet, there is no bot, the first run is to be done) it is kept,
+/// and the main window shows what is missing.
+pub fn handed(app: &mut App, act: &mut Act, what: Handed) {
+    app.shell.quick.handed.add(what);
+    if !can_ask(app) {
+        act.show_main_window();
+    }
+    // A panel asked for in this turn is open in the next.
+    app.later(show_handed);
+}
+
+/// A bot is there to be asked, and can answer.
+fn can_ask(app: &App) -> bool {
+    app.connected() && !app.state.bots.is_empty() && crate::first_run::needed(app) == Some(false)
+}
+
+/// What came goes into the panel, which opens for it unless it is up.
+fn show_handed(app: &mut App, act: &mut Act) {
+    if app.shell.quick.handed == Handed::default() || !can_ask(app) {
+        return;
+    }
+    let what = std::mem::take(&mut app.shell.quick.handed);
+    match app.shell.quick.window.as_ref().filter(|w| w.is_open()) {
+        Some(window) => {
+            let proxy = window.runtime().proxy();
+            proxy.send(move |app: &mut App, _| take_up(app, what));
+        }
+        None => open_with(app, act, what),
+    }
 }
 
 /// What the panel's runtime needs before it opens: the colours, the lines of its connection
@@ -506,14 +602,42 @@ fn prepare(rt: &mut Runtime<App>) {
     rt.state().bridge().on_lines(move || {
         proxy.send(|app: &mut App, act| app.take_in(act));
     });
-    rt.on_key_window(|_: &mut App, act, ev: &KeyEvent| {
-        // Esc closes the panel, whatever has the focus; a question that is open stays open in Bate.
+    rt.on_key_window(|app: &mut App, act, ev: &KeyEvent| {
         if ev.key == "Escape" {
-            act.close();
+            escape(app, act);
             return true;
         }
         false
     });
+}
+
+/// The question is on its way, and would be lost with the panel: a window that is closed hears no
+/// more of its files, its picture or a refusal. Without the service there is nothing to wait for.
+fn busy(app: &App) -> bool {
+    let stage = panel_of(app).stage;
+    app.connected() && !matches!(stage, Stage::Writing | Stage::Asked)
+}
+
+/// Esc closes the panel, whatever has the focus; a question that is open stays open in Bate. While
+/// files go to the bot it stops them, and the question is written again with all it had. The moment
+/// after that, until the question is asked, it does nothing.
+fn escape(app: &mut App, act: &mut Act) {
+    if !busy(app) {
+        act.close();
+    } else if panel_of(app).stage == Stage::Attaching {
+        let gone = |id: u64| {
+            let file = app.state.files.iter().find(|f| f.id == id);
+            file.is_some_and(|f| f.path.is_some())
+        };
+        let files = panel_of(app).files.iter().map(|(id, _)| *id);
+        let waiting: Vec<u64> = files.filter(|id| !gone(*id)).collect();
+        app.state.stop_files();
+        for id in waiting {
+            app.state.hold_file(id);
+        }
+        panel_mut(app).stage = Stage::Writing;
+        go_on(app);
+    }
 }
 
 /// Where the panel goes: its top edge, in the middle of the width, a sixth of the pointer's screen
@@ -526,8 +650,8 @@ pub const PLACE: WindowPlace = WindowPlace::PointerScreenAnchored {
 
 /// The panel's window: a connection to the service of its own, and nothing from the last time. A
 /// panel with no frame over every other window, which does not bring Bate forward, opens on the
-/// pointer's screen and closes when the person goes elsewhere (it is made again the next
-/// time, with what was written and not sent: see [`toggle`]).
+/// pointer's screen and closes when the person goes elsewhere while it is not [`busy`] (it is made
+/// again the next time, with what was written and not sent: see [`toggle`]).
 fn panel(of: &App, main: Proxy<App>) -> Rc<Window<App>> {
     let mut app = of.sibling();
     let mut panel = Panel::new(Some(main), of.shell.quick.home.clone());
@@ -549,7 +673,11 @@ fn panel(of: &App, main: Proxy<App>) -> Rc<Window<App>> {
     .resizable(false)
     .non_activating()
     .place(PLACE)
-    .close_on_focus_loss();
+    .on_focus_lost(|app: &mut App, act| {
+        if !busy(app) {
+            act.close();
+        }
+    });
     prepare(&mut window.runtime());
     Rc::new(window)
 }
@@ -580,7 +708,7 @@ pub fn ready(app: &App) -> bool {
                 && !app.state.running
                 && !answer_of(&app.state.items).text.is_empty()
         }
-        Stage::Making | Stage::Shooting | Stage::Sending => false,
+        Stage::Attaching | Stage::Making | Stage::Shooting | Stage::Sending => false,
     }
 }
 
@@ -603,6 +731,8 @@ pub fn is_writing(app: &App) -> bool {
 #[serde(default, rename_all = "camelCase")]
 pub struct Context {
     pub quote: Option<String>,
+    /// More may be selected than the quote has.
+    pub quote_cut: bool,
     /// The number that `quick_replace` takes, while the quote can be replaced where it is.
     pub field: Option<u64>,
     pub quote_error: Option<String>,
@@ -624,6 +754,8 @@ pub struct Win {
 enum Stage {
     /// Being written.
     Writing,
+    /// Its files are going to the bot's folder.
+    Attaching,
     /// A conversation is being made for it.
     Making,
     /// The picture of the screen is being taken.
@@ -644,6 +776,20 @@ pub struct Panel {
     /// The bot the person chose; none, and the first of the bots, until they have.
     picked: Option<String>,
     quote: Option<String>,
+    /// The quote was handed over by another app, not read where it is selected.
+    quote_handed: bool,
+    /// The quote is only the beginning of the text.
+    quote_cut: bool,
+    /// Enter sends nothing until then.
+    enter_from: i64,
+    /// [`enter_waits`] as it was then.
+    enter_waits: (i64, i64),
+    /// What was handed over while the question was on its way.
+    handed: Handed,
+    /// Where each file of the list is on this Mac.
+    files: Vec<(u64, PathBuf)>,
+    /// The bot in whose folder the files are that have gone.
+    files_of: Option<String>,
     /// The selected text the question went with, and the field it can be replaced in: the context
     /// can come after the question has gone without it.
     about: Option<(String, Option<u64>)>,
@@ -673,6 +819,13 @@ impl Panel {
             used,
             picked: None,
             quote: None,
+            quote_handed: false,
+            quote_cut: false,
+            enter_from: 0,
+            enter_waits: (ENTER_WAITS, ENTER_COMES_AGAIN),
+            handed: Handed::default(),
+            files: Vec::new(),
+            files_of: None,
             about: None,
             shot: None,
             context_asked: false,
@@ -712,17 +865,22 @@ fn save_used(home: &std::path::Path, ids: &[String]) {
 
 /// What is sent: the question, then the quoted text as a block quote, then the files as the chat
 /// lists them (`Attached:` and a line for each path in the bot's folder). A quote goes with what
-/// is asked of an answer that may take its place. Empty when there is no question.
-pub fn message(text: &str, quote: Option<&str>, paths: &[String]) -> String {
+/// is asked of an answer that may take its place; one that was `cut` says so. Empty when there is no
+/// question.
+pub fn message(text: &str, quote: Option<&str>, cut: bool, paths: &[String]) -> String {
     if text.trim().is_empty() {
         return String::new();
     }
     let quoted = quote
-        .map(str::trim)
-        .filter(|q| !q.is_empty())
+        .filter(|q| !q.trim().is_empty())
         .map(|q| {
             let lines: Vec<String> = q.split('\n').map(|line| format!("> {line}")).collect();
-            format!("{TEXT_ALONE}\n\nSelected text:\n{}", lines.join("\n"))
+            let part = if cut {
+                format!(" (only its first {} characters)", length(q))
+            } else {
+                String::new()
+            };
+            format!("{TEXT_ALONE}\n\nSelected text{part}:\n{}", lines.join("\n"))
         })
         .unwrap_or_default();
     let attached = if paths.is_empty() {
@@ -736,6 +894,11 @@ pub fn message(text: &str, quote: Option<&str>, paths: &[String]) -> String {
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
         .join("\n\n")
+}
+
+/// How many characters `text` has, as it is written.
+fn length(text: &str) -> String {
+    crate::bot_settings_rows::thousands(text.chars().count() as u64)
 }
 
 /// The bots, those last asked through Quick Ask first (newest first), then the rest in their own
@@ -912,6 +1075,7 @@ pub fn after_lines(app: &mut App, act: &mut Act) {
         }
     } else {
         follow(app);
+        show_handed(app, act);
         // The offer's Set counts once the service has saved the shortcut.
         if app.state.pages.saves.saved(&run_key("shortcut")) && app.shell.quick.held.is_some() {
             answered(app);
@@ -1061,9 +1225,42 @@ fn context(app: &App) -> Option<Context> {
 /// What the person has written can be sent: a bot, words, and nothing on its way.
 fn can_send(app: &App) -> bool {
     let panel = panel_of(app);
-    bot_of(app).is_some()
-        && !message(&app.text, panel.quote.as_deref(), &[]).is_empty()
-        && panel.stage == Stage::Writing
+    bot_of(app).is_some() && !app.text.trim().is_empty() && panel.stage == Stage::Writing
+}
+
+/// After how many seconds a held key comes again, and how many lie between the next ones.
+fn key_repeat() -> (f64, f64) {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_app_kit::NSEvent;
+        (NSEvent::keyRepeatDelay(), NSEvent::keyRepeatInterval())
+    }
+    #[cfg(not(target_os = "macos"))]
+    (0.0, 0.0)
+}
+
+/// How long Enter sends nothing at first and after each that is held, where a held key comes again
+/// after `delay` and then every `interval` (seconds). With repeating off macOS gives minutes: no
+/// held key comes again then.
+fn enter_waits(delay: f64, interval: f64) -> (i64, i64) {
+    let after = |seconds: f64| match seconds {
+        0.0..5.0 => (seconds * 1000.0) as i64 + ENTER_MARGIN,
+        _ => 0,
+    };
+    (
+        ENTER_WAITS.max(after(delay)),
+        ENTER_COMES_AGAIN.max(after(interval)),
+    )
+}
+
+/// Enter in the box, at `now`, is one that has been held since before the panel had it.
+fn held_over(panel: &mut Panel, now: i64) -> bool {
+    let (first, again) = panel.enter_waits;
+    let held = (1..=first.max(again)).contains(&(panel.enter_from - now));
+    if held {
+        panel.enter_from = panel.enter_from.max(now + again);
+    }
+    held
 }
 
 /// Send: a conversation is made, a picture is taken if asked for, and the question goes.
@@ -1078,7 +1275,28 @@ fn send(app: &mut App) {
     let panel = panel_mut(app);
     panel.error = None;
     panel.paths.clear();
-    panel.stage = Stage::Making;
+    let elsewhere = panel.files_of.replace(bot.clone()) != Some(bot.clone());
+    let going = app.state.let_go(elsewhere);
+    if going.is_empty() {
+        make(app, bot);
+    } else {
+        app.state.open = Some(Open {
+            bot,
+            conversation: None,
+        });
+        let panel = panel_mut(app);
+        panel.stage = Stage::Attaching;
+        let files = &panel.files;
+        let files = files.iter().filter(|(id, _)| going.contains(id));
+        let files = files.cloned().collect();
+        app.read_files(files);
+    }
+    go_on(app);
+}
+
+/// A conversation is made for the question.
+fn make(app: &mut App, bot: String) {
+    panel_mut(app).stage = Stage::Making;
     // The conversation is a new one: nothing is read of the bot's own.
     app.state.open = Some(Open {
         bot,
@@ -1086,14 +1304,105 @@ fn send(app: &mut App) {
     });
     let lines = app.state.new_conversation();
     app.send_all(lines);
-    go_on(app);
 }
 
-/// The panel's question goes on a step when the service has said what it waited for.
-fn go_on(app: &mut App) {
+/// What another app handed over goes with the question: the text as the selected text, the files
+/// as the list of a chat's message has them. Nothing of a file leaves its place before Send. A
+/// question on its way is not changed, and one that is answered makes way for the next.
+pub fn take_up(app: &mut App, what: Handed) {
+    let now = app.now_ms();
+    let panel = panel_mut(app);
+    if what != Handed::default() {
+        let (delay, interval) = key_repeat();
+        panel.enter_waits = enter_waits(delay, interval);
+        panel.enter_from = now + panel.enter_waits.0;
+    }
+    match panel.stage {
+        Stage::Writing => {}
+        Stage::Asked => {
+            if let Some(main) = &panel.main {
+                main.send(move |app: &mut App, act| {
+                    put_away(app, act);
+                    handed(app, act, what);
+                });
+            }
+            return;
+        }
+        _ => return panel.handed.add(what),
+    }
+    if !what.text.is_empty() {
+        let before = panel.quote.take().filter(|_| panel.quote_handed);
+        let was_cut = before.is_some() && panel.quote_cut;
+        let (quote, cut) = joined(before.as_deref().unwrap_or_default(), &what.text);
+        panel.quote = Some(quote);
+        panel.quote_cut = was_cut || what.cut || cut;
+        panel.quote_handed = true;
+    }
+    let mut paths = what.files;
+    let room = MOST_FILES.saturating_sub(app.state.files.len());
+    let over = paths.split_off(room.min(paths.len()));
+    for (id, path) in app.list_files(paths) {
+        app.state.hold_file(id);
+        panel_mut(app).files.push((id, path));
+    }
+    if let Some(first) = over.first() {
+        let name = attach::shown(&attach::name_of(first));
+        let (others, were) = match over.len() - 1 {
+            0 => (String::new(), "was"),
+            n => (format!(" and {n} more"), "were"),
+        };
+        panel_mut(app).error = Some(format!(
+            "“{name}”{others} {were} not attached: at most {MOST_FILES} files go with one question."
+        ));
+    }
+}
+
+/// The files have gone, or one of them could not: then nothing is asked without it, and all stay
+/// for the next Send.
+fn attached(app: &mut App) {
+    if app.state.uploading() {
+        return;
+    }
+    let panel = app.panel.as_ref().expect("this is the panel");
+    let of_panel = |id: u64| panel.files.iter().any(|(of, _)| *of == id);
+    let failed: Vec<(u64, String)> = (app.state.files.iter())
+        .filter(|f| of_panel(f.id))
+        .filter_map(|f| {
+            let why = f.error.as_ref()?;
+            let name = attach::shown(&f.name);
+            Some((f.id, format!("“{name}” could not be attached: {why}.")))
+        })
+        .collect();
+    let Some((_, why)) = failed.first() else {
+        if let Some(bot) = app.state.open.as_ref().map(|open| open.bot.clone()) {
+            make(app, bot);
+        }
+        return;
+    };
+    let why = why.clone();
+    for (id, _) in &failed {
+        app.state.hold_file(*id);
+    }
+    let panel = panel_mut(app);
+    panel.error = Some(why);
+    panel.stage = Stage::Writing;
+}
+
+/// The panel's question goes on a step when what it waited for is there, then takes up what was
+/// handed over meanwhile.
+pub(crate) fn go_on(app: &mut App) {
     if app.panel.is_none() {
         return;
     }
+    step(app);
+    let panel = panel_mut(app);
+    if matches!(panel.stage, Stage::Writing | Stage::Asked) && panel.handed != Handed::default() {
+        let what = std::mem::take(&mut panel.handed);
+        take_up(app, what);
+    }
+}
+
+fn step(app: &mut App) {
     if app.connected() && !panel_of(app).context_asked {
         panel_mut(app).context_asked = true;
         app.read_now(CONTEXT, "quick_context", json!({}));
@@ -1102,8 +1411,14 @@ fn go_on(app: &mut App) {
         if let Some(found) = context(app) {
             let panel = panel_mut(app);
             panel.context_applied = true;
-            panel.quote = found.quote.clone().filter(|q| !q.is_empty());
-            panel.shot = found.windows.is_some().then(String::new);
+            // Nothing joins a question after Send that the person has not seen beside it.
+            if panel.stage == Stage::Writing {
+                if !panel.quote_handed {
+                    panel.quote = found.quote.clone().filter(|q| !q.is_empty());
+                    panel.quote_cut = found.quote_cut;
+                }
+                panel.shot = found.windows.is_some().then(String::new);
+            }
         } else if let Some(why) = app.state.pages.error(CONTEXT).map(str::to_owned) {
             let panel = panel_mut(app);
             panel.context_applied = true;
@@ -1128,11 +1443,18 @@ fn go_on(app: &mut App) {
         return;
     }
     match stage {
+        Stage::Attaching => attached(app),
         Stage::Making => {
             let Some(open) = app.state.open.clone() else {
                 return;
             };
             let Some(conversation) = open.conversation else {
+                // The service went away and came back, and knows nothing of the request.
+                if app.connected() && !app.state.making() {
+                    let panel = panel_mut(app);
+                    panel.error = Some("The connection to the service was lost.".to_owned());
+                    panel.stage = Stage::Writing;
+                }
                 return;
             };
             panel_mut(app).asked = Some((open.bot.clone(), conversation));
@@ -1185,7 +1507,10 @@ fn go_on(app: &mut App) {
         // Asked, and nothing was refused: the answer is shown.
         Stage::Sending => {
             if app.state.idle() {
-                panel_mut(app).stage = Stage::Asked;
+                app.state.files.clear();
+                let panel = panel_mut(app);
+                panel.files.clear();
+                panel.stage = Stage::Asked;
             }
         }
         Stage::Writing => {}
@@ -1259,10 +1584,15 @@ fn replace(app: &mut App) {
 fn ask(app: &mut App) {
     let nonce = app.nonce();
     let typed = app.text.trim().to_owned();
-    let field = context(app).and_then(|found| found.field);
+    let found = context(app).unwrap_or_default();
+    let files = app.state.files.iter().filter_map(|f| f.path.clone());
+    let mut paths: Vec<String> = files.collect();
     let panel = panel_mut(app);
+    // Text that was handed over can be replaced when it is the text that is selected.
+    let field = found.field.filter(|_| found.quote == panel.quote);
+    paths.extend(panel.paths.iter().cloned());
     panel.about = panel.quote.clone().map(|quote| (quote, field));
-    let text = message(&typed, panel.quote.as_deref(), &panel.paths);
+    let text = message(&typed, panel.quote.as_deref(), panel.quote_cut, &paths);
     panel.nonce = nonce.clone();
     panel.sent_text = typed;
     panel.stage = Stage::Sending;
@@ -1356,7 +1686,12 @@ fn asking(app: &App, cx: &Cx, k: &Tokens, panel: &Panel, root: V) -> V {
             app.text = new.to_owned();
             locked(&panel_of(app).draft).text = new.to_owned();
         })
-        .on_submit(|app: &mut App, _| send(app))
+        .on_submit(|app: &mut App, _| {
+            let now = app.now_ms();
+            if !held_over(panel_mut(app), now) {
+                send(app);
+            }
+        })
         .submit_on_enter(true)
         .grow(1.0)
         .h(0.0)
@@ -1368,17 +1703,24 @@ fn asking(app: &App, cx: &Cx, k: &Tokens, panel: &Panel, root: V) -> V {
     let mut body = root.child(head);
     let found = context(app);
     let mut pills = weft::wrap_row().gap(SPACE_1).line_gap(SPACE_1).shrink(0.0);
-    let mut any = false;
+    let files = crate::lists::files(app, k);
+    let mut any = !files.is_empty();
     if let Some(quote) = &panel.quote {
         any = true;
         pills = pills.child(pill(
             k,
             "quick-quote",
-            words(quoted(quote), SIZE_SMALL, LEADING_SMALL, k.fg),
+            words(
+                quoted(quote, panel.quote_cut),
+                SIZE_SMALL,
+                LEADING_SMALL,
+                k.fg,
+            ),
             "Do not send the selected text",
             |app: &mut App| panel_mut(app).quote = None,
         ));
     }
+    pills = pills.children(files);
     if let Some(chosen) = &panel.shot {
         any = true;
         let windows = found
@@ -1465,7 +1807,11 @@ fn asking(app: &App, cx: &Cx, k: &Tokens, panel: &Panel, root: V) -> V {
             }))
     });
     let hint = words(
-        "Enter sends, Esc closes",
+        match panel.stage {
+            Stage::Attaching if busy(app) => "Attaching files, Esc stops",
+            _ if busy(app) => "Sending…",
+            _ => "Enter sends, Esc closes",
+        },
         SIZE_SMALL,
         LEADING_SMALL,
         k.fg_muted,
@@ -1476,7 +1822,15 @@ fn asking(app: &App, cx: &Cx, k: &Tokens, panel: &Panel, root: V) -> V {
     body.child(
         message_box(
             k,
-            any.then_some(pills),
+            any.then(|| {
+                col()
+                    .key("quick-with")
+                    .role(Role::Group)
+                    .label("Goes with the question")
+                    .max_h(ROWS_SEEN * (CONTROL_H_SMALL + 2.0 * SPACE_0 + SPACE_1))
+                    .scroll_y()
+                    .child(pills)
+            }),
             writing,
             std::iter::once(hint)
                 .chain(requests)
@@ -1488,12 +1842,23 @@ fn asking(app: &App, cx: &Cx, k: &Tokens, panel: &Panel, root: V) -> V {
     )
 }
 
-/// `Selected text: “first line, cut at 60 characters…”`.
-pub fn quoted(quote: &str) -> String {
+/// `Selected text: “first line, cut at 60 characters…”`, and of a text that was `cut` how much of
+/// it goes.
+pub fn quoted(quote: &str, cut: bool) -> String {
+    let part = if cut {
+        format!(" (first {} characters)", length(quote))
+    } else {
+        String::new()
+    };
+    let quote = quote.trim();
     let first = quote.split('\n').next().unwrap_or_default();
     let head: String = first.chars().take(60).collect();
-    let cut = quote.chars().count() > 60 || quote.contains('\n');
-    format!("Selected text: “{head}{}”", if cut { "…" } else { "" })
+    let more = quote.chars().count() > 60 || quote.contains('\n');
+    let head = reveal::mark_unseen(&head).unwrap_or(head);
+    format!(
+        "Selected text{part}: “{head}{}”",
+        if more { "…" } else { "" }
+    )
 }
 
 /// `.attached li`: what goes with the question, and a button that takes it off.
@@ -1773,6 +2138,31 @@ mod tests {
             .extend([reply("It"), tool("web_search"), reply(" goes on.\n```")]);
         assert_eq!(shown_answer(&app), "The text.\n\nIt goes on.");
         assert_eq!(answer_of(&app.state.items).replies.len(), 2);
+    }
+
+    #[test]
+    fn a_return_held_since_the_menu_sends_nothing_however_long_it_is_held() {
+        let mut panel = Panel::new(None, None);
+        assert!(!held_over(&mut panel, 5_000), "nothing was handed over");
+        // As macOS has it at first, with both at their longest, and with repeating off.
+        for (delay, interval, lets_go) in
+            [(0.5, 0.083, 500), (1.8, 1.8, 2_100), (450.0, 1.8, 2_100)]
+        {
+            panel.enter_waits = enter_waits(delay, interval);
+            panel.enter_from = 5_000 + panel.enter_waits.0;
+            let mut now = 5_000;
+            if delay < 5.0 {
+                now += (delay * 1000.0) as i64;
+                while now < 12_000 {
+                    assert!(held_over(&mut panel, now), "{delay} {interval}: {now}");
+                    now += (interval * 1000.0) as i64;
+                }
+            }
+            assert!(!held_over(&mut panel, now + lets_go), "it was let go");
+        }
+        // The clock was set back.
+        panel.enter_from = 5_000 + panel.enter_waits.0;
+        assert!(!held_over(&mut panel, 1_000));
     }
 
     #[test]
