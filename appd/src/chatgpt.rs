@@ -585,7 +585,10 @@ fn come_back(
                 std::thread::sleep(Duration::from_millis(100));
                 continue;
             }
-            Err(_) => continue,
+            Err(_) => {
+                std::thread::sleep(Duration::from_millis(100));
+                continue;
+            }
         };
         // On macOS a connection takes after its listener.
         let _ = stream.set_nonblocking(false);

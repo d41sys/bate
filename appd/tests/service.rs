@@ -5312,6 +5312,23 @@ fn a_blocked_tool_is_refused_whatever_else_is_set_and_survives_a_restart_but_not
         act(&mut w, &bot, "n8", "connector works__a", Some("Deny")),
         "chose Deny"
     );
+    // So is what was allowed for one conversation gone.
+    act(
+        &mut w,
+        &bot,
+        "n8a",
+        "connector works__a",
+        Some("Conversation"),
+    );
+    for blocked in [true, false] {
+        let tool = json!({"bot": bot, "tool": "works__a", "blocked": blocked});
+        w.ok("block_tool", tool);
+    }
+    eventually("the engine told", || engine_is_told(&home, &bot, "[]"));
+    assert_eq!(
+        act(&mut w, &bot, "n8b", "connector works__a", Some("Deny")),
+        "chose Deny"
+    );
 
     // Removing the connector forgets a block; a new connector of that name starts clean.
     w.ok(
@@ -7062,6 +7079,13 @@ impl Remote {
                     "/token" if refuse.load(Ordering::SeqCst) => {
                         (400, "", json!({"error": "invalid_grant"}))
                     }
+                    // A refresh token is good once.
+                    "/token"
+                        if body.contains("grant_type=refresh_token")
+                            && !body.contains(&format!("&refresh_token=refresh-{tokens}")) =>
+                    {
+                        (400, "", json!({"error": "invalid_grant"}))
+                    }
                     "/token" => {
                         log.lock().unwrap().push(format!("token {body}"));
                         tokens += 1;
@@ -7416,6 +7440,17 @@ fn a_connector_that_signs_in_is_reached_through_the_service_which_adds_the_token
     let path = path.split('"').next().unwrap().split_once('/').unwrap().1;
     assert_ne!(path, local_path);
     assert!(post(path, "{}").starts_with("HTTP/1.1 200"));
+    // Of requests at once with a token at its end, one renews it and the others use the new one.
+    remote.lifetime.store(3600, set);
+    std::thread::scope(|threads| {
+        let all: Vec<_> = (0..8).map(|_| threads.spawn(|| post(path, "{}"))).collect();
+        for one in all {
+            let answer = one.join().unwrap();
+            assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+        }
+    });
+    assert_eq!(signed_in(&mut w), true);
+    remote.lifetime.store(0, set);
     w.ok("sign_out_connector", json!({"bot": bot, "name": "notes"}));
     assert_eq!(signed_in(&mut w), false);
     eventually("the engine to be told", || {
@@ -33708,7 +33743,9 @@ fn extra_folders_configure_validate_and_enforce_sandbox_access() {
     let writes = [
         ".git/hooks",
         ".git/config",
+        ".git/commondir",
         ".git/modules/*/hooks",
+        ".git/modules/*/config",
         ".envrc",
         ".zshrc",
         ".zprofile",

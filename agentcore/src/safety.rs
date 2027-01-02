@@ -1587,6 +1587,20 @@ mod tests {
                 .is_err()
         );
 
+        // A credential folder that is itself a link, as in a home kept in a dotfiles folder.
+        let linked = work.parent().unwrap().join("linked-home");
+        fs::create_dir_all(linked.join("dotfiles/aws")).unwrap();
+        symlink(linked.join("dotfiles/aws"), linked.join(".aws")).unwrap();
+        for path in [linked.join(".aws/credentials"), "~/.aws/credentials".into()] {
+            assert!(check_credential_path_with_home(&path, Some(&linked)).is_err());
+        }
+        // The data volume's second name for the same place.
+        let real = fs::canonicalize(&fake_home).unwrap();
+        let second = Path::new("/System/Volumes/Data").join(real.strip_prefix("/").unwrap());
+        assert!(
+            check_credential_path_with_home(&second.join(".ssh/id_rsa"), Some(&fake_home)).is_err()
+        );
+
         let link_kc = work.join("kc_link");
         symlink(fake_home.join("Library/Keychains"), &link_kc).unwrap();
         assert!(

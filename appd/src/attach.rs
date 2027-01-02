@@ -189,8 +189,9 @@ fn scrub_export_value(value: &mut Value, secrets: &[(&str, &str)]) {
             }
         }
         Value::Object(map) => {
-            for v in map.values_mut() {
-                scrub_export_value(v, secrets);
+            for (key, mut v) in std::mem::take(map) {
+                scrub_export_value(&mut v, secrets);
+                map.insert(scrub_export_text(&key, secrets), v);
             }
         }
         _ => {}
@@ -208,7 +209,6 @@ pub fn redact_credentials(text: &str) -> String {
 fn redact_pem_blocks(text: &str) -> String {
     const BEGIN: &str = "-----BEGIN ";
     const END: &str = "-----END ";
-    const SUFFIX: &str = "PRIVATE KEY-----";
     if !text.contains(BEGIN) {
         return text.to_owned();
     }
@@ -222,12 +222,19 @@ fn redact_pem_blocks(text: &str) -> String {
             .filter(|&end| end <= 80 && !after_begin[..end].contains(['\n', '\r']));
         let is_private_key = header_end.is_some_and(|end| {
             let label = &after_begin[..end];
-            label == "PRIVATE KEY" || label.ends_with(" PRIVATE KEY")
+            label == "PRIVATE KEY"
+                || label.ends_with(" PRIVATE KEY")
+                || label == "PGP PRIVATE KEY BLOCK"
         });
         let Some(end) = header_end.filter(|_| is_private_key) else {
             out.push_str(BEGIN);
             rest = after_begin;
             continue;
+        };
+        let pgp = after_begin[..end].ends_with("BLOCK");
+        let suffix = match pgp {
+            true => "PRIVATE KEY BLOCK-----",
+            false => "PRIVATE KEY-----",
         };
         let body_start = pos + BEGIN.len() + end + "-----".len();
         let body = &rest[body_start..];
@@ -237,10 +244,10 @@ fn redact_pem_blocks(text: &str) -> String {
         while let Some(end_pos) = scan.find(END) {
             let after_end = &scan[end_pos + END.len()..];
             if let Some(tail) = after_end
-                .find(SUFFIX)
+                .find(suffix)
                 .filter(|&t| t <= 80 && !after_end[..t].contains(['\n', '\r']))
             {
-                closing = Some(offset + end_pos + END.len() + tail + SUFFIX.len());
+                closing = Some(offset + end_pos + END.len() + tail + suffix.len());
                 break;
             }
             let step = end_pos + END.len();
@@ -250,6 +257,9 @@ fn redact_pem_blocks(text: &str) -> String {
         out.push_str(REDACTED);
         if let Some(close_end) = closing {
             rest = &body[close_end..];
+        } else if pgp {
+            // Its own head ends with a blank line: where a cut one stops is not known.
+            rest = "";
         } else {
             // Truncated private key block: stop at the first blank line or end of text.
             let stop = body
@@ -826,6 +836,16 @@ mod tests {
         ]
         .concat();
         let keychain_val = format!("kc-{}-val", "secret".repeat(3));
+        let body = "Q".repeat(32);
+        for end in ["-----END PGP PRIVATE KEY BLOCK-----\nafter", ""] {
+            let begin = ["-----BEGIN PGP ", "PRIVATE KEY BLOCK-----"].concat();
+            let cleaned = redact_credentials(&format!("x\n{begin}\nVersion: 1\n\n{body}\n{end}"));
+            assert!(!cleaned.contains(&body), "{cleaned}");
+            assert_eq!(cleaned.ends_with("\nafter"), !end.is_empty(), "{cleaned}");
+        }
+        let mut keyed = serde_json::json!({"args": {&keychain_val: 1}});
+        scrub_export_value(&mut keyed, &[("mykey", &keychain_val)]);
+        assert!(!keyed.to_string().contains(&keychain_val), "{keyed}");
 
         let input = format!(
             "Hello café 日本語! sk-nav bearer of news\n\

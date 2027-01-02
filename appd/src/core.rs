@@ -6988,9 +6988,29 @@ impl Core {
                         by,
                     );
                 }
+                // So does it drop what was allowed for one conversation.
+                let here = if blocked {
+                    self.store.conversation_grants(&bot).map_err(internal)?
+                } else {
+                    Vec::new()
+                };
                 self.store
                     .set_blocked(&bot, tool, blocked)
                     .map_err(internal)?;
+                for (conversation, _, grant) in here {
+                    if grant.kind == Kind::Connector && grant.target == tool {
+                        let by = self.answerer(client);
+                        self.log_approval(
+                            &bot,
+                            Some(&conversation),
+                            Kind::Connector,
+                            tool,
+                            Decision::Revoked,
+                            ApprovalScope::Conversation,
+                            by,
+                        );
+                    }
+                }
                 self.recheck_bridge_pending();
                 self.broadcast(&json!({"type": "permissions_changed", "bot": bot}));
                 self.connectors_changed(&bot);
@@ -7109,14 +7129,18 @@ impl Core {
                     }
                     let store = Store::open_readonly(&db_path).map_err(internal)?;
                     let queue = store.queue(&bot).map_err(internal)?;
+                    let files: Vec<(&str, u64)> = found
+                        .iter()
+                        .map(|of| (of.name.as_str(), of.copied_ms))
+                        .collect();
+                    let said_in = store.conversations_with(&bot, &files).map_err(internal)?;
                     let mut all = Vec::new();
-                    for of in found {
+                    for (of, conversation) in found.iter().zip(said_in) {
                         let meeting = proto::recording::meeting_of(&of.name).unwrap_or(&of.name);
                         all.push(json!({
                             "name": of.name,
                             "bytes": of.bytes,
-                            "conversation": (store.conversation_with(&bot, &of.name, of.copied_ms))
-                                .map_err(internal)?,
+                            "conversation": conversation,
                             "waits": queue.iter().any(|q| attach::has_meeting(&q.text, meeting)),
                             "inTurn": turn.iter().any(|text| attach::has_meeting(text, meeting)),
                         }));

@@ -8,7 +8,7 @@ use crate::core::check_connector_name;
 use crate::skills::{self, Limits};
 use crate::store::Workplace;
 use crate::{download, egress};
-use crate::{paths, sys};
+use crate::{paths, sys, update};
 use proto::dir::Dir;
 use proto::skills::Skill;
 use ring::digest;
@@ -563,21 +563,16 @@ pub fn commit(prepared: Prepared, in_use: impl FnOnce(&str) -> bool) -> Result<W
         (|| {
             sys::create_private_dir(&dir()).map_err(failed)?;
             let target = folder(&manifest.name);
-            let old = skills::staging().map_err(failed)?;
-            let moved_out = match fs::rename(&target, &old) {
-                Ok(()) => true,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => false,
-                Err(e) => return Err(failed(e)),
-            };
-            if let Err(e) = fs::rename(&staged, &target) {
-                if moved_out {
-                    let _ = fs::rename(&old, &target);
-                }
-                return Err(failed(e));
+            let replaces = fs::symlink_metadata(&target).is_ok();
+            if replaces {
+                // In one step: a stop here leaves the one or the other, never neither.
+                update::exchange(&staged, &target).map_err(failed)?;
+            } else {
+                fs::rename(&staged, &target).map_err(failed)?;
             }
             moved(&staged, &target);
-            if moved_out {
-                skills::discard(Some(old));
+            if replaces {
+                skills::discard(Some(staged.clone()));
             }
             Ok(Workplace {
                 name: manifest.name.clone(),

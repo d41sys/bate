@@ -3484,37 +3484,53 @@ impl Store {
     /// Makes `vault` the notes vault, or none. The same folder at the same place keeps its id,
     /// so that what was proposed for it may be decided again; the id is given back.
     pub fn set_vault(&self, vault: Option<&Vault>) -> Result<Option<String>> {
-        let tx = self.0.unchecked_transaction()?;
-        tx.execute("UPDATE vaults SET active = 0", [])?;
-        let id = match vault {
+        self.at_once(|| self.make_active(vault))
+    }
+
+    fn make_active(&self, vault: Option<&Vault>) -> Result<Option<String>> {
+        self.0.execute("UPDATE vaults SET active = 0", [])?;
+        match vault {
             Some(vault) => {
                 let path = vault.path.to_string_lossy();
-                tx.execute(
+                self.0.execute(
                     "INSERT INTO vaults(id, path, ino) VALUES (?1, ?2, ?3) \
                      ON CONFLICT(path, ino) DO NOTHING",
                     params![random_hex(8), path, vault.ino as i64],
                 )?;
-                tx.execute(
+                self.0.execute(
                     "UPDATE vaults SET active = 1 WHERE path = ?1 AND ino = ?2",
                     params![path, vault.ino as i64],
                 )?;
-                Some(tx.query_row("SELECT id FROM vaults WHERE active", [], |r| r.get(0))?)
+                let active = "SELECT id FROM vaults WHERE active";
+                self.0.query_row(active, [], |r| r.get(0)).map(Some)
             }
-            None => None,
-        };
+            None => Ok(None),
+        }
+    }
+
+    /// The writes of `all` are kept together or not at all, as part of the transaction that is
+    /// open, if one is.
+    fn at_once<T>(&self, all: impl FnOnce() -> Result<T>) -> Result<T> {
+        if !self.0.is_autocommit() {
+            return all();
+        }
+        let tx = self.0.unchecked_transaction()?;
+        let done = all()?;
         tx.commit()?;
-        Ok(id)
+        Ok(done)
     }
 
     /// Stores the folder of the active vault under `vault.path`, the system's spelling of it,
     /// and moves what was proposed for it there; the id it has then.
     pub fn respell_vault(&self, vault: &Vault) -> Result<String> {
-        let id = self.set_vault(Some(vault))?.unwrap_or_default();
-        self.0.execute(
-            "UPDATE note_proposals SET vault = ?1 WHERE vault = ?2",
-            params![id, vault.id],
-        )?;
-        Ok(id)
+        self.at_once(|| {
+            let id = self.make_active(Some(vault))?.unwrap_or_default();
+            self.0.execute(
+                "UPDATE note_proposals SET vault = ?1 WHERE vault = ?2",
+                params![id, vault.id],
+            )?;
+            Ok(id)
+        })
     }
 
     /// The bots that may read the vault and propose changes to it.
@@ -4815,13 +4831,15 @@ impl Store {
     /// Forgets the channel and the chats that were let in on it.
     pub fn delete_channel(&self, bot: &str, kind: &str) -> Result<()> {
         kc(keychain::delete(&channel_account(bot, kind)))?;
-        for table in ["channels", "chats"] {
-            self.0.execute(
-                &format!("DELETE FROM {table} WHERE bot = ?1 AND kind = ?2"),
-                [bot, kind],
-            )?;
-        }
-        Ok(())
+        self.at_once(|| {
+            for table in ["channels", "chats"] {
+                self.0.execute(
+                    &format!("DELETE FROM {table} WHERE bot = ?1 AND kind = ?2"),
+                    [bot, kind],
+                )?;
+            }
+            Ok(())
+        })
     }
 
     /// The chats let in on a channel, as `(chat, name)`.
@@ -5246,6 +5264,10 @@ impl Store {
             params![id, from],
         )?;
         give_title(&tx, &id)?;
+        // What was copied is found in the fork too, also once `from` is deleted.
+        if !self.ephemeral(&id)? {
+            index_conversation_search(&tx, &id)?;
+        }
         tx.commit()?;
         Ok(self.conversation(&id)?.expect("just inserted"))
     }
@@ -5458,6 +5480,10 @@ impl Store {
             "a kind of transcript entry that proto::TRANSCRIPT_KINDS does not list: {}",
             entry["type"]
         );
+        self.at_once(|| self.append_indexed(conversation, at, entry))
+    }
+
+    fn append_indexed(&self, conversation: &str, at: u64, entry: &Value) -> Result<i64> {
         self.0.execute(
             "INSERT INTO transcript(conversation, at, entry) VALUES (?1, ?2, ?3)",
             params![conversation, at, json(entry)],
@@ -5727,40 +5753,54 @@ impl Store {
             .collect()
     }
 
-    /// The conversation of `bot` whose last message with the attached file `name` is the newest. The
-    /// file was put there at `since_ms`: only what was said after that is read through.
-    pub fn conversation_with(
+    /// For each of `files` (the name of an attached file, and when it was put there), the
+    /// conversation of `bot` whose last message with it is the newest. Only what was said after a
+    /// file was put there is read through, once for all of them.
+    pub fn conversations_with(
         &self,
         bot: &str,
-        name: &str,
-        since_ms: u64,
-    ) -> Result<Option<String>> {
-        let path = format!("attachments/{name}");
-        let indexed: Option<String> = self
-            .0
-            .prepare_cached(
-                "SELECT s.conversation FROM search_fts f \
-                 JOIN search_items s ON s.seq = f.rowid \
-                 JOIN conversations c ON c.id = s.conversation \
-                 WHERE search_fts MATCH ?1 AND s.kind = 'user' AND c.bot = ?2 AND c.ephemeral = 0 \
-                 ORDER BY s.seq DESC LIMIT 1",
-            )?
-            .query_row(params![format!("\"{path}\""), bot], |r| r.get(0))
-            .optional()?;
-        if indexed.is_some() {
-            return Ok(indexed);
+        files: &[(&str, u64)],
+    ) -> Result<Vec<Option<String>>> {
+        let mut indexed = self.0.prepare_cached(
+            "SELECT s.conversation FROM search_fts f \
+             JOIN search_items s ON s.seq = f.rowid \
+             JOIN conversations c ON c.id = s.conversation \
+             WHERE search_fts MATCH ?1 AND s.kind = 'user' AND c.bot = ?2 AND c.ephemeral = 0 \
+             ORDER BY s.seq DESC LIMIT 1",
+        )?;
+        let mut found: Vec<Option<String>> = Vec::with_capacity(files.len());
+        for (name, _) in files {
+            let phrase = format!("\"attachments/{name}\"");
+            let row = indexed.query_row(params![phrase, bot], |r| r.get(0));
+            found.push(row.optional()?);
         }
         // Not in the index: a message put into a turn that ran, and a temporary conversation.
-        self.0
-            .prepare_cached(
-                "SELECT t.conversation FROM conversations c JOIN transcript t ON t.conversation = c.id \
-                 WHERE c.bot = ?1 AND t.at >= ?2 AND instr(t.entry, ?3) > 0 \
-                   AND (SELECT at FROM transcript WHERE conversation = c.id ORDER BY seq DESC LIMIT 1) >= ?2 \
-                   AND json_extract(t.entry, '$.type') IN ('prompt', 'steered') \
-                 ORDER BY t.seq DESC LIMIT 1",
-            )?
-            .query_row(params![bot, since_ms as i64, path], |r| r.get(0))
-            .optional()
+        let mut missing: Vec<usize> = (0..files.len()).filter(|i| found[*i].is_none()).collect();
+        let Some(since_ms) = missing.iter().map(|i| files[*i].1).min() else {
+            return Ok(found);
+        };
+        let mut read = self.0.prepare_cached(
+            "SELECT t.conversation, t.at, t.entry FROM conversations c \
+             JOIN transcript t ON t.conversation = c.id \
+             WHERE c.bot = ?1 AND t.at >= ?2 AND instr(t.entry, 'attachments/') > 0 \
+               AND (SELECT at FROM transcript WHERE conversation = c.id ORDER BY seq DESC LIMIT 1) >= ?2 \
+               AND json_extract(t.entry, '$.type') IN ('prompt', 'steered') \
+             ORDER BY t.seq DESC",
+        )?;
+        let mut rows = read.query(params![bot, since_ms as i64])?;
+        while !missing.is_empty()
+            && let Some(row) = rows.next()?
+        {
+            let (at, entry): (u64, String) = (row.get(1)?, row.get(2)?);
+            let here = |i: &usize| {
+                let (name, since_ms) = files[*i];
+                at >= since_ms && entry.contains(&format!("attachments/{name}"))
+            };
+            for i in missing.extract_if(.., |i| here(i)) {
+                found[i] = Some(row.get(0)?);
+            }
+        }
+        Ok(found)
     }
 
     /// Searches indexed memory notes across bots and projects using hybrid local retrieval:
@@ -6153,6 +6193,10 @@ impl Store {
     /// Removes the prompt entry with `nonce` and everything after it. Does nothing if there is none.
     /// The ledger keeps the removed prompts: a late retry of one must not undo the rewind.
     pub fn rewind_transcript(&self, conversation: &str, nonce: &str) -> Result<()> {
+        self.at_once(|| self.cut_from(conversation, nonce))
+    }
+
+    fn cut_from(&self, conversation: &str, nonce: &str) -> Result<()> {
         let cut: Option<i64> = self
             .0
             .query_row(
@@ -8101,15 +8145,22 @@ impl Store {
         stmt.query_map([bot], |r| r.get(0))?.collect()
     }
 
-    /// Blocks or unblocks a tool. Blocked wins over an "Always" grant, which is dropped here so
-    /// that unblocking asks again.
+    /// Blocks or unblocks a tool. Blocked wins over every grant of it, for always or for one
+    /// conversation; they are dropped here so that unblocking asks again.
     pub fn set_blocked(&self, bot: &str, tool: &str, blocked: bool) -> Result<()> {
         if blocked {
-            self.0.execute(
-                "INSERT OR IGNORE INTO blocked_tools(bot, tool) VALUES (?1, ?2)",
-                params![bot, tool],
-            )?;
-            self.delete_grant(bot, Kind::Connector, tool, None)?;
+            self.at_once(|| {
+                self.0.execute(
+                    "INSERT OR IGNORE INTO blocked_tools(bot, tool) VALUES (?1, ?2)",
+                    params![bot, tool],
+                )?;
+                self.delete_grant(bot, Kind::Connector, tool, None)?;
+                self.0.execute(
+                    "DELETE FROM conversation_grants WHERE kind = ?2 AND target = ?3 \
+                     AND conversation IN (SELECT id FROM conversations WHERE bot = ?1)",
+                    params![bot, json(&Kind::Connector), tool],
+                )
+            })?;
         } else {
             self.0.execute(
                 "DELETE FROM blocked_tools WHERE bot = ?1 AND tool = ?2",
@@ -8750,12 +8801,15 @@ impl Store {
         value: &str,
     ) -> Result<()> {
         let key = secret_account(bot, name);
-        kc(keychain::put(&key, value))?;
-        self.0.execute(
-            "INSERT INTO secrets(bot, name, site, profile) VALUES (?1, ?2, ?3, ?4) \
-                 ON CONFLICT(bot, name) DO UPDATE SET site = ?3, profile = ?4",
-            [bot, name, site, profile],
-        )?;
+        self.at_once(|| {
+            self.0.execute(
+                "INSERT INTO secrets(bot, name, site, profile) VALUES (?1, ?2, ?3, ?4) \
+                     ON CONFLICT(bot, name) DO UPDATE SET site = ?3, profile = ?4",
+                [bot, name, site, profile],
+            )?;
+            // Last: a site that could not be written must not stand by a value typed for another.
+            kc(keychain::put(&key, value))
+        })?;
         crate::log::register_secret(key, name, value);
         Ok(())
     }
@@ -10498,6 +10552,17 @@ mod tests {
         assert_eq!((copy.len(), more), (2, false));
         assert_eq!(store.history(&old, i64::MAX, i64::MAX).unwrap().0.len(), 4);
         assert_eq!(store.current_conversation("a").unwrap(), forked.id);
+        // What was copied is found in the fork, and still is when the first one is gone.
+        let found = |store: &Store| -> Vec<String> {
+            (store
+                .search(Some("a"), None, "first", 9)
+                .unwrap()
+                .into_iter())
+            .map(|hit| hit.conversation)
+            .collect()
+        };
+        assert_eq!(found(&store).len(), 2);
+        assert!(found(&store).contains(&forked.id));
 
         // An archived conversation is not current while another is not; a prompt brings it back.
         store
