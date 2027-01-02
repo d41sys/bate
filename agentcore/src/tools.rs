@@ -3038,7 +3038,9 @@ fn apply_hunks(original: &str, hunks: &[PatchHunk], path: &str) -> Result<String
         let added = replacement.len();
         file.splice(pos..at, replacement);
         search_from = pos + added;
-        shift = shift.wrapping_add_unsigned(added).wrapping_sub_unsigned(old_lines.len());
+        shift = shift
+            .wrapping_add_unsigned(added)
+            .wrapping_sub_unsigned(old_lines.len());
         if search_from == file.len() {
             if hunk.new_open {
                 open = true;
