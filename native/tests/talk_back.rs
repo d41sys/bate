@@ -56,7 +56,7 @@ fn talking() -> (World, MockVoiceBackend, Says) {
         app.talk_back.pause = Duration::from_secs(3600);
     });
     press(&mut w, "attach");
-    press(&mut w, "add-menu:6");
+    press(&mut w, "add-menu:7");
     settle(&mut w.rt, |a| *a.voice_state() == VoiceState::Listening);
     rest(&mut w.rt);
     assert!(has_key(&mut w.rt, SWITCH));
