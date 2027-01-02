@@ -37944,7 +37944,8 @@ fn a_recipe_that_replaces_a_connector_drops_its_grants_and_sign_in() {
     assert_eq!(connector_of(&mut w, &bot)["transport"]["type"], "stdio");
     assert_eq!(grants_of(&mut w, &bot), apple_reads());
     assert_eq!(signed_in_rows(&home, &bot), 0);
-    assert_eq!(notes_secrets(&home, &bot), [false, false, true]);
+    // A plugin's connector keeps no environment: its worker is told at each start.
+    assert_eq!(notes_secrets(&home, &bot), [false, false, false]);
 }
 
 #[test]

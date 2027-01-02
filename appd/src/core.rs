@@ -7255,6 +7255,7 @@ impl Core {
             }),
             "get_restored" => Ok(Some(backup::told(&paths::home()))),
             "find_files" => {
+                self.vault_refuses_new_bot()?;
                 let bot = self.bot_of(f)?;
                 let query = str_field(f, "query")?.to_owned();
                 if query.len() > 256 {
