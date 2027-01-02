@@ -203,6 +203,7 @@ fn serve() -> io::Result<()> {
     log::init(&paths::logs())?;
     login_path::keep_in(home.join("login-path"));
     skills::sweep();
+    plugins::sweep();
     let (tx, rx) = mpsc::channel();
     // Before anything reads a secret: the service never waits for a question of macOS.
     let ended = tx.clone();

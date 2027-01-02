@@ -302,23 +302,10 @@ fn replace_app(new: &Path, app: &Path) -> io::Result<()> {
             copy.display()
         )));
     }
-    let swapped = exchange(&copy, app);
+    let swapped = crate::sys::exchange(&copy, app);
     // What is left at `copy` is the old app after a swap, the unused copy after a failure.
     let _ = fs::remove_dir_all(&copy);
     swapped
-}
-
-/// Exchanges two paths atomically (`renamex_np` with `RENAME_SWAP`).
-fn exchange(a: &Path, b: &Path) -> io::Result<()> {
-    let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_encoded_bytes());
-    let (a, b) = (c(a)?, c(b)?);
-    // SAFETY: two valid NUL-terminated paths.
-    let rc = unsafe { libc::renamex_np(a.as_ptr(), b.as_ptr(), libc::RENAME_SWAP) };
-    if rc == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
 }
 
 /// `appd update keygen`: a new signing key for releases.

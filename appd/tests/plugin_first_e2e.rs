@@ -998,6 +998,74 @@ for line in sys.stdin:
     print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}), flush=True)
 "#;
 
+/// What was shown is what is installed: a folder has a fingerprint as a bundle has. An install over
+/// another leaves nothing of either behind, folders nobody may write in included.
+#[test]
+fn a_plugin_is_installed_as_it_was_shown_and_over_the_one_before() {
+    let daemon = Daemon::start("installed-twice", &[]);
+    let mut c = SockClient::connect(&daemon.home);
+    let source = daemon.home.join("source");
+    let locked = source.join("locked");
+    fs::create_dir_all(&locked).unwrap();
+    let write = |version: &str| {
+        let manifest = json!({"id": "twice", "name": "Twice", "version": version,
+            "description": "d", "author": "test", "scope": "bot",
+            "server": {"command": "./server.sh", "args": []},
+            "needs": {"folders": [], "hosts": [], "commands": [], "secrets": []}});
+        fs::write(source.join("manifest.json"), manifest.to_string()).unwrap();
+    };
+    fs::write(source.join("server.sh"), "#!/bin/sh\n").unwrap();
+    fs::write(locked.join("data.txt"), "one").unwrap();
+
+    write("1.0.0");
+    let shown = c.ok("preview_plugin", json!({"path": source}));
+    let pin = shown["sha256"].as_str().unwrap().to_owned();
+    assert_eq!(pin.len(), 64, "{shown}");
+    fs::write(locked.join("data.txt"), "two").unwrap();
+    let changed = c.call("install_plugin", json!({"path": source, "sha256": pin}));
+    assert_eq!(changed["success"], false, "{changed}");
+    fs::write(locked.join("data.txt"), "one").unwrap();
+    c.ok("install_plugin", json!({"path": source, "sha256": pin}));
+
+    let bundle = |name: &str| {
+        let bundle = daemon.home.join(name);
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+        let zipped = Command::new("/usr/bin/zip")
+            .current_dir(&source)
+            .arg("-qr")
+            .arg(&bundle)
+            .arg(".")
+            .status()
+            .unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(zipped.success());
+        bundle
+    };
+    for version in ["1.1.0", "1.2.0"] {
+        write(version);
+        let bundle = bundle(&format!("{version}.mcpb"));
+        let shown = c.ok("preview_plugin", json!({"path": bundle}));
+        c.ok(
+            "install_plugin",
+            json!({"path": bundle, "sha256": shown["sha256"]}),
+        );
+        let listed = c.ok("list_plugins", json!({}));
+        assert_eq!(listed["plugins"][0]["version"], version, "{listed}");
+        assert_eq!(listed["plugins"][0]["sha256"], shown["sha256"]);
+    }
+
+    let names = |folder: &str| -> Vec<String> {
+        let all = fs::read_dir(daemon.home.join(folder)).into_iter().flatten();
+        all.map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect()
+    };
+    let left = names("plugins");
+    for start in [".stage-", ".preview-", ".removed-"] {
+        assert!(!left.iter().any(|n| n.starts_with(start)), "{left:?}");
+    }
+    assert_eq!(names("staging"), Vec::<String>::new());
+}
+
 /// The vault lies in the one folder the plugin may write, its bot's: only the rule for the
 /// vault keeps the plugin out of it. A vault is not accepted there, so the folder is moved
 /// under it by hand afterwards, and a plugin's call starts no engine that would look again.

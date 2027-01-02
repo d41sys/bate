@@ -800,7 +800,7 @@ Not covered: what a limited bot's commands send to its model server, which they 
 
 ### Plugins
 
-A plugin is an `.mcpb` bundle or folder with a `manifest.json` and an MCP server that speaks over stdio. `list_plugins` gives `{plugins, running, runningCount}`; each row of `plugins` has `id`, `version`, `sha256`, `manifest`, `dir`, `installGeneration`, `enabled` and `usedBy` (the bots that have it attached).
+A plugin is an `.mcpb` bundle or folder with a `manifest.json` and an MCP server that speaks over stdio. `list_plugins` gives `{plugins, running, runningCount}`; each row of `plugins` has `id`, `version`, `sha256`, `manifest`, `dir`, `installGeneration`, `enabled` and `usedBy` (the bots that have it attached). `preview_plugin` and `install_plugin` read a copy of their own of `path`; `sha256` is the archive's, or of the names, kinds and contents of a folder, and with it `install_plugin` refuses what is not what was shown. A plugin that is there stays whole until the new one takes its place.
 
 - **Attached:** a recipe attaches a plugin to a bot as a connector named by the plugin's id. A connector of that name that runs the plugin's program is the plugin attached; one that runs something else is the person's own, and nothing here touches it.
 - **Where it runs:** the service starts the program, one process per bot, both for `call_plugin_tool` and Brief actions and for a bot's engine, which reaches it through the service's local port as it does a signed-in connector and never starts it itself. The program runs under `sandbox-exec` with the folder limit of the bot's own folder.

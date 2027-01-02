@@ -2,7 +2,7 @@
 //! SHA-256 pinning, permission diff preview, lazy activation (`0` processes running at boot),
 //! and 10-minute idle hibernation.
 
-use crate::{egress, limit, paths, sys};
+use crate::{egress, limit, paths, skills, sys};
 use proto::connectors::{Connector, Transport};
 use proto::deadlines;
 use proto::pipe::{retire, set_nonblocking, write_bounded};
@@ -11,8 +11,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
-use std::io::{self, BufReader, Read, Seek, SeekFrom};
-use std::os::unix::fs::PermissionsExt;
+use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -163,6 +164,20 @@ fn removed_folders(id: &str) -> Vec<PathBuf> {
         .collect()
 }
 
+/// Deletes what a crash, or a folder that could not be deleted, left beside the plugins.
+pub fn sweep() {
+    for entry in fs::read_dir(plugins_dir()).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if [".preview-", ".stage-", ".removed-"]
+            .iter()
+            .any(|left| name.starts_with(left))
+        {
+            skills::discard(Some(entry.path()));
+        }
+    }
+}
+
 /// Uninstalls `id` in one step: its folder is moved aside, to be deleted by `delete_removed`.
 pub fn take_out(id: &str) -> io::Result<()> {
     let base = plugins_dir();
@@ -177,12 +192,23 @@ pub fn take_out(id: &str) -> io::Result<()> {
 /// Deletes what `take_out` moved aside, an earlier run's leftovers too.
 pub fn delete_removed(id: &str) -> io::Result<()> {
     for folder in removed_folders(id) {
-        match fs::remove_dir_all(folder) {
+        match skills::remove_tree(&folder) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
             _ => {}
         }
     }
     Ok(())
+}
+
+/// What the person set for the plugin that `connector` attaches. What Bate tells a worker itself is
+/// left out: connectors from before it was kept out may name another bot.
+pub fn settings(connector: Connector) -> Vec<(String, String)> {
+    let Transport::Stdio { env, .. } = connector.transport else {
+        return Vec::new();
+    };
+    env.into_iter()
+        .filter(|(name, _)| name != "BATE_APPD_SOCK" && name != "BATE_BOT_ID")
+        .collect()
 }
 
 /// Whether `connector` is an installed plugin attached to a bot, as a recipe does it: it has the
@@ -206,42 +232,44 @@ pub fn attaches(connector: &Connector) -> bool {
         })
 }
 
-/// Computes lowercase hex SHA-256 of any file on disk.
-pub fn file_sha256(path: &Path) -> io::Result<String> {
-    let mut f = File::open(path)?;
-    let mut ctx = digest::Context::new(&digest::SHA256);
-    let mut buf = [0u8; 16 * 1024];
-    loop {
-        let n = f.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        ctx.update(&buf[..n]);
-    }
-    let sum = ctx.finish();
-    let mut hex = String::with_capacity(64);
-    for b in sum.as_ref() {
-        hex.push_str(&format!("{b:02x}"));
-    }
-    Ok(hex)
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Verifies an `.mcpb` archive against an expected 64-char lowercase hex SHA-256 pin.
-pub fn verify_sha256(path: &Path, expected: &str) -> Result<String, String> {
-    if expected.len() != 64
-        || !expected
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    {
+/// Refuses what is not the one that was shown.
+fn check_pin(pin: &str, actual: &str) -> Result<(), String> {
+    if !crate::workplaces::is_sha256(pin) {
         return Err("expected sha256 must be 64 lowercase hex characters".into());
     }
-    let actual = file_sha256(path).map_err(|e| format!("cannot read bundle: {e}"))?;
-    if actual != expected {
-        return Err(format!(
-            "SHA-256 mismatch: expected {expected}, got {actual}"
-        ));
+    if actual != pin {
+        return Err(format!("SHA-256 mismatch: expected {pin}, got {actual}"));
     }
-    Ok(actual)
+    Ok(())
+}
+
+/// Copies the plain file `from` to `to`, at most `max` bytes of it, and adds them to `hash`.
+fn copy_plain(from: &Path, to: &Path, max: u64, hash: &mut digest::Context) -> io::Result<()> {
+    let mut source = File::options()
+        .read(true)
+        // Not through a link put there since, and no wait for one who writes to a pipe.
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(from)?;
+    if !source.metadata()?.is_file() {
+        return Err(io::Error::other("not a plain file"));
+    }
+    let mut copy = File::options().write(true).create_new(true).open(to)?;
+    let mut buf = [0u8; 64 * 1024];
+    let mut left = max;
+    loop {
+        let n = source.read(&mut buf)?;
+        if n == 0 {
+            return Ok(());
+        }
+        left = (left.checked_sub(n as u64))
+            .ok_or_else(|| io::Error::other(format!("it is over the limit of {max} bytes")))?;
+        hash.update(&buf[..n]);
+        copy.write_all(&buf[..n])?;
+    }
 }
 
 /// Returns true if `id` is a valid plugin identifier (1..=48 lowercase ASCII letters, digits,
@@ -280,27 +308,47 @@ pub fn validate_manifest(m: &PluginManifest) -> Result<(), String> {
     Ok(())
 }
 
-/// RAII cleanup guard for private staging/preview directories under `plugins_dir()`.
-struct TempDirGuard {
-    path: PathBuf,
-    armed: bool,
+/// The service's own copy of a bundle or plugin folder: what is shown, checked and installed is
+/// this one, whatever becomes of the source meanwhile. Deleted when dropped.
+struct Staged {
+    /// Holds the copy of the archive, if there was one, and `files`.
+    folder: skills::StageDir,
+    manifest: PluginManifest,
+    /// Of the archive, or of the folder's names, modes and files.
+    sha256: String,
 }
 
-impl TempDirGuard {
-    fn new(path: PathBuf) -> Self {
-        Self { path, armed: true }
-    }
-
-    fn disarm(&mut self) {
-        self.armed = false;
-    }
-}
-
-impl Drop for TempDirGuard {
-    fn drop(&mut self) {
-        if self.armed {
-            let _ = fs::remove_dir_all(&self.path);
+impl Staged {
+    fn new(source: &Path, pin: Option<&str>) -> Result<Self, String> {
+        let folder = skills::StageDir::new(None).map_err(|e| e.to_string())?;
+        let files = folder.path().join("files");
+        let mut hash = digest::Context::new(&digest::SHA256);
+        let archive = if source.is_dir() {
+            copy_dir_plain(source, &files, Path::new(""), &mut hash)?;
+            None
+        } else {
+            let copy = folder.path().join("bundle");
+            copy_plain(source, &copy, MAX_UNPACKED_BYTES, &mut hash)
+                .map_err(|e| format!("cannot read bundle: {e}"))?;
+            Some(copy)
+        };
+        let sha256 = hex(hash.finish().as_ref());
+        if let Some(pin) = pin {
+            check_pin(pin, &sha256)?;
         }
+        let manifest = match archive {
+            Some(copy) => unpack_mcpb(&copy, &files)?,
+            None => read_manifest_in(&files)?,
+        };
+        Ok(Self {
+            folder,
+            manifest,
+            sha256,
+        })
+    }
+
+    fn files(&self) -> PathBuf {
+        self.folder.path().join("files")
     }
 }
 
@@ -736,21 +784,8 @@ pub fn read_manifest_in(dir: &Path) -> Result<PluginManifest, String> {
 
 /// Computes an explicit permission diff preview for an `.mcpb` archive or plugin folder.
 pub fn preview(source: &Path, expected_sha256: Option<&str>) -> Result<PermissionDiff, String> {
-    let (manifest, sha256) = if source.is_dir() {
-        let m = read_manifest_in(source)?;
-        (m, String::new())
-    } else {
-        let sha = match expected_sha256 {
-            Some(pin) => verify_sha256(source, pin)?,
-            None => file_sha256(source).map_err(|e| e.to_string())?,
-        };
-        let base = plugins_dir();
-        sys::create_private_dir(&base).map_err(|e| e.to_string())?;
-        let stage = base.join(format!(".preview-{}", sys::random_hex(12)));
-        let _guard = TempDirGuard::new(stage.clone());
-        let manifest = unpack_mcpb(source, &stage)?;
-        (manifest, sha)
-    };
+    let staged = Staged::new(source, expected_sha256)?;
+    let (manifest, sha256) = (staged.manifest.clone(), staged.sha256.clone());
     let existing = read_installed(&manifest.id).ok();
     let diff_list = |new: &[String], old: &[String]| -> Vec<String> {
         new.iter()
@@ -778,20 +813,9 @@ pub fn preview(source: &Path, expected_sha256: Option<&str>) -> Result<Permissio
 pub fn install(source: &Path, expected_sha256: Option<&str>) -> Result<InstalledPlugin, String> {
     let base = plugins_dir();
     sys::create_private_dir(&base).map_err(|e| e.to_string())?;
-    let stage = base.join(format!(".stage-{}", sys::random_hex(12)));
-    let mut guard = TempDirGuard::new(stage.clone());
-    let (manifest, sha256) = if source.is_dir() {
-        copy_dir_plain(source, &stage)?;
-        let m = read_manifest_in(&stage)?;
-        (m, String::new())
-    } else {
-        let sha = match expected_sha256 {
-            Some(pin) => verify_sha256(source, pin)?,
-            None => file_sha256(source).map_err(|e| e.to_string())?,
-        };
-        let m = unpack_mcpb(source, &stage)?;
-        (m, sha)
-    };
+    let staged = Staged::new(source, expected_sha256)?;
+    let (manifest, sha256) = (staged.manifest.clone(), staged.sha256.clone());
+    let files = staged.files();
     // One install at a time takes a number and swaps its folder in.
     static INSTALLING: Mutex<()> = Mutex::new(());
     let _installing = INSTALLING.lock().unwrap_or_else(|e| e.into_inner());
@@ -800,19 +824,21 @@ pub fn install(source: &Path, expected_sha256: Option<&str>) -> Result<Installed
     sys::write_private_atomic(&counter, generation.to_string().as_bytes())
         .and_then(|()| {
             sys::write_private_atomic(
-                &stage.join(".generation"),
+                &files.join(".generation"),
                 generation.to_string().as_bytes(),
             )
         })
+        // Persist verified SHA-256 alongside manifest.
+        .and_then(|()| sys::write_private_atomic(&files.join(".sha256"), sha256.as_bytes()))
         .map_err(|e| format!("cannot number the installation: {e}"))?;
     let target = base.join(&manifest.id);
+    // The old one is there and whole until the new one is in its place; it goes with `staged`.
     if target.exists() {
-        fs::remove_dir_all(&target).map_err(|e| format!("cannot replace existing plugin: {e}"))?;
+        sys::exchange(&files, &target)
+            .map_err(|e| format!("cannot replace existing plugin: {e}"))?;
+    } else {
+        fs::rename(&files, &target).map_err(|e| format!("cannot activate plugin folder: {e}"))?;
     }
-    fs::rename(&stage, &target).map_err(|e| format!("cannot activate plugin folder: {e}"))?;
-    guard.disarm();
-    // Persist verified SHA-256 alongside manifest.
-    let _ = sys::write_private_atomic(&target.join(".sha256"), sha256.as_bytes());
     Ok(InstalledPlugin {
         id: manifest.id.clone(),
         version: manifest.version.clone(),
@@ -831,24 +857,49 @@ fn read_number(path: &Path) -> u64 {
         .unwrap_or(0)
 }
 
-fn copy_dir_plain(src: &Path, dst: &Path) -> Result<(), String> {
+/// Copies the folder `src`, which is at `at` in the plugin, and adds to `hash` the name, the kind
+/// and the contents of everything in it.
+fn copy_dir_plain(
+    src: &Path,
+    dst: &Path,
+    at: &Path,
+    hash: &mut digest::Context,
+) -> Result<(), String> {
+    if at.components().count() > MAX_NESTING_DEPTH {
+        return Err(format!(
+            "plugin folder nesting exceeds {MAX_NESTING_DEPTH} levels"
+        ));
+    }
     fs::create_dir_all(dst).map_err(|e| e.to_string())?;
-    for entry in fs::read_dir(src).map_err(|e| e.to_string())? {
-        let entry = entry.map_err(|e| e.to_string())?;
-        let sym = fs::symlink_metadata(entry.path()).map_err(|e| e.to_string())?;
+    let mut names = fs::read_dir(src)
+        .and_then(|entries| {
+            entries
+                .map(|e| e.map(|e| e.file_name()))
+                .collect::<io::Result<Vec<_>>>()
+        })
+        .map_err(|e| e.to_string())?;
+    names.sort();
+    for name in names {
+        let (path, target, at) = (src.join(&name), dst.join(&name), at.join(&name));
+        let sym = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
         if sym.file_type().is_symlink() {
             return Err(format!(
                 "symlinks are forbidden in plugin folders: {}",
-                entry.path().display()
+                path.display()
             ));
         }
-        let target = dst.join(entry.file_name());
+        hash.update(at.as_os_str().as_bytes());
         if sym.is_dir() {
-            copy_dir_plain(&entry.path(), &target)?;
+            hash.update(b"\0d");
+            copy_dir_plain(&path, &target, &at, hash)?;
         } else {
-            fs::copy(entry.path(), &target).map_err(|e| e.to_string())?;
             let mode = sym.permissions().mode() & 0o777;
-            let _ = fs::set_permissions(&target, fs::Permissions::from_mode(mode));
+            hash.update(if mode & 0o100 == 0 { b"\0f" } else { b"\0x" });
+            let mut own = digest::Context::new(&digest::SHA256);
+            copy_plain(&path, &target, u64::MAX, &mut own)
+                .and_then(|()| fs::set_permissions(&target, fs::Permissions::from_mode(mode)))
+                .map_err(|e| format!("cannot copy {}: {e}", path.display()))?;
+            hash.update(own.finish().as_ref());
         }
     }
     Ok(())
@@ -1014,6 +1065,7 @@ impl RunningPlugin {
     /// `net` (port and key), to its hosts.
     fn spawn(
         plugin: &InstalledPlugin,
+        bot: Option<&str>,
         workdir: &Path,
         extra_env: &[(String, String)],
         net: &(u16, String),
@@ -1068,6 +1120,8 @@ impl RunningPlugin {
                     .filter(|(k, _)| !is_forbidden_plugin_env(k))
                     .map(|(k, v)| (k.as_str(), v.as_str())),
             )
+            .env("BATE_APPD_SOCK", paths::socket())
+            .envs(bot.map(|bot| ("BATE_BOT_ID", bot)))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -1197,6 +1251,8 @@ impl RunningPlugin {
                 Ok(_) => {}
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => {
+                    // It may run on, with nothing more to hear from it: it is not used again.
+                    self.stdin = None;
                     return Err(Unknown("plugin process exited".into()));
                 }
             }
@@ -1257,6 +1313,7 @@ pub struct Launch<'a> {
     pub plugin: &'a InstalledPlugin,
     pub bot: Option<&'a str>,
     pub workdir: &'a Path,
+    /// What the person set on the bot's connector; what Bate itself tells a worker is not in it.
     pub extra_env: &'a [(String, String)],
     /// The service's proxy and the key under which it lets this worker reach its hosts.
     pub net: &'a (u16, String),
@@ -1374,6 +1431,7 @@ fn ensure_running<'a>(
         let _ = app_home;
         *worker = Some(RunningPlugin::spawn(
             launch.plugin,
+            launch.bot,
             launch.workdir,
             launch.extra_env,
             launch.net,
@@ -1613,9 +1671,16 @@ exec /bin/sleep 60
 "#,
         )
         .unwrap();
-        let mut proc =
-            RunningPlugin::spawn(&plugin, &work, &[], &no_net(), Arc::default(), Some(&app))
-                .unwrap();
+        let mut proc = RunningPlugin::spawn(
+            &plugin,
+            None,
+            &work,
+            &[],
+            &no_net(),
+            Arc::default(),
+            Some(&app),
+        )
+        .unwrap();
         assert_eq!(proc.write_limit, deadlines::PIPE_WRITE.default);
         proc.write_limit = Duration::from_millis(300);
         let (done, called) = mpsc::channel();
@@ -1636,6 +1701,81 @@ exec /bin/sleep 60
         let _ = fs::remove_dir_all(&root);
     }
 
+    /// `demo-plug` with `script` for its server, and the folder it works in.
+    fn plugin_running(name: &str, script: &str) -> (PathBuf, InstalledPlugin, PathBuf) {
+        let root = std::env::temp_dir().join(format!("bate-plugin-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let work = root.join("work");
+        fs::create_dir_all(root.join("app")).unwrap();
+        fs::create_dir_all(&work).unwrap();
+        let plugin = installed_at(&root, 1);
+        fs::write(plugin.dir.join("server.sh"), script).unwrap();
+        (root, plugin, work)
+    }
+
+    #[test]
+    fn a_plugin_that_closes_its_output_and_runs_on_is_replaced_at_the_next_call() {
+        let (root, plugin, work) = plugin_running(
+            "mute",
+            r#"#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"initialize"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id" ;;
+    *'"tools/call"'*)
+      if [ ! -e "$BATE_WORKSPACE/closed" ]; then
+        : > "$BATE_WORKSPACE/closed"
+        exec /bin/sleep 60 >&-
+      fi
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"pong-ok"}]}}\n' "$id" ;;
+  esac
+done
+"#,
+        );
+        let sup = Mutex::new(PluginSupervisor::with_app_home(root.join("app")));
+        ping_on(&sup, &plugin, &work).unwrap_err();
+        let again = ping_on(&sup, &plugin, &work).unwrap();
+        assert_eq!(again["content"][0]["text"], "pong-ok");
+        sup.lock().unwrap().stop_all();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_worker_is_told_its_own_bot_whatever_a_copied_connector_says() {
+        let (root, plugin, work) = plugin_running(
+            "told",
+            r#"#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"initialize"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id" ;;
+    *'"tools/call"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"%s %s"}]}}\n' "$id" "$BATE_BOT_ID" "$TEAM" ;;
+  esac
+done
+"#,
+        );
+        let connector: Connector = serde_json::from_value(json!({
+            "name": "demo-plug", "enabled": true, "transport": {"type": "stdio",
+                "command": "./server.sh", "args": [],
+                "env": {"BATE_BOT_ID": "b1", "BATE_APPD_SOCK": "/elsewhere", "TEAM": "north"}}
+        }))
+        .unwrap();
+        let sup = Mutex::new(PluginSupervisor::with_app_home(root.join("app")));
+        let net = no_net();
+        let launch = Launch {
+            plugin: &plugin,
+            bot: Some("b2"),
+            workdir: &work,
+            extra_env: &settings(connector),
+            net: &net,
+        };
+        let said = call_tool(&sup, launch, "ping", &Map::new(), || Ok(())).unwrap();
+        assert_eq!(said["content"][0]["text"], "b2 north");
+        sup.lock().unwrap().stop_all();
+        let _ = fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn mcpb_sha256_verification_permission_diff_lazy_boot_and_idle_hibernation() {
         let root = std::env::temp_dir().join(format!("bate-plugins-test-{}", std::process::id()));
@@ -1646,9 +1786,10 @@ exec /bin/sleep 60
         fs::create_dir_all(&work).unwrap();
 
         let bundle = make_mcpb(&root, "demo-plug", &["api.example.com"]);
-        let sha = file_sha256(&bundle).unwrap();
-        assert!(verify_sha256(&bundle, &sha).is_ok());
-        assert!(verify_sha256(&bundle, &"0".repeat(64)).is_err());
+        let sha = hex(digest::digest(&digest::SHA256, &fs::read(&bundle).unwrap()).as_ref());
+        assert!(check_pin(&sha, &sha).is_ok());
+        assert!(check_pin(&"0".repeat(64), &sha).is_err());
+        assert!(check_pin(&sha.to_uppercase(), &sha).is_err());
 
         // Unpack & verify manifest directly.
         let unpacked = root.join("unpacked");

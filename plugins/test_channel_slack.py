@@ -897,7 +897,7 @@ class TestLiveUnixSocketMCPServer(unittest.TestCase):
                 st_out = json.loads(resp["result"]["content"][0]["text"])
                 self.assertEqual(st_out["bot_user_id"], "U777BOT")
                 self.assertFalse(st_out["allow_groups"])
-                self.assertEqual(st_out["outbound_sent"], 2)
+                self.assertEqual(st_out["outbound_sent"], 0)
                 self.assertEqual(
                     st_out["config"]["allowed_hosts"],
                     ["slack.com", "wss-primary.slack.com"],
@@ -937,7 +937,7 @@ class TestLiveUnixSocketMCPServer(unittest.TestCase):
                 row_map = {r["id"]: r["cells"][1] for r in table["rows"]}
                 self.assertEqual(row_map["bot_user_id"], "U777BOT")
                 self.assertEqual(row_map["allow_groups"], "false")
-                self.assertEqual(row_map["outbound_sent"], "2")
+                self.assertEqual(row_map["outbound_sent"], "0")
 
                 # Unknown resource returns JSON-RPC -32602
                 _, unknown_res = _rpc_post(

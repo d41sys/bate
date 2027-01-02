@@ -783,8 +783,6 @@ fn prepare_recipe(
     source: Result<String, String>,
     (granted, level): (&[String], Level),
     (agent, answer): (Option<&[String]>, &str),
-    bot: &str,
-    sock: &str,
 ) -> Result<PreparedRecipeInstall, Refusal> {
     let mut recipe = match source {
         Ok(rid) => crate::recipes::list_all()
@@ -847,11 +845,8 @@ fn prepare_recipe(
             .to_string_lossy()
             .into_owned();
         let args = crate::plugins::resolve_server_args(inst);
-        let mut env = inst.manifest.server.env.clone();
-        env.entry("BATE_APPD_SOCK".to_owned())
-            .or_insert_with(|| sock.to_owned());
-        env.entry("BATE_BOT_ID".to_owned())
-            .or_insert_with(|| bot.to_owned());
+        // What the worker is told comes from the plugin and the bot of the moment it starts.
+        let env = BTreeMap::new();
         let connector = Connector {
             name: inst.id.clone(),
             enabled: true,
@@ -9079,13 +9074,9 @@ impl Core {
                 };
                 sys::create_private_dir(&workdir)
                     .map_err(|e| ("internal", format!("cannot prepare plugin folder: {e}")))?;
-                let mut extra_env = vec![(
-                    "BATE_APPD_SOCK".to_owned(),
-                    paths::socket().to_string_lossy().into_owned(),
-                )];
-                if let Some(bot) = bot_opt.as_ref() {
-                    extra_env.push(("BATE_BOT_ID".to_owned(), bot.clone()));
-                }
+                let extra_env = bot_opt
+                    .as_deref()
+                    .map_or_else(Vec::new, |bot| self.plugin_settings(bot, &plugin_id));
                 let net = self
                     .plugin_net(&installed, bot_opt.as_deref())
                     .map_err(|e| ("plugin_failed", e.to_string()))?;
@@ -9161,16 +9152,10 @@ impl Core {
                 };
                 let agent = self.store.agent(&bot).map_err(internal)?;
                 let level = self.store.level(&bot, Kind::AppleRead).map_err(internal)?;
-                let sock = paths::socket().to_string_lossy().into_owned();
                 let (tx, id) = (self.tx.clone(), id.clone());
                 thread::spawn(move || {
-                    let result = prepare_recipe(
-                        source,
-                        (&granted, level),
-                        (agent.as_deref(), &answer),
-                        &bot,
-                        &sock,
-                    );
+                    let result =
+                        prepare_recipe(source, (&granted, level), (agent.as_deref(), &answer));
                     let _ = tx.send(Msg::RecipeInstalled {
                         client,
                         id,
@@ -15874,13 +15859,7 @@ impl Core {
             return Ok(());
         };
         let workdir = paths::bot_dir(bot);
-        let extra_env = vec![
-            (
-                "BATE_APPD_SOCK".to_owned(),
-                paths::socket().to_string_lossy().into_owned(),
-            ),
-            ("BATE_BOT_ID".to_owned(), bot.to_owned()),
-        ];
+        let extra_env = self.plugin_settings(bot, &installed.id);
         // Without the proxy there is no network limit, and no start.
         let net = self.plugin_net(&installed, Some(bot));
         let sup = self.plugins.clone();
@@ -19152,6 +19131,14 @@ impl Core {
         });
     }
 
+    /// What the person set on the connector that attaches `plugin` to `bot`: every call of the bot
+    /// is made with it, so that they all reach one worker.
+    fn plugin_settings(&self, bot: &str, plugin: &str) -> Vec<(String, String)> {
+        (self.store.connectors(bot).ok().into_iter().flatten())
+            .find(|c| c.name == plugin && crate::plugins::attaches(c))
+            .map_or_else(Vec::new, crate::plugins::settings)
+    }
+
     /// The worker behind the connector `name` of `bot`, when that is an attached plugin that
     /// is on. A project's connector of the same name takes its place.
     fn plugin_upstream(&mut self, bot: &str, name: &str) -> Option<Upstream> {
@@ -19163,9 +19150,6 @@ impl Core {
         }
         let connector = (self.store.connectors(bot).ok()?.into_iter())
             .find(|c| c.name == name && c.enabled && crate::plugins::attaches(c))?;
-        let Transport::Stdio { env, .. } = connector.transport else {
-            return None;
-        };
         let installed = crate::plugins::read_installed(name)
             .ok()
             .filter(|p| p.enabled)?;
@@ -19176,7 +19160,7 @@ impl Core {
                 plugin: installed,
                 bot: bot.to_owned(),
                 workdir: paths::bot_dir(bot),
-                env: env.into_iter().collect(),
+                env: crate::plugins::settings(connector),
                 net,
             })),
             socket: None,
