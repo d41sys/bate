@@ -192,8 +192,8 @@ pub fn show(app: &mut App, tab: Tab) {
     }
 }
 
-/// How many things wait for the person, as "Needs you" lists them: the count of the sidebar and
-/// of the Dock and the menu bar. The day's lists are read as the page reads them, once for each reply.
+/// How many things wait for the person, as "Needs you" lists them: the count of the sidebar, the
+/// Dock and the menu bar. The day's lists are read as the page reads them, once for each reply.
 pub fn waiting(app: &App) -> usize {
     let pages = &app.state.pages;
     let read = Read {
