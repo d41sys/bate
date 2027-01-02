@@ -683,8 +683,9 @@ fn free_at(path: &Path) -> io::Result<u64> {
     if unsafe { libc::statvfs(path.as_ptr(), disk.as_mut_ptr()) } != 0 {
         return Err(io::Error::last_os_error());
     }
+    // SAFETY: the call gave 0, so it is filled.
     let disk = unsafe { disk.assume_init() };
-    Ok(u64::from(disk.f_bavail) * disk.f_frsize as u64)
+    Ok(u64::from(disk.f_bavail) * disk.f_frsize)
 }
 
 fn unpack_in(
