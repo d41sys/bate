@@ -22,7 +22,7 @@ dark off
 settle
 press rows-choose
 expect-panel open every-row
-panel-pick /tables/customers.csv
+panel-pick /tables/comments.csv
 wait
 settle
 snapshot native-every-row-refused-light
@@ -32,18 +32,30 @@ snapshot native-every-row-refused-dark
 dark off
 settle
 press rows-choose
-panel-pick /tables/customers.xlsx
+panel-pick /tables/comments.xlsx
 wait
 settle
 focus rows:request
-type Find the website of
+type Is
 press rows-column-0
+type  praise, a complaint or a question? Answer with one word.
+focus rows:column
+type Kind
 settle
 snapshot native-every-row-chosen-light
 dark on
 settle
 snapshot native-every-row-chosen-dark
 dark off
+settle
+size 560 900
+settle
+snapshot native-every-row-chosen-narrow-light
+dark on
+settle
+snapshot native-every-row-chosen-narrow-dark
+dark off
+size 1000 1000
 settle
 press rows-try
 wait

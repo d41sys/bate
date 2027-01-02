@@ -20,10 +20,10 @@ fn all_rows_are_only_asked_with_the_request_that_was_tried() {
     let mut w = opened("b1");
     w.rt.update(|app, _| app.go(Screen::EveryRow));
     come(&mut w);
-    let path = std::path::Path::new("/tables/customers.xlsx");
+    let path = std::path::Path::new("/tables/comments.xlsx");
     w.rt.update(|app, _| every_row::chosen(app, path));
     come(&mut w);
-    assert!(shows(&mut w.rt, "Only the first sheet, “Customers”"));
+    assert!(shows(&mut w.rt, "Only the first sheet, “Comments”"));
     // With no request there is nothing to try.
     w.rt.press_key("rows-try");
     come(&mut w);

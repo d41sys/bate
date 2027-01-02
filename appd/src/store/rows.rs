@@ -18,6 +18,8 @@ pub struct Run {
     pub bot: String,
     pub file: String,
     pub semicolons: bool,
+    /// The file was a workbook, whose cells are text or values and never run as they stand.
+    pub workbook: bool,
     /// What the columns are called, and the cells of the file's first row.
     pub names: Vec<String>,
     pub columns: Vec<String>,
@@ -37,7 +39,8 @@ pub enum Came<'a> {
     Failed(&'a str),
 }
 
-const RUN: &str = "SELECT id, bot, file, semicolons, columns, request, name, state, round, upto \
+const RUN: &str = "SELECT id, bot, file, semicolons, columns, request, name, state, round, upto, \
+     sheet IS NOT NULL \
      FROM row_runs WHERE id = ?1 AND state != 'reading'";
 
 fn run_of(r: &Row) -> Result<Run> {
@@ -54,6 +57,7 @@ fn run_of(r: &Row) -> Result<Run> {
         state: r.get(7)?,
         round: r.get(8)?,
         upto: r.get(9)?,
+        workbook: r.get(10)?,
     })
 }
 

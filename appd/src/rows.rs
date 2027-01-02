@@ -49,18 +49,34 @@ fn cell(text: &str) -> String {
     }
 }
 
-/// An answer that a spreadsheet would work out as a formula, with the apostrophe before it that
-/// makes it text. A plain number, as `-5` or `+1,5 %`, is left as it is.
-fn guarded(answer: &str) -> String {
-    let formula = answer.starts_with(['=', '+', '-', '@', '\t', '\r', '＝', '＋', '－', '＠']);
-    if formula && !is_number(answer) {
-        format!("'{answer}")
+/// Text that a spreadsheet would work out as a formula, with the apostrophe before it that makes
+/// it text. A plain number, as `-5` or `+1,5 %`, is left as it is.
+fn guarded(text: &str) -> String {
+    let formula = text.starts_with(['=', '+', '-', '@', '\t', '\r', '＝', '＋', '－', '＠']);
+    if formula && !is_number(text) {
+        format!("'{text}")
     } else {
-        answer.to_owned()
+        text.to_owned()
+    }
+}
+
+/// A cell of a workbook, where text that looks like a formula is only text and a CSV file would
+/// make it one. With a sign and no letter it is a phone number, and is left as it is.
+fn of_workbook(text: &str) -> String {
+    let signed = text.starts_with(['+', '-', '＋', '－']);
+    if signed && !text.contains(char::is_alphabetic) {
+        text.to_owned()
+    } else {
+        guarded(text)
     }
 }
 
 fn is_number(text: &str) -> bool {
+    // A workbook keeps a small number as `-1.5E-05`.
+    let (text, power) = text.split_once(['e', 'E']).unwrap_or((text, "0"));
+    if power.parse::<i32>().is_err() {
+        return false;
+    }
     let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
     let digits = digits.strip_suffix('%').unwrap_or(digits).trim_end();
     digits.starts_with(|c: char| c.is_ascii_digit())
@@ -105,7 +121,11 @@ pub fn save(store: &Store, run: &Run, now: u64) -> io::Result<String> {
 fn write(store: &Store, run: &Run, mut out: impl Write) -> io::Result<()> {
     let sign = if run.semicolons { ";" } else { "," };
     let line = |cells: &[String], last: &str| {
-        let cells: Vec<String> = (cells.iter().map(|c| cell(c)))
+        let kept = |text: &String| match run.workbook {
+            true => cell(&of_workbook(text)),
+            false => cell(text),
+        };
+        let cells: Vec<String> = (cells.iter().map(kept))
             .chain([cell(&guarded(last))])
             .collect();
         format!("{}\r\n", cells.join(sign))
@@ -133,8 +153,37 @@ mod tests {
         for formula in ["=1+1", "+cmd", "-5+3", "@SUM(A1)", "\tx", "-", "＝1", "-x5"] {
             assert_eq!(guarded(formula), format!("'{formula}"));
         }
-        for plain in ["-5", "+1,5 %", "-1.200,50", "a=b", "", "5-3"] {
+        for plain in ["-5", "+1,5 %", "-1.200,50", "-1.5E-05", "a=b", "", "5-3"] {
             assert_eq!(guarded(plain), plain);
         }
+    }
+
+    #[test]
+    fn text_of_a_workbook_becomes_no_formula_and_a_csv_file_stays_as_it_was() {
+        let saved = |sheet: Option<&str>| {
+            let store = Store::open(Path::new(":memory:")).unwrap();
+            store.create_bot("b", "Bot", 0).unwrap();
+            let row = ["@SUM(A1)", "-2+cmd", "=A1", "+84 90 123 456", "-1.5E-05"];
+            let table = Table {
+                columns: ["=x", "b", "c", "d", "e"].map(str::to_owned).to_vec(),
+                rows: vec![row.map(str::to_owned).to_vec()],
+                sheet: sheet.map(str::to_owned),
+                ..Table::default()
+            };
+            let id = store.add_rows("b", "t", &table, 0).unwrap();
+            assert!(store.begin_rows(id, ("{b}", "New"), &[1], 3).unwrap());
+            let run = store.rows_run(id).unwrap().unwrap();
+            let mut out = Vec::new();
+            write(&store, &run, &mut out).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        assert_eq!(
+            saved(Some("Sheet 1")),
+            "\u{feff}'=x,b,c,d,e,New\r\n'@SUM(A1),'-2+cmd,'=A1,+84 90 123 456,-1.5E-05,\r\n"
+        );
+        assert_eq!(
+            saved(None),
+            "\u{feff}=x,b,c,d,e,New\r\n@SUM(A1),-2+cmd,=A1,+84 90 123 456,-1.5E-05,\r\n"
+        );
     }
 }

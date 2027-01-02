@@ -351,7 +351,10 @@ fn picked(app: &App, cx: &Cx, k: &Tokens, path: &str) -> V {
     rows.push(forms::setting(
         k,
         "Bot",
-        Some("It answers with its own model and instructions, and uses no tools."),
+        Some(
+            "It answers from the row and what it knows, with its own model and instructions. It \
+             uses no tools and no web.",
+        ),
         forms::row_select(
             app,
             cx,
@@ -774,13 +777,16 @@ fn table(app: &App, k: &Tokens, run: &Run, named: &[String], lines: &[Line]) -> 
 /// What the made-up service answers: a table for each state a run can be in, by its number.
 #[cfg(feature = "gui")]
 pub fn made_up(request: &Value) -> Result<Value, &'static str> {
-    const NAMES: [(&str, &str); 6] = [
-        ("Bánh Mì Hòa Mã", "Đà Lạt"),
-        ("Orchard & Sons", "Huế"),
-        ("Phở Thìn, Lò Đúc", "Hà Nội"),
-        ("Blue Plum Jam", "Hội An"),
-        ("Nhà Sách Cá Chép", "Hồ Chí Minh City"),
-        ("Valley Station", "Cần Thơ"),
+    const COMMENTS: [(&str, &str); 6] = [
+        ("The plum jam was gone in a day. Thank you!", "Praise"),
+        ("Two jars in my box were broken.", "Complaint"),
+        ("Do you send to Đà Lạt?", "Question"),
+        ("Bánh mì ngon, giao nhanh.", "Praise"),
+        (
+            "The pear tree came dry, and nobody has answered my letter.",
+            "Complaint",
+        ),
+        ("When are the apples ready?", "Question"),
     ];
     let run = |id: i64| {
         let (state, upto, answered, failed) = match id {
@@ -797,10 +803,10 @@ pub fn made_up(request: &Value) -> Result<Value, &'static str> {
         );
         let asked: u64 = answered + failed;
         json!({
-            "run": id, "bot": "b1", "file": "customers.xlsx", "sheet": "Customers", "sheets": 3,
-            "columns": ["Company", "City", "Contact", "Phone"],
-            "request": "Find the website of {Company} in {City}. Answer with the address only.",
-            "column": "Website", "state": state, "reason": reason, "trial": upto < 128,
+            "run": id, "bot": "b1", "file": "comments.xlsx", "sheet": "Comments", "sheets": 3,
+            "columns": ["Comment", "City", "Name", "Date"],
+            "request": "Is {Comment} praise, a complaint or a question? Answer with one word.",
+            "column": "Kind", "state": state, "reason": reason, "trial": upto < 128,
             "upto": upto, "total": 128, "answered": answered, "failed": failed,
             "left": 128 - asked, "tokens": asked * 412, "cost": asked * 2_300,
             "guess": {"tokens": (128 - asked) * 412, "cost": (128 - asked) * 2_300}, "at": 0,
@@ -817,13 +823,13 @@ pub fn made_up(request: &Value) -> Result<Value, &'static str> {
                      choose that file.",
                 );
             }
-            json!({"columns": ["Company", "City", "Contact", "Phone"], "rows": 128,
-                "sheet": "Customers", "sheets": 3})
+            json!({"columns": ["Comment", "City", "Name", "Date"], "rows": 128,
+                "sheet": "Comments", "sheets": 3})
         }
         "try_rows" => json!({"run": 6}),
         "act_rows" if request["action"] == "delete" => json!({"deleted": true}),
         "act_rows" => json!({}),
-        "save_rows" => json!({"path": "/exports/bate-rows-customers-1754000000000.csv"}),
+        "save_rows" => json!({"path": "/exports/bate-rows-comments-1754000000000.csv"}),
         "list_rows" => json!({"runs": (1..=6).rev().map(run).collect::<Vec<_>>()}),
         _ => {
             let id = request["run"].as_i64().unwrap_or(1);
@@ -837,17 +843,14 @@ pub fn made_up(request: &Value) -> Result<Value, &'static str> {
                 .skip(from as usize)
                 .take(SHOWN as usize)
                 .map(|n| {
-                    let (name, city) = NAMES[(n as usize - 1) % NAMES.len()];
+                    let (comment, kind) = COMMENTS[(n as usize - 1) % COMMENTS.len()];
                     let wrong = failed > 0 && n % 41 == 2;
-                    let site: String = (name.to_lowercase().chars())
-                        .filter(char::is_ascii_alphanumeric)
-                        .collect();
-                    let answer = (n <= settled && !wrong).then(|| format!("www.{site}.example"));
+                    let answer = (n <= settled && !wrong).then_some(kind);
                     let why = wrong.then_some("The model returned no answer.");
-                    json!({"row": n, "cells": [name, city], "answer": answer, "error": why})
+                    json!({"row": n, "cells": [comment], "answer": answer, "error": why})
                 })
                 .collect();
-            json!({"run": run, "named": ["Company", "City"], "rows": rows})
+            json!({"run": run, "named": ["Comment"], "rows": rows})
         }
     })
 }
