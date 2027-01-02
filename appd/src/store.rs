@@ -4778,8 +4778,14 @@ impl Store {
                 "UPDATE transcript SET entry = ?1 WHERE seq = ?2",
                 params![entry, seq],
             )?;
-            // A kept reply that lost words is not kept any more. The search index is made anew below.
-            tx.execute("DELETE FROM kept_replies WHERE seq = ?1", [seq])?;
+            // A kept reply that lost words is not kept any more. Its mark is on its first piece,
+            // which may not be one that had them. The search index is made anew below.
+            tx.execute(
+                "DELETE FROM kept_replies WHERE seq = (SELECT max(s.seq) FROM search_items s \
+                 JOIN transcript t ON t.seq = ?1 WHERE s.conversation = t.conversation \
+                 AND s.kind = 'reply' AND s.seq <= ?1 AND json_extract(t.entry, '$.type') = 'text')",
+                [seq],
+            )?;
         }
         let mut briefs = Vec::new();
         for (table, kind) in [
@@ -12655,6 +12661,19 @@ mod tests {
         assert!(store.keep_reply(&chat, first, true, 14).unwrap());
         store.delete_conversation("a", &chat, &[]).unwrap();
         assert_eq!(count(&store, "kept_replies", "seq", &first.to_string()), 0);
+
+        // Words forgotten from a later piece of a reply let go of the whole of it.
+        let chat = store.new_conversation_ephemeral("a", 2, false).unwrap().id;
+        let piece = |delta: &str| {
+            let entry = json!({"type": "text", "delta": delta});
+            store.append(&chat, 7, &entry).unwrap()
+        };
+        let start = piece("The key is under ");
+        piece("the blue pot");
+        assert!(store.keep_reply(&chat, start, true, 15).unwrap());
+        let found = store.find_said("a", "blue pot").unwrap();
+        store.forget_said("a", "blue pot", &found).unwrap();
+        assert_eq!(store.kept_in(&chat).unwrap(), [0i64; 0]);
         drop(store);
         let _ = std::fs::remove_dir_all(&dir);
     }

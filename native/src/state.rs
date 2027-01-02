@@ -4504,10 +4504,13 @@ mod tests {
 
         assert!(state.line(crate::bridge::ENDED).is_empty());
         assert_eq!(state.connection, Connection::Connecting);
-        let lost = Some("the connection to the service was lost");
+        let lost = Some("The connection to the service was lost before the answer came.");
+        let changed = Some(
+            "The connection to the service was lost before the answer came. What you asked for may have been done.",
+        );
         let saves = &state.pages.saves;
         assert!(!saves.busy("room:send") && !saves.saved("room:send"));
-        assert_eq!(saves.error("room:send"), lost);
+        assert_eq!(saves.error("room:send"), changed);
         assert_eq!(saves.output("room:send"), None);
         assert_eq!(state.pages.error("found"), lost);
         // This one is asked for again by itself.
