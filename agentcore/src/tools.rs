@@ -4887,6 +4887,80 @@ deleted file mode 100644
     }
 
     #[test]
+    fn apply_patch_changes_the_function_its_at_lines_name() {
+        let d = dir("patch-named").canonicalize().unwrap();
+        let text = |a: &str, b: &str| {
+            format!(
+                "fn a() {{\n    return {a};\n}}\nfn b() {{\n    let x = 2;\n    let y = 3;\n    return {b};\n}}\n"
+            )
+        };
+        fs::write(d.join("f"), text("1", "1")).unwrap();
+        let patch = "*** Begin Patch\n*** Update File: f\n@@ fn b() {\n-    return 1;\n+    return 2;\n*** End Patch\n";
+        apply_kept(&d, patch, &Control::default(), &Ledger::default()).unwrap();
+        assert_eq!(fs::read_to_string(d.join("f")).unwrap(), text("1", "2"));
+
+        let class = |a: &str, b: &str| {
+            format!(
+                "class A:\n    def f(self):\n        return {a}\nclass B:\n    def f(self):\n        return {b}\n"
+            )
+        };
+        fs::write(d.join("c"), class("1", "1")).unwrap();
+        let patch = "*** Begin Patch\n*** Update File: c\n@@ class B:\n@@     def f(self):\n-        return 1\n+        return 2\n*** End Patch\n";
+        apply_kept(&d, patch, &Control::default(), &Ledger::default()).unwrap();
+        assert_eq!(fs::read_to_string(d.join("c")).unwrap(), class("1", "2"));
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn apply_patch_counts_lines_added_above_before_it_reads_a_later_hunk() {
+        let d = dir("patch-shift").canonicalize().unwrap();
+        let block = |c: &str| format!("fn f() {{\n    a();\n    b();\n    {c}();\n    d();\n}}\n");
+        let file = block("c").repeat(6);
+        fs::write(d.join("f"), &file).unwrap();
+        let patch = "--- a/f\n+++ b/f\n@@ -0,0 +1,6 @@\n+1\n+2\n+3\n+4\n+5\n+6\n@@ -26,5 +32,5 @@\n     a();\n     b();\n-    c();\n+    C();\n     d();\n }\n";
+        apply_kept(&d, patch, &Control::default(), &Ledger::default()).unwrap();
+        let expected = format!(
+            "1\n2\n3\n4\n5\n6\n{}{}{}",
+            block("c").repeat(4),
+            block("C"),
+            block("c")
+        );
+        assert_eq!(fs::read_to_string(d.join("f")).unwrap(), expected);
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn apply_patch_keeps_the_source_of_a_copy_and_makes_the_empty_file() {
+        let d = dir("patch-copy").canonicalize().unwrap();
+        fs::write(d.join("x"), "kept\n").unwrap();
+        fs::create_dir(d.join("pkg")).unwrap();
+        let patch = "diff --git a/x b/y\nsimilarity index 100%\ncopy from x\ncopy to y\ndiff --git a/pkg/__init__.py b/pkg/__init__.py\nnew file mode 100644\nindex 0000000..e69de29\n";
+        apply_kept(&d, patch, &Control::default(), &Ledger::default()).unwrap();
+        assert_eq!(fs::read_to_string(d.join("x")).unwrap(), "kept\n");
+        assert_eq!(fs::read_to_string(d.join("y")).unwrap(), "kept\n");
+        assert_eq!(fs::read_to_string(d.join("pkg/__init__.py")).unwrap(), "");
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn apply_patch_keeps_line_ends_and_the_mode_of_a_moved_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = dir("patch-ends").canonicalize().unwrap();
+        fs::write(d.join("mixed"), "a\nb\nc\r\nd\n").unwrap();
+        fs::write(d.join("run.sh"), "#!/bin/sh\n").unwrap();
+        fs::set_permissions(d.join("run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+        let patch = "*** Begin Patch\n*** Update File: mixed\n@@\n a\n-b\n+B\n*** Update File: run.sh\n*** Move to: moved.sh\n*** End Patch\n";
+        apply_kept(&d, patch, &Control::default(), &Ledger::default()).unwrap();
+        assert_eq!(
+            fs::read_to_string(d.join("mixed")).unwrap(),
+            "a\nB\nc\r\nd\n"
+        );
+        let mode = fs::metadata(d.join("moved.sh")).unwrap().mode();
+        assert_eq!(mode & 0o777, 0o755);
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
     fn apply_patch_is_atomic_on_bad_hunk_and_refuses_path_traversal() {
         let d = dir("patch-atomic").canonicalize().unwrap();
         fs::write(d.join("good.txt"), "before\n").unwrap();

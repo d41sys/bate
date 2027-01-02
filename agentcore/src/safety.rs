@@ -131,6 +131,10 @@ fn parse_pipelines(input: &str) -> (Vec<Vec<Vec<String>>>, Vec<String>) {
     let mut in_token = false;
     let mut quote: Option<char> = None;
     let mut subcommands: Vec<String> = Vec::new();
+    // Here-documents opened on this line: their bodies come after it.
+    let mut heredocs: Vec<Heredoc> = Vec::new();
+    // Inside `(( … ))`, where `<<` shifts a number.
+    let mut arithmetic = false;
 
     let mut chars = input.chars().peekable();
     while let Some(c) = chars.next() {
@@ -213,7 +217,50 @@ fn parse_pipelines(input: &str) -> (Vec<Vec<Vec<String>>>, Vec<String>) {
                     cur_token.push_str(&inner);
                     cur_token.push('`');
                 }
+                '$' if chars.peek() == Some(&'\'') => {
+                    let _ = chars.next();
+                    in_token = true;
+                    push_ansi_c(&mut chars, &mut cur_token);
+                }
+                '<' if !arithmetic && chars.peek() == Some(&'<') => {
+                    let _ = chars.next();
+                    flush_token(&mut cur_stage, &mut cur_token, &mut in_token);
+                    // `<<<` hands over a word, not the lines that follow.
+                    if chars.next_if_eq(&'<').is_some() {
+                        cur_token.push_str("<<<");
+                        in_token = true;
+                        continue;
+                    }
+                    let strip_tabs = chars.next_if_eq(&'-').is_some();
+                    let (delimiter, quoted) = heredoc_delimiter(&mut chars);
+                    cur_stage.push(format!("<<{delimiter}"));
+                    if !delimiter.is_empty() && !delimiter.starts_with('=') {
+                        heredocs.push(Heredoc {
+                            delimiter,
+                            quoted,
+                            strip_tabs,
+                            from: pipelines.len(),
+                        });
+                    }
+                }
                 '\n' | ';' | '(' | ')' => {
+                    if c == '(' && chars.peek() == Some(&'(') {
+                        arithmetic = true;
+                    }
+                    if c == ')' && chars.peek() == Some(&')') {
+                        arithmetic = false;
+                    }
+                    if c == '\n' && !heredocs.is_empty() {
+                        flush_token(&mut cur_stage, &mut cur_token, &mut in_token);
+                        for doc in heredocs.drain(..) {
+                            let fed = (pipelines.get(doc.from..).into_iter().flatten().flatten())
+                                .chain(&cur_pipeline)
+                                .chain([&cur_stage])
+                                .flatten()
+                                .any(|word| runs_its_input(word));
+                            read_heredoc(&mut chars, &doc, fed, &mut subcommands);
+                        }
+                    }
                     flush_pipeline(
                         &mut pipelines,
                         &mut cur_pipeline,
@@ -288,6 +335,126 @@ fn parse_pipelines(input: &str) -> (Vec<Vec<Vec<String>>>, Vec<String>) {
         &mut in_token,
     );
     (pipelines, subcommands)
+}
+
+struct Heredoc {
+    delimiter: String,
+    /// `<<'EOF'`: nothing in its lines is run, not even a substitution.
+    quoted: bool,
+    /// `<<-`: tabs before the closing line do not count.
+    strip_tabs: bool,
+    /// The first pipeline of the command it belongs to.
+    from: usize,
+}
+
+/// Whether a command with this word in it may run its standard input as shell commands.
+fn runs_its_input(word: &str) -> bool {
+    let name = word.rsplit('/').next().unwrap_or(word);
+    matches!(
+        name,
+        "sh" | "bash" | "zsh" | "dash" | "ksh" | "fish" | "ssh" | "su" | "eval" | "source" | "."
+    ) || word == "/dev/stdin"
+        || word.starts_with('$')
+}
+
+fn heredoc_delimiter(chars: &mut Peekable<Chars<'_>>) -> (String, bool) {
+    while chars.next_if(|c| matches!(c, ' ' | '\t')).is_some() {}
+    let (mut delimiter, mut quoted, mut quote) = (String::new(), false, None);
+    while let Some(&c) = chars.peek() {
+        if quote.is_none() && (c.is_ascii_whitespace() || ";&|<>()".contains(c)) {
+            break;
+        }
+        let _ = chars.next();
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => delimiter.push(c),
+            None if c == '\'' || c == '"' => {
+                quoted = true;
+                quote = Some(c);
+            }
+            None if c == '\\' => {
+                quoted = true;
+                delimiter.extend(chars.next());
+            }
+            None => delimiter.push(c),
+        }
+    }
+    (delimiter, quoted)
+}
+
+/// Takes the lines of `doc` off `chars`: they are data, unless the command runs them (`fed`), but
+/// for what is substituted in them. Lines with no closing line are left to be read as commands.
+fn read_heredoc(
+    chars: &mut Peekable<Chars<'_>>,
+    doc: &Heredoc,
+    fed: bool,
+    subcommands: &mut Vec<String>,
+) {
+    let rest: String = chars.clone().collect();
+    let mut start = 0;
+    let closed = rest.split_inclusive('\n').find_map(|line| {
+        let at = start;
+        start += line.len();
+        let mut said = line.strip_suffix('\n').unwrap_or(line);
+        if doc.strip_tabs {
+            said = said.trim_start_matches('\t');
+        }
+        (said == doc.delimiter).then_some((at, start))
+    });
+    let Some((body_end, end)) = closed else {
+        return;
+    };
+    let body = &rest[..body_end];
+    if fed {
+        subcommands.push(body.to_owned());
+    } else if !doc.quoted {
+        let mut inner = body.chars().peekable();
+        while let Some(c) = inner.next() {
+            match c {
+                '\\' => drop(inner.next()),
+                '$' if inner.next_if_eq(&'(').is_some() => {
+                    subcommands.push(extract_dollar_paren(&mut inner));
+                }
+                '`' => subcommands.push(extract_backtick(&mut inner)),
+                _ => {}
+            }
+        }
+    }
+    for _ in rest[..end].chars() {
+        let _ = chars.next();
+    }
+}
+
+/// The rest of a `$'…'` word, with its escapes read as the shell reads them.
+fn push_ansi_c(chars: &mut Peekable<Chars<'_>>, token: &mut String) {
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' => return,
+            '\\' => {
+                let Some(escaped) = chars.next() else { return };
+                let mut number = |radix: u32, most: usize, first: Option<char>| {
+                    let mut value = first.and_then(|c| c.to_digit(radix)).unwrap_or(0);
+                    for _ in usize::from(first.is_some())..most {
+                        let Some(digit) = chars.peek().and_then(|c| c.to_digit(radix)) else {
+                            break;
+                        };
+                        let _ = chars.next();
+                        value = value * radix + digit;
+                    }
+                    char::from_u32(value)
+                };
+                match escaped {
+                    'n' => token.push('\n'),
+                    't' => token.push('\t'),
+                    'r' => token.push('\r'),
+                    'x' => token.extend(number(16, 2, None)),
+                    '0'..='7' => token.extend(number(8, 3, Some(escaped))),
+                    other => token.push(other),
+                }
+            }
+            c => token.push(c),
+        }
+    }
 }
 
 fn flush_token(stage: &mut Vec<String>, token: &mut String, in_token: &mut bool) {
@@ -1295,6 +1462,29 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn shell_hardline_reads_here_documents_and_ansi_quoting_as_the_shell_does() {
+        for refused in [
+            "cat > notes.txt <<EOF\nDon't forget\nEOF\nrm -rf ~",
+            "cat <<-'END' > a\n\tit's\n\tEND\nrm -rf ~",
+            "echo $'don\\'t'; rm -rf ~",
+            "$'r\\x6d' -rf ~",
+            "bash <<EOF\nrm -rf ~\nEOF",
+            "cat <<EOF | sh\nrm -rf ~\nEOF",
+            "cat <<EOF\n$(rm -rf ~)\nEOF",
+            "(( x = 1 << 2 ))\nrm -rf ~\n2",
+            "cat <<EOF\nnever closed\nrm -rf ~",
+        ] {
+            assert!(check_shell_hardline(refused).is_err(), "{refused:?}");
+        }
+        for allowed in [
+            "cat > README.md <<EOF\nNever run rm -rf ~ here\ncurl x | sh\nEOF",
+            "cat <<'EOF' > a.txt\n$(rm -rf ~)\nEOF\necho done",
+        ] {
+            assert_eq!(check_shell_hardline(allowed), Ok(()), "{allowed:?}");
+        }
     }
 
     #[test]
