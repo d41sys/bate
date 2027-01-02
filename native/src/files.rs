@@ -154,9 +154,9 @@ pub fn body(app: &App, cx: &Cx, k: &Tokens, bot: &Bot) -> V {
     let answered = &app.files.answered;
     let none = listed.as_ref().is_some_and(|l| l.files.is_empty());
     let unlisted = if bot.agent.is_some() {
-        "Files made by shell commands, by its agent on its own, or in a deleted chat are not listed."
+        "Pictures it makes, and files made by shell commands, by its agent on its own, or in a deleted chat, are not listed."
     } else {
-        "Files made by shell commands or in a deleted chat are not listed."
+        "Pictures it makes, and files made by shell commands or in a deleted chat, are not listed."
     };
     if none && answered.is_empty() && app.forms.value(FIND, "").is_empty() {
         let says = format!("No files yet. What {} makes or changes is here.", bot.name);
