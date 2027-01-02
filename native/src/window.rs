@@ -99,7 +99,7 @@ pub(crate) fn repaint(app: &App, act: &mut Act) {
 }
 
 /// The chords of the window (`nav.ts`, the page's `shortcut`): ⌘1 to ⌘9 and ⌘[ and ⌘] (or ⌃Tab
-/// and ⇧⌃Tab) open a bot, ⌘F finds in the conversation, ⌘J asks aside, ⌘, opens Settings, ⌘Z takes back what was archived last while the conversations are listed, ⌘K the palette, ⌘N
+/// and ⇧⌃Tab) open a bot, ⌘F finds in the conversation, ⇧⌘F opens the search page (with the words of the palette when that is open), ⌘J asks aside, ⌘, opens Settings, ⌘Z takes back what was archived last while the conversations are listed, ⌘K the palette, ⌘N
 /// the page for a new bot and ⇧⌘N another window; ⌘+, ⌘- and ⌘0 set how large a chat's words are. A bot that is opened by a key has the focus in
 /// its message box. Behind a sheet that is open none of them does anything.
 fn shortcuts() -> Shortcuts<App> {
@@ -131,6 +131,7 @@ fn shortcuts() -> Shortcuts<App> {
                 crate::talk::open_find(app, act);
             }
         })
+        .bind("mod+shift+f", "search", crate::search_page::open)
         .bind("mod+j", "ask-aside", |app, act| {
             if !covered(app) {
                 app.show(act);
@@ -193,9 +194,14 @@ fn shortcuts() -> Shortcuts<App> {
 /// what is written there: then only the message box takes it. What they do depends on what is open, so they are not in the table of
 /// `shortcuts`: keys that nothing in the window took come here, with the message box focused or
 /// not.
-fn key(app: &mut App, _: &mut Act, ev: &KeyEvent) -> bool {
+fn key(app: &mut App, act: &mut Act, ev: &KeyEvent) -> bool {
     if ev.key == "Escape" {
         return app.escape();
+    }
+    if app.screen == Screen::Search {
+        let m = ev.mods;
+        return !(m.cmd || m.alt || m.ctrl || m.shift || covered(app))
+            && crate::search_page::key(app, act, &ev.key);
     }
     ev.key == "Enter"
         && ev.mods.cmd
@@ -350,6 +356,7 @@ pub fn picture_ready(app: &App) -> bool {
         && app.state.idle()
         // Typed words that have not paused are not yet searched for.
         && !app.palette.waiting()
+        && !app.search.waiting()
 }
 
 /// What the program was asked for, past the flags weft reads.
@@ -383,6 +390,8 @@ struct Asked {
     voice: bool,
     /// A made-up recorder, for a meeting.
     meeting: bool,
+    /// A made-up world with much to search in.
+    search: bool,
     /// The same, with no way to reach a model: a chat says so.
     signed_out: bool,
     /// A person's first run: no bot, no project, and no way to reach a model.
@@ -412,6 +421,7 @@ fn ask(args: impl IntoIterator<Item = String>) -> Result<Asked, String> {
         shell: false,
         voice: false,
         meeting: false,
+        search: false,
         signed_out: false,
         first_run: false,
         quick: false,
@@ -443,6 +453,7 @@ fn ask(args: impl IntoIterator<Item = String>) -> Result<Asked, String> {
             "--shell" => asked.shell = true,
             "--voice" => asked.voice = true,
             "--meeting" => asked.meeting = true,
+            "--search" => asked.search = true,
             "--signed-out" => asked.signed_out = true,
             "--first-run" => asked.first_run = true,
             "--quick" => asked.quick = true,
@@ -494,6 +505,7 @@ fn default_snapshots(script: &Path) -> PathBuf {
 /// - `--bot-settings`: the made-up service answers what a bot's Settings reads and changes.
 /// - `--voice`: a dictation has heard some words by the time the microphone is open.
 /// - `--meeting`: a meeting can be recorded, by a recorder that hears nothing;
+/// - `--search`: there are many conversations and notes to search in;
 /// - `--changes`: in the made-up world Maple wrote files that can be undone.
 /// - `--pictures`: Wren and Sedge made pictures, and Moss could not.
 /// - `--today`: the made-up service has a Brief, runs and spend for Today, and no bot is asked for,
@@ -558,6 +570,9 @@ pub fn main(args: impl IntoIterator<Item = String>) -> Result<(), String> {
                 // The chat then also shows the Keychain notice, so its picture is made.
                 service.answer("get_keychain", serde_json::json!({"refused": true}));
             }
+        }
+        if asked.search {
+            crate::search_made_up::install(&service);
         }
         if asked.meeting {
             crate::shell_made_up::reply_to_prompts(&service, crate::shell_made_up::NOTES);

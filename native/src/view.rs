@@ -665,15 +665,16 @@ fn under_name() -> Edges {
 }
 
 /// The first thing in the sidebar: what opens the command palette, a row like the others.
-fn search_row(k: &Tokens) -> V {
-    side_row(k, "search".to_owned(), "Search and commands", false)
+fn search_row(app: &App, k: &Tokens) -> V {
+    let here = app.screen == Screen::Search;
+    side_row(k, "search".to_owned(), "Search and commands", here)
         .child(side_sign(
             weft::icon(weft::Builtin::Search)
                 .size(ICON)
                 .color(k.fg_muted)
                 .el(),
         ))
-        .child(name_text("Search", false, k))
+        .child(name_text("Search", here, k))
         .child(controls::words("⌘K", SIZE_SMALL, LEADING, k.fg_muted))
         .on_press(|app: &mut App| crate::palette::open(app))
 }
@@ -725,7 +726,7 @@ fn sidebar(app: &App, cx: &Cx, k: &Tokens) -> V {
     parts = parts.child(
         col()
             .shrink(0.0)
-            .child(search_row(k))
+            .child(search_row(app, k))
             .child(page_row(
                 app,
                 k,
@@ -1022,6 +1023,7 @@ fn sheet(app: &App, cx: &Cx, k: &Tokens) -> V {
                 ))
                 .child(settings::screen(app, cx, k));
         }
+        Screen::Search => return s.child(crate::search_page::view(app, cx, k)),
         Screen::Addons => return s.child(addons::screen(app, cx, k)),
         Screen::NewBot => {
             return s

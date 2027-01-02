@@ -366,6 +366,15 @@ impl Field {
         self
     }
 
+    /// Runs before the field reads a key; true takes it.
+    pub fn on_key(
+        mut self,
+        run: impl Fn(&mut App, &mut Act, &weft::KeyEvent) -> bool + 'static,
+    ) -> Field {
+        self.field = self.field.on_key_with(run);
+        self
+    }
+
     /// The field in its frame, as wide as what holds it: a fill, one step stronger while it is
     /// written in.
     pub fn build(self, cx: &Cx) -> V {

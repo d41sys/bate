@@ -327,6 +327,9 @@ pub struct State {
     next_file: u64,
     /// What the screens of settings and add-ons keep of the service.
     pub pages: Pages,
+    /// How many times the service has told that bots, projects, conversations or notes changed:
+    /// what was asked for before may have something that is gone.
+    pub changes: u64,
 }
 
 #[derive(Debug)]
@@ -972,6 +975,7 @@ impl State {
             models_asked: false,
             answering: HashMap::new(),
             pages: Pages::default(),
+            changes: 0,
         }
     }
 
@@ -1068,6 +1072,17 @@ impl State {
     /// A frame the service sends of its own accord.
     fn event(&mut self, frame: &Value) -> Vec<String> {
         let bot = frame["bot"].as_str().map(str::to_owned);
+        if let Some(
+            "hello"
+            | "bots_changed"
+            | "projects_changed"
+            | "conversations_changed"
+            | "history_changed"
+            | "memory_changed",
+        ) = frame["type"].as_str()
+        {
+            self.changes += 1;
+        }
         match frame["type"].as_str() {
             Some("hello") => self.service_hello(frame),
             Some("bots_changed") => vec![self.ask_bots()],

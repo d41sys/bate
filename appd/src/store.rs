@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 pub mod imported;
+pub mod search;
 
 pub type Result<T, E = rusqlite::Error> = std::result::Result<T, E>;
 
@@ -2379,23 +2380,6 @@ pub const WEBHOOK_DELIVERY_TTL_MS: u64 = 24 * 60 * 60 * 1000;
 pub const MAX_WEBHOOK_DELIVERIES_PER_ROUTINE: usize = 1000;
 const MAX_DEDUP_HISTORY: usize = 50;
 
-/// A place `search` found the words.
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Hit {
-    pub bot: String,
-    pub conversation: String,
-    pub seq: i64,
-    /// When the words were written, in Unix milliseconds.
-    pub at_ms: u64,
-    /// `user` (a prompt) or `reply`.
-    pub kind: &'static str,
-    /// Another bot wrote it: a prompt it caused.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub by_bot: bool,
-    pub snippet: String,
-}
-
 /// A memory note where `search_memory` found a lexical, fuzzy, or hybrid match.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -2652,6 +2636,53 @@ fn owner_parts(owner: Owner<'_>) -> (String, Option<&str>, Option<&str>) {
 /// Up to 40 characters either side of the first `needle` (folded) in `text`, as written, if
 /// there is one.
 fn snippet(text: &str, needle: &str) -> Option<String> {
+    let (chars, start, end) = place_of(text, needle)?;
+    let (from, to) = (start.saturating_sub(40), (end + 40).min(chars.len()));
+    Some(cut_out(&chars, from, to))
+}
+
+/// The most characters of a sentence shown before the words that were found, and after them.
+const SENTENCE_CHARS: usize = 120;
+
+/// The sentence the first `needle` (folded) is in, as written, if there is one. What of it is
+/// further away than [`SENTENCE_CHARS`] is left out, at the end of a word.
+fn sentence(text: &str, needle: &str) -> Option<String> {
+    let (chars, start, end) = place_of(text, needle)?;
+    // A sentence ends at a new line, or at a stop with a space after it.
+    let ends = |i: usize| {
+        chars[i] == '\n'
+            || matches!(chars[i], '.' | '!' | '?' | '…')
+                && chars.get(i + 1).is_none_or(|c| c.is_whitespace())
+    };
+    let space = |i: &usize| chars[*i].is_whitespace();
+    let least = start.saturating_sub(SENTENCE_CHARS);
+    let most = (end + SENTENCE_CHARS).min(chars.len());
+    let before = (least..start).rev().find(|&i| ends(i)).map(|i| i + 1);
+    let after = (end.saturating_sub(1)..most)
+        .find(|&i| ends(i))
+        .map(|i| i + 1);
+    let from = before.unwrap_or_else(|| match least {
+        0 => 0,
+        _ => (least..start).find(space).map_or(least, |i| i + 1),
+    });
+    let to = after.unwrap_or_else(|| match most == chars.len() {
+        true => most,
+        false => (end..most).rev().find(space).unwrap_or(most),
+    });
+    let mut shown = cut_out(&chars, from, to);
+    // What is a whole sentence does not say that there is more.
+    if before.is_some() {
+        shown = shown.trim_start_matches('…').trim_start().to_owned();
+    }
+    if after.is_some() && to < chars.len() {
+        // None was put there when only marks follow, which go with the letter before them.
+        shown = shown.strip_suffix('…').unwrap_or(&shown).to_owned();
+    }
+    Some(shown.trim_end().to_owned())
+}
+
+/// The characters of `text`, and where in them the first `needle` (folded) begins and ends.
+fn place_of(text: &str, needle: &str) -> Option<(Vec<char>, usize, usize)> {
     // Folding changes lengths ('à' as two characters is one byte folded): each folded byte keeps
     // the place of the character it came from.
     let chars: Vec<char> = text.chars().collect();
@@ -2663,7 +2694,11 @@ fn snippet(text: &str, needle: &str) -> Option<String> {
     }
     let at = folded.find(needle)?;
     let (start, end) = (from_char[at], from_char[at + needle.len() - 1] + 1);
-    let (mut from, mut to) = (start.saturating_sub(40), (end + 40).min(chars.len()));
+    Some((chars, start, end))
+}
+
+/// The characters `from..to` on one line, with a mark at an end that is not the text's.
+fn cut_out(chars: &[char], mut from: usize, mut to: usize) -> String {
     // A mark is not cut from its letter.
     while from > 0 && proto::fold::is_mark(chars[from]) {
         from -= 1;
@@ -2678,7 +2713,7 @@ fn snippet(text: &str, needle: &str) -> Option<String> {
     if to < chars.len() {
         shown.push('…');
     }
-    Some(shown.split_whitespace().collect::<Vec<_>>().join(" "))
+    shown.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Retention window for per-call `token_events` rows (90 days in milliseconds).
@@ -5510,148 +5545,6 @@ impl Store {
             _ => {}
         }
         Ok(seq)
-    }
-
-    /// The newest `limit` prompts and replies matching structured query `needle` (any case), of
-    /// one conversation, of the conversations of `bot`, or of all. A reply is searched whole, as
-    /// the chat shows it: a run of text pieces, found at the `seq` of its first.
-    pub fn search(
-        &self,
-        bot: Option<&str>,
-        conversation: Option<&str>,
-        needle: &str,
-        limit: usize,
-    ) -> Result<Vec<Hit>> {
-        if limit == 0 {
-            return Ok(Vec::new());
-        }
-        let parsed = parse_search_query(needle, false);
-        if parsed.is_empty() {
-            return Ok(Vec::new());
-        }
-        if let (Some(after), Some(before)) = (parsed.after_ms, parsed.before_ms)
-            && after >= before
-        {
-            return Ok(Vec::new());
-        }
-        let after_sql = parsed.after_ms.map(|v| v as i64);
-        let before_sql = parsed.before_ms.map(|v| v as i64);
-        let mut hits = Vec::new();
-        let make_hit = |seq: i64,
-                        conv: String,
-                        bot_id: String,
-                        at_ms: u64,
-                        kind: String,
-                        text: String,
-                        nonce: Option<String>|
-         -> Option<Hit> {
-            let kind = match kind.as_str() {
-                "user" => "user",
-                "reply" => "reply",
-                _ => return None,
-            };
-            if !parsed.matches_time(at_ms) {
-                return None;
-            }
-            // The index holds the whole prompt; the chat shows only another bot's words.
-            let words = (kind == "user")
-                .then(|| caused_words(nonce.as_deref().unwrap_or(""), &text))
-                .flatten()
-                .map(str::to_owned);
-            let by_bot = words.is_some();
-            let text = words.unwrap_or(text);
-            let folded = proto::fold::fold(&text);
-            if parsed
-                .excluded_folded
-                .iter()
-                .any(|ex| folded.contains(ex.as_str()))
-            {
-                return None;
-            }
-            if !parsed
-                .positive_folded
-                .iter()
-                .all(|pos| folded.contains(pos.as_str()))
-            {
-                return None;
-            }
-            let shown = if let Some(first) = parsed.positive_folded.first() {
-                snippet(&text, first)?
-            } else {
-                fallback_snippet(&text, false)
-            };
-            Some(Hit {
-                bot: bot_id,
-                conversation: conv,
-                seq,
-                at_ms,
-                kind,
-                by_bot,
-                snippet: shown,
-            })
-        };
-        // Only the numbers are sorted: the words are read for the hits that are shown. By time and
-        // not by `seq`, which an imported conversation of years ago has the newest of.
-        let found: Vec<i64> = if parsed.can_use_fts() {
-            let query = parsed.fts_match_query();
-            let mut stmt = self.0.prepare_cached(
-                "SELECT s.seq \
-                 FROM search_fts f \
-                 JOIN search_items s ON s.seq = f.rowid \
-                 JOIN conversations c ON c.id = s.conversation \
-                 WHERE search_fts MATCH ?1 \
-                   AND c.ephemeral = 0 \
-                   AND (?2 IS NULL OR c.bot = ?2) \
-                   AND (?3 IS NULL OR s.conversation = ?3) \
-                   AND (?4 IS NULL OR s.at >= ?4) \
-                   AND (?5 IS NULL OR s.at < ?5) \
-                 ORDER BY s.at DESC, s.seq DESC",
-            )?;
-            stmt.query_map(
-                params![query, bot, conversation, after_sql, before_sql],
-                |r| r.get(0),
-            )?
-            .collect::<Result<_>>()?
-        } else {
-            let mut stmt = self.0.prepare_cached(
-                "SELECT s.seq \
-                 FROM search_items s \
-                 JOIN conversations c ON c.id = s.conversation \
-                 WHERE c.ephemeral = 0 \
-                   AND (?1 IS NULL OR c.bot = ?1) \
-                   AND (?2 IS NULL OR s.conversation = ?2) \
-                   AND (?3 IS NULL OR s.at >= ?3) \
-                   AND (?4 IS NULL OR s.at < ?4) \
-                 ORDER BY s.at DESC, s.seq DESC",
-            )?;
-            stmt.query_map(params![bot, conversation, after_sql, before_sql], |r| {
-                r.get(0)
-            })?
-            .collect::<Result<_>>()?
-        };
-        let mut read = self.0.prepare_cached(
-            "SELECT s.seq, s.conversation, c.bot, s.at, s.kind, s.text, \
-             (SELECT json_extract(t.entry, '$.nonce') FROM transcript t WHERE t.seq = s.seq) \
-             FROM search_items s JOIN conversations c ON c.id = s.conversation WHERE s.seq = ?1",
-        )?;
-        for seq in found {
-            let hit = read.query_row([seq], |row| {
-                Ok(make_hit(
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                    row.get(5)?,
-                    row.get(6)?,
-                ))
-            })?;
-            hits.extend(hit);
-            if hits.len() >= limit {
-                break;
-            }
-        }
-        Ok(hits)
     }
 
     /// Indexes or updates one memory note in `memory_index` (and `memory_fts`) and keeps its

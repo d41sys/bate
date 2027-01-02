@@ -90,6 +90,8 @@ pub enum Screen {
     ProjectSettings,
     /// The day at a glance: the first screen when bots exist.
     Today,
+    /// What was said and noted, searched with choices.
+    Search,
 }
 
 impl Screen {
@@ -99,6 +101,7 @@ impl Screen {
         match self {
             Screen::Chat => None,
             Screen::Today => Some("today:"),
+            Screen::Search => Some("search:"),
             Screen::Settings => Some("settings:"),
             Screen::BotSettings => Some("bot:"),
             Screen::Addons => Some("addons:"),
@@ -317,6 +320,8 @@ pub struct App {
     pub project: Option<String>,
     /// The command palette, the menu of a bot's row and the windows this one opened.
     pub palette: crate::palette::Page,
+    /// The search page, which keeps what it found while a hit is looked at.
+    pub search: crate::search_page::Page,
     /// What the window asks of the machine: notifications, the Dock's badge, the shortcut of Quick
     /// Ask, Dictation, and the first run.
     pub shell: crate::shell::Shell,
@@ -470,6 +475,7 @@ impl App {
             dropping: false,
             project: None,
             palette: Default::default(),
+            search: Default::default(),
             shell: Default::default(),
             panel: None,
             dismissed_version: None,
@@ -677,6 +683,7 @@ impl App {
         crate::palette::after_lines(self);
         crate::newbot::after(self);
         crate::conversation_delete::follow(self);
+        crate::search_page::after_lines(self, act);
         if let Some((bot, current)) = self.state.gone.take()
             && self.state.open.as_ref().is_some_and(|o| o.bot == bot)
         {
@@ -982,6 +989,7 @@ impl App {
 
     /// Puts `conversation` of `bot` in the place of the open one, whatever page is in front.
     fn switch(&mut self, bot: &str, conversation: &str) {
+        self.search.came = false;
         self.leave_box();
         let requests = self.state.open(bot, Some(conversation));
         self.send_all(requests);
@@ -1078,6 +1086,10 @@ impl App {
                 Vec::new()
             }
             Screen::Today => crate::today::enter(self),
+            Screen::Search => {
+                crate::search_page::enter(self);
+                Vec::new()
+            }
         };
         self.send_all(requests);
         crate::pane::sync(self);
@@ -1087,6 +1099,7 @@ impl App {
     /// Returns the screen that was shown.
     fn leave_screen(&mut self) -> Screen {
         self.drawer = false;
+        self.search.came = false;
         let shown = self.leave_page();
         // What the panel kept is of the conversation that is left.
         for page in [Screen::BotSettings, Screen::ProjectSettings] {

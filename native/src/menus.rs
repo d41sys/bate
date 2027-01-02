@@ -29,6 +29,14 @@ fn item(app: &App, title: &str, shortcut: &str) -> MenuEntry<App> {
         .into()
 }
 
+/// An item whose chord works with the palette open too; off while a dialog is.
+fn search(app: &App) -> MenuEntry<App> {
+    Command::new("Search Everything…")
+        .shortcut("search")
+        .enabled(!app.modal())
+        .into()
+}
+
 /// The size of a chat's text, a step up or down; off at the last step.
 fn text_step(app: &App, title: &str, shortcut: &str, last: usize) -> MenuEntry<App> {
     Command::new(title)
@@ -38,7 +46,8 @@ fn text_step(app: &App, title: &str, shortcut: &str, last: usize) -> MenuEntry<A
 }
 
 /// The menu bar: Bate (About, Settings…, Services, Hide, Hide Others, Show All, Quit), File (New
-/// Bot, New Window, Close Window), Edit (the field's edits, Find…), View (Command Palette…, Bigger
+/// Bot, New Window, Close Window), Edit (the field's edits, Find…, Search
+/// Everything…), View (Command Palette…, Bigger
 /// Text, Smaller Text, Usual Size, Enter Full Screen) and Window (Minimise, Zoom). An item that
 /// shows a chord goes to the window that has the keys when that window has a shortcut for the chord
 /// (a second window of the app), else to the first window (Quick Ask's panel has none).
@@ -56,7 +65,8 @@ pub fn bar(app: &App) -> MenuBar<App> {
         .menu(
             edit(app, &strings)
                 .separator()
-                .entry(item(app, "Find…", "find")),
+                .entry(item(app, "Find…", "find"))
+                .entry(search(app)),
         )
         .menu(Menu::view(
             &strings,
