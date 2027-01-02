@@ -38201,6 +38201,24 @@ fn a_job_that_reads_apple_apps_does_not_run_alone_after_its_bot_moves_to_an_inst
                 .any(|run| run["outcome"] == "done")
         });
     }
+
+    // A check-in with only folders, installed before the routine itself said what it is from.
+    let bot = w.create_bot();
+    let routine = w.ok(
+        "install_recipe",
+        json!({"bot": bot, "recipeId": "daily-check-in", "grant": [], "answer": "What is new in ~/Notes?"}),
+    )["routine"]
+        .clone();
+    let url = hook_of(&mut w, &bot, &routine);
+    w.ok(
+        "set_agent",
+        json!({"bot": bot, "command": ["some-agent"], "wholeDisk": true}),
+    );
+    let db = rusqlite::Connection::open(home.join("app.db")).unwrap();
+    let older = "UPDATE routines SET routine = json_remove(routine, '$.readsApps')
+         WHERE bot = ?1 AND json_extract(routine, '$.readsApps')";
+    assert_eq!(db.execute(older, [&bot]).unwrap(), 1);
+    assert_eq!(post(&url), 503);
 }
 
 #[test]
