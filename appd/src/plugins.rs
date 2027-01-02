@@ -325,8 +325,10 @@ impl Staged {
         let files = folder.path().join("files");
         let mut hash = digest::Context::new(&digest::SHA256);
         let archive = if source.is_dir() {
-            // Another folder picked by mistake is told apart before any of it is copied.
-            read_manifest_in(source)?;
+            // Another folder picked by mistake is told apart before any of it is copied. Only
+            // looked for, not opened: the copy is what refuses a link or a pipe.
+            fs::symlink_metadata(source.join("manifest.json"))
+                .map_err(|_| "bundle is missing manifest.json".to_owned())?;
             let mut room = Room {
                 entries: MAX_ENTRIES,
                 bytes: MAX_UNPACKED_BYTES,
@@ -1599,6 +1601,21 @@ mod tests {
         let src = dir.path().join("src-roomy");
         let refused = || Staged::new(&src, None).err().expect("refused");
         assert!(Staged::new(&src, None).is_ok());
+        let manifest = src.join("manifest.json");
+        let kept = dir.path().join("kept.json");
+        fs::rename(&manifest, &kept).unwrap();
+        std::os::unix::fs::symlink(&kept, &manifest).unwrap();
+        assert!(
+            refused().contains("symlinks are forbidden"),
+            "{}",
+            refused()
+        );
+        fs::remove_file(&manifest).unwrap();
+        let pipe = Command::new("/usr/bin/mkfifo").arg(&manifest).status();
+        assert!(pipe.unwrap().success());
+        assert!(refused().contains("not a plain file"), "{}", refused());
+        fs::remove_file(&manifest).unwrap();
+        fs::rename(&kept, &manifest).unwrap();
         let big = File::create(src.join("big")).unwrap();
         big.set_len(MAX_UNPACKED_BYTES).unwrap();
         assert!(refused().contains("over the limit"), "{}", refused());
