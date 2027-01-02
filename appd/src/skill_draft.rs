@@ -45,6 +45,7 @@ pub struct Draft {
 /// the same, with the rest for the person to fill in. What cannot be seen is marked, as the person
 /// keeps what they read.
 pub fn read(answer: &str) -> Result<Draft, String> {
+    let answer = &answer.replace("\r\n", "\n");
     let answer = answer.trim();
     if answer.trim_matches(['.', '`', '*']) == NOTHING {
         return Err(
@@ -87,6 +88,7 @@ fn one_line(words: &str) -> String {
 
 /// The file of a skill with these parts.
 pub fn file(name: &str, description: &str, text: &str) -> Result<String, String> {
+    let text = &text.replace("\r\n", "\n");
     let (name, description, text) = (name.trim(), one_line(description), text.trim());
     skills::check_name(name)?;
     if description.is_empty() {
@@ -142,6 +144,8 @@ mod tests {
         let hidden = read("1. Look.\u{200B}\u{202E}").unwrap();
         assert_eq!(hidden.text, "1. Look.[U+200B][U+202E]");
         assert!(file("x", "y", "1. Look.\u{200B}").is_err());
+        assert_eq!(read(&whole.replace('\n', "\r\n")), read(whole));
+        assert!(file("x", "y", "1. Look.\r\n2. Say.").is_ok());
         for nothing in ["NOTHING", " NOTHING.\n", "`NOTHING`"] {
             assert!(read(nothing).is_err(), "{nothing}");
         }
